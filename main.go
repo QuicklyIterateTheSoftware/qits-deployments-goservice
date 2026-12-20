@@ -154,8 +154,12 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 	certsClient := &peers.CertificatesClient{PublicCertURL: cfg.CertificatesURL, Tokens: tokens, HTTP: httpClient}
 	projectsClient := &peers.ProjectsClient{BaseURL: cfg.ProjectsURL, Tokens: tokens, HTTP: httpClient}
 	releaseClient := &peers.ReleaseClient{BaseURL: cfg.ReleaseURL, Tokens: tokens, HTTP: httpClient}
+	idpBaseURL := strings.TrimRight(strings.TrimSpace(os.Getenv("QITS_RESOURCE_IDP_URL")), "/")
+	if idpBaseURL == "" && cfg.Domain != "" {
+		idpBaseURL = "https://idp.qits." + cfg.Domain + "/idp"
+	}
 	idpClient := &peers.IdpServiceClient{
-		BaseURL:      "https://idp.qits." + cfg.Domain + "/idp/api/service-clients",
+		BaseURL:      idpBaseURL + "/api/service-clients",
 		ClientID:     strings.TrimSpace(os.Getenv("QITS_RESOURCE_IDP_CLIENT_ID")),
 		ClientSecret: strings.TrimSpace(os.Getenv("QITS_RESOURCE_IDP_CLIENT_SECRET")),
 		Environment:  cfg.Environment,
