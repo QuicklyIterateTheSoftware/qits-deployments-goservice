@@ -188,10 +188,14 @@ func (s *Service) RefreshProjectsIfDue(ctx context.Context) {
 	next := make(map[string]ProjectGrants, len(projects))
 	for _, proj := range projects {
 		wrap, err := s.GitHost.ProjectWrapper(ctx, proj.ID)
-		if err != nil || wrap.WrapperRepoID == "" {
-			if existing, ok := prev[proj.ID]; ok && err != nil {
+		if err != nil {
+			s.log().Warn("failed reading project wrapper for egress grants", "project", proj.Slug, "error", err)
+			if existing, ok := prev[proj.ID]; ok {
 				next[proj.ID] = existing
 			}
+			continue
+		}
+		if wrap.WrapperRepoID == "" {
 			continue
 		}
 		repoName := wrap.WrapperName
@@ -241,6 +245,12 @@ func (s *Service) RefreshProjectsIfDue(ctx context.Context) {
 
 // Current builds (or returns unchanged cached) the GrantTableDTO matching EgressGrantTables.current.
 func (s *Service) Current(ctx context.Context) (GrantTableDTO, error) {
+	s.mu.Lock()
+	answered := s.answered
+	s.mu.Unlock()
+	if !answered {
+		s.RefreshProjectsIfDue(ctx)
+	}
 	q := store.New(s.Pool)
 	envs, err := q.ListEnvironments(ctx)
 	if err != nil {
