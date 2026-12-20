@@ -9,12 +9,17 @@ import (
 	"slices"
 	"strings"
 
-	"qits.wohlben.eu/qits-deployments-goservice/internal/api"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 	"qits.wohlben.eu/qits-integrations-golib/db"
 )
+
+// CheckResponse matches Java's HostCheckResponse.
+type CheckResponse struct {
+	Application string   `json:"application"`
+	Problems    []string `json:"problems"`
+}
 
 // LabelReader reads running services' labels from the runtime.
 type LabelReader interface {
@@ -123,11 +128,11 @@ func (c *Checker) Refusals(ctx context.Context, deploying Deploying) ([]string, 
 	return refusals, true
 }
 
-// Check implements api.HostChecker for POST /deployments/api/host-claims/check (HostPreflight).
-func (c *Checker) Check(ctx context.Context, repository, declaration string) (api.HostCheckResponse, error) {
+// Check implements POST /deployments/api/host-claims/check (HostPreflight).
+func (c *Checker) Check(ctx context.Context, repository, declaration string) (CheckResponse, error) {
 	parsed, err := spec.Parse(declaration, ".config/qits/deployments.yml of "+repository)
 	if err != nil {
-		return api.HostCheckResponse{
+		return CheckResponse{
 			Application: repository,
 			Problems:    []string{err.Error()},
 		}, nil
@@ -135,7 +140,7 @@ func (c *Checker) Check(ctx context.Context, repository, declaration string) (ap
 	appName := ApplicationName(repository, parsed)
 	tiers, err := c.designatedEnvironments(ctx)
 	if err != nil {
-		return api.HostCheckResponse{}, err
+		return CheckResponse{}, err
 	}
 	problems := make([]string, 0)
 	for _, tier := range tiers {
@@ -156,11 +161,11 @@ func (c *Checker) Check(ctx context.Context, repository, declaration string) (ap
 		}
 		refusals, ok := c.Refusals(ctx, d)
 		if !ok {
-			return api.HostCheckResponse{}, domain.ServiceUnavailable("the running services' labels could not be read; nothing was checked")
+			return CheckResponse{}, domain.ServiceUnavailable("the running services' labels could not be read; nothing was checked")
 		}
 		problems = append(problems, refusals...)
 	}
-	return api.HostCheckResponse{
+	return CheckResponse{
 		Application: appName,
 		Problems:    problems,
 	}, nil

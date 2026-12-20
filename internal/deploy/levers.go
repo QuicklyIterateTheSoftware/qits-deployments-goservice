@@ -1,0 +1,759 @@
+package deploy
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
+	"qits.wohlben.eu/qits-integrations-golib/ids"
+)
+
+const maxScaleReplicas = 1
+
+var stampPrefixes = []string{"[scaled to ", "[restarted by ", "[decommissioned by "}
+
+// OperationResponse is returned by POST /scale and POST /restart.
+type OperationResponse struct {
+	ApplicationID   string `json:"applicationId"`
+	ApplicationName string `json:"applicationName"`
+	EnvironmentID   string `json:"environmentId"`
+	ServiceName     string `json:"serviceName"`
+	DeploymentID    string `json:"deploymentId"`
+	Replicas        *int   `json:"replicas"`
+}
+
+// StartResponse is returned by POST /start.
+type StartResponse struct {
+	ApplicationID   string `json:"applicationId"`
+	ApplicationName string `json:"applicationName"`
+	EnvironmentID   string `json:"environmentId"`
+	DeploymentID    string `json:"deploymentId"`
+	Version         string `json:"version"`
+}
+
+// RedeployResponse is returned by POST /redeploy.
+type RedeployResponse struct {
+	ApplicationID         string   `json:"applicationId"`
+	ApplicationName       string   `json:"applicationName"`
+	EnvironmentID         string   `json:"environmentId"`
+	DeploymentID          string   `json:"deploymentId"`
+	Version               string   `json:"version"`
+	Services              []string `json:"services"`
+	VariantsNotRedeployed []string `json:"variantsNotRedeployed"`
+}
+
+// RollbackRequest is POST /rollback body.
+type RollbackRequest struct {
+	Version string `json:"version"`
+	Reason  string `json:"reason"`
+}
+
+// RollbackResponse is returned by POST /rollback.
+type RollbackResponse struct {
+	ApplicationID   string `json:"applicationId"`
+	ApplicationName string `json:"applicationName"`
+	EnvironmentID   string `json:"environmentId"`
+	FromVersion     string `json:"fromVersion"`
+	ToVersion       string `json:"toVersion"`
+	DeploymentID    string `json:"deploymentId"`
+}
+
+// RetireResponse is returned by POST /retire.
+type RetireResponse struct {
+	ApplicationID   string `json:"applicationId"`
+	ApplicationName string `json:"applicationName"`
+	EnvironmentID   string `json:"environmentId"`
+	ServiceName     string `json:"serviceName"`
+	DeploymentID    string `json:"deploymentId"`
+	PreviousStatus  string `json:"previousStatus"`
+}
+
+// DecommissionResponse is returned by POST /decommission.
+type DecommissionResponse struct {
+	ApplicationID       string                  `json:"applicationId"`
+	ApplicationName     string                  `json:"applicationName"`
+	EnvironmentID       string                  `json:"environmentId"`
+	CurrentDeploymentID *string                 `json:"currentDeploymentId"`
+	PreviousStatus      *string                 `json:"previousStatus"`
+	DecommissionedIDs   []string                `json:"decommissionedIds"`
+	RemovedArtifacts    []peers.RemovedArtifact `json:"removedArtifacts"`
+}
+
+func parseApplicationID(id string, shortErr bool) (envID *string, appName string, err error) {
+	colon := strings.IndexByte(id, ':')
+	if colon <= 0 || colon >= len(id)-1 {
+		if shortErr {
+			return nil, "", domain.BadRequest(fmt.Sprintf("'%s' is not an application id: it reads <environmentId>:<name>", id))
+		}
+		return nil, "", domain.BadRequest(fmt.Sprintf("'%s' is not an application id: it reads <environmentId>:<name>, or platform:<name> for an application on no tier", id))
+	}
+	left := id[:colon]
+	right := id[colon+1:]
+	validApp, vErr := domain.RequireName(right, "application name")
+	if vErr != nil {
+		return nil, "", vErr
+	}
+	if left == "platform" {
+		return nil, validApp, nil
+	}
+	return &left, validApp, nil
+}
+
+// Scale implements POST /deployments/api/applications/{applicationId}/scale.
+func (e *Engine) Scale(ctx context.Context, applicationID string, replicas *int, actor string) (OperationResponse, error) {
+	if replicas == nil {
+		return OperationResponse{}, domain.BadRequest("replicas is required")
+	}
+	if *replicas < 0 {
+		return OperationResponse{}, domain.BadRequest("replicas cannot be negative")
+	}
+	if *replicas > maxScaleReplicas {
+		return OperationResponse{}, domain.BadRequest("replicas must be between 0 and 1: every application here is deployed as a single task, and a second one would collide on a published host port or on a store with one writer")
+	}
+	envID, appName, err := parseApplicationID(applicationID, false)
+	if err != nil {
+		return OperationResponse{}, err
+	}
+	newest, err := e.requireDeployed(ctx, applicationID, appName, envID, "nothing has ever been deployed for %s, so there is nothing to run")
+	if err != nil {
+		return OperationResponse{}, err
+	}
+	if newest.ContainerName == nil || strings.TrimSpace(*newest.ContainerName) == "" {
+		return OperationResponse{}, domain.Conflict(fmt.Sprintf("the newest deployment of %s never reached the orchestrator, so no service carries this application yet", applicationID))
+	}
+	svcName := *newest.ContainerName
+	if strings.TrimSpace(actor) == "" {
+		actor = "an operator"
+	}
+	n := *replicas
+	depID := newest.ID
+	e.Enqueue(func(wctx context.Context) {
+		if e.Driver != nil {
+			if err := e.Driver.Scale(wctx, svcName, n); err != nil {
+				e.log().Warn("scale failed", "service", svcName, "replicas", n, "error", err)
+				return
+			}
+		}
+		at := time.Now().UTC()
+		cur, gErr := store.New(e.Pool).GetDeploymentByID(wctx, depID)
+		if gErr != nil {
+			return
+		}
+		if n == 0 {
+			stamp := fmt.Sprintf("[scaled to 0 by %s at %s: %s is declared to run no tasks, and the deployment is otherwise untouched]", actor, at.Format(time.RFC3339), svcName)
+			detail := replaceLeadingStamp(deref(cur.Detail), stamp)
+			st := cur.Status
+			if st != "QUEUED" && st != "STARTING" {
+				st = "SCALED_TO_ZERO"
+			}
+			_ = store.New(e.Pool).UpdateDeploymentStatus(wctx, store.UpdateDeploymentStatusParams{
+				ID: depID, Status: st, Detail: &detail, FinishedAt: cur.FinishedAt,
+			})
+		} else {
+			stamp := fmt.Sprintf("[scaled to %d by %s at %s: the observation settles this row when the tasks are healthy]", n, actor, at.Format(time.RFC3339))
+			detail := replaceLeadingStamp(deref(cur.Detail), stamp)
+			_ = store.New(e.Pool).UpdateDeploymentDetailOnly(wctx, store.UpdateDeploymentDetailOnlyParams{
+				ID: depID, Detail: &detail,
+			})
+		}
+	})
+	return OperationResponse{
+		ApplicationID:   applicationID,
+		ApplicationName: appName,
+		EnvironmentID:   deref(envID),
+		ServiceName:     svcName,
+		DeploymentID:    depID,
+		Replicas:        &n,
+	}, nil
+}
+
+// Restart implements POST /deployments/api/applications/{applicationId}/restart.
+func (e *Engine) Restart(ctx context.Context, applicationID, actor string) (OperationResponse, error) {
+	envID, appName, err := parseApplicationID(applicationID, false)
+	if err != nil {
+		return OperationResponse{}, err
+	}
+	newest, err := e.requireDeployed(ctx, applicationID, appName, envID, "nothing has ever been deployed for %s, so there is nothing to run")
+	if err != nil {
+		return OperationResponse{}, err
+	}
+	if newest.ContainerName == nil || strings.TrimSpace(*newest.ContainerName) == "" {
+		return OperationResponse{}, domain.Conflict(fmt.Sprintf("the newest deployment of %s never reached the orchestrator, so no service carries this application yet", applicationID))
+	}
+	svcName := *newest.ContainerName
+	if strings.TrimSpace(actor) == "" {
+		actor = "an operator"
+	}
+	depID := newest.ID
+	e.Enqueue(func(wctx context.Context) {
+		if e.Driver != nil {
+			if err := e.Driver.Restart(wctx, svcName); err != nil {
+				e.log().Warn("restart failed", "service", svcName, "error", err)
+				return
+			}
+		}
+		at := time.Now().UTC()
+		if cur, gErr := store.New(e.Pool).GetDeploymentByID(wctx, depID); gErr == nil {
+			stamp := fmt.Sprintf("[restarted by %s at %s: the tasks of %s were replaced, and this deployment is unchanged]", actor, at.Format(time.RFC3339), svcName)
+			detail := replaceLeadingStamp(deref(cur.Detail), stamp)
+			_ = store.New(e.Pool).UpdateDeploymentDetailOnly(wctx, store.UpdateDeploymentDetailOnlyParams{
+				ID: depID, Detail: &detail,
+			})
+		}
+	})
+	return OperationResponse{
+		ApplicationID:   applicationID,
+		ApplicationName: appName,
+		EnvironmentID:   deref(envID),
+		ServiceName:     svcName,
+		DeploymentID:    depID,
+		Replicas:        nil,
+	}, nil
+}
+
+// Start implements POST /deployments/api/applications/{applicationId}/start.
+func (e *Engine) Start(ctx context.Context, applicationID string) (StartResponse, error) {
+	envID, appName, err := parseApplicationID(applicationID, false)
+	if err != nil {
+		return StartResponse{}, err
+	}
+	if appName == "qits-deployments" {
+		return StartResponse{}, domain.Conflict(fmt.Sprintf("%s is this deployer: it is running, since it answered, so there is nothing to start", appName))
+	}
+	if envID == nil || *envID == "" {
+		return StartResponse{}, domain.NotFound(fmt.Sprintf("%s names no tier, so nothing of it is deployed to start", applicationID))
+	}
+	tier, active, reqRow, err := e.resolveActiveForAction(ctx, applicationID, appName, *envID, "start", "a start")
+	if err != nil {
+		return StartResponse{}, err
+	}
+	ver := deref(active.Version)
+	e.Enqueue(func(wctx context.Context) {
+		e.processRelease(wctx, ReleaseInput{
+			Repo:            peers.RepositoryRef{RepoID: deref(reqRow.RepoID), ProjectID: deref(reqRow.ProjectID), RepoName: deref(reqRow.RepoName)},
+			ApplicationName: appName,
+			Version:         ver,
+			Door:            DoorManual,
+		}, nil)
+	})
+	_ = tier
+	return StartResponse{
+		ApplicationID:   applicationID,
+		ApplicationName: appName,
+		EnvironmentID:   *envID,
+		DeploymentID:    active.ID,
+		Version:         ver,
+	}, nil
+}
+
+// Redeploy implements POST /deployments/api/applications/{applicationId}/redeploy.
+func (e *Engine) Redeploy(ctx context.Context, applicationID string) (RedeployResponse, error) {
+	envID, appName, err := parseApplicationID(applicationID, false)
+	if err != nil {
+		return RedeployResponse{}, err
+	}
+	if appName == "qits-deployments" {
+		return RedeployResponse{}, domain.Conflict(fmt.Sprintf("%s is this deployer: a redeploy of it would replace the process answering this request; redeploy it by a person", appName))
+	}
+	if envID == nil || *envID == "" {
+		return RedeployResponse{}, domain.NotFound(fmt.Sprintf("%s names no tier, so nothing of it is deployed to redeploy", applicationID))
+	}
+	tier, active, reqRow, err := e.resolveActiveForAction(ctx, applicationID, appName, *envID, "redeploy", "a redeploy")
+	if err != nil {
+		return RedeployResponse{}, err
+	}
+	ver := deref(active.Version)
+	newDepID := ids.New().String()
+	e.Enqueue(func(wctx context.Context) {
+		e.redeployOne(wctx, newDepID, appName, tier, reqRow, ver, nil)
+	})
+	return RedeployResponse{
+		ApplicationID:         applicationID,
+		ApplicationName:       appName,
+		EnvironmentID:         *envID,
+		DeploymentID:          newDepID,
+		Version:               ver,
+		Services:              []string{domain.WireAlias(tier.Name, appName)},
+		VariantsNotRedeployed: []string{},
+	}, nil
+}
+
+// Rollback implements POST /deployments/api/applications/{applicationId}/rollback.
+func (e *Engine) Rollback(ctx context.Context, applicationID string, req *RollbackRequest, actor string) (RollbackResponse, error) {
+	if req == nil {
+		return RollbackResponse{}, domain.BadRequest(`the rollback body must be {"version":"<version>","reason":"<why>"}`)
+	}
+	envID, appName, err := parseApplicationID(applicationID, false)
+	if err != nil {
+		return RollbackResponse{}, err
+	}
+	targetVer := strings.TrimSpace(req.Version)
+	if targetVer == "" {
+		return RollbackResponse{}, domain.BadRequest("version is required: the earlier version to put back")
+	}
+	reason := strings.TrimSpace(req.Reason)
+	if reason == "" {
+		return RollbackResponse{}, domain.BadRequest("reason is required: why this application is being rolled back")
+	}
+	if len(reason) > 500 {
+		return RollbackResponse{}, domain.BadRequest(fmt.Sprintf("reason is at most 500 characters, and this one is %d", len(reason)))
+	}
+	if appName == "qits-deployments" {
+		return RollbackResponse{}, domain.Conflict(fmt.Sprintf("%s is this deployer: a rollback of it would replace the process answering this request; roll it back by a person", appName))
+	}
+	if envID == nil || *envID == "" {
+		return RollbackResponse{}, domain.NotFound(fmt.Sprintf("%s names no tier, so nothing of it is deployed to roll back", applicationID))
+	}
+	tier, active, reqRow, err := e.resolveActiveForAction(ctx, applicationID, appName, *envID, "roll back", "a rollback")
+	if err != nil {
+		return RollbackResponse{}, err
+	}
+	fromVer := deref(active.Version)
+	deps, err := store.New(e.Pool).ListDeploymentsForPlaceDesc(ctx, store.ListDeploymentsForPlaceDescParams{
+		ApplicationName: appName, EnvironmentID: envID,
+	})
+	if err != nil {
+		return RollbackResponse{}, err
+	}
+	served := map[string]bool{}
+	for _, d := range deps {
+		if (d.Status == "ACTIVE" || d.Status == "DECOMMISSIONED") && d.Version != nil && *d.Version != "" && *d.Version != fromVer {
+			served[*d.Version] = true
+		}
+	}
+	if !served[targetVer] {
+		return RollbackResponse{}, domain.Conflict(fmt.Sprintf("%s has never served %s in %s (serving %s)", appName, targetVer, tier.Name, fromVer))
+	}
+
+	// Verify target spec is start-first.
+	if e.GitHost != nil {
+		path := ".config/qits/deployments.yml"
+		blob, bErr := e.GitHost.ReadBlob(ctx, peers.RepositoryRef{
+			RepoID: deref(reqRow.RepoID), ProjectID: deref(reqRow.ProjectID), RepoName: deref(reqRow.RepoName),
+		}, "refs/tags/"+targetVer, path)
+		if bErr != nil {
+			return RollbackResponse{}, domain.BadGateway(fmt.Sprintf("could not read %s of %s at %s to check its update order: %v", path, appName, targetVer, bErr))
+		}
+		if !blob.Found {
+			return RollbackResponse{}, domain.Conflict(fmt.Sprintf("%s declares no %s at %s, so how it is updated is unknown; roll it back by a person", appName, path, targetVer))
+		}
+		parsed, pErr := spec.Parse(blob.Content, path)
+		if pErr != nil {
+			return RollbackResponse{}, domain.BadGateway(fmt.Sprintf("could not read %s of %s at %s to check its update order: %v", path, appName, targetVer, pErr))
+		}
+		if parsed.UpdateOrder == spec.UpdateOrderStopFirst {
+			return RollbackResponse{}, domain.Conflict(fmt.Sprintf("%s is stop-first at %s: a rollback would stop it before its successor starts; roll it back by a person", appName, targetVer))
+		}
+	}
+
+	if strings.TrimSpace(actor) == "" {
+		actor = "an operator"
+	}
+	eventID := ids.New().String()
+	newDepID := ids.New().String()
+	e.Enqueue(func(wctx context.Context) {
+		e.redeployOne(wctx, newDepID, appName, tier, reqRow, targetVer, &eventID)
+	})
+	if e.Announcer != nil {
+		_ = e.Announcer.ApplicationRollbackRequested(ctx, domain.ApplicationRollbackRequestedEvent{
+			ApplicationName: appName,
+			DeploymentID:    active.ID,
+			EnvironmentID:   tier.ID,
+			EnvironmentName: tier.Name,
+			FromVersion:     fromVer,
+			ProjectID:       reqRow.ProjectID,
+			Reason:          reason,
+			RequestedAt:     time.Now().UTC(),
+			RequestedBy:     &actor,
+			ToVersion:       targetVer,
+		})
+	}
+	return RollbackResponse{
+		ApplicationID:   applicationID,
+		ApplicationName: appName,
+		EnvironmentID:   tier.ID,
+		FromVersion:     fromVer,
+		ToVersion:       targetVer,
+		DeploymentID:    active.ID,
+	}, nil
+}
+
+// Retire implements POST /deployments/api/applications/{applicationId}/retire.
+func (e *Engine) Retire(ctx context.Context, applicationID, actor string) (RetireResponse, error) {
+	envID, appName, err := parseApplicationID(applicationID, true)
+	if err != nil {
+		return RetireResponse{}, err
+	}
+	newest, err := e.requireDeployed(ctx, applicationID, appName, envID, "nothing has ever been deployed for %s, so there is nothing to retire")
+	if err != nil {
+		return RetireResponse{}, err
+	}
+	if newest.Status == "QUEUED" || newest.Status == "STARTING" {
+		return RetireResponse{}, domain.Conflict(fmt.Sprintf("the newest deployment of %s is %s, so the deploy worker still has work for this application: retire it once that deployment has settled", applicationID, newest.Status))
+	}
+	if envID == nil {
+		return RetireResponse{}, domain.NotFound("No such environment: platform")
+	}
+	tier, err := store.New(e.Pool).GetEnvironmentByID(ctx, *envID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return RetireResponse{}, domain.NotFound("No such environment: " + *envID)
+	}
+	if err != nil {
+		return RetireResponse{}, err
+	}
+	svcName := domain.WireAlias(tier.Name, appName)
+	if e.Driver != nil {
+		if own := e.Driver.SelfServiceName(ctx); own != "" && (own == svcName || own == "qits_"+svcName) {
+			return RetireResponse{}, domain.Conflict(fmt.Sprintf("%s is this deployer's own service (%s): retiring it would remove the service this door answers on, with the rest of the retirement still to run", applicationID, svcName))
+		}
+	}
+	if strings.TrimSpace(actor) == "" {
+		actor = "an operator"
+	}
+	prevStatus := newest.Status
+	depID := newest.ID
+	e.Enqueue(func(wctx context.Context) {
+		e.executeRetire(wctx, appName, tier, svcName, depID, actor)
+	})
+	return RetireResponse{
+		ApplicationID:   applicationID,
+		ApplicationName: appName,
+		EnvironmentID:   tier.ID,
+		ServiceName:     svcName,
+		DeploymentID:    depID,
+		PreviousStatus:  prevStatus,
+	}, nil
+}
+
+func (e *Engine) executeRetire(ctx context.Context, appName string, tier store.PdEnvironment, svcName, newestDepID, actor string) {
+	now := time.Now().UTC()
+	q := store.New(e.Pool)
+	deps, _ := q.ListDeploymentsForPlaceDesc(ctx, store.ListDeploymentsForPlaceDescParams{
+		ApplicationName: appName, EnvironmentID: &tier.ID,
+	})
+	stamp := fmt.Sprintf("[decommissioned by %s at %s: this application is retired — nothing deploys under this name any more, and the rows below are what it did while it existed]", actor, now.Format(time.RFC3339))
+	for i, d := range deps {
+		if (i == 0 && d.Status != "DECOMMISSIONED") || d.Status == "SPEC_UNREADABLE" {
+			detail := replaceLeadingStamp(deref(d.Detail), stamp)
+			_ = q.UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
+				ID: d.ID, Status: "DECOMMISSIONED", Detail: &detail, FinishedAt: &now,
+			})
+		}
+	}
+	if e.Announcer != nil {
+		envID, envName := tier.ID, tier.Name
+		_ = e.Announcer.DeploymentActive(ctx, domain.DeploymentActiveEvent{
+			ApplicationName: appName,
+			DeploymentID:    newestDepID,
+			Endpoints:       []domain.DeploymentEndpointEvent{},
+			EnvironmentID:   &envID,
+			EnvironmentName: &envName,
+			Exposure:        string(spec.ExposurePublic),
+			FinishedAt:      now,
+			Navigation:      []domain.NavigationEntryEvent{},
+		})
+	}
+	if e.Driver != nil {
+		_ = e.Driver.RemoveService(ctx, svcName)
+	}
+	if e.Topology != nil {
+		_ = e.Topology.DeleteService(ctx, appName)
+	}
+	_ = q.DeleteSettingsForPlace(ctx, store.DeleteSettingsForPlaceParams{
+		ApplicationName: appName, EnvironmentName: tier.Name,
+	})
+	if e.Resources != nil {
+		_ = e.Resources.RetireIdpClientUnlessReferenced(ctx, appName, tier.Name)
+	}
+	if e.PublicClaims != nil {
+		_ = e.PublicClaims.ReleasePublishOwners(ctx, tier.ID, appName)
+	}
+	if e.Certs != nil {
+		e.Certs.Release(ctx, appName, svcName)
+	}
+}
+
+// Decommission implements POST /deployments/api/applications/{applicationId}/decommission (synchronous 200).
+func (e *Engine) Decommission(ctx context.Context, applicationID string, askedRepos []string, actor string) (DecommissionResponse, error) {
+	envID, appName, err := parseApplicationID(applicationID, false)
+	if err != nil {
+		return DecommissionResponse{}, err
+	}
+	for i, r := range askedRepos {
+		valid, vErr := domain.RequireName(r, "repository name")
+		if vErr != nil {
+			return DecommissionResponse{}, vErr
+		}
+		askedRepos[i] = valid
+	}
+	if strings.TrimSpace(actor) == "" {
+		actor = "an operator"
+	}
+
+	q := store.New(e.Pool)
+	deps, err := q.ListDeploymentsForPlaceDesc(ctx, store.ListDeploymentsForPlaceDescParams{
+		ApplicationName: appName, EnvironmentID: envID,
+	})
+	if err != nil {
+		return DecommissionResponse{}, err
+	}
+
+	var currentDepID, prevStatus *string
+	decommissionedIDs := []string{}
+	now := time.Now().UTC()
+
+	if len(deps) == 0 {
+		if len(askedRepos) == 0 {
+			return DecommissionResponse{}, domain.NotFound(fmt.Sprintf("nothing has ever been deployed for %s, so there is nothing to retire", applicationID))
+		}
+		if err := e.refuseIfInUse(ctx, applicationID, appName); err != nil {
+			return DecommissionResponse{}, err
+		}
+	} else {
+		newest := deps[0]
+		if newest.Status == "ACTIVE" || newest.Status == "SCALED_TO_ZERO" {
+			return DecommissionResponse{}, domain.Conflict(fmt.Sprintf("the newest deployment of %s is %s, so this application is still deployed: take it out of its repository's deployments.yml and let the deployment stop, or scale it to 0 and remove the service, before retiring the name", applicationID, newest.Status))
+		}
+		if newest.Status == "QUEUED" || newest.Status == "STARTING" {
+			return DecommissionResponse{}, domain.Conflict(fmt.Sprintf("the newest deployment of %s is %s, so the deploy worker still has work for this application: retire it once that deployment has settled", applicationID, newest.Status))
+		}
+		idCopy, stCopy := newest.ID, newest.Status
+		currentDepID, prevStatus = &idCopy, &stCopy
+		stamp := fmt.Sprintf("[decommissioned by %s at %s: this application is retired — nothing deploys under this name any more, and the rows below are what it did while it existed]", actor, now.Format(time.RFC3339))
+		for i, d := range deps {
+			if (i == 0 && d.Status != "DECOMMISSIONED") || d.Status == "SPEC_UNREADABLE" {
+				detail := replaceLeadingStamp(deref(d.Detail), stamp)
+				if err := q.UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
+					ID: d.ID, Status: "DECOMMISSIONED", Detail: &detail, FinishedAt: &now,
+				}); err != nil {
+					return DecommissionResponse{}, err
+				}
+				decommissionedIDs = append(decommissionedIDs, d.ID)
+			}
+		}
+		if envID != nil && e.PublicClaims != nil {
+			_ = e.PublicClaims.ReleasePublishOwners(ctx, *envID, appName)
+		}
+		if e.Certs != nil {
+			e.Certs.Release(ctx, appName, "")
+		}
+	}
+
+	// Build repository list for artifact purge.
+	repoSet := map[string]bool{}
+	for _, r := range askedRepos {
+		repoSet[r] = true
+	}
+	pkg := "qits/" + appName
+	if storedRepos, err := q.ListRepositoryNamesForPackage(ctx, &pkg); err == nil {
+		for _, r := range storedRepos {
+			if r != nil && *r != "" {
+				if v, vErr := domain.RequireName(*r, "repository name"); vErr == nil {
+					repoSet[v] = true
+				}
+			}
+		}
+	}
+	repos := make([]string, 0, len(repoSet))
+	for r := range repoSet {
+		repos = append(repos, r)
+	}
+	slices.Sort(repos)
+	reposJSON, _ := json.Marshal(repos)
+
+	var removed []peers.RemovedArtifact
+	if e.Artifacts != nil {
+		var purgeErr error
+		removed, purgeErr = e.Artifacts.Purge(ctx, appName, repos)
+		if purgeErr != nil {
+			msg := purgeErr.Error()
+			_ = q.InsertDecommission(ctx, store.InsertDecommissionParams{
+				ID: ids.New().String(), ApplicationName: appName, EnvironmentID: envID,
+				Actor: &actor, DecommissionedAt: now, Repositories: reposJSON,
+				PurgeOutcome: "FAILED", Removed: nil, FailureDetail: &msg,
+			})
+			return DecommissionResponse{}, domain.BadGateway(fmt.Sprintf("%s is decommissioned, but purging its published artifacts failed: %s — call decommission again to retry the purge", applicationID, msg))
+		}
+	}
+	if removed == nil {
+		removed = []peers.RemovedArtifact{}
+	}
+	remJSON, _ := json.Marshal(removed)
+	_ = q.InsertDecommission(ctx, store.InsertDecommissionParams{
+		ID: ids.New().String(), ApplicationName: appName, EnvironmentID: envID,
+		Actor: &actor, DecommissionedAt: now, Repositories: reposJSON,
+		PurgeOutcome: "PURGED", Removed: remJSON,
+	})
+
+	return DecommissionResponse{
+		ApplicationID:       applicationID,
+		ApplicationName:     appName,
+		EnvironmentID:       deref(envID),
+		CurrentDeploymentID: currentDepID,
+		PreviousStatus:      prevStatus,
+		DecommissionedIDs:   decommissionedIDs,
+		RemovedArtifacts:    removed,
+	}, nil
+}
+
+func (e *Engine) refuseIfInUse(ctx context.Context, applicationID, appName string) error {
+	q := store.New(e.Pool)
+	anyDeps, err := q.ListDeploymentsByApplicationDesc(ctx, appName)
+	if err != nil {
+		return err
+	}
+	if len(anyDeps) > 0 {
+		return domain.Conflict(fmt.Sprintf("nothing has ever been deployed for %s, but %s has deployments in other tiers: decommission it there, since its artifacts are shared by name", applicationID, appName))
+	}
+	unsettled, err := q.ListUnsettledDeploymentRequestsForApp(ctx, appName)
+	if err != nil {
+		return err
+	}
+	if len(unsettled) > 0 {
+		return domain.Conflict(fmt.Sprintf("%s has a deployment request waiting for approval: its artifacts are about to be deployed, so they are not purged; approve or decline that request first", appName))
+	}
+	return nil
+}
+
+func (e *Engine) requireDeployed(ctx context.Context, applicationID, appName string, envID *string, notFoundFmt string) (store.PdDeployment, error) {
+	deps, err := store.New(e.Pool).ListDeploymentsForPlaceDesc(ctx, store.ListDeploymentsForPlaceDescParams{
+		ApplicationName: appName, EnvironmentID: envID,
+	})
+	if err != nil {
+		return store.PdDeployment{}, err
+	}
+	if len(deps) == 0 {
+		return store.PdDeployment{}, domain.NotFound(fmt.Sprintf(notFoundFmt, applicationID))
+	}
+	return deps[0], nil
+}
+
+func (e *Engine) resolveActiveForAction(ctx context.Context, applicationID, appName, envID, verb, noun string) (store.PdEnvironment, store.PdDeployment, store.PdDeploymentRequest, error) {
+	q := store.New(e.Pool)
+	tier, err := q.GetEnvironmentByID(ctx, envID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return store.PdEnvironment{}, store.PdDeployment{}, store.PdDeploymentRequest{}, domain.NotFound("No such environment: " + envID)
+	}
+	if err != nil {
+		return store.PdEnvironment{}, store.PdDeployment{}, store.PdDeploymentRequest{}, err
+	}
+	deps, err := q.ListDeploymentsForPlaceDesc(ctx, store.ListDeploymentsForPlaceDescParams{
+		ApplicationName: appName, EnvironmentID: &envID,
+	})
+	if err != nil {
+		return store.PdEnvironment{}, store.PdDeployment{}, store.PdDeploymentRequest{}, err
+	}
+	if len(deps) == 0 {
+		return store.PdEnvironment{}, store.PdDeployment{}, store.PdDeploymentRequest{}, domain.NotFound(fmt.Sprintf("nothing has ever been deployed for %s, so there is nothing to %s", applicationID, verb))
+	}
+	for _, d := range deps {
+		if d.Status == "QUEUED" || d.Status == "STARTING" {
+			return store.PdEnvironment{}, store.PdDeployment{}, store.PdDeploymentRequest{}, domain.Conflict(fmt.Sprintf("deployment %s of %s is %s: it decides what runs, so %s waits for it", d.ID, applicationID, d.Status, noun))
+		}
+	}
+	if moves, mErr := q.ListDatabaseMovesUnderWay(ctx, store.ListDatabaseMovesUnderWayParams{
+		ApplicationName: appName, EnvironmentName: tier.Name,
+	}); mErr == nil && len(moves) > 0 {
+		m := moves[0]
+		return store.PdEnvironment{}, store.PdDeployment{}, store.PdDeploymentRequest{}, domain.Conflict(fmt.Sprintf("the database move %s of `%s` of %s is %s: it decides where the data is, so %s waits for it to settle", m.ID, m.ResourceName, appName, m.State, noun))
+	}
+	var active *store.PdDeployment
+	for i := range deps {
+		if deps[i].Status == "ACTIVE" {
+			active = &deps[i]
+			break
+		}
+	}
+	if active == nil {
+		return store.PdEnvironment{}, store.PdDeployment{}, store.PdDeploymentRequest{}, domain.Conflict(fmt.Sprintf("%s has no ACTIVE deployment to %s: its newest is %s", applicationID, verb, deps[0].Status))
+	}
+	reqRow, err := q.FindDeploymentRequestByDeploymentID(ctx, &active.ID)
+	if errors.Is(err, pgx.ErrNoRows) && active.Version != nil {
+		reqRow, err = q.FindNewestDeploymentRequestForAppVersion(ctx, store.FindNewestDeploymentRequestForAppVersionParams{
+			ApplicationName: appName, Version: *active.Version,
+		})
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return store.PdEnvironment{}, store.PdDeployment{}, store.PdDeploymentRequest{}, domain.Conflict(fmt.Sprintf("no release request is on record for %s@%s, so there is nothing to redeploy", appName, deref(active.Version)))
+	}
+	if err != nil {
+		return store.PdEnvironment{}, store.PdDeployment{}, store.PdDeploymentRequest{}, err
+	}
+	if reqRow.RepoID == nil || *reqRow.RepoID == "" || active.Version == nil || *active.Version == "" {
+		return store.PdEnvironment{}, store.PdDeployment{}, store.PdDeploymentRequest{}, domain.Conflict(fmt.Sprintf("%s's live deployment names no released version of a repository", appName))
+	}
+	return tier, *active, reqRow, nil
+}
+
+func (e *Engine) redeployOne(ctx context.Context, depID, appName string, tier store.PdEnvironment, reqRow store.PdDeploymentRequest, version string, causationID *string) {
+	parsed := spec.Defaults()
+	commitSha := ""
+	if e.GitHost != nil {
+		path := ".config/qits/deployments.yml"
+		if reqRow.Variant != nil && *reqRow.Variant != "" {
+			path = ".config/qits/deployments." + *reqRow.Variant + ".yml"
+		}
+		if blob, err := e.GitHost.ReadBlob(ctx, peers.RepositoryRef{
+			RepoID: deref(reqRow.RepoID), ProjectID: deref(reqRow.ProjectID), RepoName: deref(reqRow.RepoName),
+		}, "refs/tags/"+version, path); err == nil && blob.Found {
+			if p, pErr := spec.Parse(blob.Content, path); pErr == nil {
+				parsed = p
+				commitSha = blob.CommitSha
+			}
+		}
+	}
+	now := time.Now().UTC()
+	port := int32(parsed.UpstreamPort)
+	if port <= 0 {
+		port = domain.DefaultUpstreamPort
+	}
+	_, err := store.New(e.Pool).InsertDeployment(ctx, store.InsertDeploymentParams{
+		ID: depID, ApplicationName: appName, EnvironmentID: &tier.ID,
+		CommitSha: strPtrOrNil(commitSha), Status: "QUEUED", CreatedAt: now,
+		CausationID: causationID, Routes: strPtrOrNil(strings.Join(parsed.Routes, ",")),
+		UpstreamPort: &port, BrowserHost: strPtrOrNil(browserHostOf(appName, parsed)),
+		ApiDocs: strPtrOrNil(parsed.ApiDocs), Version: &version,
+	})
+	if err != nil {
+		e.log().Error("failed inserting redeploy row", "application", appName, "error", err)
+		return
+	}
+	e.executeDeployment(ctx, depID, appName, tier, parsed, version, commitSha, deref(reqRow.Variant))
+}
+
+// QueueRedeployLive queues a live redeploy of (app, envName) for rollout hooks (certs, egress, public-name).
+func (e *Engine) QueueRedeployLive(ctx context.Context, appName, envName, why string) error {
+	env, err := store.New(e.Pool).GetEnvironmentByName(ctx, envName)
+	if err != nil {
+		return err
+	}
+	e.log().Info("queuing rollout redeploy", "application", appName, "environment", envName, "why", why)
+	_, err = e.Redeploy(ctx, domain.ApplicationKeyOf(&env.ID, appName))
+	return err
+}
+
+func replaceLeadingStamp(existing, newStamp string) string {
+	if existing == "" {
+		return newStamp
+	}
+	firstLine, rest, hasNL := strings.Cut(existing, "\n")
+	for _, pref := range stampPrefixes {
+		if strings.HasPrefix(firstLine, pref) {
+			if hasNL && rest != "" {
+				return newStamp + "\n" + rest
+			}
+			return newStamp
+		}
+	}
+	return newStamp + "\n" + existing
+}

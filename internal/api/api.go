@@ -8,35 +8,39 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 
+	"qits.wohlben.eu/qits-deployments-goservice/internal/dbmoves"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/deploy"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/egress"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/hostclaims"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/reads"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/settings"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/topology"
 	"qits.wohlben.eu/qits-integrations-golib/auth"
+	"qits.wohlben.eu/qits-integrations-golib/httpx"
 )
 
 // Role groups matching qits-deployments-service's @RolesAllowed annotations.
 var (
 	RolesSystemOnly = []string{"qits:system"}
 	RolesOps        = []string{"qits:admin", "qits:admin-agent", "qits:desk-admin", "qits:desk"}
+	RolesOpsSy      = []string{"qits:admin", "qits:admin-agent", "qits:desk-admin", "qits:desk", "qits:system"}
 	RolesOpsAgent   = []string{"qits:admin", "qits:admin-agent", "qits:desk-admin", "qits:desk", "qits:agent"}
 	RolesOpsAgentSy = []string{"qits:admin", "qits:admin-agent", "qits:desk-admin", "qits:desk", "qits:agent", "qits:system"}
 	RolesSettingsRd = []string{"qits:admin", "qits:admin-agent", "qits:desk-admin", "qits:system", "qits:agent"}
 	RolesSettingsWr = []string{"qits:admin", "qits:system"}
 	RolesClaims     = []string{"qits:system", "qits:agent"}
+	RolesTables     = []string{"qits:system", "qits:admin", "qits:agent"}
 )
 
 // HostChecker checks host claims for POST /deployments/api/host-claims/check.
 type HostChecker interface {
-	Check(ctx context.Context, repository, declaration string) (HostCheckResponse, error)
-}
-
-// HostCheckResponse matches Java's HostCheckResponse.
-type HostCheckResponse struct {
-	Application string   `json:"application"`
-	Problems    []string `json:"problems"`
+	Check(ctx context.Context, repository, declaration string) (hostclaims.CheckResponse, error)
 }
 
 // SplitChecker returns the latest cached split check result for GET /deployments/api/split-check.
@@ -53,12 +57,32 @@ type Handlers struct {
 	Reads        *reads.Service
 	HostChecker  HostChecker
 	SplitChecker SplitChecker
+	Deploy       *deploy.Engine
+	DBMoves      *dbmoves.Service
+	Egress       *egress.Service
+	PublicClaims *publicclaims.Service
+	Driver       *swarm.Driver
+}
+
+// RouteMux is the minimal interface implemented by *http.ServeMux and contracts.Mux.
+type RouteMux interface {
+	Handle(pattern string, handler http.Handler)
 }
 
 // RouteSet builds an http.ServeMux containing all currently implemented Go routes and a matcher
 // function telling the strangler proxy which requests Go implements.
 func (h *Handlers) RouteSet() (http.Handler, func(*http.Request) bool) {
 	mux := http.NewServeMux()
+	implemented := h.Register(mux)
+	isImplemented := func(r *http.Request) bool {
+		_, pat := mux.Handler(r)
+		return implemented[pat]
+	}
+	return mux, isImplemented
+}
+
+// Register mounts all currently implemented Go routes onto mux and returns the set of patterns.
+func (h *Handlers) Register(mux RouteMux) map[string]bool {
 	implemented := map[string]bool{}
 
 	reg := func(pattern string, roles []string, machineOnly bool, fn func(http.ResponseWriter, *http.Request) error) {
@@ -312,11 +336,251 @@ func (h *Handlers) RouteSet() (http.Handler, func(*http.Request) bool) {
 		})
 	}
 
-	isImplemented := func(r *http.Request) bool {
-		_, pat := mux.Handler(r)
-		return implemented[pat]
+	// --- Feature 4: Deployments Intake, Deployment Requests, Operator Levers (12 ops) ---
+	if h.Deploy != nil {
+		reg("POST /deployments/api/events/software-released", RolesSystemOnly, true, func(w http.ResponseWriter, r *http.Request) error {
+			var req deploy.SoftwareReleasedRequest
+			if err := decodeJSON(r, &req, false); err != nil {
+				return err
+			}
+			in, err := deploy.ValidateSoftwareReleased(req)
+			if err != nil {
+				return err
+			}
+			if c := strings.TrimSpace(httpx.From(r.Context()).CausationID); c != "" {
+				in.CausationID = &c
+			}
+			h.Deploy.Announce(r.Context(), in)
+			w.WriteHeader(http.StatusAccepted)
+			return nil
+		})
+
+		reg("GET /deployments/api/deployment-requests", RolesOpsAgentSy, false, func(w http.ResponseWriter, r *http.Request) error {
+			q := r.URL.Query()
+			incVar := strings.EqualFold(q.Get("includeVariants"), "true")
+			list, err := h.Deploy.ListRequests(r.Context(), q.Get("environmentId"), q.Get("applicationName"), q.Get("projectId"), q.Get("repoId"), q.Get("version"), incVar)
+			if err != nil {
+				return err
+			}
+			domain.WriteJSON(w, http.StatusOK, map[string]any{"deploymentRequests": list})
+			return nil
+		})
+
+		reg("GET /deployments/api/deployment-requests/{id}", RolesOpsAgentSy, false, func(w http.ResponseWriter, r *http.Request) error {
+			res, err := h.Deploy.GetRequest(r.Context(), r.PathValue("id"))
+			if err != nil {
+				return err
+			}
+			domain.WriteJSON(w, http.StatusOK, res)
+			return nil
+		})
+
+		reg("POST /deployments/api/deployment-requests/{id}/approve", RolesOpsAgent, false, func(w http.ResponseWriter, r *http.Request) error {
+			res, err := h.Deploy.ApproveRequest(r.Context(), r.PathValue("id"), actorStr(r.Context()))
+			if err != nil {
+				return err
+			}
+			domain.WriteJSON(w, http.StatusOK, res)
+			return nil
+		})
+
+		reg("POST /deployments/api/deployment-requests/{id}/decline", RolesOpsAgent, false, func(w http.ResponseWriter, r *http.Request) error {
+			var body struct {
+				Note *string `json:"note"`
+			}
+			if err := decodeJSON(r, &body, true); err != nil {
+				return domain.BadRequest(`the decline body must be {"note":"<text>"} or absent: ` + err.Error())
+			}
+			note := ""
+			if body.Note != nil {
+				note = *body.Note
+			}
+			res, err := h.Deploy.DeclineRequest(r.Context(), r.PathValue("id"), note, actorStr(r.Context()))
+			if err != nil {
+				return err
+			}
+			domain.WriteJSON(w, http.StatusOK, res)
+			return nil
+		})
+
+		reg("POST /deployments/api/applications/{applicationId}/scale", RolesOps, false, func(w http.ResponseWriter, r *http.Request) error {
+			var body struct {
+				Replicas *int `json:"replicas"`
+			}
+			if err := decodeJSON(r, &body, false); err != nil {
+				return domain.BadRequest("replicas is required")
+			}
+			res, err := h.Deploy.Scale(r.Context(), r.PathValue("applicationId"), body.Replicas, actorStr(r.Context()))
+			if err != nil {
+				return err
+			}
+			domain.WriteJSON(w, http.StatusAccepted, res)
+			return nil
+		})
+
+		reg("POST /deployments/api/applications/{applicationId}/restart", RolesOps, false, func(w http.ResponseWriter, r *http.Request) error {
+			res, err := h.Deploy.Restart(r.Context(), r.PathValue("applicationId"), actorStr(r.Context()))
+			if err != nil {
+				return err
+			}
+			domain.WriteJSON(w, http.StatusAccepted, res)
+			return nil
+		})
+
+		reg("POST /deployments/api/applications/{applicationId}/start", RolesOps, false, func(w http.ResponseWriter, r *http.Request) error {
+			res, err := h.Deploy.Start(r.Context(), r.PathValue("applicationId"))
+			if err != nil {
+				return err
+			}
+			domain.WriteJSON(w, http.StatusAccepted, res)
+			return nil
+		})
+
+		reg("POST /deployments/api/applications/{applicationId}/redeploy", RolesOps, false, func(w http.ResponseWriter, r *http.Request) error {
+			res, err := h.Deploy.Redeploy(r.Context(), r.PathValue("applicationId"))
+			if err != nil {
+				return err
+			}
+			domain.WriteJSON(w, http.StatusAccepted, res)
+			return nil
+		})
+
+		reg("POST /deployments/api/applications/{applicationId}/rollback", RolesOps, false, func(w http.ResponseWriter, r *http.Request) error {
+			var body deploy.RollbackRequest
+			if err := decodeJSON(r, &body, false); err != nil {
+				return domain.BadRequest(`the rollback body must be {"version":"<version>","reason":"<why>"}`)
+			}
+			res, err := h.Deploy.Rollback(r.Context(), r.PathValue("applicationId"), &body, actorStr(r.Context()))
+			if err != nil {
+				return err
+			}
+			domain.WriteJSON(w, http.StatusAccepted, res)
+			return nil
+		})
+
+		reg("POST /deployments/api/applications/{applicationId}/retire", RolesOps, false, func(w http.ResponseWriter, r *http.Request) error {
+			res, err := h.Deploy.Retire(r.Context(), r.PathValue("applicationId"), actorStr(r.Context()))
+			if err != nil {
+				return err
+			}
+			domain.WriteJSON(w, http.StatusAccepted, res)
+			return nil
+		})
+
+		reg("POST /deployments/api/applications/{applicationId}/decommission", RolesOps, false, func(w http.ResponseWriter, r *http.Request) error {
+			var body struct {
+				Repositories []string `json:"repositories"`
+			}
+			if err := decodeJSON(r, &body, true); err != nil {
+				return domain.BadRequest(`the decommission body must be {"repositories":["<repository>",…]} or absent: ` + err.Error())
+			}
+			res, err := h.Deploy.Decommission(r.Context(), r.PathValue("applicationId"), body.Repositories, actorStr(r.Context()))
+			if err != nil {
+				return err
+			}
+			domain.WriteJSON(w, http.StatusOK, res)
+			return nil
+		})
 	}
-	return mux, isImplemented
+
+	// --- Feature 5: Database Moves (4 ops) ---
+	if h.DBMoves != nil {
+		reg("POST /deployments/api/database-moves", RolesOpsAgent, false, func(w http.ResponseWriter, r *http.Request) error {
+			var body dbmoves.MoveRequest
+			if err := decodeJSON(r, &body, false); err != nil {
+				return err
+			}
+			res, err := h.DBMoves.RequestMove(r.Context(), body, actorStr(r.Context()))
+			if err != nil {
+				return err
+			}
+			domain.WriteJSON(w, http.StatusAccepted, res)
+			return nil
+		})
+
+		reg("GET /deployments/api/database-moves", RolesOpsAgent, false, func(w http.ResponseWriter, r *http.Request) error {
+			moves, err := h.DBMoves.List(r.Context(), r.URL.Query().Get("application"))
+			if err != nil {
+				return err
+			}
+			domain.WriteJSON(w, http.StatusOK, map[string]any{"moves": moves})
+			return nil
+		})
+
+		reg("GET /deployments/api/database-moves/{id}", RolesOpsAgent, false, func(w http.ResponseWriter, r *http.Request) error {
+			res, err := h.DBMoves.Get(r.Context(), r.PathValue("id"))
+			if err != nil {
+				return err
+			}
+			domain.WriteJSON(w, http.StatusOK, res)
+			return nil
+		})
+
+		reg("POST /deployments/api/database-moves/{id}/abort", RolesOps, false, func(w http.ResponseWriter, r *http.Request) error {
+			res, err := h.DBMoves.Abort(r.Context(), r.PathValue("id"), actorStr(r.Context()))
+			if err != nil {
+				return err
+			}
+			domain.WriteJSON(w, http.StatusAccepted, res)
+			return nil
+		})
+	}
+
+	// --- Feature 6: Egress Grants, Public Claims, Resolver Drift (4 ops) ---
+	if h.Egress != nil {
+		reg("GET /deployments/api/egress-grants", RolesTables, false, func(w http.ResponseWriter, r *http.Request) error {
+			tbl, err := h.Egress.Current(r.Context())
+			if err != nil {
+				return err
+			}
+			domain.WriteJSON(w, http.StatusOK, tbl)
+			return nil
+		})
+	}
+
+	if h.PublicClaims != nil {
+		reg("GET /deployments/api/public-claims", RolesTables, false, func(w http.ResponseWriter, r *http.Request) error {
+			tbl, err := h.PublicClaims.Current(r.Context())
+			if err != nil {
+				return err
+			}
+			etag := strconv.FormatInt(tbl.Version, 10)
+			w.Header().Set("ETag", `"`+etag+`"`)
+			if ifNoneMatchMatches(r.Header.Get("If-None-Match"), etag) {
+				w.WriteHeader(http.StatusNotModified)
+				return nil
+			}
+			domain.WriteJSON(w, http.StatusOK, tbl)
+			return nil
+		})
+	}
+
+	if h.Driver != nil {
+		reg("GET /deployments/api/resolver-drift", RolesOpsAgent, false, func(w http.ResponseWriter, r *http.Request) error {
+			dto, ok := h.Driver.ResolverDrift(r.Context())
+			if !ok {
+				return domain.ServiceUnavailable("This runtime hands out no resolvers to compare")
+			}
+			domain.WriteJSON(w, http.StatusOK, dto)
+			return nil
+		})
+
+		reg("POST /deployments/api/resolver-drift/align", RolesOpsSy, false, func(w http.ResponseWriter, r *http.Request) error {
+			dto, ok := h.Driver.ResolverDrift(r.Context())
+			if !ok {
+				return domain.ServiceUnavailable("This runtime hands out no resolvers to align")
+			}
+			if h.Deploy != nil {
+				h.Deploy.Enqueue(func(wctx context.Context) {
+					h.Driver.AlignResolvers(wctx)
+				})
+			}
+			domain.WriteJSON(w, http.StatusAccepted, dto)
+			return nil
+		})
+	}
+
+	return implemented
 }
 
 func (h *Handlers) checkRoles(r *http.Request, allowed []string, machineOnly bool) error {
@@ -349,6 +613,31 @@ func actorFrom(ctx context.Context) *string {
 	}
 	sub := claims.Subject
 	return &sub
+}
+
+func actorStr(ctx context.Context) string {
+	if a := actorFrom(ctx); a != nil {
+		return *a
+	}
+	return "an operator"
+}
+
+func ifNoneMatchMatches(header, version string) bool {
+	if strings.TrimSpace(header) == "" {
+		return false
+	}
+	for _, part := range strings.Split(header, ",") {
+		p := strings.TrimSpace(part)
+		if p == "*" {
+			return true
+		}
+		p = strings.TrimPrefix(p, "W/")
+		p = strings.Trim(p, `"`)
+		if p == version {
+			return true
+		}
+	}
+	return false
 }
 
 func decodeJSON(r *http.Request, dst any, allowEmpty bool) error {

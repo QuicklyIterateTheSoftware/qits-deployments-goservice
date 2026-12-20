@@ -1,10 +1,4 @@
 // Command qits-deployments-goservice is qits-deployments in Go (epic qits-4273).
-//
-// In Feature 2 (qits-4276) it boots as the strangler front door at deployments.qits.<domain>,
-// connecting to the shared qits_deployments database and its own watermark-seeded eventstream
-// database, reading deployments-go-active fail-steady from qits-toggles, and reverse-proxying
-// verbatim to qits-deployments-service (Java) whenever deployments-go-active is false or a route is
-// not yet ported to Go.
 package main
 
 import (
@@ -15,18 +9,30 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/api"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/bus"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/certificate"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/certs"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/config"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/dbmoves"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/deploy"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/egress"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/hostclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/ingress"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/lock"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/proxy"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/reads"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/resources"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/settings"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/splitcheck"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/toggle"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/topology"
 	"qits.wohlben.eu/qits-deployments-goservice/migrations"
@@ -100,6 +106,12 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 	log := telemetry.Logger("qits-deployments-goservice")
 	slog.SetDefault(log)
 
+	// Write private registry Docker credentials before spawning any docker children.
+	credFile := swarm.CredentialFile{Dir: swarm.DefaultCredentialDir}
+	if err := credFile.WriteFromEnv(); err != nil {
+		log.Warn("could not write docker registry credentials file", "error", err)
+	}
+
 	pool, err := db.OpenFromEnv(ctx)
 	if err != nil {
 		return err
@@ -124,7 +136,114 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 		return err
 	}
 
-	var listeners []eventstream.Listener
+	var toggleReader toggle.Reader = &toggle.Static{}
+	if cfg.TogglesEnabled && cfg.TogglesURL != "" {
+		tc, err := toggles.New(toggles.Options{
+			URL:        cfg.TogglesURL,
+			Tokens:     tokens,
+			HTTP:       httpx.NewClient(nil),
+			OnBehalfOf: func(ctx context.Context) string { return httpx.From(ctx).OnBehalfOf },
+			CacheFor:   -1,
+			Logger:     telemetry.Logger("toggles"),
+		})
+		if err != nil {
+			return err
+		}
+		toggleReader = toggle.NewFromClient(tc, cfg.TogglesPollEvery, telemetry.Logger("toggles"))
+	}
+
+	execLock := &lock.ExecutionLock{Pool: pool, Log: log}
+
+	// Swarm driver.
+	swarmCfg := swarm.DefaultConfig()
+	swarmCfg.Binary = cfg.ContainerRuntime
+	swarmCfg.RegistryAuth = cfg.RegistryAuth
+	swarmCfg.PlatformDomain = cfg.Domain
+	swarmCfg.PostgresAdminPass = cfg.PostgresAdminPass
+	swarmCfg.Credentials = credFile
+	swarmCfg.Log = telemetry.Logger("swarm")
+	driver := swarm.NewDriver(swarmCfg, nil)
+
+	// Peer HTTP clients.
+	httpClient := httpx.NewClient(nil)
+	githostClient := &peers.GitHostClient{
+		BaseURL: cfg.GithostURL, Environment: cfg.Environment, Tokens: tokens, HTTP: httpClient, Log: log,
+	}
+	artifactsClient := &peers.ArtifactsClient{BaseURL: cfg.ArtifactsURL, Tokens: tokens, HTTP: httpClient}
+	egressClient := &peers.EgressClient{BaseURL: cfg.EgressURL, Tokens: tokens, HTTP: httpClient}
+	certsClient := &peers.CertificatesClient{PublicCertURL: cfg.CertificatesURL, Tokens: tokens, HTTP: httpClient}
+	projectsClient := &peers.ProjectsClient{BaseURL: cfg.ProjectsURL, Tokens: tokens, HTTP: httpClient}
+	releaseClient := &peers.ReleaseClient{BaseURL: cfg.ReleaseURL, Tokens: tokens, HTTP: httpClient}
+	idpClient := &peers.IdpServiceClient{
+		BaseURL:      "https://idp.qits." + cfg.Domain + "/idp/api/service-clients",
+		ClientID:     strings.TrimSpace(os.Getenv("QITS_RESOURCE_IDP_CLIENT_ID")),
+		ClientSecret: strings.TrimSpace(os.Getenv("QITS_RESOURCE_IDP_CLIENT_SECRET")),
+		Environment:  cfg.Environment,
+		HTTP:         httpClient,
+		Log:          log,
+	}
+
+	// Domain services.
+	announcer := bus.NewAnnouncer(nil)
+	topoSvc := &topology.Service{Pool: pool, Driver: driver, Announcer: announcer, Log: log}
+	settingsSvc := &settings.Service{Pool: pool}
+	readsSvc := &reads.Service{Pool: pool}
+	hostChecker := &hostclaims.Checker{Pool: pool, Reader: driver, Log: log}
+	splitChecker := &splitcheck.Checker{
+		Driver: driver, FlatNetwork: swarmCfg.FlatNetwork, PrivateNetwork: swarmCfg.PrivateNetwork,
+		Every: 10 * time.Minute, Log: log,
+	}
+	pgAdmin := &resources.ContainerPgAdmin{
+		Driver: driver, AdminUser: cfg.PostgresAdminUser, AdminPassword: cfg.PostgresAdminPass,
+		FlatNetwork: swarmCfg.FlatNetwork, PrivateNetwork: swarmCfg.PrivateNetwork,
+	}
+	resProv := &resources.Provisioner{
+		Pool: pool, Pg: pgAdmin, Idp: idpClient, PlatformDomain: cfg.Domain,
+		OwnClientID: strings.TrimSpace(os.Getenv("QITS_RESOURCE_IDP_CLIENT_ID")),
+		AdminPassword: cfg.PostgresAdminPass, Log: log,
+	}
+	dbMovesSvc := &dbmoves.Service{
+		Pool: pool, Driver: driver, GitHost: githostClient,
+		AdminUser: cfg.PostgresAdminUser, AdminPassword: cfg.PostgresAdminPass,
+		FlatNetwork: swarmCfg.FlatNetwork, PrivateNetwork: swarmCfg.PrivateNetwork,
+		Stream: true, Log: log,
+	}
+	egressSvc := &egress.Service{
+		Pool: pool, GitHost: githostClient, Projects: projectsClient, Egress: egressClient, Log: log,
+	}
+	publicSvc := &publicclaims.Service{
+		Pool: pool, GitHost: githostClient, Driver: driver,
+		TrustAnchors: func() string { return os.Getenv(domain.EnvTrustAnchors) },
+		Log:          log,
+	}
+	certMgr := &certs.Manager{
+		Pool: pool, Client: certsClient, Driver: driver, PlatformDomain: cfg.Domain,
+		CertificatesApp: strings.TrimSpace(os.Getenv("QITS_DEPLOYMENTS_CERTIFICATES_APPLICATION")),
+		Log:             log,
+	}
+
+	engine := deploy.NewEngine(&deploy.Engine{
+		Pool: pool, Driver: driver, Toggle: toggleReader, Lock: execLock,
+		Topology: topoSvc, Settings: settingsSvc, HostClaims: hostChecker, SplitCheck: splitChecker,
+		Resources: resProv, DBMoves: dbMovesSvc, Egress: egressSvc, PublicClaims: publicSvc,
+		Certs: certMgr, Announcer: announcer, GitHost: githostClient, Artifacts: artifactsClient,
+		Projects: projectsClient, Release: releaseClient, PlatformDomain: cfg.Domain,
+		ImageRepository: cfg.ImageRepository, ObserveEvery: cfg.ObserveInterval,
+		OwedSweepEvery: cfg.OwedSweepInterval, HoldSweepEvery: cfg.HoldSweepInterval, Log: log,
+	})
+
+	// Wire cross-service rollout callbacks.
+	egressSvc.QueueRedeploy = engine.QueueRedeployLive
+	publicSvc.QueueRedeploy = engine.QueueRedeployLive
+	certMgr.QueueRedeploy = engine.QueueRedeployLive
+	dbMovesSvc.EnqueueMove = engine.Enqueue
+	dbMovesSvc.RedeployLive = func(rctx context.Context, app, envID string) error {
+		_, err := engine.Redeploy(rctx, domain.ApplicationKeyOf(&envID, app))
+		return err
+	}
+
+	// Build eventstream bus with TLS cert listener + 3 toggle-gated durable listeners.
+	listeners := bus.Subscribers(pool, toggleReader, engine, certMgr, telemetry.Logger("subscribers"))
 	if certHolder != nil {
 		listeners = append(listeners, certificate.Listener(certHolder))
 	}
@@ -142,27 +261,9 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 	if err != nil {
 		return err
 	}
+	announcer.Bus = eventBus
 	go eventBus.Run(ctx)
-	announcer := bus.NewAnnouncer(eventBus)
-
-	var toggleReader toggle.Reader = &toggle.Static{}
-	if cfg.TogglesEnabled && cfg.TogglesURL != "" {
-		tc, err := toggles.New(toggles.Options{
-			URL:        cfg.TogglesURL,
-			Tokens:     tokens,
-			HTTP:       httpx.NewClient(nil),
-			OnBehalfOf: func(ctx context.Context) string { return httpx.From(ctx).OnBehalfOf },
-			CacheFor:   -1, // FailSteady owns the poll interval and fail-steady cache.
-			Logger:     telemetry.Logger("toggles"),
-		})
-		if err != nil {
-			return err
-		}
-		toggleReader = toggle.NewFromClient(tc, cfg.TogglesPollEvery, telemetry.Logger("toggles"))
-	}
-
-	// Shared execution lock ready for Features 4-6 worker/observer/sweeps.
-	_ = &lock.ExecutionLock{Pool: pool, Log: log}
+	engine.Run(ctx)
 
 	legacyProxy, err := proxy.NewLegacyProxy(cfg.LegacyURL, nil, log)
 	if err != nil {
@@ -183,18 +284,17 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 
 	validator := auth.NewValidator()
 	apiHandlers := &api.Handlers{
-		Validator: validator,
-		Topology: &topology.Service{
-			Pool:      pool,
-			Announcer: announcer,
-			Log:       log,
-		},
-		Settings: &settings.Service{
-			Pool: pool,
-		},
-		Reads: &reads.Service{
-			Pool: pool,
-		},
+		Validator:    validator,
+		Topology:     topoSvc,
+		Settings:     settingsSvc,
+		Reads:        readsSvc,
+		HostChecker:  hostChecker,
+		SplitChecker: splitChecker,
+		Deploy:       engine,
+		DBMoves:      dbMovesSvc,
+		Egress:       egressSvc,
+		PublicClaims: publicSvc,
+		Driver:       driver,
 	}
 	nativeAPI, isImplemented := apiHandlers.RouteSet()
 

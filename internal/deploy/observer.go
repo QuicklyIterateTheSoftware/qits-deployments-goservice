@@ -1,0 +1,316 @@
+package deploy
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
+)
+
+const strikesToDemote = 2
+
+// Observer polls live Swarm services and reconciles ACTIVE / FAILED / GONE / SCALED_TO_ZERO rows,
+// including qits-4270 (emitting DeploymentActive on every FAILED -> ACTIVE observation recovery).
+type Observer struct {
+	Engine *Engine
+
+	mu      sync.Mutex
+	strikes map[string]int
+}
+
+// ObserveOnce executes one observation pass across the latest deployment row per (app, env).
+func (o *Observer) ObserveOnce(ctx context.Context) {
+	if o.Engine == nil || o.Engine.Driver == nil {
+		return
+	}
+	q := store.New(o.Engine.Pool)
+	rows, err := q.ListLatestObservableDeployments(ctx)
+	if err != nil {
+		return
+	}
+
+	seen := map[string]bool{}
+	for _, r := range rows {
+		if r.ContainerName == nil || strings.TrimSpace(*r.ContainerName) == "" {
+			continue
+		}
+		switch r.Status {
+		case "ACTIVE", "FAILED", "GONE", "SCALED_TO_ZERO":
+		default:
+			continue
+		}
+		seen[r.ID] = true
+		cname := *r.ContainerName
+		observed := o.Engine.Driver.Observe(ctx, cname)
+		at := time.Now().UTC()
+
+		switch r.Status {
+		case "FAILED", "GONE", "SCALED_TO_ZERO":
+			if observed.Healthy() {
+				fromFailed := false
+				err := domain.InTx(ctx, o.Engine.Pool, func(tx pgx.Tx) error {
+					tq := store.New(tx)
+					cur, err := tq.GetDeploymentByID(ctx, r.ID)
+					if err != nil {
+						return err
+					}
+					if cur.Status != "FAILED" && cur.Status != "GONE" && cur.Status != "SCALED_TO_ZERO" {
+						return nil
+					}
+					fromFailed = (cur.Status == "FAILED")
+					_ = tq.DecommissionActiveDeploymentsForPlace(ctx, store.DecommissionActiveDeploymentsForPlaceParams{
+						ApplicationName: cur.ApplicationName, EnvironmentID: cur.EnvironmentID, FinishedAt: &at, ID: cur.ID,
+					})
+					stamp := fmt.Sprintf("[recovered by observation at %s: container %s is %s, so this deployment is serving]",
+						at.Format(time.RFC3339), cname, observed.State)
+					detail := stamp
+					if cur.Detail != nil && *cur.Detail != "" {
+						detail = stamp + "\n" + *cur.Detail
+					}
+					return tq.UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
+						ID: cur.ID, Status: "ACTIVE", Detail: &detail, FinishedAt: &at,
+					})
+				})
+				if err == nil && fromFailed {
+					// qits-4270: emit DeploymentActive on recovery from FAILED.
+					if cur, gErr := q.GetDeploymentByID(ctx, r.ID); gErr == nil {
+						if cur.UpstreamPort != nil && cur.Version != nil {
+							if info, ok := o.Engine.Driver.RunningImage(ctx, cname); ok && imageCarriesTag(info.Image, *cur.Version) {
+								o.Engine.AnnounceAdopted(ctx, cur, at)
+							}
+						}
+					}
+				}
+			}
+
+		case "ACTIVE":
+			if isDeadObservation(observed.State, observed.Gone) {
+				if reps, ok := o.Engine.Driver.DesiredReplicas(ctx, cname); ok && reps == 0 {
+					o.clearStrike(r.ID)
+					detail := fmt.Sprintf("[scaled to 0 as observed at %s: %s is declared to run no tasks, so this place is stopped rather than gone]",
+						at.Format(time.RFC3339), cname)
+					_ = q.UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
+						ID: r.ID, Status: "SCALED_TO_ZERO", Detail: &detail, FinishedAt: &at,
+					})
+					continue
+				}
+				if o.incStrike(r.ID) >= strikesToDemote {
+					o.clearStrike(r.ID)
+					desc := observed.State
+					if observed.Gone != "" {
+						desc = "gone"
+					}
+					detail := fmt.Sprintf("[gone by observation at %s: container %s is %s on %d consecutive observations]",
+						at.Format(time.RFC3339), cname, desc, strikesToDemote)
+					_ = q.UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
+						ID: r.ID, Status: "GONE", Detail: &detail, FinishedAt: &at,
+					})
+				}
+			} else {
+				o.clearStrike(r.ID)
+			}
+		}
+	}
+
+	// Prune strike map.
+	o.mu.Lock()
+	for id := range o.strikes {
+		if !seen[id] {
+			delete(o.strikes, id)
+		}
+	}
+	o.mu.Unlock()
+}
+
+func (o *Observer) incStrike(id string) int {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.strikes == nil {
+		o.strikes = map[string]int{}
+	}
+	o.strikes[id]++
+	return o.strikes[id]
+}
+
+func (o *Observer) clearStrike(id string) {
+	o.mu.Lock()
+	delete(o.strikes, id)
+	o.mu.Unlock()
+}
+
+func isDeadObservation(state, gone string) bool {
+	if gone != "" {
+		return true
+	}
+	status, _, _ := strings.Cut(strings.ToLower(state), "/")
+	return status == "exited" || status == "dead"
+}
+
+// HoldIssues opens and resolves qits-projects issues for held deployment requests.
+type HoldIssues struct {
+	Engine  *Engine
+	nudgeCh chan struct{}
+	once    sync.Once
+}
+
+func (h *HoldIssues) ch() chan struct{} {
+	h.once.Do(func() { h.nudgeCh = make(chan struct{}, 1) })
+	return h.nudgeCh
+}
+
+// Nudge wakes the hold-issue sweep asynchronously.
+func (h *HoldIssues) Nudge() {
+	select {
+	case h.ch() <- struct{}{}:
+	default:
+	}
+}
+
+// Run sweeps on startup, nudges, and periodic ticks while Go is active.
+func (h *HoldIssues) Run(ctx context.Context, every time.Duration) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-h.ch():
+			if h.Engine.active(ctx) {
+				h.Engine.runGuarded(ctx, h.Sweep)
+			}
+		case <-t.C:
+			if h.Engine.active(ctx) {
+				h.Engine.runGuarded(ctx, h.Sweep)
+			}
+		}
+	}
+}
+
+// Sweep opens issues for newly held requests and resolves issues for settled/superseded requests.
+func (h *HoldIssues) Sweep(ctx context.Context) {
+	if h.Engine.Projects == nil {
+		return
+	}
+	q := store.New(h.Engine.Pool)
+	envs, _ := q.ListEnvironments(ctx)
+	envNames := map[string]string{}
+	for _, e := range envs {
+		envNames[e.ID] = e.Name
+	}
+
+	// Open pass.
+	if rows, err := q.ListHeldRequestsNeedingIssue(ctx); err == nil {
+		for _, r := range rows {
+			if r.ProjectID == nil || *r.ProjectID == "" {
+				continue
+			}
+			if isTip, _ := h.Engine.Tips.IsTip(ctx, r.ApplicationName, r.Version); !isTip {
+				continue
+			}
+			tierSuffix := ""
+			if r.EnvironmentID != nil && envNames[*r.EnvironmentID] != "" {
+				tierSuffix = " in " + envNames[*r.EnvironmentID]
+			}
+			title := fmt.Sprintf("Deploy held: %s@%s%s", r.ApplicationName, r.Version, tierSuffix)
+			var holder, reason, workItem string
+			if h.Engine.Release != nil && r.RepoID != nil && r.ReleaseRequestQualifiedID != nil {
+				if held, ok, _ := h.Engine.Release.GetReleaseRequest(ctx, *r.RepoID, *r.ReleaseRequestQualifiedID); ok {
+					holder, reason, workItem = held.Holder, held.Reason, held.WorkItem
+				}
+			}
+			desc := formatHoldDescription(r.ID, holder, reason)
+			qid, err := h.Engine.Projects.OpenHoldIssue(ctx, *r.ProjectID, title, desc, workItem)
+			if err != nil || qid == "" {
+				continue
+			}
+			_ = q.SetDeploymentRequestHoldIssue(ctx, store.SetDeploymentRequestHoldIssueParams{
+				ID: r.ID, HoldIssue: &qid,
+			})
+		}
+	}
+
+	// Resolve pass.
+	if rows, err := q.ListOpenHoldIssues(ctx); err == nil {
+		now := time.Now().UTC()
+		for _, r := range rows {
+			if r.HoldIssue == nil || *r.HoldIssue == "" {
+				continue
+			}
+			tierSuffix := ""
+			if r.EnvironmentID != nil && envNames[*r.EnvironmentID] != "" {
+				tierSuffix = " in " + envNames[*r.EnvironmentID]
+			}
+			var resolveReason string
+			switch {
+			case r.ApprovedAt != nil:
+				by := deref(r.ApprovedBy)
+				if by == "" {
+					by = "an operator"
+				}
+				resolveReason = fmt.Sprintf("Approved by %s; %s@%s deploys%s.", by, r.ApplicationName, r.Version, tierSuffix)
+			case r.DeclinedAt != nil:
+				d := deref(r.GateDetail)
+				if d == "" {
+					d = "declined by " + deref(r.DeclinedBy)
+				}
+				resolveReason = fmt.Sprintf("%s; %s@%s does not deploy.", capitalize(d), r.ApplicationName, r.Version)
+			case r.QualityGate == "MET" || r.GateSettledAt != nil:
+				d := deref(r.GateDetail)
+				if d == "" {
+					d = r.QualityGate
+				}
+				resolveReason = fmt.Sprintf("The gate settled (%s); %s@%s no longer waits.", d, r.ApplicationName, r.Version)
+			default:
+				if isTip, err := h.Engine.Tips.IsTip(ctx, r.ApplicationName, r.Version); err == nil && !isTip {
+					resolveReason = fmt.Sprintf("Superseded by %s's newer release, a later release; %s will not deploy.", r.ApplicationName, r.Version)
+				}
+			}
+			if resolveReason == "" {
+				continue
+			}
+			if err := h.Engine.Projects.ResolveHoldIssue(ctx, *r.HoldIssue, resolveReason); err != nil {
+				continue
+			}
+			_ = q.ResolveDeploymentRequestHoldIssue(ctx, store.ResolveDeploymentRequestHoldIssueParams{
+				ID: r.ID, HoldIssueResolvedAt: &now,
+			})
+		}
+	}
+}
+
+func formatHoldDescription(reqID, holder, reason string) string {
+	tail := fmt.Sprintf(" Approve: qits deployments requests approve --request %s (or decline).", reqID)
+	var head string
+	switch {
+	case holder != "" && reason != "":
+		head = fmt.Sprintf("Held by %s: %s.", holder, strings.TrimSuffix(reason, "."))
+	case reason != "":
+		head = fmt.Sprintf("Held: %s.", strings.TrimSuffix(reason, "."))
+	case holder != "":
+		head = fmt.Sprintf("Held by %s.", holder)
+	default:
+		head = "Deployment request held for manual approval."
+	}
+	full := head + tail
+	if len(full) <= 280 {
+		return full
+	}
+	budget := 280 - len(tail) - 1
+	if budget <= 0 {
+		return strings.TrimSpace(tail)
+	}
+	return head[:budget] + "…" + tail
+}
+
+func capitalize(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
+}

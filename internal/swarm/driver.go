@@ -1,0 +1,822 @@
+package swarm
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/exec"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/topology"
+)
+
+// ExecRunner executes real OS processes.
+type ExecRunner struct{}
+
+// Run executes name with args, optional env override, and optional stdin.
+func (ExecRunner) Run(ctx context.Context, env []string, stdin string, name string, args ...string) (CmdResult, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	if len(env) > 0 {
+		cmd.Env = env
+	}
+	if stdin != "" {
+		cmd.Stdin = strings.NewReader(stdin)
+	}
+	var outBuf, errBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf
+	err := cmd.Run()
+	exitCode := 0
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			exitCode = exitErr.ExitCode()
+			err = nil
+		}
+	}
+	return CmdResult{
+		ExitCode: exitCode,
+		Stdout:   outBuf.String(),
+		Stderr:   errBuf.String(),
+	}, err
+}
+
+// Config configures the Swarm Driver.
+type Config struct {
+	Binary               string
+	RegistryAuth         bool
+	PlatformDomain       string
+	FlatNetwork          string
+	PrivateNetwork       string
+	PrivateNetworkSubnet string
+	ResolverApplications []string
+	ResolvConfPath       string
+	HealthInterval       time.Duration
+	HealthRetries        int
+	HealthStartPeriod    time.Duration
+	UpdateMonitor        time.Duration
+	HealthTimeout        time.Duration
+	SelfMoveTimeout      time.Duration
+	PostgresAdminPass    string
+	Credentials          CredentialFile
+	Log                  *slog.Logger
+}
+
+// DefaultConfig fills standard Swarm driver defaults matching microprofile-config.properties.
+func DefaultConfig() Config {
+	return Config{
+		Binary:               "docker",
+		FlatNetwork:          "qits-net",
+		PrivateNetwork:       "qits-private",
+		PrivateNetworkSubnet: "10.231.0.0/20",
+		ResolverApplications: []string{"qits-dns"},
+		ResolvConfPath:       "/etc/resolv.conf",
+		HealthInterval:       3 * time.Second,
+		HealthRetries:        3,
+		HealthStartPeriod:    60 * time.Second,
+		UpdateMonitor:        60 * time.Second,
+		HealthTimeout:        180 * time.Second,
+		SelfMoveTimeout:      10 * time.Minute,
+		Credentials:          CredentialFile{Dir: DefaultCredentialDir},
+	}
+}
+
+// Driver implements Docker Swarm orchestration matching SwarmDeploymentDriver.
+type Driver struct {
+	Cfg    Config
+	Runner Runner
+
+	mu               sync.Mutex
+	cachedUpstreams  []string
+	cachedForVIP     string
+	cachedUpstreamsAt time.Time
+}
+
+// NewDriver constructs a Driver with defaults applied.
+func NewDriver(cfg Config, runner Runner) *Driver {
+	def := DefaultConfig()
+	if cfg.Binary == "" {
+		cfg.Binary = def.Binary
+	}
+	if cfg.FlatNetwork == "" {
+		cfg.FlatNetwork = def.FlatNetwork
+	}
+	if cfg.PrivateNetwork == "" {
+		cfg.PrivateNetwork = def.PrivateNetwork
+	}
+	if cfg.PrivateNetworkSubnet == "" {
+		cfg.PrivateNetworkSubnet = def.PrivateNetworkSubnet
+	}
+	if len(cfg.ResolverApplications) == 0 {
+		cfg.ResolverApplications = def.ResolverApplications
+	}
+	if cfg.ResolvConfPath == "" {
+		cfg.ResolvConfPath = def.ResolvConfPath
+	}
+	if cfg.HealthInterval <= 0 {
+		cfg.HealthInterval = def.HealthInterval
+	}
+	if cfg.HealthRetries <= 0 {
+		cfg.HealthRetries = def.HealthRetries
+	}
+	if cfg.HealthStartPeriod <= 0 {
+		cfg.HealthStartPeriod = def.HealthStartPeriod
+	}
+	if cfg.UpdateMonitor <= 0 {
+		cfg.UpdateMonitor = def.UpdateMonitor
+	}
+	if cfg.HealthTimeout <= 0 {
+		cfg.HealthTimeout = def.HealthTimeout
+	}
+	if cfg.SelfMoveTimeout <= 0 {
+		cfg.SelfMoveTimeout = def.SelfMoveTimeout
+	}
+	if runner == nil {
+		runner = ExecRunner{}
+	}
+	return &Driver{Cfg: cfg, Runner: runner}
+}
+
+func (d *Driver) log() *slog.Logger {
+	if d.Cfg.Log != nil {
+		return d.Cfg.Log
+	}
+	return slog.Default()
+}
+
+func (d *Driver) docker(ctx context.Context, args ...string) (CmdResult, error) {
+	return d.Runner.Run(ctx, d.Cfg.Credentials.ChildEnv(), "", d.Cfg.Binary, args...)
+}
+
+func (d *Driver) dockerStdin(ctx context.Context, stdin string, args ...string) (CmdResult, error) {
+	return d.Runner.Run(ctx, d.Cfg.Credentials.ChildEnv(), stdin, d.Cfg.Binary, args...)
+}
+
+// Pull pulls imageRef and classifies auth refusal, local store error, or image missing.
+func (d *Driver) Pull(ctx context.Context, imageRef string) PullResult {
+	res, err := d.docker(ctx, "pull", imageRef)
+	if err != nil {
+		return PullResult{Status: PullError, Detail: err.Error()}
+	}
+	if res.ExitCode == 0 {
+		return PullResult{Status: PullOK}
+	}
+	return ClassifyPullFailure(res.Combined())
+}
+
+// ClassifyPullFailure maps docker pull error output to PullStatus matching SwarmDeploymentDriver.
+func ClassifyPullFailure(output string) PullResult {
+	lower := strings.ToLower(output)
+	authMarkers := []string{
+		"pull access denied",
+		"docker login",
+		"authorization failed",
+		"no basic auth credentials",
+		"unauthorized",
+		"authentication required",
+	}
+	for _, m := range authMarkers {
+		if strings.Contains(lower, m) {
+			return PullResult{Status: PullAuthRefused, Detail: output}
+		}
+	}
+	localStoreMarkers := []string{
+		"failed to register layer",
+		"failed to extract layer",
+		"failed to cleanup",
+		"snapshot",
+	}
+	for _, m := range localStoreMarkers {
+		if strings.Contains(lower, m) {
+			return PullResult{Status: PullError, Detail: output}
+		}
+	}
+	missingMarkers := []string{
+		"manifest unknown",
+		"not found",
+		"name unknown",
+		"repository does not exist",
+	}
+	for _, m := range missingMarkers {
+		if strings.Contains(lower, m) {
+			return PullResult{Status: PullImageMissing, Detail: output}
+		}
+	}
+	return PullResult{Status: PullError, Detail: output}
+}
+
+// LocalDigest returns the local RepoDigest matching imageRef's repository, or "" if unavailable.
+func (d *Driver) LocalDigest(ctx context.Context, imageRef string) string {
+	res, err := d.docker(ctx, "image", "inspect", "--format", "{{range .RepoDigests}}{{println .}}{{end}}", imageRef)
+	if err != nil || res.ExitCode != 0 {
+		return ""
+	}
+	repo := imageRef
+	if idx := strings.Index(repo, "@"); idx > 0 {
+		repo = repo[:idx]
+	}
+	if lastSlash := strings.LastIndex(repo, "/"); lastSlash >= 0 {
+		if colon := strings.Index(repo[lastSlash+1:], ":"); colon >= 0 {
+			repo = repo[:lastSlash+1+colon]
+		}
+	} else if colon := strings.Index(repo, ":"); colon >= 0 {
+		repo = repo[:colon]
+	}
+	prefix := repo + "@sha256:"
+	for _, line := range strings.Split(res.Stdout, "\n") {
+		l := strings.TrimSpace(line)
+		if strings.HasPrefix(l, prefix) {
+			return l
+		}
+	}
+	return ""
+}
+
+// SelfServiceName returns this container's own Swarm service name via /etc/hostname + docker inspect.
+func (d *Driver) SelfServiceName(ctx context.Context) string {
+	raw, err := os.ReadFile("/etc/hostname")
+	if err != nil {
+		return ""
+	}
+	host := strings.TrimSpace(string(raw))
+	if host == "" {
+		return ""
+	}
+	res, err := d.docker(ctx, "inspect", "--format", `{{index .Config.Labels "com.docker.swarm.service.name"}}`, host)
+	if err != nil || res.ExitCode != 0 {
+		return ""
+	}
+	own := strings.TrimSpace(res.Stdout)
+	if own == "" || own == "<no value>" {
+		return ""
+	}
+	return own
+}
+
+// Observe implements HealthGate observation for a service (checking <name>, then qits_<name>).
+func (d *Driver) Observe(ctx context.Context, name string) Poll {
+	res, err := d.docker(ctx, "service", "ps", name, "--filter", "desired-state=running", "--no-trunc", "--format", "{{.CurrentState}}")
+	if err != nil || res.ExitCode != 0 {
+		res2, err2 := d.docker(ctx, "service", "ps", "qits_"+name, "--filter", "desired-state=running", "--no-trunc", "--format", "{{.CurrentState}}")
+		if err2 != nil || res2.ExitCode != 0 {
+			detail := res.Combined()
+			if err != nil {
+				detail = err.Error()
+			}
+			return Poll{Gone: detail}
+		}
+		res = res2
+	}
+	terminal := map[string]bool{
+		"failed": true, "rejected": true, "shutdown": true,
+		"orphaned": true, "complete": true, "remove": true,
+	}
+	hasNonTerminal := false
+	for _, line := range strings.Split(res.Stdout, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		word := strings.ToLower(fields[0])
+		if word == "running" {
+			return Poll{State: "running/healthy"}
+		}
+		if !terminal[word] {
+			hasNonTerminal = true
+		}
+	}
+	if hasNonTerminal {
+		return Poll{State: "starting/unhealthy"}
+	}
+	return Poll{State: "exited/unhealthy"}
+}
+
+// RunningImage reads the current image & update status of a service (checking <name>, then qits_<name>).
+func (d *Driver) RunningImage(ctx context.Context, name string) (RunningImageInfo, bool) {
+	format := `{{.Spec.TaskTemplate.ContainerSpec.Image}}|{{if .UpdateStatus}}{{.UpdateStatus.State}}|{{.UpdateStatus.Message}}{{else}}|{{end}}`
+	res, err := d.docker(ctx, "service", "inspect", "--format", format, name)
+	if err != nil || res.ExitCode != 0 {
+		res, err = d.docker(ctx, "service", "inspect", "--format", format, "qits_"+name)
+		if err != nil || res.ExitCode != 0 {
+			return RunningImageInfo{}, false
+		}
+	}
+	parts := strings.SplitN(strings.TrimSpace(res.Stdout), "|", 3)
+	info := RunningImageInfo{Image: parts[0]}
+	if len(parts) > 1 {
+		info.UpdateState = parts[1]
+	}
+	if len(parts) > 2 {
+		info.Message = parts[2]
+	}
+	return info, true
+}
+
+// ServiceExists reports whether a Swarm service with exact name exists.
+func (d *Driver) ServiceExists(ctx context.Context, name string) bool {
+	res, err := d.docker(ctx, "service", "inspect", "--format", "{{.ID}}", name)
+	return err == nil && res.ExitCode == 0 && strings.TrimSpace(res.Stdout) != ""
+}
+
+// DesiredReplicas returns the replicated replica count of name, or (-1, false) if not found.
+func (d *Driver) DesiredReplicas(ctx context.Context, name string) (int, bool) {
+	res, err := d.docker(ctx, "service", "inspect", "--format", "{{if .Spec.Mode.Replicated}}{{.Spec.Mode.Replicated.Replicas}}{{end}}", name)
+	if err != nil || res.ExitCode != 0 {
+		return -1, false
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(res.Stdout))
+	if err != nil {
+		return -1, false
+	}
+	return n, true
+}
+
+// Scale updates a service's replica count (refusing 0 on self).
+func (d *Driver) Scale(ctx context.Context, name string, replicas int) error {
+	if replicas == 0 {
+		if own := d.SelfServiceName(ctx); own != "" && (own == name || own == "qits_"+name) {
+			return fmt.Errorf("refusing to scale own service %s to 0", own)
+		}
+	}
+	res, err := d.docker(ctx, "service", "update", "--detach", "--replicas", strconv.Itoa(replicas), name)
+	if err != nil {
+		return err
+	}
+	if res.ExitCode != 0 {
+		return fmt.Errorf("docker service update --replicas %d %s failed: %s", replicas, name, res.Combined())
+	}
+	return nil
+}
+
+// Restart forces a rolling restart of name without changing its spec.
+func (d *Driver) Restart(ctx context.Context, name string) error {
+	res, err := d.docker(ctx, "service", "update", "--detach", "--force", name)
+	if err != nil {
+		return err
+	}
+	if res.ExitCode != 0 {
+		return fmt.Errorf("docker service update --force %s failed: %s", name, res.Combined())
+	}
+	return nil
+}
+
+// RemoveService removes a Swarm service (refusing self).
+func (d *Driver) RemoveService(ctx context.Context, name string) error {
+	if own := d.SelfServiceName(ctx); own != "" && (own == name || own == "qits_"+name) {
+		return fmt.Errorf("refusing to remove own service %s", own)
+	}
+	res, err := d.docker(ctx, "service", "rm", name)
+	if err != nil {
+		return err
+	}
+	if res.ExitCode != 0 && !isNotFound(res.Combined()) {
+		return fmt.Errorf("docker service rm %s failed: %s", name, res.Combined())
+	}
+	return nil
+}
+
+// LabelledServices implements hostclaims.LabelReader and splitcheck.Driver.
+func (d *Driver) LabelledServices(ctx context.Context) ([]domain.LabelledService, bool) {
+	lsRes, err := d.docker(ctx, "service", "ls", "-q")
+	if err != nil || lsRes.ExitCode != 0 {
+		return nil, false
+	}
+	ids := strings.Fields(lsRes.Stdout)
+	if len(ids) == 0 {
+		return []domain.LabelledService{}, true
+	}
+	args := append([]string{"service", "inspect", "--format", "{{.Spec.Name}}\t{{json .Spec.Labels}}"}, ids...)
+	insRes, err := d.docker(ctx, args...)
+	if err != nil || insRes.ExitCode != 0 {
+		return nil, false
+	}
+	out := make([]domain.LabelledService, 0, len(ids))
+	for _, line := range strings.Split(insRes.Stdout, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		parts := strings.SplitN(line, "\t", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		labels := map[string]string{}
+		if parts[1] != "" && parts[1] != "null" {
+			_ = json.Unmarshal([]byte(parts[1]), &labels)
+		}
+		out = append(out, domain.LabelledService{Service: parts[0], Labels: labels})
+	}
+	return out, true
+}
+
+// AttachedNetworks implements splitcheck.Driver, resolving each service's non-ingress networks by name.
+func (d *Driver) AttachedNetworks(ctx context.Context, services []string) map[string]map[string]bool {
+	out := make(map[string]map[string]bool, len(services))
+	netNames := map[string]string{}
+	for _, svc := range services {
+		res, err := d.docker(ctx, "service", "inspect", "--format", "{{range .Spec.TaskTemplate.Networks}}{{.Target}}\n{{end}}", svc)
+		if err != nil || res.ExitCode != 0 {
+			continue
+		}
+		nets := map[string]bool{}
+		for _, target := range strings.Fields(res.Stdout) {
+			name, ok := netNames[target]
+			if !ok {
+				nRes, nErr := d.docker(ctx, "network", "inspect", "--format", "{{.Name}}", target)
+				if nErr == nil && nRes.ExitCode == 0 {
+					name = strings.TrimSpace(nRes.Stdout)
+				} else {
+					name = target
+				}
+				netNames[target] = name
+			}
+			if name != "" && name != "ingress" {
+				nets[name] = true
+			}
+		}
+		out[svc] = nets
+	}
+	return out
+}
+
+// InspectEnv parses a service's live environment variables with PEM-multiline awareness.
+func (d *Driver) InspectEnv(ctx context.Context, service string) (map[string]string, bool) {
+	res, err := d.docker(ctx, "service", "inspect", "--format", "{{range .Spec.TaskTemplate.ContainerSpec.Env}}{{println .}}{{end}}", service)
+	if err != nil || res.ExitCode != 0 {
+		return nil, false
+	}
+	return ParseServiceEnv(res.Stdout), true
+}
+
+// ParseServiceEnv parses newline-delimited docker env output, keeping multiline PEM values intact.
+func ParseServiceEnv(raw string) map[string]string {
+	out := map[string]string{}
+	var curKey string
+	inPEM := false
+	for _, line := range strings.Split(raw, "\n") {
+		if inPEM {
+			if curKey != "" {
+				out[curKey] = out[curKey] + "\n" + line
+			}
+			if strings.Contains(line, "-----END ") {
+				inPEM = false
+			}
+			continue
+		}
+		eq := strings.IndexByte(line, '=')
+		if eq <= 0 {
+			if curKey != "" && line != "" {
+				out[curKey] = out[curKey] + "\n" + line
+			}
+			continue
+		}
+		key := line[:eq]
+		val := line[eq+1:]
+		curKey = key
+		out[key] = val
+		if strings.Contains(val, "-----BEGIN ") && !strings.Contains(val, "-----END ") {
+			inPEM = true
+		}
+	}
+	return out
+}
+
+// EnsureNetwork implements topology.Driver, creating an attachable overlay network if absent.
+func (d *Driver) EnsureNetwork(ctx context.Context, net topology.NetworkInfo) error {
+	res, err := d.docker(ctx, "network", "inspect", "--format", "{{.ID}}", net.Name)
+	if err == nil && res.ExitCode == 0 && strings.TrimSpace(res.Stdout) != "" {
+		return nil
+	}
+	args := []string{"network", "create", "-d", "overlay", "--attachable"}
+	if net.Name == d.Cfg.PrivateNetwork {
+		args = append(args, "--opt", "encrypted")
+		if d.Cfg.PrivateNetworkSubnet != "" {
+			args = append(args, "--subnet", d.Cfg.PrivateNetworkSubnet)
+		}
+		args = append(args, "--label", domain.LabelNetwork+"=private")
+	} else {
+		kind := net.Kind
+		if kind == "" {
+			kind = "bundle"
+		}
+		args = append(args, "--label", domain.LabelNetwork+"="+kind)
+		if net.EnvironmentID != "" {
+			args = append(args, "--label", domain.LabelEnvironment+"="+net.EnvironmentID)
+		}
+		if net.AppName != nil && *net.AppName != "" {
+			args = append(args, "--label", domain.LabelAppName+"="+*net.AppName)
+		}
+	}
+	args = append(args, net.Name)
+	cRes, err := d.docker(ctx, args...)
+	if err != nil {
+		return err
+	}
+	if cRes.ExitCode != 0 && !strings.Contains(strings.ToLower(cRes.Combined()), "already exists") {
+		return fmt.Errorf("docker network create %s failed: %s", net.Name, cRes.Combined())
+	}
+	return nil
+}
+
+// Networks implements topology.Driver.
+func (d *Driver) Networks(ctx context.Context) ([]topology.NetworkInfo, error) {
+	res, err := d.docker(ctx, "network", "ls", "--filter", "label="+domain.LabelNetwork, "--format", "{{.Name}}|{{.Labels}}")
+	if err != nil {
+		return nil, err
+	}
+	if res.ExitCode != 0 {
+		return nil, fmt.Errorf("docker network ls failed: %s", res.Combined())
+	}
+	var out []topology.NetworkInfo
+	for _, line := range strings.Split(res.Stdout, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		parts := strings.SplitN(line, "|", 2)
+		info := topology.NetworkInfo{Name: parts[0]}
+		if len(parts) == 2 {
+			for _, kv := range strings.Split(parts[1], ",") {
+				k, v, ok := strings.Cut(kv, "=")
+				if !ok {
+					continue
+				}
+				switch strings.TrimSpace(k) {
+				case domain.LabelEnvironment:
+					info.EnvironmentID = v
+				case domain.LabelNetwork:
+					info.Kind = v
+				case domain.LabelAppName:
+					app := v
+					info.AppName = &app
+				}
+			}
+		}
+		out = append(out, info)
+	}
+	return out, nil
+}
+
+// RemoveEnvironmentContainers implements topology.Driver.
+func (d *Driver) RemoveEnvironmentContainers(ctx context.Context, environmentID string) error {
+	res, err := d.docker(ctx, "service", "ls", "-q", "--filter", "label="+domain.LabelEnvironment+"="+environmentID)
+	if err != nil {
+		return err
+	}
+	if res.ExitCode != 0 {
+		return fmt.Errorf("docker service ls failed: %s", res.Combined())
+	}
+	ids := strings.Fields(res.Stdout)
+	if len(ids) == 0 {
+		return nil
+	}
+	args := append([]string{"service", "rm"}, ids...)
+	rmRes, err := d.docker(ctx, args...)
+	if err != nil {
+		return err
+	}
+	if rmRes.ExitCode != 0 && !isNotFound(rmRes.Combined()) {
+		return fmt.Errorf("docker service rm failed: %s", rmRes.Combined())
+	}
+	return nil
+}
+
+// DetachPlatformPlane implements topology.Driver (no-op in single-plane Swarm era).
+func (d *Driver) DetachPlatformPlane(context.Context, []string) error { return nil }
+
+// RemoveNetwork implements topology.Driver with 5x retry matching SwarmDeploymentDriver.
+func (d *Driver) RemoveNetwork(ctx context.Context, name string) error {
+	var lastErr error
+	for attempt := 0; attempt < 5; attempt++ {
+		res, err := d.docker(ctx, "network", "rm", name)
+		if err == nil && (res.ExitCode == 0 || isNotFound(res.Combined())) {
+			return nil
+		}
+		if err != nil {
+			lastErr = err
+		} else {
+			lastErr = fmt.Errorf("docker network rm %s: %s", name, res.Combined())
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Second):
+		}
+	}
+	return lastErr
+}
+
+// InspectDNS returns the live DNSConfig.Nameservers of a service.
+func (d *Driver) InspectDNS(ctx context.Context, service string) ([]string, bool) {
+	res, err := d.docker(ctx, "service", "inspect", "--format", "{{json .Spec.TaskTemplate.ContainerSpec.DNSConfig}}", service)
+	if err != nil || res.ExitCode != 0 {
+		return nil, false
+	}
+	raw := strings.TrimSpace(res.Stdout)
+	if raw == "" || raw == "null" {
+		return nil, true
+	}
+	var cfg struct {
+		Nameservers []string `json:"Nameservers"`
+	}
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		return nil, false
+	}
+	return cfg.Nameservers, true
+}
+
+// ResolverVIP resolves the private-network VIP of the first present resolver application.
+func (d *Driver) ResolverVIP(ctx context.Context) (vip string, resolverApp string, ok bool) {
+	netRes, err := d.docker(ctx, "network", "inspect", "--format", "{{.Id}}", d.Cfg.PrivateNetwork)
+	if err != nil || netRes.ExitCode != 0 {
+		return "", "", false
+	}
+	netID := strings.TrimSpace(netRes.Stdout)
+	if netID == "" {
+		return "", "", false
+	}
+	for _, app := range d.Cfg.ResolverApplications {
+		lsRes, err := d.docker(ctx, "service", "ls", "-q", "--filter", "label="+domain.LabelAppName+"="+app)
+		if err != nil || lsRes.ExitCode != 0 {
+			return "", "", false
+		}
+		ids := strings.Fields(lsRes.Stdout)
+		if len(ids) == 0 {
+			continue
+		}
+		if len(ids) != 1 {
+			return "", "", false
+		}
+		vipRes, err := d.docker(ctx, "service", "inspect", "--format", `{{range .Endpoint.VirtualIPs}}{{.NetworkID}} {{.Addr}}{{"\n"}}{{end}}`, ids[0])
+		if err != nil || vipRes.ExitCode != 0 {
+			return "", "", false
+		}
+		var found string
+		for _, line := range strings.Split(vipRes.Stdout, "\n") {
+			fields := strings.Fields(line)
+			if len(fields) == 2 && fields[0] == netID {
+				ip, _, _ := strings.Cut(fields[1], "/")
+				if found != "" && found != ip {
+					return "", "", false
+				}
+				found = ip
+			}
+		}
+		if found != "" {
+			return found, app, true
+		}
+	}
+	return "", "", false
+}
+
+// WantedDNS computes [vip, ...upstreams] for a private non-resolver service.
+// Returns (dnsList, upstreamMissing).
+func (d *Driver) WantedDNS(ctx context.Context) ([]string, bool) {
+	vip, app, ok := d.ResolverVIP(ctx)
+	if !ok {
+		return nil, false
+	}
+	var candidates []string
+	if raw, err := os.ReadFile(d.Cfg.ResolvConfPath); err == nil {
+		candidates = ParseResolvConf(string(raw))
+	}
+	upstreams := FilterUpstreams(candidates, vip, d.Cfg.PrivateNetworkSubnet)
+	if len(upstreams) == 0 {
+		upstreams = d.derivedUpstreams(ctx, vip, app)
+	}
+	if len(upstreams) == 0 {
+		return nil, true
+	}
+	return append([]string{vip}, upstreams...), false
+}
+
+func (d *Driver) derivedUpstreams(ctx context.Context, vip, chosenApp string) []string {
+	d.mu.Lock()
+	if d.cachedForVIP == vip && time.Since(d.cachedUpstreamsAt) < 60*time.Second && len(d.cachedUpstreams) > 0 {
+		cp := slices.Clone(d.cachedUpstreams)
+		d.mu.Unlock()
+		return cp
+	}
+	d.mu.Unlock()
+
+	order := []string{chosenApp}
+	for _, a := range d.Cfg.ResolverApplications {
+		if a != chosenApp {
+			order = append(order, a)
+		}
+	}
+	for _, app := range order {
+		if app == "" {
+			continue
+		}
+		lsRes, err := d.docker(ctx, "service", "ls", "-q", "--filter", "label="+domain.LabelAppName+"="+app)
+		if err != nil || lsRes.ExitCode != 0 {
+			continue
+		}
+		ids := strings.Fields(lsRes.Stdout)
+		if len(ids) != 1 {
+			continue
+		}
+		nameRes, err := d.docker(ctx, "service", "inspect", "--format", "{{.Spec.Name}}", ids[0])
+		if err != nil || nameRes.ExitCode != 0 {
+			continue
+		}
+		svcName := strings.TrimSpace(nameRes.Stdout)
+		psRes, err := d.docker(ctx, "ps", "--filter", "label=com.docker.swarm.service.name="+svcName, "--filter", "status=running", "--format", "{{.ID}}")
+		if err != nil || psRes.ExitCode != 0 {
+			continue
+		}
+		cids := strings.Fields(psRes.Stdout)
+		if len(cids) == 0 {
+			continue
+		}
+		tmp, err := os.CreateTemp("", "qits-resolv-*.conf")
+		if err != nil {
+			continue
+		}
+		tmpPath := tmp.Name()
+		tmp.Close()
+		cpRes, err := d.docker(ctx, "cp", cids[0]+":/etc/resolv.conf", tmpPath)
+		raw, readErr := os.ReadFile(tmpPath)
+		os.Remove(tmpPath)
+		if err != nil || cpRes.ExitCode != 0 || readErr != nil {
+			continue
+		}
+		ups := FilterUpstreams(ParseResolvConf(string(raw)), vip, d.Cfg.PrivateNetworkSubnet)
+		if len(ups) > 0 {
+			d.mu.Lock()
+			d.cachedForVIP = vip
+			d.cachedUpstreams = slices.Clone(ups)
+			d.cachedUpstreamsAt = time.Now()
+			d.mu.Unlock()
+			return ups
+		}
+	}
+	return nil
+}
+
+// socketGID reads the numeric GID of a host path (e.g. /var/run/docker.sock).
+func socketGID(path string) (string, bool) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", false
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return "", false
+	}
+	return strconv.FormatUint(uint64(st.Gid), 10), true
+}
+
+func isNotFound(msg string) bool {
+	l := strings.ToLower(msg)
+	return strings.Contains(l, "not found") || strings.Contains(l, "no such")
+}
+
+// KeptByDeployer matches DeploymentDriver.keptByTheDeployer.
+func KeptByDeployer(key string) bool {
+	switch key {
+	case domain.EnvEnvironment,
+		domain.EnvApplication,
+		domain.EnvVariant,
+		domain.EnvDomain,
+		domain.EnvTrustAnchors,
+		domain.EnvPublicClaimTable,
+		"OTEL_RESOURCE_ATTRIBUTES",
+		"QUARKUS_OTEL_RESOURCE_ATTRIBUTES",
+		"OTEL_SERVICE_NAME",
+		"QUARKUS_OTEL_SERVICE_NAME":
+		return true
+	}
+	return strings.HasPrefix(key, domain.EnvResourcePrefix) && !strings.HasSuffix(key, "_MOVE")
+}
+
+func formatNavigationLabel(entries []spec.NavigationEntry) string {
+	parts := make([]string, 0, len(entries))
+	for _, e := range entries {
+		s := fmt.Sprintf("%s.%s:%d", e.Slot, e.Label, e.Position)
+		if e.Subpath != "" {
+			s += "=" + e.Subpath
+		}
+		parts = append(parts, s)
+	}
+	return strings.Join(parts, ",")
+}
+
+func isResolverApp(appName string, dnsResolver bool, list []string) bool {
+	if dnsResolver {
+		return true
+	}
+	return slices.Contains(list, appName)
+}

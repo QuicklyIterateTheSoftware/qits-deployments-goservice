@@ -1,0 +1,383 @@
+-- Feature 4: Deployments, Deployment Requests, Owed Releases, and Decommissions.
+
+-- name: InsertDeployment :one
+INSERT INTO pd_deployment (
+    id, application_name, environment_id, commit_sha, run_id, status,
+    container_name, detail, created_at, finished_at, causation_id,
+    routes, upstream_port, navigation_label, navigation_position,
+    browser_host, navigation_entries, api_docs, version, interrupted, retired_settings
+)
+VALUES (
+    $1, $2, $3, $4, $5, $6,
+    $7, $8, $9, $10, $11,
+    $12, $13, $14, $15,
+    $16, $17, $18, $19, $20, $21
+)
+RETURNING id, application_name, environment_id, commit_sha, run_id, status,
+          container_name, detail, created_at, finished_at, seq, causation_id,
+          routes, upstream_port, navigation_label, navigation_position,
+          browser_host, navigation_entries, api_docs, version, interrupted, retired_settings;
+
+-- name: GetDeploymentByID :one
+SELECT id, application_name, environment_id, commit_sha, run_id, status,
+       container_name, detail, created_at, finished_at, seq, causation_id,
+       routes, upstream_port, navigation_label, navigation_position,
+       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings
+FROM pd_deployment
+WHERE id = $1;
+
+-- name: ListDeploymentsForPlaceDesc :many
+SELECT id, application_name, environment_id, commit_sha, run_id, status,
+       container_name, detail, created_at, finished_at, seq, causation_id,
+       routes, upstream_port, navigation_label, navigation_position,
+       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings
+FROM pd_deployment
+WHERE application_name = $1
+  AND environment_id IS NOT DISTINCT FROM sqlc.narg('environment_id')::varchar
+ORDER BY seq DESC;
+
+-- name: ListInFlightDeployments :many
+SELECT id, application_name, environment_id, commit_sha, run_id, status,
+       container_name, detail, created_at, finished_at, seq, causation_id,
+       routes, upstream_port, navigation_label, navigation_position,
+       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings
+FROM pd_deployment
+WHERE status IN ('QUEUED', 'STARTING')
+ORDER BY seq ASC;
+
+-- name: ListHeldSpecDeployments :many
+SELECT id, application_name, environment_id, commit_sha, run_id, status,
+       container_name, detail, created_at, finished_at, seq, causation_id,
+       routes, upstream_port, navigation_label, navigation_position,
+       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings
+FROM pd_deployment
+WHERE status = 'SPEC_UNREADABLE'
+ORDER BY seq ASC;
+
+-- name: ListActiveDeployments :many
+SELECT id, application_name, environment_id, commit_sha, run_id, status,
+       container_name, detail, created_at, finished_at, seq, causation_id,
+       routes, upstream_port, navigation_label, navigation_position,
+       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings
+FROM pd_deployment
+WHERE status = 'ACTIVE'
+ORDER BY seq DESC;
+
+-- name: ListActiveAndDeployingDeployments :many
+SELECT id, application_name, environment_id, commit_sha, run_id, status,
+       container_name, detail, created_at, finished_at, seq, causation_id,
+       routes, upstream_port, navigation_label, navigation_position,
+       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings
+FROM pd_deployment
+WHERE status IN ('ACTIVE', 'QUEUED', 'STARTING')
+ORDER BY seq ASC;
+
+-- name: ListLatestObservableDeployments :many
+SELECT DISTINCT ON (application_name, environment_id)
+       id, application_name, environment_id, commit_sha, run_id, status,
+       container_name, detail, created_at, finished_at, seq, causation_id,
+       routes, upstream_port, navigation_label, navigation_position,
+       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings
+FROM pd_deployment
+ORDER BY application_name, environment_id, seq DESC;
+
+-- name: ListDeploymentsByApplicationDesc :many
+SELECT id, application_name, environment_id, commit_sha, run_id, status,
+       container_name, detail, created_at, finished_at, seq, causation_id,
+       routes, upstream_port, navigation_label, navigation_position,
+       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings
+FROM pd_deployment
+WHERE application_name = $1
+ORDER BY seq DESC;
+
+-- name: UpdateDeploymentStatus :exec
+UPDATE pd_deployment
+SET status = $2,
+    detail = $3,
+    finished_at = $4,
+    interrupted = $5
+WHERE id = $1;
+
+-- name: UpdateDeploymentContainerName :exec
+UPDATE pd_deployment
+SET container_name = $2
+WHERE id = $1;
+
+-- name: UpdateDeploymentRetiredSettings :exec
+UPDATE pd_deployment
+SET retired_settings = $2
+WHERE id = $1;
+
+-- name: DecommissionActiveDeploymentsForPlace :exec
+UPDATE pd_deployment
+SET status = 'DECOMMISSIONED',
+    finished_at = COALESCE(finished_at, $2)
+WHERE application_name = $1
+  AND environment_id IS NOT DISTINCT FROM sqlc.narg('environment_id')::varchar
+  AND status = 'ACTIVE'
+  AND id <> $3;
+
+-- name: UpdateDeploymentDetailOnly :exec
+UPDATE pd_deployment
+SET detail = $2
+WHERE id = $1;
+
+-- name: InsertDeploymentRequest :one
+INSERT INTO pd_deployment_request (
+    id, causation_id, application_name, version, environment_id,
+    package_name, repo_id, project_id, quality_gate, gate_detail,
+    deployment_id, created_at, gate_settled_at, priority, variant,
+    deploy_hold, release_request_qualified_id, approved_by, approved_at,
+    declined_by, declined_at, declared_variants, hold_issue,
+    hold_issue_resolved_at, repo_name, refusal_announced_at
+)
+VALUES (
+    $1, $2, $3, $4, $5,
+    $6, $7, $8, $9, $10,
+    $11, $12, $13, $14, $15,
+    $16, $17, $18, $19,
+    $20, $21, $22, $23,
+    $24, $25, $26
+)
+RETURNING id, causation_id, application_name, version, environment_id,
+          package_name, repo_id, project_id, quality_gate, gate_detail,
+          deployment_id, created_at, gate_settled_at, seq, priority, variant,
+          deploy_hold, release_request_qualified_id, approved_by, approved_at,
+          declined_by, declined_at, declared_variants, hold_issue,
+          hold_issue_resolved_at, repo_name, refusal_announced_at;
+
+-- name: GetDeploymentRequestByID :one
+SELECT id, causation_id, application_name, version, environment_id,
+       package_name, repo_id, project_id, quality_gate, gate_detail,
+       deployment_id, created_at, gate_settled_at, seq, priority, variant,
+       deploy_hold, release_request_qualified_id, approved_by, approved_at,
+       declined_by, declined_at, declared_variants, hold_issue,
+       hold_issue_resolved_at, repo_name, refusal_announced_at
+FROM pd_deployment_request
+WHERE id = $1;
+
+-- name: GetDeploymentRequestByIDForUpdate :one
+SELECT id, causation_id, application_name, version, environment_id,
+       package_name, repo_id, project_id, quality_gate, gate_detail,
+       deployment_id, created_at, gate_settled_at, seq, priority, variant,
+       deploy_hold, release_request_qualified_id, approved_by, approved_at,
+       declined_by, declined_at, declared_variants, hold_issue,
+       hold_issue_resolved_at, repo_name, refusal_announced_at
+FROM pd_deployment_request
+WHERE id = $1
+FOR UPDATE;
+
+-- name: ListDeploymentRequestsByEnvironment :many
+SELECT id, causation_id, application_name, version, environment_id,
+       package_name, repo_id, project_id, quality_gate, gate_detail,
+       deployment_id, created_at, gate_settled_at, seq, priority, variant,
+       deploy_hold, release_request_qualified_id, approved_by, approved_at,
+       declined_by, declined_at, declared_variants, hold_issue,
+       hold_issue_resolved_at, repo_name, refusal_announced_at
+FROM pd_deployment_request
+WHERE environment_id = $1
+  AND ($2::text = '' OR application_name = $2)
+ORDER BY seq DESC;
+
+-- name: ListDeploymentRequestsByProjects :many
+SELECT id, causation_id, application_name, version, environment_id,
+       package_name, repo_id, project_id, quality_gate, gate_detail,
+       deployment_id, created_at, gate_settled_at, seq, priority, variant,
+       deploy_hold, release_request_qualified_id, approved_by, approved_at,
+       declined_by, declined_at, declared_variants, hold_issue,
+       hold_issue_resolved_at, repo_name, refusal_announced_at
+FROM pd_deployment_request
+WHERE project_id = ANY($1::text[])
+ORDER BY seq DESC;
+
+-- name: ListDeploymentRequestsByRepoVersion :many
+SELECT id, causation_id, application_name, version, environment_id,
+       package_name, repo_id, project_id, quality_gate, gate_detail,
+       deployment_id, created_at, gate_settled_at, seq, priority, variant,
+       deploy_hold, release_request_qualified_id, approved_by, approved_at,
+       declined_by, declined_at, declared_variants, hold_issue,
+       hold_issue_resolved_at, repo_name, refusal_announced_at
+FROM pd_deployment_request
+WHERE repo_id = $1 AND version = $2
+  AND ($3::bool OR variant IS NULL)
+ORDER BY seq DESC;
+
+-- name: ListDeploymentRequestsByReleaseQualifiedIDForUpdate :many
+SELECT id, causation_id, application_name, version, environment_id,
+       package_name, repo_id, project_id, quality_gate, gate_detail,
+       deployment_id, created_at, gate_settled_at, seq, priority, variant,
+       deploy_hold, release_request_qualified_id, approved_by, approved_at,
+       declined_by, declined_at, declared_variants, hold_issue,
+       hold_issue_resolved_at, repo_name, refusal_announced_at
+FROM pd_deployment_request
+WHERE release_request_qualified_id = $1
+ORDER BY seq ASC
+FOR UPDATE;
+
+-- name: ListDistinctVersionsForApplication :many
+SELECT DISTINCT version
+FROM pd_deployment_request
+WHERE application_name = $1 AND version IS NOT NULL;
+
+-- name: FindApprovedDeploymentRequest :one
+SELECT id, approved_by
+FROM pd_deployment_request
+WHERE application_name = $1
+  AND environment_id IS NOT DISTINCT FROM sqlc.narg('environment_id')::varchar
+  AND version = $2
+  AND approved_at IS NOT NULL
+ORDER BY seq DESC
+LIMIT 1;
+
+-- name: FindDeploymentRequestByDeploymentID :one
+SELECT id, causation_id, application_name, version, environment_id,
+       package_name, repo_id, project_id, quality_gate, gate_detail,
+       deployment_id, created_at, gate_settled_at, seq, priority, variant,
+       deploy_hold, release_request_qualified_id, approved_by, approved_at,
+       declined_by, declined_at, declared_variants, hold_issue,
+       hold_issue_resolved_at, repo_name, refusal_announced_at
+FROM pd_deployment_request
+WHERE deployment_id = $1
+LIMIT 1;
+
+-- name: FindNewestDeploymentRequestForAppVersion :one
+SELECT id, causation_id, application_name, version, environment_id,
+       package_name, repo_id, project_id, quality_gate, gate_detail,
+       deployment_id, created_at, gate_settled_at, seq, priority, variant,
+       deploy_hold, release_request_qualified_id, approved_by, approved_at,
+       declined_by, declined_at, declared_variants, hold_issue,
+       hold_issue_resolved_at, repo_name, refusal_announced_at
+FROM pd_deployment_request
+WHERE application_name = $1 AND version = $2
+ORDER BY seq DESC
+LIMIT 1;
+
+-- name: ListUnsettledDeploymentRequestsForApp :many
+SELECT id, environment_id
+FROM pd_deployment_request
+WHERE application_name = $1 AND gate_settled_at IS NULL;
+
+-- name: CountRequestsForAppVersion :one
+SELECT count(*)
+FROM pd_deployment_request
+WHERE application_name = $1 AND version = $2;
+
+-- name: CountDecidedRequestsForAppVersion :one
+SELECT count(*)
+FROM pd_deployment_request r
+LEFT JOIN pd_deployment d ON d.id = r.deployment_id
+WHERE r.application_name = $1 AND r.version = $2
+  AND NOT (d.id IS NOT NULL AND d.interrupted = true AND d.status = 'FAILED');
+
+-- name: ApproveDeploymentRequestRow :exec
+UPDATE pd_deployment_request
+SET quality_gate = 'MET',
+    gate_detail = $2,
+    gate_settled_at = $3,
+    approved_by = $4,
+    approved_at = $3,
+    deployment_id = $5
+WHERE id = $1;
+
+-- name: DeclineDeploymentRequestRow :exec
+UPDATE pd_deployment_request
+SET quality_gate = 'UNMET',
+    gate_detail = $2,
+    gate_settled_at = $3,
+    declined_by = $4,
+    declined_at = $3
+WHERE id = $1;
+
+-- name: ListHeldRequestsNeedingIssue :many
+SELECT id, causation_id, application_name, version, environment_id,
+       package_name, repo_id, project_id, quality_gate, gate_detail,
+       deployment_id, created_at, gate_settled_at, seq, priority, variant,
+       deploy_hold, release_request_qualified_id, approved_by, approved_at,
+       declined_by, declined_at, declared_variants, hold_issue,
+       hold_issue_resolved_at, repo_name, refusal_announced_at
+FROM pd_deployment_request
+WHERE deploy_hold = true AND gate_settled_at IS NULL AND quality_gate <> 'MET' AND hold_issue IS NULL
+ORDER BY seq ASC;
+
+-- name: ListOpenHoldIssues :many
+SELECT id, causation_id, application_name, version, environment_id,
+       package_name, repo_id, project_id, quality_gate, gate_detail,
+       deployment_id, created_at, gate_settled_at, seq, priority, variant,
+       deploy_hold, release_request_qualified_id, approved_by, approved_at,
+       declined_by, declined_at, declared_variants, hold_issue,
+       hold_issue_resolved_at, repo_name, refusal_announced_at
+FROM pd_deployment_request
+WHERE hold_issue IS NOT NULL AND hold_issue_resolved_at IS NULL
+ORDER BY seq ASC;
+
+-- name: SetDeploymentRequestHoldIssue :exec
+UPDATE pd_deployment_request
+SET hold_issue = $2
+WHERE id = $1 AND hold_issue IS NULL;
+
+-- name: ResolveDeploymentRequestHoldIssue :exec
+UPDATE pd_deployment_request
+SET hold_issue_resolved_at = $2
+WHERE id = $1 AND hold_issue_resolved_at IS NULL;
+
+-- name: UpsertOwedRelease :one
+INSERT INTO pd_owed_release (
+    id, causation_id, event_id, application_name, version, package_name,
+    repo_id, project_id, repo_name, run_id, accepted_by, accepted_at,
+    attempts, priority, deploy_hold, release_request_qualified_id
+)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 1, $13, $14, $15)
+ON CONFLICT (event_id) DO UPDATE
+SET accepted_by = EXCLUDED.accepted_by,
+    attempts = pd_owed_release.attempts + 1
+RETURNING id, causation_id, event_id, application_name, version, package_name,
+          repo_id, project_id, repo_name, run_id, accepted_by, accepted_at,
+          attempts, settled_at, outcome, detail, seq, priority, deploy_hold,
+          release_request_qualified_id;
+
+-- name: ListOrphanedOwedReleases :many
+SELECT id, causation_id, event_id, application_name, version, package_name,
+       repo_id, project_id, repo_name, run_id, accepted_by, accepted_at,
+       attempts, settled_at, outcome, detail, seq, priority, deploy_hold,
+       release_request_qualified_id
+FROM pd_owed_release
+WHERE settled_at IS NULL AND (accepted_by IS NULL OR accepted_by <> $1)
+ORDER BY seq ASC;
+
+-- name: SettleOwedRelease :exec
+UPDATE pd_owed_release
+SET settled_at = $2, outcome = $3, detail = $4
+WHERE id = $1;
+
+-- name: ReleaseOwedRelease :exec
+UPDATE pd_owed_release
+SET accepted_by = NULL, detail = $2
+WHERE id = $1;
+
+-- name: RenameOwedReleaseRepository :exec
+UPDATE pd_owed_release
+SET repo_name = $2,
+    project_id = COALESCE(project_id, NULLIF($3::text, ''))
+WHERE repo_id = $1;
+
+-- name: ListRepositoryNamesForPackage :many
+SELECT DISTINCT repo_name
+FROM pd_owed_release
+WHERE package_name = $1 AND repo_name IS NOT NULL;
+
+-- name: InsertDecommission :exec
+INSERT INTO pd_decommission (
+    id, application_name, environment_id, actor, decommissioned_at,
+    repositories, purge_outcome, removed, failure_detail, causation_id
+)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10);
+
+-- name: DeleteSettingsForPlace :exec
+DELETE FROM pd_setting
+WHERE application_name = $1 AND environment_name = $2;
+
+-- name: ListNonSecretSettingReferences :many
+SELECT application_name, setting_key
+FROM pd_setting
+WHERE environment_name = $1 AND secret = false AND value = $2
+ORDER BY application_name ASC, setting_key ASC;

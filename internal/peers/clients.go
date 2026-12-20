@@ -1,0 +1,499 @@
+package peers
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+)
+
+// RemovedArtifact matches ArtifactPurge.RemovedArtifact.
+type RemovedArtifact struct {
+	Type       string   `json:"type"`
+	Repository string   `json:"repository"`
+	Name       string   `json:"name"`
+	Versions   []string `json:"versions"`
+}
+
+// ArtifactsClient calls qits-artifacts-goservice to purge decommissioned artifacts.
+type ArtifactsClient struct {
+	BaseURL string
+	Tokens  TokenSource
+	HTTP    *http.Client
+}
+
+// Purge calls POST /artifacts/api/applications/{application}/purge.
+func (c *ArtifactsClient) Purge(ctx context.Context, application string, repositories []string) ([]RemovedArtifact, error) {
+	client := c.HTTP
+	if client == nil {
+		client = &http.Client{Timeout: 60 * time.Second}
+	}
+	tok, err := mintBearer(ctx, c.Tokens)
+	if err != nil {
+		return nil, err
+	}
+	if repositories == nil {
+		repositories = []string{}
+	}
+	rawBody, _ := json.Marshal(map[string]any{"repositories": repositories})
+	target := strings.TrimRight(c.BaseURL, "/") + "/artifacts/api/applications/" + url.PathEscape(application) + "/purge"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(rawBody))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("qits-artifacts answered %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	var payload struct {
+		Removed []RemovedArtifact `json:"removed"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return nil, err
+	}
+	if payload.Removed == nil {
+		return []RemovedArtifact{}, nil
+	}
+	return payload.Removed, nil
+}
+
+// EgressClient reads and pushes grant tables to qits-egress-service.
+type EgressClient struct {
+	BaseURL string // .../egress/api
+	Tokens  TokenSource
+	HTTP    *http.Client
+}
+
+// HeldVersion returns (version, found, err) from GET /egress/api/grant-table.
+func (c *EgressClient) HeldVersion(ctx context.Context) (int64, bool, error) {
+	client := c.HTTP
+	if client == nil {
+		client = &http.Client{Timeout: 5 * time.Second}
+	}
+	tok, err := mintBearer(ctx, c.Tokens)
+	if err != nil {
+		return 0, false, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(c.BaseURL, "/")+"/grant-table", nil)
+	if err != nil {
+		return 0, false, err
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Accept", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, false, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return 0, false, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return 0, false, fmt.Errorf("qits-egress GET grant-table answered %d", resp.StatusCode)
+	}
+	var payload struct {
+		Version int64 `json:"version"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		return 0, false, err
+	}
+	return payload.Version, true, nil
+}
+
+// PutGrantTable pushes raw JSON to PUT /egress/api/grant-table -> (stored, heldNewer, err).
+func (c *EgressClient) PutGrantTable(ctx context.Context, tableJSON []byte) (stored bool, heldNewer int64, err error) {
+	client := c.HTTP
+	if client == nil {
+		client = &http.Client{Timeout: 5 * time.Second}
+	}
+	tok, err := mintBearer(ctx, c.Tokens)
+	if err != nil {
+		return false, 0, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, strings.TrimRight(c.BaseURL, "/")+"/grant-table", bytes.NewReader(tableJSON))
+	if err != nil {
+		return false, 0, err
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return false, 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNoContent || resp.StatusCode == http.StatusOK {
+		return true, 0, nil
+	}
+	if resp.StatusCode == http.StatusConflict {
+		var payload struct {
+			Held int64 `json:"held"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&payload)
+		return false, payload.Held, nil
+	}
+	body, _ := io.ReadAll(resp.Body)
+	return false, 0, fmt.Errorf("qits-egress PUT grant-table answered %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+}
+
+// PublicCert is a certificate bundle returned by qits-certificates.
+type PublicCert struct {
+	Serial string
+	Names  []string
+	Chain  string
+	Key    string
+}
+
+// CertificatesClient fetches wildcard and per-app own certificates from qits-certificates.
+type CertificatesClient struct {
+	PublicCertURL string // .../certificates/api/public-certificate
+	Tokens        TokenSource
+	HTTP          *http.Client
+}
+
+func (c *CertificatesClient) ownBaseURL() string {
+	u := strings.TrimRight(c.PublicCertURL, "/")
+	if strings.HasSuffix(u, "/public-certificate") {
+		return strings.TrimSuffix(u, "/public-certificate") + "/own-certificates"
+	}
+	return u + "/own-certificates"
+}
+
+// FetchWildcard calls GET /certificates/api/public-certificate -> (cert, available, err).
+func (c *CertificatesClient) FetchWildcard(ctx context.Context) (PublicCert, bool, error) {
+	client := c.HTTP
+	if client == nil {
+		client = &http.Client{Timeout: 5 * time.Second}
+	}
+	tok, err := mintBearer(ctx, c.Tokens)
+	if err != nil {
+		return PublicCert{}, false, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.PublicCertURL, nil)
+	if err != nil {
+		return PublicCert{}, false, err
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Accept", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return PublicCert{}, false, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusServiceUnavailable {
+		return PublicCert{}, false, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return PublicCert{}, false, fmt.Errorf("qits-certificates answered %d", resp.StatusCode)
+	}
+	cert, err := decodePublicCert(resp.Body)
+	return cert, err == nil, err
+}
+
+// PutOwn calls PUT /certificates/api/own-certificates/{application}.
+func (c *CertificatesClient) PutOwn(ctx context.Context, app string, names []string) (PublicCert, error) {
+	client := c.HTTP
+	if client == nil {
+		client = &http.Client{Timeout: 5 * time.Second}
+	}
+	tok, err := mintBearer(ctx, c.Tokens)
+	if err != nil {
+		return PublicCert{}, err
+	}
+	raw, _ := json.Marshal(map[string]any{"names": names})
+	target := c.ownBaseURL() + "/" + url.PathEscape(app)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, target, bytes.NewReader(raw))
+	if err != nil {
+		return PublicCert{}, err
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return PublicCert{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		return PublicCert{}, fmt.Errorf("qits-certificates PUT own-certificates/%s answered %d: %s", app, resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	return decodePublicCert(resp.Body)
+}
+
+// DeleteOwn calls DELETE /certificates/api/own-certificates/{application}.
+func (c *CertificatesClient) DeleteOwn(ctx context.Context, app string) error {
+	client := c.HTTP
+	if client == nil {
+		client = &http.Client{Timeout: 5 * time.Second}
+	}
+	tok, err := mintBearer(ctx, c.Tokens)
+	if err != nil {
+		return err
+	}
+	target := c.ownBaseURL() + "/" + url.PathEscape(app)
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, target, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 || resp.StatusCode == http.StatusNotFound {
+		return nil
+	}
+	return fmt.Errorf("qits-certificates DELETE own-certificates/%s answered %d", app, resp.StatusCode)
+}
+
+func decodePublicCert(r io.Reader) (PublicCert, error) {
+	var payload struct {
+		Serial      string   `json:"serial"`
+		Names       []string `json:"names"`
+		Chain       string   `json:"chain"`
+		Certificate string   `json:"certificate"`
+		Key         string   `json:"key"`
+	}
+	if err := json.NewDecoder(r).Decode(&payload); err != nil {
+		return PublicCert{}, err
+	}
+	chain := payload.Chain
+	if chain == "" {
+		chain = payload.Certificate
+	}
+	return PublicCert{
+		Serial: payload.Serial,
+		Names:  payload.Names,
+		Chain:  chain,
+		Key:    payload.Key,
+	}, nil
+}
+
+// ProjectSummary is one entry from GET /projects/api/projects.
+type ProjectSummary struct {
+	ID   string
+	Slug string
+}
+
+// ProjectsClient reads projects and manages hold issues in qits-projects-goservice.
+type ProjectsClient struct {
+	BaseURL string // .../projects/api
+	Tokens  TokenSource
+	HTTP    *http.Client
+}
+
+// ListProjects calls GET /projects/api/projects.
+func (c *ProjectsClient) ListProjects(ctx context.Context) ([]ProjectSummary, error) {
+	client := c.HTTP
+	if client == nil {
+		client = &http.Client{Timeout: 5 * time.Second}
+	}
+	tok, err := mintBearer(ctx, c.Tokens)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(c.BaseURL, "/")+"/projects", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Accept", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("qits-projects GET /projects answered %d", resp.StatusCode)
+	}
+	var payload struct {
+		Entries []struct {
+			Project struct {
+				ID   string `json:"id"`
+				Slug string `json:"slug"`
+			} `json:"project"`
+		} `json:"entries"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		return nil, err
+	}
+	out := make([]ProjectSummary, 0, len(payload.Entries))
+	for _, e := range payload.Entries {
+		if e.Project.ID != "" {
+			out = append(out, ProjectSummary{ID: e.Project.ID, Slug: e.Project.Slug})
+		}
+	}
+	return out, nil
+}
+
+// OpenHoldIssue calls POST /projects/api/work and returns qualifiedId.
+func (c *ProjectsClient) OpenHoldIssue(ctx context.Context, projectID, title, description, relatedTo string) (string, error) {
+	client := c.HTTP
+	if client == nil {
+		client = &http.Client{Timeout: 5 * time.Second}
+	}
+	tok, err := mintBearer(ctx, c.Tokens)
+	if err != nil {
+		return "", err
+	}
+	bodyMap := map[string]any{
+		"archetype":   "ISSUE",
+		"project":     projectID,
+		"title":       title,
+		"description": description,
+	}
+	if relatedTo != "" {
+		bodyMap["relatedTo"] = relatedTo
+	}
+	raw, _ := json.Marshal(bodyMap)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(c.BaseURL, "/")+"/work", bytes.NewReader(raw))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		b, _ := io.ReadAll(resp.Body)
+		return "", fmt.Errorf("qits-projects POST /work answered %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
+	}
+	var out struct {
+		QualifiedID string `json:"qualifiedId"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return "", err
+	}
+	return out.QualifiedID, nil
+}
+
+// ResolveHoldIssue calls POST /projects/api/work/{qualifiedId}/status; 404/409 treated as already closed.
+func (c *ProjectsClient) ResolveHoldIssue(ctx context.Context, qualifiedID, reason string) error {
+	client := c.HTTP
+	if client == nil {
+		client = &http.Client{Timeout: 5 * time.Second}
+	}
+	tok, err := mintBearer(ctx, c.Tokens)
+	if err != nil {
+		return err
+	}
+	raw, _ := json.Marshal(map[string]string{"target": "RESOLVED", "reason": reason})
+	target := strings.TrimRight(c.BaseURL, "/") + "/work/" + url.PathEscape(qualifiedID) + "/status"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusConflict {
+		return nil
+	}
+	return fmt.Errorf("qits-projects resolve %s answered %d", qualifiedID, resp.StatusCode)
+}
+
+// HeldReleaseRequest is the metadata HoldIssues reads from qits-release-service.
+type HeldReleaseRequest struct {
+	Holder   string
+	Reason   string
+	WorkItem string
+}
+
+// ReleaseClient reads held release requests from qits-release-service.
+type ReleaseClient struct {
+	BaseURL string // .../release/api
+	Tokens  TokenSource
+	HTTP    *http.Client
+}
+
+// GetReleaseRequest calls GET /release/api/repositories/{repoId}/release-requests/{qualifiedId}.
+func (c *ReleaseClient) GetReleaseRequest(ctx context.Context, repoID, qualifiedID string) (HeldReleaseRequest, bool, error) {
+	client := c.HTTP
+	if client == nil {
+		client = &http.Client{Timeout: 5 * time.Second}
+	}
+	tok, err := mintBearer(ctx, c.Tokens)
+	if err != nil {
+		return HeldReleaseRequest{}, false, err
+	}
+	target := strings.TrimRight(c.BaseURL, "/") + "/repositories/" + url.PathEscape(repoID) + "/release-requests/" + url.PathEscape(qualifiedID)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return HeldReleaseRequest{}, false, err
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Accept", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return HeldReleaseRequest{}, false, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return HeldReleaseRequest{}, false, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return HeldReleaseRequest{}, false, fmt.Errorf("qits-release answered %d", resp.StatusCode)
+	}
+	var payload struct {
+		Request struct {
+			DeployHoldBy     string `json:"deployHoldBy"`
+			DeployHoldReason string `json:"deployHoldReason"`
+			Sources          []struct {
+				Name string `json:"name"`
+			} `json:"sources"`
+		} `json:"request"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		return HeldReleaseRequest{}, false, err
+	}
+	workItem := ""
+	for _, src := range payload.Request.Sources {
+		if strings.HasPrefix(src.Name, "ticket/") {
+			workItem = strings.TrimPrefix(src.Name, "ticket/")
+			break
+		}
+		if strings.HasPrefix(src.Name, "epic/") {
+			workItem = strings.TrimPrefix(src.Name, "epic/")
+			break
+		}
+	}
+	return HeldReleaseRequest{
+		Holder:   payload.Request.DeployHoldBy,
+		Reason:   payload.Request.DeployHoldReason,
+		WorkItem: workItem,
+	}, true, nil
+}
+
+func mintBearer(ctx context.Context, tokens TokenSource) (string, error) {
+	if tokens == nil {
+		return "", fmt.Errorf("no bearer token source configured")
+	}
+	tok, err := tokens.Token(ctx)
+	if err != nil || strings.TrimSpace(tok) == "" {
+		return "", fmt.Errorf("could not mint bearer token: %v", err)
+	}
+	return tok, nil
+}

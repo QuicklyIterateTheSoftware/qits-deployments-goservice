@@ -1,0 +1,825 @@
+package swarm
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
+)
+
+const (
+	recreateDrainMargin = 30 * time.Second
+	dockerSocketPath    = "/var/run/docker.sock"
+)
+
+// Apply creates, updates, or recreates a Docker Swarm service to match s.
+// Returns ApplyHandedOff when updating this process's own Swarm service.
+func (d *Driver) Apply(ctx context.Context, s ServiceSpec) (ApplyOutcome, error) {
+	own := d.SelfServiceName(ctx)
+	isSelf := own != "" && (own == s.ServiceName || own == "qits_"+s.ServiceName)
+	target := s.ServiceName
+	if isSelf {
+		target = own
+		if s.RenamedFrom != "" {
+			return "", fmt.Errorf("cannot rename own service %s from %s in-place", own, s.RenamedFrom)
+		}
+	}
+
+	// Ensure certificate secrets if TLS is active and certificate binding provided.
+	certSecrets, err := d.ensureCertificateSecrets(ctx, s)
+	if err != nil {
+		return "", err
+	}
+
+	// Compute desired DNS list for private non-resolver services.
+	var wantedDNS []string
+	var upstreamMissing bool
+	wantsDNS := s.Exposure == spec.ExposurePrivate && !isResolverApp(s.ApplicationName, s.Access.DNSResolver, d.Cfg.ResolverApplications)
+	if wantsDNS {
+		wantedDNS, upstreamMissing = d.WantedDNS(ctx)
+	}
+
+	// Self-deployment path: single rolling update, never recreate, returns HANDED_OFF.
+	if isSelf {
+		liveEnv, _ := d.InspectEnv(ctx, target)
+		liveDNS, _ := d.InspectDNS(ctx, target)
+		liveSecrets := d.inspectSecrets(ctx, target)
+		liveMounts := d.inspectMounts(ctx, target)
+		liveNets := d.AttachedNetworks(ctx, []string{target})[target]
+
+		var dnsPlan ResolverMovePlan
+		if wantsDNS && !upstreamMissing && len(wantedDNS) > 0 {
+			dnsPlan = PlanResolverMove(liveDNS, wantedDNS)
+		}
+		argv := d.buildSelfUpdateArgv(s, target, liveEnv, liveSecrets, liveMounts, liveNets, certSecrets, dnsPlan)
+		res, err := d.docker(ctx, argv...)
+		if err != nil {
+			return "", err
+		}
+		if res.ExitCode != 0 {
+			return "", fmt.Errorf("self-update of %s failed: %s", target, res.Combined())
+		}
+		return ApplyHandedOff, nil
+	}
+
+	// Non-self deployment: check if service exists.
+	exists := d.ServiceExists(ctx, target)
+	if !exists {
+		if wantsDNS && upstreamMissing {
+			return "", fmt.Errorf("private service %s has resolver VIP but no upstream DNS servers; refusing to create", target)
+		}
+		argv := d.buildCreateArgv(s, target, certSecrets, wantedDNS)
+		res, err := d.docker(ctx, argv...)
+		if err != nil {
+			return "", err
+		}
+		if res.ExitCode != 0 {
+			return "", fmt.Errorf("docker service create %s failed: %s", target, res.Combined())
+		}
+		return ApplyApplied, nil
+	}
+
+	// Existing service: decide update vs recreate.
+	liveEnv, _ := d.InspectEnv(ctx, target)
+	liveDNS, _ := d.InspectDNS(ctx, target)
+	liveSecrets := d.inspectSecrets(ctx, target)
+	liveMounts := d.inspectMounts(ctx, target)
+	liveNets := d.AttachedNetworks(ctx, []string{target})[target]
+
+	var dnsPlan ResolverMovePlan
+	if wantsDNS {
+		if upstreamMissing {
+			d.log().Warn("upstream DNS missing during update; keeping live DNS", "service", target)
+		} else if len(wantedDNS) > 0 {
+			dnsPlan = PlanResolverMove(liveDNS, wantedDNS)
+		}
+	}
+
+	needsRecreate := false
+	if dnsPlan.Kind == ResolverMoveRecreate {
+		needsRecreate = true
+	}
+	if s.PlacementNetwork != "" && !liveNets[s.PlacementNetwork] {
+		needsRecreate = true
+	}
+	if s.Exposure == spec.ExposureIsolated && len(liveNets) > 0 {
+		needsRecreate = true
+	}
+	// Missing declared private/shared volume mounts require recreate.
+	for _, v := range s.Volumes {
+		if _, ok := liveMounts[v.Target]; !ok {
+			needsRecreate = true
+			break
+		}
+	}
+
+	if needsRecreate {
+		if wantsDNS && upstreamMissing {
+			return "", fmt.Errorf("private service %s has resolver VIP but no upstream DNS servers; refusing to recreate", target)
+		}
+		if err := d.RemoveService(ctx, target); err != nil {
+			return "", err
+		}
+		if err := d.waitDrained(ctx, target, s); err != nil {
+			return "", err
+		}
+		argv := d.buildCreateArgv(s, target, certSecrets, wantedDNS)
+		res, err := d.docker(ctx, argv...)
+		if err != nil {
+			return "", err
+		}
+		if res.ExitCode != 0 {
+			return "", fmt.Errorf("docker service create (recreate) %s failed: %s", target, res.Combined())
+		}
+		return ApplyApplied, nil
+	}
+
+	argv := d.buildUpdateArgv(s, target, liveEnv, liveSecrets, liveMounts, liveNets, certSecrets, dnsPlan)
+	res, err := d.docker(ctx, argv...)
+	if err != nil {
+		return "", err
+	}
+	if res.ExitCode != 0 {
+		return "", fmt.Errorf("docker service update %s failed: %s", target, res.Combined())
+	}
+	return ApplyApplied, nil
+}
+
+// AwaitConverged polls docker service inspect UpdateStatus and HealthGate until the deployment
+// converges, rolls back, fails, or times out.
+func (d *Driver) AwaitConverged(ctx context.Context, name string, timeout time.Duration) ConvergeResult {
+	if timeout <= 0 {
+		timeout = d.Cfg.HealthTimeout
+	}
+	deadline := time.Now().Add(timeout)
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		if state, msg, ok := d.updateStatus(ctx, name); ok {
+			switch state {
+			case "completed":
+				if p := d.Observe(ctx, name); p.Healthy() {
+					return ConvergeResult{Status: ConvergeHealthy}
+				}
+			case "rollback_completed":
+				return ConvergeResult{Status: ConvergeRolledBack, Detail: msg}
+			case "paused", "rollback_paused":
+				return ConvergeResult{Status: ConvergeFailed, Detail: msg}
+			case "":
+				// Freshly created service has no UpdateStatus: check HealthGate directly.
+				if p := d.Observe(ctx, name); p.Healthy() {
+					return ConvergeResult{Status: ConvergeHealthy}
+				}
+			}
+		} else {
+			if p := d.Observe(ctx, name); p.Gone != "" {
+				return ConvergeResult{Status: ConvergeFailed, Detail: "service disappeared: " + p.Gone}
+			}
+		}
+
+		if time.Now().After(deadline) {
+			return ConvergeResult{Status: ConvergeFailed, Detail: fmt.Sprintf("service %s did not converge within %s", name, timeout)}
+		}
+		select {
+		case <-ctx.Done():
+			return ConvergeResult{Status: ConvergeFailed, Detail: ctx.Err().Error()}
+		case <-ticker.C:
+		}
+	}
+}
+
+func (d *Driver) updateStatus(ctx context.Context, service string) (state, message string, ok bool) {
+	res, err := d.docker(ctx, "service", "inspect", "--format",
+		"{{if .UpdateStatus}}{{.UpdateStatus.State}}|{{.UpdateStatus.Message}}{{else}}|{{end}}", service)
+	if err != nil || res.ExitCode != 0 {
+		return "", "", false
+	}
+	s, m, _ := strings.Cut(strings.TrimSpace(res.Stdout), "|")
+	return s, m, true
+}
+
+func (d *Driver) waitDrained(ctx context.Context, service string, s ServiceSpec) error {
+	grace := s.StopGracePeriod
+	if grace <= 0 {
+		grace = spec.DefaultStopGracePeriod
+	}
+	deadline := time.Now().Add(grace + recreateDrainMargin)
+	hasPrivateVol := false
+	for _, v := range s.Volumes {
+		if v.Scope == spec.VolumePrivate {
+			hasPrivateVol = true
+			break
+		}
+	}
+	for {
+		res, err := d.docker(ctx, "ps", "--quiet", "--filter", "label=com.docker.swarm.service.name="+service)
+		if err == nil && res.ExitCode == 0 && strings.TrimSpace(res.Stdout) == "" {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			if hasPrivateVol {
+				return fmt.Errorf("previous tasks of %s did not drain within %s; refusing to start second writer on private volume", service, grace+recreateDrainMargin)
+			}
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+type certSecretPair struct {
+	CertSecret string
+	KeySecret  string
+}
+
+func (d *Driver) ensureCertificateSecrets(ctx context.Context, s ServiceSpec) (certSecretPair, error) {
+	if !s.Access.ServesTLS() {
+		return certSecretPair{}, nil
+	}
+	var certRes *ResourceBinding
+	for i := range s.Resources {
+		if s.Resources[i].Name == domain.CertificateResource && s.Resources[i].CertPEM != "" && s.Resources[i].CertKey != "" {
+			certRes = &s.Resources[i]
+			break
+		}
+	}
+	if certRes == nil {
+		return certSecretPair{}, nil
+	}
+	serial := certRes.Values["SERIAL"]
+	if serial == "" {
+		serial = s.CertificateSerial
+	}
+	canonical := CanonicalSerial(serial)
+	if canonical == "" {
+		sum := sha256.Sum256([]byte(certRes.CertPEM + "\n" + certRes.CertKey))
+		canonical = hex.EncodeToString(sum[:8])
+	}
+	if len(canonical) > 40 {
+		canonical = canonical[:40]
+	}
+	certName := fmt.Sprintf("qits-tls-%s-crt", canonical)
+	keyName := fmt.Sprintf("qits-tls-%s-key", canonical)
+
+	if err := d.ensureSecret(ctx, certName, serial, certRes.CertPEM); err != nil {
+		return certSecretPair{}, err
+	}
+	if err := d.ensureSecret(ctx, keyName, serial, certRes.CertKey); err != nil {
+		return certSecretPair{}, err
+	}
+	return certSecretPair{CertSecret: certName, KeySecret: keyName}, nil
+}
+
+func (d *Driver) ensureSecret(ctx context.Context, name, serial, content string) error {
+	ins, err := d.docker(ctx, "secret", "inspect", "--format", "{{.ID}}", name)
+	if err == nil && ins.ExitCode == 0 && strings.TrimSpace(ins.Stdout) != "" {
+		return nil
+	}
+	args := []string{"secret", "create"}
+	if serial != "" {
+		args = append(args, "--label", domain.LabelCertificateSerial+"="+serial)
+	}
+	args = append(args, name, "-")
+	res, err := d.dockerStdin(ctx, content, args...)
+	if err != nil {
+		return err
+	}
+	if res.ExitCode != 0 && !strings.Contains(strings.ToLower(res.Combined()), "already exists") {
+		return fmt.Errorf("docker secret create %s failed: %s", name, res.Combined())
+	}
+	return nil
+}
+
+func (d *Driver) inspectSecrets(ctx context.Context, service string) map[string]string {
+	res, err := d.docker(ctx, "service", "inspect", "--format",
+		"{{range .Spec.TaskTemplate.ContainerSpec.Secrets}}{{.SecretName}}|{{.File.Name}}{{println}}{{end}}", service)
+	if err != nil || res.ExitCode != 0 {
+		return nil
+	}
+	out := map[string]string{}
+	for _, line := range strings.Split(res.Stdout, "\n") {
+		name, target, ok := strings.Cut(strings.TrimSpace(line), "|")
+		if ok && name != "" {
+			out[name] = target
+		}
+	}
+	return out
+}
+
+func (d *Driver) inspectMounts(ctx context.Context, service string) map[string]string {
+	res, err := d.docker(ctx, "service", "inspect", "--format",
+		"{{range .Spec.TaskTemplate.ContainerSpec.Mounts}}{{.Source}}|{{.Target}}{{println}}{{end}}", service)
+	if err != nil || res.ExitCode != 0 {
+		return nil
+	}
+	out := map[string]string{}
+	for _, line := range strings.Split(res.Stdout, "\n") {
+		src, dst, ok := strings.Cut(strings.TrimSpace(line), "|")
+		if ok && dst != "" {
+			out[dst] = src
+		}
+	}
+	return out
+}
+
+func (d *Driver) buildCreateArgv(s ServiceSpec, target string, secrets certSecretPair, dns []string) []string {
+	args := []string{"service", "create", "--detach", "--name", target}
+	replicas := s.Replicas
+	if replicas <= 0 {
+		replicas = spec.DefaultReplicas
+	}
+	args = append(args, "--replicas", strconv.Itoa(replicas))
+	args = append(args, "--no-resolve-image")
+	if d.Cfg.RegistryAuth {
+		args = append(args, "--with-registry-auth")
+	}
+
+	if s.Exposure != spec.ExposureIsolated && s.PlacementNetwork != "" {
+		if len(s.Aliases) == 0 {
+			args = append(args, "--network", s.PlacementNetwork)
+		} else {
+			parts := []string{"name=" + s.PlacementNetwork}
+			for _, a := range s.Aliases {
+				parts = append(parts, "alias="+a)
+			}
+			args = append(args, "--network", strings.Join(parts, ","))
+		}
+	}
+
+	for _, ns := range dns {
+		args = append(args, "--dns", ns)
+	}
+
+	args = append(args, "--restart-condition", "any", "--init")
+	if s.Memory != "" {
+		args = append(args, "--limit-memory", s.Memory)
+	}
+	for _, capName := range s.CapAdd {
+		args = append(args, "--cap-add", capName)
+	}
+	for _, sysctl := range s.Sysctls {
+		args = append(args, "--sysctl", sysctl)
+	}
+
+	// Bookkeeping labels on both service and task container.
+	for _, kv := range bookkeepingLabels(s) {
+		args = append(args, "--label", kv, "--container-label", kv)
+	}
+	// Service-only labels.
+	addLabels, _ := serviceOnlyLabels(s)
+	for _, kv := range addLabels {
+		args = append(args, "--label", kv)
+	}
+
+	// Certificate secrets.
+	if secrets.CertSecret != "" && secrets.KeySecret != "" {
+		args = append(args,
+			"--secret", fmt.Sprintf("source=%s,target=qits-tls.crt,uid=0,gid=0,mode=0440", secrets.CertSecret),
+			"--secret", fmt.Sprintf("source=%s,target=qits-tls.key,uid=0,gid=0,mode=0440", secrets.KeySecret),
+		)
+	}
+
+	// Health check & update/rollback policies.
+	args = append(args, d.healthAndUpdateArgs(s, secrets.CertSecret != "")...)
+
+	// Deployer env vars in exact canonical order.
+	deployerEnvs := d.deployerEnvVars(s, secrets.CertSecret != "")
+	for _, kv := range deployerEnvs {
+		args = append(args, "--env", kv)
+	}
+
+	// Mounts (declared volumes first, then binds, deduped by target).
+	seenTarget := map[string]bool{}
+	var groups []string
+	for _, v := range s.Volumes {
+		if seenTarget[v.Target] {
+			continue
+		}
+		seenTarget[v.Target] = true
+		src := v.Name
+		if v.Scope == spec.VolumePrivate {
+			src = fmt.Sprintf("qits_%s_%s_%s", strings.ReplaceAll(s.EnvironmentName, "-", "_"), strings.ReplaceAll(s.ApplicationName, "-", "_"), v.Name)
+		}
+		m := fmt.Sprintf("type=volume,source=%s,target=%s", src, v.Target)
+		if v.ReadOnly {
+			m += ",readonly"
+		}
+		args = append(args, "--mount", m)
+	}
+	for _, b := range s.Binds {
+		if seenTarget[b.Target] {
+			continue
+		}
+		seenTarget[b.Target] = true
+		m := fmt.Sprintf("type=bind,source=%s,target=%s", b.Source, b.Target)
+		if b.ReadOnly {
+			m += ",readonly"
+		}
+		args = append(args, "--mount", m)
+		if b.Source == dockerSocketPath {
+			if gid, ok := socketGID(dockerSocketPath); ok {
+				groups = append(groups, gid)
+			}
+		}
+	}
+
+	// Published ports.
+	pubMode := s.PublishMode
+	if pubMode == "" {
+		pubMode = spec.PublishModeHost
+	}
+	for _, p := range s.Publishes {
+		proto := p.Protocol
+		if proto == "" {
+			proto = "tcp"
+		}
+		args = append(args, "--publish", fmt.Sprintf("published=%s,target=%d,protocol=%s,mode=%s", p.Published, p.Target, proto, pubMode))
+	}
+	for _, g := range groups {
+		args = append(args, "--group", g)
+	}
+
+	// Settings/extras env overrides (sorted by key, appended last).
+	extraKeys := sortedKeys(s.ExtraEnv)
+	for _, k := range extraKeys {
+		args = append(args, "--env", k+"="+s.ExtraEnv[k])
+	}
+
+	args = append(args, s.ImageRef)
+	return args
+}
+
+func (d *Driver) buildUpdateArgv(s ServiceSpec, target string, liveEnv, liveSecrets, liveMounts map[string]string, liveNets map[string]bool, secrets certSecretPair, dnsPlan ResolverMovePlan) []string {
+	return d.buildUpdateCommon(s, target, false, liveEnv, liveSecrets, liveMounts, liveNets, secrets, dnsPlan)
+}
+
+func (d *Driver) buildSelfUpdateArgv(s ServiceSpec, target string, liveEnv, liveSecrets, liveMounts map[string]string, liveNets map[string]bool, secrets certSecretPair, dnsPlan ResolverMovePlan) []string {
+	return d.buildUpdateCommon(s, target, true, liveEnv, liveSecrets, liveMounts, liveNets, secrets, dnsPlan)
+}
+
+func (d *Driver) buildUpdateCommon(s ServiceSpec, target string, isSelf bool, liveEnv, liveSecrets, liveMounts map[string]string, liveNets map[string]bool, secrets certSecretPair, dnsPlan ResolverMovePlan) []string {
+	args := []string{"service", "update", "--detach"}
+
+	// Certificate secrets delta.
+	if secrets.CertSecret != "" && secrets.KeySecret != "" {
+		for existing := range liveSecrets {
+			if existing != secrets.CertSecret && existing != secrets.KeySecret && strings.HasPrefix(existing, "qits-tls-") {
+				args = append(args, "--secret-rm", existing)
+			}
+		}
+		if _, ok := liveSecrets[secrets.CertSecret]; !ok {
+			args = append(args, "--secret-add", fmt.Sprintf("source=%s,target=qits-tls.crt,uid=0,gid=0,mode=0440", secrets.CertSecret))
+		}
+		if _, ok := liveSecrets[secrets.KeySecret]; !ok {
+			args = append(args, "--secret-add", fmt.Sprintf("source=%s,target=qits-tls.key,uid=0,gid=0,mode=0440", secrets.KeySecret))
+		}
+	} else if !s.Access.ServesTLS() {
+		for existing := range liveSecrets {
+			if strings.HasPrefix(existing, "qits-tls-") {
+				args = append(args, "--secret-rm", existing)
+			}
+		}
+	}
+
+	// Missing binds + docker socket group.
+	for _, b := range s.Binds {
+		if _, ok := liveMounts[b.Target]; !ok {
+			m := fmt.Sprintf("type=bind,source=%s,target=%s", b.Source, b.Target)
+			if b.ReadOnly {
+				m += ",readonly"
+			}
+			args = append(args, "--mount-add", m)
+			if b.Source == dockerSocketPath {
+				if gid, ok := socketGID(dockerSocketPath); ok {
+					args = append(args, "--group-add", gid)
+				}
+			}
+		}
+	}
+
+	// Service-only labels.
+	addLabels, rmLabels := serviceOnlyLabels(s)
+	for _, kv := range addLabels {
+		args = append(args, "--label-add", kv)
+	}
+	for _, k := range rmLabels {
+		args = append(args, "--label-rm", k)
+	}
+
+	replicas := s.Replicas
+	if replicas <= 0 {
+		replicas = spec.DefaultReplicas
+	}
+	args = append(args, "--no-resolve-image", "--image", s.ImageRef, "--replicas", strconv.Itoa(replicas))
+	if d.Cfg.RegistryAuth {
+		args = append(args, "--with-registry-auth")
+	}
+
+	// Bookkeeping labels on service and container.
+	for _, kv := range bookkeepingLabels(s) {
+		args = append(args, "--label-add", kv, "--container-label-add", kv)
+	}
+
+	args = append(args, d.healthAndUpdateArgs(s, secrets.CertSecret != "" || len(liveSecrets) > 0)...)
+	args = append(args, "--init")
+	if s.Memory != "" {
+		args = append(args, "--limit-memory", s.Memory)
+	}
+	for _, capName := range s.CapAdd {
+		args = append(args, "--cap-add", capName)
+	}
+	for _, sysctl := range s.Sysctls {
+		args = append(args, "--sysctl-add", sysctl)
+	}
+
+	// Env add/rm diff.
+	stated := map[string]bool{}
+	for _, kv := range d.deployerEnvVars(s, secrets.CertSecret != "" || len(liveSecrets) > 0) {
+		k, _, _ := strings.Cut(kv, "=")
+		stated[k] = true
+		args = append(args, "--env-add", kv)
+	}
+	for _, k := range sortedKeys(s.ExtraEnv) {
+		stated[k] = true
+		args = append(args, "--env-add", k+"="+s.ExtraEnv[k])
+	}
+	// Always remove retired certificate env vars if present.
+	for _, retired := range []string{"QITS_RESOURCE_CERTIFICATE_PEM", "QITS_RESOURCE_CERTIFICATE_KEY"} {
+		if _, exists := liveEnv[retired]; exists {
+			args = append(args, "--env-rm", retired)
+		}
+	}
+	for _, k := range sortedKeys(liveEnv) {
+		if stated[k] || KeptByDeployer(k) {
+			continue
+		}
+		if k == "QITS_RESOURCE_CERTIFICATE_PEM" || k == "QITS_RESOURCE_CERTIFICATE_KEY" {
+			continue
+		}
+		args = append(args, "--env-rm", k)
+	}
+
+	// Extra networks removal (and self-update placement move).
+	for netName := range liveNets {
+		if netName != s.PlacementNetwork {
+			args = append(args, "--network-rm", netName)
+		}
+	}
+	if isSelf && s.PlacementNetwork != "" && !liveNets[s.PlacementNetwork] {
+		parts := []string{"name=" + s.PlacementNetwork}
+		for _, a := range s.Aliases {
+			parts = append(parts, "alias="+a)
+		}
+		args = append(args, "--network-add", strings.Join(parts, ","))
+	}
+
+	// Rolling DNS updates.
+	if dnsPlan.Kind == ResolverMoveRolling || (isSelf && dnsPlan.Kind != ResolverMoveNone) {
+		for _, rm := range dnsPlan.Removals {
+			args = append(args, "--dns-rm", rm)
+		}
+		for _, add := range dnsPlan.Additions {
+			args = append(args, "--dns-add", add)
+		}
+	}
+
+	args = append(args, target)
+	return args
+}
+
+func (d *Driver) healthAndUpdateArgs(s ServiceSpec, hasCert bool) []string {
+	healthCmd := d.buildHealthCmd(s, hasCert)
+	startPeriod := d.Cfg.HealthStartPeriod
+	for _, rb := range s.Resources {
+		if _, hasMove := rb.Values["MOVE"]; hasMove {
+			startPeriod += d.Cfg.SelfMoveTimeout
+			break
+		}
+	}
+	order := s.UpdateOrder
+	if order == "" {
+		order = spec.UpdateOrderStartFirst
+	}
+	monitor := d.Cfg.UpdateMonitor
+	if isResolverApp(s.ApplicationName, s.Access.DNSResolver, d.Cfg.ResolverApplications) && monitor < startPeriod {
+		monitor = startPeriod
+	}
+	grace := s.StopGracePeriod
+	if grace <= 0 {
+		grace = spec.DefaultStopGracePeriod
+	}
+	args := []string{
+		"--health-cmd", healthCmd,
+		"--health-interval", formatDockerDuration(d.Cfg.HealthInterval),
+		"--health-retries", strconv.Itoa(d.Cfg.HealthRetries),
+		"--health-start-period", formatDockerDuration(startPeriod),
+		"--update-order", string(order),
+		"--update-parallelism", "1",
+		"--rollback-order", string(order),
+		"--update-monitor", formatDockerDuration(monitor),
+		"--update-failure-action", "rollback",
+		"--stop-grace-period", formatDockerDuration(grace),
+	}
+	return args
+}
+
+func (d *Driver) buildHealthCmd(s ServiceSpec, hasCert bool) string {
+	if s.HealthCmd != "" {
+		return s.HealthCmd
+	}
+	hp := s.HealthPath
+	if hp == "" {
+		hp = "/q/health/ready"
+	}
+	plain := "curl -fsS http://localhost:8080" + hp
+	tlsDisabled := strings.EqualFold(s.ExtraEnv["QITS_INGRESS_TLS_ENABLED"], "false")
+	probesTLS := s.Access.ServesTLS() && hasCert && len(s.Access.ServedHosts) > 0 && !tlsDisabled
+	if !probesTLS {
+		return plain + " || exit 1"
+	}
+	host := s.Access.ServedHosts[0]
+	port := 443
+	for _, p := range s.Publishes {
+		if p.Published == "443" && (p.Protocol == "" || p.Protocol == "tcp") {
+			port = p.Target
+			break
+		}
+	}
+	authority := host
+	if port != 443 {
+		authority = fmt.Sprintf("%s:%d", host, port)
+	}
+	resolve := fmt.Sprintf(" --resolve %s:%d:127.0.0.1 https://%s", host, port, authority)
+	if s.Access.PublicName {
+		return plain + " && curl -sSk -o /dev/null --max-time 5" + resolve + "/ || exit 1"
+	}
+	return plain + " && curl -fsSk --max-time 5" + resolve + hp + " || exit 1"
+}
+
+func bookkeepingLabels(s ServiceSpec) []string {
+	var out []string
+	if s.EnvironmentID != "" {
+		out = append(out, domain.LabelEnvironment+"="+s.EnvironmentID)
+	}
+	out = append(out,
+		domain.LabelApplication+"="+s.ApplicationID,
+		domain.LabelDeployment+"="+s.DeploymentID,
+		domain.LabelAvailableOnEnv+"="+strconv.FormatBool(s.AvailableOnEnv),
+		domain.LabelAppName+"="+s.ApplicationName,
+	)
+	return out
+}
+
+func serviceOnlyLabels(s ServiceSpec) (add []string, rm []string) {
+	exp := s.Exposure
+	if exp == "" {
+		exp = spec.ExposurePublic
+	}
+	add = append(add, domain.LabelExposure+"="+string(exp))
+	if exp == spec.ExposureIsolated || s.PlacementNetwork == "" {
+		rm = append(rm, domain.LabelPlacement)
+	} else {
+		add = append(add, domain.LabelPlacement+"="+s.PlacementNetwork)
+	}
+	port := s.Routing.UpstreamPort
+	if port <= 0 {
+		port = domain.DefaultUpstreamPort
+	}
+	add = append(add,
+		domain.LabelHosts+"="+strings.Join(s.Routing.Hosts, ","),
+		domain.LabelRoutes+"="+strings.Join(s.Routing.Routes, ","),
+		domain.LabelUpstreamPort+"="+strconv.Itoa(port),
+	)
+	if s.Routing.ApiDocs != "" {
+		add = append(add, domain.LabelApiDocs+"="+s.Routing.ApiDocs)
+	} else {
+		rm = append(rm, domain.LabelApiDocs)
+	}
+	if len(s.Routing.Navigation) > 0 {
+		add = append(add, domain.LabelNavigation+"="+formatNavigationLabel(s.Routing.Navigation))
+	} else {
+		rm = append(rm, domain.LabelNavigation)
+	}
+	if s.Access.Ingress == spec.IngressDirect {
+		add = append(add, domain.LabelIngress+"=direct")
+	} else {
+		rm = append(rm, domain.LabelIngress)
+	}
+	if s.Access.ServesTLS() {
+		add = append(add, domain.LabelTLS+"="+string(s.Access.TLS))
+		if s.Access.CertificateReload != "" {
+			add = append(add, domain.LabelCertificateReload+"="+string(s.Access.CertificateReload))
+		} else {
+			rm = append(rm, domain.LabelCertificateReload)
+		}
+		if len(s.Access.ServedHosts) > 0 {
+			add = append(add, domain.LabelServedHosts+"="+strings.Join(s.Access.ServedHosts, ","))
+		} else {
+			rm = append(rm, domain.LabelServedHosts)
+		}
+		if s.CertificateSerial != "" {
+			add = append(add, domain.LabelCertificateSerial+"="+s.CertificateSerial)
+		}
+		// Note: when servesTLS && serial == "", keep existing certificate-serial label!
+	} else {
+		rm = append(rm, domain.LabelTLS, domain.LabelCertificateReload, domain.LabelServedHosts, domain.LabelCertificateSerial)
+	}
+	if s.Access.PublicName {
+		add = append(add, domain.LabelPublicName+"=true")
+		if s.PublicClaimDigest != "" {
+			add = append(add, domain.LabelPublicClaims+"="+s.PublicClaimDigest)
+		}
+		if s.TrustAnchorsDigest != "" {
+			add = append(add, domain.LabelTrustAnchors+"="+s.TrustAnchorsDigest)
+		}
+	} else {
+		rm = append(rm, domain.LabelPublicName, domain.LabelPublicClaims, domain.LabelTrustAnchors)
+	}
+	if s.Access.TakesHostFrom != "" {
+		add = append(add, domain.LabelTakesHostFrom+"="+s.Access.TakesHostFrom)
+	} else {
+		rm = append(rm, domain.LabelTakesHostFrom)
+	}
+	return add, rm
+}
+
+func (d *Driver) deployerEnvVars(s ServiceSpec, hasCert bool) []string {
+	var out []string
+	if s.EnvironmentName != "" {
+		out = append(out, domain.EnvEnvironment+"="+s.EnvironmentName)
+	}
+	out = append(out, domain.EnvApplication+"="+s.ApplicationName)
+	if s.Variant != "" {
+		out = append(out, domain.EnvVariant+"="+s.Variant)
+	}
+	if d.Cfg.PlatformDomain != "" {
+		out = append(out, domain.EnvDomain+"="+d.Cfg.PlatformDomain)
+	}
+	if s.TrustAnchorsPEM != "" {
+		out = append(out, domain.EnvTrustAnchors+"="+s.TrustAnchorsPEM)
+	}
+	if s.Access.PublicName && s.PublicClaimTableJSON != "" {
+		out = append(out, domain.EnvPublicClaimTable+"="+s.PublicClaimTableJSON)
+	}
+	envAttr := s.EnvironmentName
+	if envAttr == "" {
+		envAttr = "platform"
+	}
+	otelAttrs := fmt.Sprintf("service.version=%s,deployment.environment.name=%s,service.instance.id=%s",
+		s.CommitSha, envAttr, s.ServiceName)
+	out = append(out,
+		"OTEL_RESOURCE_ATTRIBUTES="+otelAttrs,
+		"QUARKUS_OTEL_RESOURCE_ATTRIBUTES="+otelAttrs,
+		"OTEL_SERVICE_NAME="+s.ApplicationName,
+		"QUARKUS_OTEL_SERVICE_NAME="+s.ApplicationName,
+	)
+	if s.ApplicationName == "qits-oci-postgresql-private" && d.Cfg.PostgresAdminPass != "" {
+		out = append(out, domain.EnvServerPassword+"="+d.Cfg.PostgresAdminPass)
+	}
+	if s.Access.ServesTLS() && hasCert {
+		out = append(out,
+			domain.EnvTLSCertFile+"=/run/secrets/qits-tls.crt",
+			domain.EnvTLSKeyFile+"=/run/secrets/qits-tls.key",
+		)
+	}
+	if s.Access.ServesTLS() && len(s.Access.ServedHosts) > 0 {
+		out = append(out, domain.EnvServedHosts+"="+strings.Join(s.Access.ServedHosts, ","))
+	}
+	for _, rb := range s.Resources {
+		upper := strings.ToUpper(strings.ReplaceAll(rb.Name, "-", "_"))
+		for _, k := range sortedKeys(rb.Values) {
+			if rb.Name == domain.CertificateResource && (k == "PEM" || k == "KEY") {
+				continue
+			}
+			out = append(out, fmt.Sprintf("%s%s_%s=%s", domain.EnvResourcePrefix, upper, k, rb.Values[k]))
+		}
+	}
+	return out
+}
+
+func formatDockerDuration(d time.Duration) string {
+	if d%time.Second == 0 {
+		return fmt.Sprintf("%ds", int64(d/time.Second))
+	}
+	return d.String()
+}
+
+func sortedKeys(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	return keys
+}

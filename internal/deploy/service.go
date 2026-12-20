@@ -1,0 +1,1818 @@
+package deploy
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"qits.wohlben.eu/qits-deployments-goservice/internal/bus"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/certs"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/dbmoves"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/egress"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/hostclaims"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/lock"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/reads"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/resources"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/settings"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/splitcheck"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/toggle"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/topology"
+	"qits.wohlben.eu/qits-integrations-golib/db"
+	"qits.wohlben.eu/qits-integrations-golib/ids"
+)
+
+const (
+	ProjectCompletedLimit = 10
+	MaxOwedAttempts       = 5
+	SpecRetryDeadline     = 60 * time.Minute
+)
+
+var (
+	reRunID   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	reRefID   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,63}$`)
+	reVersion = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$`)
+)
+
+// Door distinguishes manual HTTP intake from bus event intake.
+type Door string
+
+const (
+	DoorManual       Door = "MANUAL"
+	DoorReleaseEvent Door = "RELEASE_EVENT"
+)
+
+// SoftwareReleasedRequest matches POST /deployments/api/events/software-released.
+type SoftwareReleasedRequest struct {
+	RunID                     *string `json:"runId"`
+	RepoID                    string  `json:"repoId"`
+	ProjectID                 *string `json:"projectId"`
+	RepoName                  *string `json:"repoName"`
+	Application               *string `json:"application"`
+	Version                   string  `json:"version"`
+	Priority                  *string `json:"priority"`
+	DeployHold                *bool   `json:"deployHold"`
+	ReleaseRequestQualifiedID *string `json:"releaseRequestQualifiedId"`
+}
+
+// DeploymentRequestDTO matches Java's PdDeploymentRequestDto byte-for-byte.
+type DeploymentRequestDTO struct {
+	ID                        string     `json:"id"`
+	ApplicationName           string     `json:"applicationName"`
+	Variant                   *string    `json:"variant"`
+	Variants                  []string   `json:"variants"`
+	Version                   string     `json:"version"`
+	EnvironmentID             *string    `json:"environmentId"`
+	PackageName               *string    `json:"packageName"`
+	Priority                  *string    `json:"priority"`
+	RepoID                    *string    `json:"repoId"`
+	ProjectID                 *string    `json:"projectId"`
+	QualityGate               string     `json:"qualityGate"`
+	GateDetail                *string    `json:"gateDetail"`
+	DeploymentID              *string    `json:"deploymentId"`
+	CreatedAt                 time.Time  `json:"createdAt"`
+	GateSettledAt             *time.Time `json:"gateSettledAt"`
+	DeploymentStatus          *string    `json:"deploymentStatus"`
+	DeployHold                bool       `json:"deployHold"`
+	ReleaseRequestQualifiedID *string    `json:"releaseRequestQualifiedId"`
+	ApprovedBy                *string    `json:"approvedBy"`
+	ApprovedAt                *time.Time `json:"approvedAt"`
+	DeclinedBy                *string    `json:"declinedBy"`
+	DeclinedAt                *time.Time `json:"declinedAt"`
+}
+
+// DeploymentRequestDetailResponse is returned by GET /approve /decline.
+type DeploymentRequestDetailResponse struct {
+	DeploymentRequest DeploymentRequestDTO `json:"deploymentRequest"`
+	Deployment        *reads.DeploymentDTO `json:"deployment"`
+}
+
+// ReleaseInput is an internal release announcement queued onto the worker.
+type ReleaseInput struct {
+	EventID                   string
+	OwedID                    string
+	RunID                     *string
+	Repo                      peers.RepositoryRef
+	ApplicationName           string
+	Version                   string
+	PackageName               *string
+	Priority                  *string
+	DeployHold                bool
+	ReleaseRequestQualifiedID *string
+	CausationID               *string
+	Door                      Door
+}
+
+type specRetry struct {
+	input    ReleaseInput
+	heldRows []string
+	firstAt  time.Time
+	attempts int
+}
+
+// Engine is the single-worker deployment orchestrator matching DeployService.java.
+type Engine struct {
+	Pool            *db.Pool
+	Driver          *swarm.Driver
+	Toggle          toggle.Reader
+	Lock            *lock.ExecutionLock
+	Topology        *topology.Service
+	Settings        *settings.Service
+	HostClaims      *hostclaims.Checker
+	SplitCheck      *splitcheck.Checker
+	Resources       *resources.Provisioner
+	DBMoves         *dbmoves.Service
+	Egress          *egress.Service
+	PublicClaims    *publicclaims.Service
+	Certs           *certs.Manager
+	Announcer       *bus.Announcer
+	GitHost         *peers.GitHostClient
+	Artifacts       *peers.ArtifactsClient
+	Projects        *peers.ProjectsClient
+	Release         *peers.ReleaseClient
+	PlatformDomain  string
+	ImageRepository string
+	ObserveEvery    time.Duration
+	OwedSweepEvery  time.Duration
+	HoldSweepEvery  time.Duration
+	Log             *slog.Logger
+
+	Tips       *ReleaseTips
+	Observer   *Observer
+	HoldIssues *HoldIssues
+
+	instanceID string
+	workCh     chan func(context.Context)
+	obsPending atomic.Bool
+
+	retryMu     sync.Mutex
+	specRetries map[string]*specRetry
+}
+
+// NewEngine wires defaults and internal sub-components.
+func NewEngine(e *Engine) *Engine {
+	e.instanceID = ids.New().String()
+	e.workCh = make(chan func(context.Context), 256)
+	e.specRetries = map[string]*specRetry{}
+	if e.ImageRepository == "" {
+		e.ImageRepository = "qits"
+	}
+	if e.Tips == nil {
+		e.Tips = &ReleaseTips{Pool: e.Pool}
+	}
+	if e.Observer == nil {
+		e.Observer = &Observer{Engine: e}
+	}
+	if e.HoldIssues == nil {
+		e.HoldIssues = &HoldIssues{Engine: e}
+	}
+	return e
+}
+
+func (e *Engine) log() *slog.Logger {
+	if e.Log != nil {
+		return e.Log
+	}
+	return slog.Default()
+}
+
+func (e *Engine) active(ctx context.Context) bool {
+	return e.Toggle != nil && e.Toggle.GoActive(ctx)
+}
+
+// Run starts the single serial deploy worker and background tickers until ctx is cancelled.
+// All active mutating/sweeping work is gated on Toggle.GoActive(ctx) + Lock.WithLock.
+func (e *Engine) Run(ctx context.Context) {
+	// Worker goroutine.
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case fn := <-e.workCh:
+				e.runGuarded(ctx, fn)
+			}
+		}
+	}()
+
+	// Startup sweeps (once active).
+	e.Enqueue(func(wctx context.Context) {
+		e.SweepInFlight(wctx)
+		e.SweepHeldSpecReads(wctx)
+		if e.Resources != nil {
+			e.Resources.BootRegister(wctx)
+		}
+		if e.Egress != nil {
+			e.Egress.Reconcile(wctx)
+		}
+	})
+
+	// Observation ticker.
+	if e.ObserveEvery > 0 {
+		go func() {
+			t := time.NewTicker(e.ObserveEvery)
+			defer t.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+					if !e.active(ctx) {
+						continue
+					}
+					if e.obsPending.CompareAndSwap(false, true) {
+						e.Enqueue(func(wctx context.Context) {
+							defer e.obsPending.Store(false)
+							e.RetrySpecReads(wctx)
+							e.Observer.ObserveOnce(wctx)
+							if e.DBMoves != nil {
+								e.DBMoves.SweepExpired(wctx)
+							}
+							if e.Egress != nil {
+								e.Egress.Reconcile(wctx)
+							}
+							if e.PublicClaims != nil {
+								e.PublicClaims.CheckRollout(wctx)
+							}
+							if e.SplitCheck != nil {
+								e.SplitCheck.Observe(wctx, time.Now().UTC())
+							}
+						})
+					}
+				}
+			}
+		}()
+	}
+
+	// Owed release sweep ticker.
+	if e.OwedSweepEvery > 0 {
+		go func() {
+			t := time.NewTicker(e.OwedSweepEvery)
+			defer t.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+					if e.active(ctx) {
+						e.Enqueue(func(wctx context.Context) { e.OwedReleaseSweep(wctx) })
+					}
+				}
+			}
+		}()
+	}
+
+	// Hold issues sweep ticker + nudge loop.
+	if e.HoldSweepEvery > 0 {
+		go e.HoldIssues.Run(ctx, e.HoldSweepEvery)
+	}
+}
+
+// Enqueue submits an operation onto the single deploy worker.
+func (e *Engine) Enqueue(fn func(context.Context)) {
+	select {
+	case e.workCh <- fn:
+	default:
+		go func() { e.workCh <- fn }()
+	}
+}
+
+func (e *Engine) runGuarded(ctx context.Context, fn func(context.Context)) {
+	if !e.active(ctx) {
+		return
+	}
+	if e.Lock != nil {
+		err := e.Lock.Run(ctx, func(lctx context.Context) error {
+			if !e.active(lctx) {
+				return nil
+			}
+			fn(lctx)
+			return nil
+		})
+		if err != nil {
+			e.log().Warn("execution lock failed on deploy worker", "error", err)
+		}
+		return
+	}
+	fn(ctx)
+}
+
+// ValidateSoftwareReleased validates the HTTP intake payload matching DeploymentIdentifiers.
+func ValidateSoftwareReleased(req SoftwareReleasedRequest) (ReleaseInput, error) {
+	if req.RunID != nil && strings.TrimSpace(*req.RunID) != "" && !reRunID.MatchString(strings.TrimSpace(*req.RunID)) {
+		return ReleaseInput{}, domain.BadRequest("Invalid run id")
+	}
+	repoID := strings.TrimSpace(req.RepoID)
+	if repoID == "" || !reRefID.MatchString(repoID) {
+		return ReleaseInput{}, domain.BadRequest("Invalid repository id")
+	}
+	var projID string
+	if req.ProjectID != nil && strings.TrimSpace(*req.ProjectID) != "" {
+		projID = strings.TrimSpace(*req.ProjectID)
+		if !reRefID.MatchString(projID) {
+			return ReleaseInput{}, domain.BadRequest("Invalid project id")
+		}
+	}
+	var repoName string
+	if req.RepoName != nil && strings.TrimSpace(*req.RepoName) != "" {
+		repoName = strings.TrimSpace(*req.RepoName)
+		if !reRefID.MatchString(repoName) {
+			return ReleaseInput{}, domain.BadRequest("Invalid repository name")
+		}
+	}
+	version := strings.TrimSpace(req.Version)
+	if version == "" || !reVersion.MatchString(version) {
+		return ReleaseInput{}, domain.BadRequest("Invalid release version")
+	}
+	appName := repoID
+	if repoName != "" {
+		appName = repoName
+	}
+	if req.Application != nil && strings.TrimSpace(*req.Application) != "" {
+		appName = strings.TrimSpace(*req.Application)
+	}
+	if !reRefID.MatchString(appName) {
+		return ReleaseInput{}, domain.BadRequest("Invalid application name")
+	}
+	hold := req.DeployHold != nil && *req.DeployHold
+	var qid *string
+	if req.ReleaseRequestQualifiedID != nil {
+		if t := strings.TrimSpace(*req.ReleaseRequestQualifiedID); t != "" && len(t) <= 255 {
+			qid = &t
+		}
+	}
+	return ReleaseInput{
+		RunID:                     req.RunID,
+		Repo:                      peers.RepositoryRef{RepoID: repoID, ProjectID: projID, RepoName: repoName},
+		ApplicationName:           appName,
+		Version:                   version,
+		Priority:                  req.Priority,
+		DeployHold:                hold,
+		ReleaseRequestQualifiedID: qid,
+		Door:                      DoorManual,
+	}, nil
+}
+
+// Announce queues a manual release announcement onto the worker.
+func (e *Engine) Announce(ctx context.Context, in ReleaseInput) {
+	e.Enqueue(func(wctx context.Context) {
+		e.processRelease(wctx, in, nil)
+	})
+}
+
+// HandleSoftwareRelease implements bus.ReleaseReceiver for the durable pd-software-released listener.
+func (e *Engine) HandleSoftwareRelease(ctx context.Context, eventID string, p bus.SoftwareReleasePayload) error {
+	appName := PackageAppName(p.PackageName)
+	if strings.TrimSpace(p.RepoID) == "" || strings.TrimSpace(p.Version) == "" || appName == "" {
+		return nil
+	}
+	claimed, err := e.Tips.Claim(ctx, appName, p.Version)
+	if err != nil {
+		return err
+	}
+	if !claimed {
+		return nil
+	}
+	hold := p.DeployHold != nil && *p.DeployHold
+	pkg := p.PackageName
+	return e.AnnounceDurably(ctx, ReleaseInput{
+		EventID:                   eventID,
+		Repo:                      peers.RepositoryRef{RepoID: p.RepoID, ProjectID: deref(p.ProjectID), RepoName: deref(p.RepoName)},
+		ApplicationName:           appName,
+		Version:                   p.Version,
+		PackageName:               &pkg,
+		Priority:                  p.Priority,
+		DeployHold:                hold,
+		ReleaseRequestQualifiedID: p.ReleaseRequestQualifiedID,
+		CausationID:               strPtrOrNil(eventID),
+		Door:                      DoorReleaseEvent,
+	})
+}
+
+// AnnounceDurably records pd_owed_release first (for bus events), then queues onto the worker.
+func (e *Engine) AnnounceDurably(ctx context.Context, in ReleaseInput) error {
+	now := time.Now().UTC()
+	row, err := store.New(e.Pool).UpsertOwedRelease(ctx, store.UpsertOwedReleaseParams{
+		ID:                        ids.New().String(),
+		CausationID:               in.CausationID,
+		EventID:                   in.EventID,
+		ApplicationName:           in.ApplicationName,
+		Version:                   in.Version,
+		PackageName:               in.PackageName,
+		RepoID:                    strPtrOrNil(in.Repo.RepoID),
+		ProjectID:                 strPtrOrNil(in.Repo.ProjectID),
+		RepoName:                  strPtrOrNil(in.Repo.RepoName),
+		RunID:                     in.RunID,
+		AcceptedBy:                &e.instanceID,
+		AcceptedAt:                now,
+		Priority:                  in.Priority,
+		DeployHold:                in.DeployHold,
+		ReleaseRequestQualifiedID: in.ReleaseRequestQualifiedID,
+	})
+	if err != nil {
+		return err
+	}
+	in.OwedID = row.ID
+	e.Enqueue(func(wctx context.Context) {
+		e.processRelease(wctx, in, nil)
+		if in.OwedID != "" && !e.isHeldOnSpec(in.ApplicationName) {
+			settled := time.Now().UTC()
+			outcome := "DISCHARGED"
+			_ = store.New(e.Pool).SettleOwedRelease(wctx, store.SettleOwedReleaseParams{
+				ID:        in.OwedID,
+				SettledAt: &settled,
+				Outcome:   &outcome,
+			})
+		}
+	})
+	return nil
+}
+
+func (e *Engine) isHeldOnSpec(releasedName string) bool {
+	e.retryMu.Lock()
+	defer e.retryMu.Unlock()
+	_, ok := e.specRetries[releasedName]
+	return ok
+}
+
+func (e *Engine) processRelease(ctx context.Context, in ReleaseInput, heldRows []string) {
+	e.retryMu.Lock()
+	delete(e.specRetries, in.ApplicationName)
+	e.retryMu.Unlock()
+
+	var parsed spec.Spec
+	declared := false
+	commitSha := ""
+	if e.GitHost != nil {
+		blob, err := e.GitHost.ReadBlob(ctx, in.Repo, "refs/tags/"+in.Version, ".config/qits/deployments.yml")
+		if err != nil {
+			var be *peers.BlobError
+			retryable := errors.As(err, &be) && be.Retryable
+			e.recordUnreadableSpec(ctx, in, err.Error(), retryable)
+			return
+		}
+		if blob.Found {
+			p, pErr := spec.Parse(blob.Content, ".config/qits/deployments.yml of "+in.ApplicationName)
+			if pErr != nil {
+				e.recordUnreadableSpec(ctx, in, pErr.Error(), false)
+				return
+			}
+			parsed = p
+			declared = true
+			commitSha = blob.CommitSha
+		} else {
+			parsed = spec.Defaults()
+		}
+	} else {
+		parsed = spec.Defaults()
+	}
+
+	if !declared && in.Door == DoorReleaseEvent {
+		e.refuseUndeclared(ctx, in, heldRows)
+		return
+	}
+
+	appName := hostclaims.ApplicationName(in.ApplicationName, parsed)
+	if e.Egress != nil {
+		e.Egress.Record(ctx, in.Repo, appName, in.Version, "")
+	}
+	if e.PublicClaims != nil {
+		e.PublicClaims.Record(ctx, in.Repo, appName, in.Version, "")
+	}
+
+	tiers, err := e.designatedTiers(ctx)
+	if err != nil || len(tiers) == 0 {
+		return
+	}
+	envIDs := make([]string, len(tiers))
+	for i, t := range tiers {
+		envIDs[i] = t.ID
+	}
+	if e.PublicClaims != nil {
+		if refusal := e.PublicClaims.CookieRefusal(ctx, appName, in.Version, envIDs); refusal != "" {
+			e.recordRefusedRequest(ctx, in, appName, refusal)
+			return
+		}
+	}
+
+	// Register in service catalog and link to entry tiers.
+	if e.Topology != nil {
+		hp := resolveHealthPath(appName, parsed)
+		_, _, _ = e.Topology.UpsertService(ctx, appName, topology.UpsertServiceRequest{
+			AvailableOnEnv: parsed.AvailableOnEnv,
+			HealthPath:     &hp,
+			EnvironmentIDs: envIDs,
+		})
+	}
+
+	for _, tier := range tiers {
+		depID, queued := e.queueForTier(ctx, in, appName, tier, parsed, commitSha, "")
+		if queued && depID != "" {
+			e.executeDeployment(ctx, depID, appName, tier, parsed, in.Version, commitSha, "")
+		}
+	}
+	// Process declared variants after main.
+	for _, variant := range parsed.Variants {
+		if e.GitHost == nil {
+			continue
+		}
+		vPath := ".config/qits/deployments." + variant + ".yml"
+		vBlob, err := e.GitHost.ReadBlob(ctx, in.Repo, "refs/tags/"+in.Version, vPath)
+		if err != nil || !vBlob.Found {
+			continue
+		}
+		vSpec, pErr := spec.ParseVariant(vBlob.Content, vPath+" of "+in.ApplicationName)
+		if pErr != nil {
+			continue
+		}
+		vApp := hostclaims.ApplicationName(appName+"-"+variant, vSpec)
+		if e.Egress != nil {
+			e.Egress.Record(ctx, in.Repo, vApp, in.Version, variant)
+		}
+		if e.PublicClaims != nil {
+			e.PublicClaims.Record(ctx, in.Repo, vApp, in.Version, variant)
+		}
+		for _, tier := range tiers {
+			depID, queued := e.queueForTier(ctx, in, vApp, tier, vSpec, vBlob.CommitSha, variant)
+			if queued && depID != "" {
+				e.executeDeployment(ctx, depID, vApp, tier, vSpec, in.Version, vBlob.CommitSha, variant)
+			}
+		}
+	}
+}
+
+func (e *Engine) queueForTier(ctx context.Context, in ReleaseInput, appName string, tier store.PdEnvironment, s spec.Spec, commitSha, variant string) (string, bool) {
+	now := time.Now().UTC()
+	var depID string
+	queued := false
+
+	err := domain.InTx(ctx, e.Pool, func(tx pgx.Tx) error {
+		q := store.New(tx)
+		gate := "MET"
+		var gateDetail *string
+		var settledAt *time.Time
+		pendingHold := false
+
+		if in.DeployHold {
+			if approved, err := q.FindApprovedDeploymentRequest(ctx, store.FindApprovedDeploymentRequestParams{
+				ApplicationName: appName,
+				EnvironmentID:   &tier.ID,
+				Version:         in.Version,
+			}); err == nil {
+				by := "an operator"
+				if approved.ApprovedBy != nil && *approved.ApprovedBy != "" {
+					by = *approved.ApprovedBy
+				}
+				d := fmt.Sprintf("approved by %s on the earlier request %s", by, approved.ID)
+				gateDetail = &d
+				settledAt = &now
+			} else {
+				gate = "UNMET"
+				d := "held for manual approval"
+				if in.ReleaseRequestQualifiedID != nil {
+					d = "held for manual approval on " + *in.ReleaseRequestQualifiedID
+				}
+				gateDetail = &d
+				pendingHold = true
+			}
+		} else {
+			settledAt = &now
+		}
+
+		var depIDPtr *string
+		if !pendingHold && gate == "MET" {
+			depID = ids.New().String()
+			depIDPtr = &depID
+			queued = true
+			routesStr := strings.Join(s.Routes, ",")
+			port := int32(s.UpstreamPort)
+			if port <= 0 {
+				port = domain.DefaultUpstreamPort
+			}
+			var navStr *string
+			if len(s.Navigation) > 0 {
+				parts := make([]string, len(s.Navigation))
+				for i, n := range s.Navigation {
+					p := fmt.Sprintf("%s.%s:%d", n.Slot, n.Label, n.Position)
+					if n.Subpath != "" {
+						p += "=" + n.Subpath
+					}
+					parts[i] = p
+				}
+				joined := strings.Join(parts, ",")
+				navStr = &joined
+			}
+			_, err := q.InsertDeployment(ctx, store.InsertDeploymentParams{
+				ID:                depID,
+				ApplicationName:   appName,
+				EnvironmentID:     &tier.ID,
+				CommitSha:         strPtrOrNil(commitSha),
+				RunID:             in.RunID,
+				Status:            "QUEUED",
+				CreatedAt:         now,
+				CausationID:       in.CausationID,
+				Routes:            strPtrOrNil(routesStr),
+				UpstreamPort:      &port,
+				BrowserHost:       strPtrOrNil(browserHostOf(appName, s)),
+				NavigationEntries: navStr,
+				ApiDocs:           strPtrOrNil(s.ApiDocs),
+				Version:           &in.Version,
+				Interrupted:       false,
+			})
+			if err != nil {
+				return err
+			}
+		}
+
+		var declVariants *string
+		if variant == "" && len(s.Variants) > 0 {
+			dv := strings.Join(s.Variants, ",")
+			declVariants = &dv
+		}
+		_, err := q.InsertDeploymentRequest(ctx, store.InsertDeploymentRequestParams{
+			ID:                        ids.New().String(),
+			CausationID:               in.CausationID,
+			ApplicationName:           appName,
+			Version:                   in.Version,
+			EnvironmentID:             &tier.ID,
+			PackageName:               in.PackageName,
+			RepoID:                    strPtrOrNil(in.Repo.RepoID),
+			ProjectID:                 strPtrOrNil(in.Repo.ProjectID),
+			QualityGate:               gate,
+			GateDetail:                gateDetail,
+			DeploymentID:              depIDPtr,
+			CreatedAt:                 now,
+			GateSettledAt:             settledAt,
+			Priority:                  in.Priority,
+			Variant:                   strPtrOrNil(variant),
+			DeployHold:                in.DeployHold,
+			ReleaseRequestQualifiedID: in.ReleaseRequestQualifiedID,
+			DeclaredVariants:          declVariants,
+			RepoName:                  strPtrOrNil(in.Repo.RepoName),
+		})
+		return err
+	})
+	if err != nil {
+		e.log().Error("failed queuing deployment", "application", appName, "error", err)
+		return "", false
+	}
+
+	if queued && e.Announcer != nil {
+		envName := tier.Name
+		envID := tier.ID
+		_ = e.Announcer.DeploymentQueued(ctx, domain.DeploymentQueuedEvent{
+			ApplicationName: appName,
+			CommitSha:       strPtrOrNil(commitSha),
+			DeploymentID:    depID,
+			EnvironmentID:   &envID,
+			EnvironmentName: &envName,
+			ProjectID:       strPtrOrNil(in.Repo.ProjectID),
+			QueuedAt:        now,
+			RunID:           in.RunID,
+			Version:         in.Version,
+		})
+	}
+	if in.DeployHold || queued {
+		e.HoldIssues.Nudge()
+	}
+	return depID, queued
+}
+
+func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, tier store.PdEnvironment, s spec.Spec, version, commitSha, variant string) {
+	q := store.New(e.Pool)
+	row, err := q.GetDeploymentByID(ctx, depID)
+	if err != nil || row.Status != "QUEUED" {
+		return
+	}
+	now := time.Now().UTC()
+	if err := q.UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
+		ID: depID, Status: "STARTING",
+	}); err != nil {
+		return
+	}
+	if e.Announcer != nil {
+		envName := tier.Name
+		envID := tier.ID
+		_ = e.Announcer.DeploymentStarted(ctx, domain.DeploymentStartedEvent{
+			ApplicationName: appName,
+			CommitSha:       row.CommitSha,
+			DeploymentID:    depID,
+			EnvironmentID:   &envID,
+			EnvironmentName: &envName,
+			RunID:           row.RunID,
+			StartedAt:       now,
+			Version:         version,
+		})
+	}
+
+	serviceName := domain.WireAlias(tier.Name, appName)
+	fail := func(status, detail string) {
+		fin := time.Now().UTC()
+		_ = q.UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
+			ID: depID, Status: status, Detail: &detail, FinishedAt: &fin,
+		})
+		if e.Announcer != nil {
+			envName := tier.Name
+			envID := tier.ID
+			_ = e.Announcer.DeploymentFailed(ctx, domain.DeploymentFailedEvent{
+				ApplicationName: appName,
+				CommitSha:       row.CommitSha,
+				DeploymentID:    &depID,
+				Detail:          &detail,
+				EnvironmentID:   &envID,
+				EnvironmentName: &envName,
+				FinishedAt:      fin,
+				RunID:           row.RunID,
+				Status:          status,
+				Variant:         strPtrOrNil(variant),
+				Version:         version,
+			})
+		}
+	}
+
+	// 1. Provision declared resources.
+	var resBindings []swarm.ResourceBinding
+	if len(s.Resources) > 0 && e.Resources != nil {
+		resolved, err := resources.Resolve(appName, tier.Name, s.Resources)
+		if err != nil {
+			fail("FAILED", "[resource error: "+err.Error()+"]")
+			return
+		}
+		if err := e.Resources.RefuseAbandonedPredecessorClaims(ctx, appName, tier.Name, s.RenamedFrom, resolved); err != nil {
+			fail("FAILED", "["+err.Error()+"]")
+			return
+		}
+		resBindings, err = e.Resources.EnsureAll(ctx, appName, tier.Name, s.RenamedFrom, s.Exposure, resolved, nil, nil)
+		if err != nil {
+			fail("FAILED", "[resource provisioning failed: "+err.Error()+"]")
+			return
+		}
+	}
+
+	// 2. Pull image (with stop-first digest pinning).
+	imgName := s.Image
+	if imgName == "" {
+		imgName = appName
+	}
+	imageRef := fmt.Sprintf("registry.qits.%s/%s/%s:%s", e.PlatformDomain, e.ImageRepository, imgName, version)
+	if e.Driver != nil {
+		pr := e.Driver.Pull(ctx, imageRef)
+		switch pr.Status {
+		case swarm.PullImageMissing:
+			fail("IMAGE_MISSING", "["+pr.Detail+"]")
+			return
+		case swarm.PullAuthRefused, swarm.PullError:
+			if e.Driver.LocalDigest(ctx, imageRef) == "" {
+				fail("FAILED", "[image pull failed: "+pr.Detail+"]")
+				return
+			}
+		case swarm.PullOK:
+			if s.UpdateOrder == spec.UpdateOrderStopFirst {
+				if digest := e.Driver.LocalDigest(ctx, imageRef); digest != "" {
+					imageRef = digest
+				}
+			}
+		}
+	}
+
+	// 3. Host claims check.
+	host := browserHostOf(appName, s)
+	var hosts []string
+	if host != "" {
+		hosts = []string{host}
+	}
+	if e.HostClaims != nil {
+		if clash := e.HostClaims.Clash(ctx, hostclaims.Deploying{
+			Service:         serviceName,
+			EnvironmentID:   tier.ID,
+			ApplicationName: appName,
+			Exposure:        s.Exposure,
+			Hosts:           hosts,
+			Ingress:         s.Ingress,
+			PublicName:      s.PublicName,
+			TakesHostFrom:   s.TakesHostFrom,
+			RenamedFrom:     s.RenamedFrom,
+		}); clash != "" {
+			fail("FAILED", clash)
+			return
+		}
+	}
+
+	// 4. TLS certificate fetch.
+	var servedHosts []string
+	var certSerial string
+	if e.Certs != nil && s.TLS != spec.TLSNone {
+		servedHosts = e.Certs.ServedHosts("qits", tier.Name, host)
+		certBind, serial, err := e.Certs.ForDeploy(ctx, appName, serviceName, s.TLS, servedHosts)
+		if err != nil {
+			fail("FAILED", err.Error())
+			return
+		}
+		if certBind != nil {
+			resBindings = append(resBindings, *certBind)
+		}
+		certSerial = serial
+	}
+
+	// 5. Settings & public claim table.
+	extraEnv := map[string]string{}
+	if e.Settings != nil {
+		if rows, err := q.ListSettings(ctx, store.ListSettingsParams{
+			Column1: appName,
+			Column2: tier.Name,
+		}); err == nil {
+			for _, sr := range rows {
+				extraEnv[sr.SettingKey] = sr.Value
+			}
+		}
+	}
+	var pubTableJSON, pubDigest string
+	if s.PublicName && e.PublicClaims != nil {
+		if tbl, err := e.PublicClaims.Current(ctx); err == nil {
+			envTbl := publicclaims.ForEnvironment(tbl, tier.Name)
+			raw, _ := json.Marshal(envTbl)
+			pubTableJSON = string(raw)
+			pubDigest = publicclaims.Digest(envTbl)
+		}
+	}
+
+	placement := ""
+	switch s.Exposure {
+	case spec.ExposurePrivate:
+		placement = "qits-private"
+	case spec.ExposureIsolated:
+		placement = ""
+	default:
+		placement = "qits-net"
+	}
+
+	aliases := append([]string{serviceName}, s.Aliases...)
+	svcSpec := swarm.ServiceSpec{
+		ServiceName:            serviceName,
+		EnvironmentID:          tier.ID,
+		EnvironmentName:        tier.Name,
+		ApplicationID:          domain.ApplicationKeyOf(&tier.ID, appName),
+		ApplicationName:        appName,
+		Variant:                variant,
+		DeploymentID:           depID,
+		CommitSha:              commitSha,
+		ImageRef:               imageRef,
+		AvailableOnEnv:         s.AvailableOnEnv,
+		Exposure:               s.Exposure,
+		PlacementNetwork:       placement,
+		Aliases:                aliases,
+		HealthPath:             resolveHealthPath(appName, s),
+		HealthCmd:              s.HealthCmd,
+		UpdateOrder:            s.UpdateOrder,
+		PublishMode:            s.PublishMode,
+		Replicas:               s.Replicas,
+		StopGracePeriod:        s.StopGracePeriod,
+		Memory:                 s.Memory,
+		CapAdd:                 s.CapAdd,
+		Sysctls:                s.Sysctls,
+		Volumes:                s.Volumes,
+		Binds:                  s.Binds,
+		Publishes:              s.Publishes,
+		TakesOverPublishesFrom: s.TakesOverPublishesFrom,
+		RenamedFrom:            s.RenamedFrom,
+		Routing: swarm.RouteLabels{
+			Hosts:        hosts,
+			Routes:       s.Routes,
+			UpstreamPort: s.UpstreamPort,
+			ApiDocs:      s.ApiDocs,
+			Navigation:   s.Navigation,
+		},
+		Access: swarm.AccessShape{
+			Ingress:           s.Ingress,
+			TLS:               s.TLS,
+			PublicName:        s.PublicName,
+			DNSResolver:       s.DNSResolver,
+			CertificateReload: s.CertificateReload,
+			TakesHostFrom:     s.TakesHostFrom,
+			ServedHosts:       servedHosts,
+		},
+		Resources:            resBindings,
+		ExtraEnv:             extraEnv,
+		PublicClaimTableJSON: pubTableJSON,
+		PublicClaimDigest:    pubDigest,
+		CertificateSerial:    certSerial,
+	}
+
+	_ = q.UpdateDeploymentContainerName(ctx, store.UpdateDeploymentContainerNameParams{
+		ID: depID, ContainerName: &serviceName,
+	})
+
+	if e.Driver != nil {
+		if placement != "" {
+			_ = e.Driver.EnsureNetwork(ctx, topology.NetworkInfo{Name: placement, EnvironmentID: tier.ID})
+		}
+		outcome, err := e.Driver.Apply(ctx, svcSpec)
+		if err != nil {
+			fail("FAILED", "[apply failed: "+err.Error()+"]")
+			return
+		}
+		if outcome == swarm.ApplyHandedOff {
+			// Self-deployment: leave row STARTING for successor's SweepInFlight!
+			return
+		}
+		timeout := e.Driver.Cfg.HealthTimeout
+		if s.UpdateOrder == spec.UpdateOrderStopFirst {
+			grace := s.StopGracePeriod
+			if grace <= 0 {
+				grace = spec.DefaultStopGracePeriod
+			}
+			extra := 2 * grace
+			if grace+30*time.Second > extra {
+				extra = grace + 30*time.Second
+			}
+			timeout += extra
+		}
+		conv := e.Driver.AwaitConverged(ctx, serviceName, timeout)
+		if conv.Status != swarm.ConvergeHealthy {
+			st := "FAILED"
+			if conv.Status == swarm.ConvergeRolledBack {
+				st = "ROLLED_BACK"
+			}
+			fail(st, "["+conv.Detail+"]")
+			return
+		}
+	}
+
+	// 6. Cutover to ACTIVE!
+	fin := time.Now().UTC()
+	_ = domain.InTx(ctx, e.Pool, func(tx pgx.Tx) error {
+		tq := store.New(tx)
+		if err := tq.DecommissionActiveDeploymentsForPlace(ctx, store.DecommissionActiveDeploymentsForPlaceParams{
+			ApplicationName: appName,
+			EnvironmentID:   &tier.ID,
+			FinishedAt:      &fin,
+			ID:              depID,
+		}); err != nil {
+			return err
+		}
+		return tq.UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
+			ID: depID, Status: "ACTIVE", FinishedAt: &fin,
+		})
+	})
+	if e.DBMoves != nil {
+		_ = e.DBMoves.Confirm(ctx, depID)
+	}
+	if e.Announcer != nil {
+		envName := tier.Name
+		envID := tier.ID
+		if s.RenamedFrom != "" {
+			_ = e.Announcer.DeploymentActive(ctx, domain.DeploymentActiveEvent{
+				ApplicationName: s.RenamedFrom,
+				DeploymentID:    depID,
+				Endpoints:       []domain.DeploymentEndpointEvent{},
+				EnvironmentID:   &envID,
+				EnvironmentName: &envName,
+				Exposure:        string(s.Exposure),
+				FinishedAt:      fin,
+				Navigation:      []domain.NavigationEntryEvent{},
+			})
+		}
+		e.announceActive(ctx, depID, appName, tier, s, version, commitSha, variant, serviceName, row.RunID, fin)
+	}
+	if e.Egress != nil {
+		e.Egress.Reconcile(ctx)
+	}
+}
+
+func (e *Engine) announceActive(ctx context.Context, depID, appName string, tier store.PdEnvironment, s spec.Spec, version, commitSha, variant, serviceName string, runID *string, fin time.Time) {
+	port := s.UpstreamPort
+	if port <= 0 {
+		port = domain.DefaultUpstreamPort
+	}
+	endpoints := make([]domain.DeploymentEndpointEvent, 0, len(s.Routes))
+	for _, r := range s.Routes {
+		endpoints = append(endpoints, domain.DeploymentEndpointEvent{
+			Path: r, UpstreamHost: serviceName, UpstreamPort: port,
+		})
+	}
+	nav := make([]domain.NavigationEntryEvent, 0, len(s.Navigation))
+	for _, n := range s.Navigation {
+		nav = append(nav, domain.NavigationEntryEvent{
+			Label: n.Label, Position: n.Position, Slot: n.Slot, Subpath: strPtrOrNil(n.Subpath),
+		})
+	}
+	var ingressPtr *string
+	if s.Ingress != "" {
+		ig := string(s.Ingress)
+		ingressPtr = &ig
+	}
+	var pubPtr *bool
+	if s.PublicName {
+		t := true
+		pubPtr = &t
+	}
+	envID, envName := tier.ID, tier.Name
+	_ = e.Announcer.DeploymentActive(ctx, domain.DeploymentActiveEvent{
+		ApiDocsPath:     strPtrOrNil(s.ApiDocs),
+		ApplicationName: appName,
+		BrowserHost:     strPtrOrNil(browserHostOf(appName, s)),
+		CommitSha:       strPtrOrNil(commitSha),
+		ContainerName:   serviceName,
+		DeploymentID:    depID,
+		Endpoints:       endpoints,
+		EnvironmentID:   &envID,
+		EnvironmentName: &envName,
+		Exposure:        string(s.Exposure),
+		FinishedAt:      fin,
+		Ingress:         ingressPtr,
+		Navigation:      nav,
+		PublicName:      pubPtr,
+		RunID:           runID,
+		Variant:         strPtrOrNil(variant),
+		Version:         strPtrOrNil(version),
+	})
+}
+
+// SweepInFlight adopts or settles QUEUED/STARTING deployments after a deployer restart.
+func (e *Engine) SweepInFlight(ctx context.Context) {
+	q := store.New(e.Pool)
+	rows, err := q.ListInFlightDeployments(ctx)
+	if err != nil {
+		return
+	}
+	now := time.Now().UTC()
+	for _, r := range rows {
+		if r.Status != "STARTING" || r.ContainerName == nil || *r.ContainerName == "" || e.Driver == nil {
+			detail := "[interrupted by a qits-deployments restart]"
+			_ = q.UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
+				ID: r.ID, Status: "FAILED", Detail: &detail, FinishedAt: &now, Interrupted: true,
+			})
+			continue
+		}
+		info, ok := e.Driver.RunningImage(ctx, *r.ContainerName)
+		if !ok {
+			detail := "[interrupted by a qits-deployments restart]"
+			_ = q.UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
+				ID: r.ID, Status: "FAILED", Detail: &detail, FinishedAt: &now, Interrupted: true,
+			})
+			continue
+		}
+		ver := ""
+		if r.Version != nil {
+			ver = *r.Version
+		}
+		if ver != "" && imageCarriesTag(info.Image, ver) {
+			detail := fmt.Sprintf("[adopted at startup: %s is running this deployment]", *r.ContainerName)
+			_ = domain.InTx(ctx, e.Pool, func(tx pgx.Tx) error {
+				tq := store.New(tx)
+				_ = tq.DecommissionActiveDeploymentsForPlace(ctx, store.DecommissionActiveDeploymentsForPlaceParams{
+					ApplicationName: r.ApplicationName, EnvironmentID: r.EnvironmentID, FinishedAt: &now, ID: r.ID,
+				})
+				return tq.UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
+					ID: r.ID, Status: "ACTIVE", Detail: &detail, FinishedAt: &now,
+				})
+			})
+			if e.DBMoves != nil {
+				_ = e.DBMoves.Confirm(ctx, r.ID)
+			}
+			e.AnnounceAdopted(ctx, r, now)
+			continue
+		}
+		runningTag := tagOfImage(info.Image)
+		if runningTag != "" && ver != "" && IsNewerVersion(runningTag, ver) {
+			detail := fmt.Sprintf("[superseded: %s is already running %s]", *r.ContainerName, runningTag)
+			_ = q.UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
+				ID: r.ID, Status: "SUPERSEDED", Detail: &detail, FinishedAt: &now, Interrupted: false,
+			})
+			continue
+		}
+		detail := "[interrupted by a qits-deployments restart]"
+		_ = q.UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
+			ID: r.ID, Status: "FAILED", Detail: &detail, FinishedAt: &now, Interrupted: true,
+		})
+	}
+}
+
+// SweepHeldSpecReads settles orphaned SPEC_UNREADABLE rows at startup.
+func (e *Engine) SweepHeldSpecReads(ctx context.Context) {
+	q := store.New(e.Pool)
+	held, err := q.ListHeldSpecDeployments(ctx)
+	if err != nil {
+		return
+	}
+	now := time.Now().UTC()
+	for _, r := range held {
+		if e.isHeldOnSpec(r.ApplicationName) {
+			continue
+		}
+		deps, _ := q.ListDeploymentsForPlaceDesc(ctx, store.ListDeploymentsForPlaceDescParams{
+			ApplicationName: r.ApplicationName, EnvironmentID: r.EnvironmentID,
+		})
+		superseded := false
+		for _, d := range deps {
+			if d.Status != "ACTIVE" {
+				continue
+			}
+			if d.Seq != nil && r.Seq != nil && *d.Seq > *r.Seq {
+				superseded = true
+				break
+			}
+			if d.Version != nil && r.Version != nil && CompareVersions(*d.Version, *r.Version) >= 0 {
+				superseded = true
+				break
+			}
+		}
+		st := "FAILED"
+		if superseded {
+			st = "SUPERSEDED"
+		}
+		_ = q.UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
+			ID: r.ID, Status: st, Detail: r.Detail, FinishedAt: &now,
+		})
+	}
+}
+
+// RetrySpecReads re-attempts temporarily unreadable specs held in memory.
+func (e *Engine) RetrySpecReads(ctx context.Context) {
+	e.retryMu.Lock()
+	items := make([]*specRetry, 0, len(e.specRetries))
+	for _, it := range e.specRetries {
+		items = append(items, it)
+	}
+	e.retryMu.Unlock()
+
+	for _, it := range items {
+		if time.Since(it.firstAt) > SpecRetryDeadline {
+			e.retryMu.Lock()
+			delete(e.specRetries, it.input.ApplicationName)
+			e.retryMu.Unlock()
+			now := time.Now().UTC()
+			for _, id := range it.heldRows {
+				_ = store.New(e.Pool).UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
+					ID: id, Status: "FAILED", FinishedAt: &now,
+				})
+			}
+			continue
+		}
+		e.processRelease(ctx, it.input, it.heldRows)
+	}
+}
+
+// OwedReleaseSweep replays orphaned pd_owed_release entries.
+func (e *Engine) OwedReleaseSweep(ctx context.Context) {
+	q := store.New(e.Pool)
+	orphans, err := q.ListOrphanedOwedReleases(ctx, &e.instanceID)
+	if err != nil {
+		return
+	}
+	now := time.Now().UTC()
+	for _, o := range orphans {
+		if o.Attempts >= MaxOwedAttempts {
+			out := "EXHAUSTED"
+			_ = q.SettleOwedRelease(ctx, store.SettleOwedReleaseParams{ID: o.ID, SettledAt: &now, Outcome: &out})
+			continue
+		}
+		total, _ := q.CountRequestsForAppVersion(ctx, store.CountRequestsForAppVersionParams{
+			ApplicationName: o.ApplicationName, Version: o.Version,
+		})
+		decided, _ := q.CountDecidedRequestsForAppVersion(ctx, store.CountDecidedRequestsForAppVersionParams{
+			ApplicationName: o.ApplicationName, Version: o.Version,
+		})
+		if total > 0 && decided > 0 {
+			out := "ALREADY_REQUESTED"
+			_ = q.SettleOwedRelease(ctx, store.SettleOwedReleaseParams{ID: o.ID, SettledAt: &now, Outcome: &out})
+			continue
+		}
+		var ok bool
+		if total > 0 {
+			ok, _ = e.Tips.Reclaim(ctx, o.ApplicationName, o.Version)
+		} else {
+			ok, _ = e.Tips.Claim(ctx, o.ApplicationName, o.Version)
+		}
+		if !ok {
+			out := "SUPERSEDED"
+			_ = q.SettleOwedRelease(ctx, store.SettleOwedReleaseParams{ID: o.ID, SettledAt: &now, Outcome: &out})
+			continue
+		}
+		_ = e.AnnounceDurably(ctx, ReleaseInput{
+			EventID:                   o.EventID,
+			RunID:                     o.RunID,
+			Repo:                      peers.RepositoryRef{RepoID: deref(o.RepoID), ProjectID: deref(o.ProjectID), RepoName: deref(o.RepoName)},
+			ApplicationName:           o.ApplicationName,
+			Version:                   o.Version,
+			PackageName:               o.PackageName,
+			Priority:                  o.Priority,
+			DeployHold:                o.DeployHold,
+			ReleaseRequestQualifiedID: o.ReleaseRequestQualifiedID,
+			CausationID:               o.CausationID,
+			Door:                      DoorReleaseEvent,
+		})
+	}
+}
+
+// AnnounceAdopted emits DeploymentActive from a deployment row's stored routing snapshot.
+func (e *Engine) AnnounceAdopted(ctx context.Context, row store.PdDeployment, at time.Time) {
+	if e.Announcer == nil || row.UpstreamPort == nil || row.ContainerName == nil {
+		return
+	}
+	var envName *string
+	if row.EnvironmentID != nil {
+		if env, err := store.New(e.Pool).GetEnvironmentByID(ctx, *row.EnvironmentID); err == nil {
+			n := env.Name
+			envName = &n
+		}
+	}
+	endpoints := make([]domain.DeploymentEndpointEvent, 0)
+	if row.Routes != nil && *row.Routes != "" {
+		for _, r := range strings.Split(*row.Routes, ",") {
+			if rt := strings.TrimSpace(r); rt != "" {
+				endpoints = append(endpoints, domain.DeploymentEndpointEvent{
+					Path: rt, UpstreamHost: *row.ContainerName, UpstreamPort: int(*row.UpstreamPort),
+				})
+			}
+		}
+	}
+	_ = e.Announcer.DeploymentActive(ctx, domain.DeploymentActiveEvent{
+		ApiDocsPath:     row.ApiDocs,
+		ApplicationName: row.ApplicationName,
+		BrowserHost:     row.BrowserHost,
+		CommitSha:       row.CommitSha,
+		ContainerName:   *row.ContainerName,
+		DeploymentID:    row.ID,
+		Endpoints:       endpoints,
+		EnvironmentID:   row.EnvironmentID,
+		EnvironmentName: envName,
+		Exposure:        string(spec.ExposurePublic),
+		FinishedAt:      at,
+		Navigation:      []domain.NavigationEntryEvent{},
+		RunID:           row.RunID,
+		Version:         row.Version,
+	})
+}
+
+// --- Deployment Request REST Operations ---
+
+// ListRequests implements GET /deployments/api/deployment-requests.
+func (e *Engine) ListRequests(ctx context.Context, envID, appName, projectID, repoID, version string, includeVariants bool) ([]DeploymentRequestDTO, error) {
+	q := store.New(e.Pool)
+	envID = strings.TrimSpace(envID)
+	appName = strings.TrimSpace(appName)
+	projectID = strings.TrimSpace(projectID)
+	repoID = strings.TrimSpace(repoID)
+	version = strings.TrimSpace(version)
+
+	var rows []store.PdDeploymentRequest
+	var err error
+	switch {
+	case envID != "":
+		if _, err := q.GetEnvironmentByID(ctx, envID); errors.Is(err, pgx.ErrNoRows) {
+			return nil, domain.NotFound("No such environment: " + envID)
+		} else if err != nil {
+			return nil, err
+		}
+		rows, err = q.ListDeploymentRequestsByEnvironment(ctx, store.ListDeploymentRequestsByEnvironmentParams{
+			EnvironmentID: &envID,
+			Column2:       appName,
+		})
+	case projectID != "":
+		rows, err = q.ListDeploymentRequestsByProjects(ctx, []string{projectID})
+	case repoID != "" || version != "":
+		if repoID == "" || version == "" {
+			return nil, domain.BadRequest("repoId and version are asked together — a release is a (repository, version) pair")
+		}
+		rows, err = q.ListDeploymentRequestsByRepoVersion(ctx, store.ListDeploymentRequestsByRepoVersionParams{
+			RepoID:  &repoID,
+			Version: version,
+			Column3: includeVariants,
+		})
+	default:
+		return nil, domain.BadRequest("one of environmentId, projectId or the repoId/version pair is required")
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	depIDs := make([]string, 0, len(rows))
+	for _, r := range rows {
+		if r.DeploymentID != nil && *r.DeploymentID != "" {
+			depIDs = append(depIDs, *r.DeploymentID)
+		}
+	}
+	depStatus := map[string]string{}
+	if len(depIDs) > 0 {
+		if deps, dErr := q.ListDeploymentsByIDs(ctx, depIDs); dErr == nil {
+			for _, d := range deps {
+				depStatus[d.ID] = d.Status
+			}
+		}
+	}
+
+	out := make([]DeploymentRequestDTO, 0, len(rows))
+	completedCount := 0
+	for _, r := range rows {
+		var st *string
+		if r.DeploymentID != nil {
+			if s, ok := depStatus[*r.DeploymentID]; ok {
+				sCopy := s
+				st = &sCopy
+			}
+		}
+		if projectID != "" && envID == "" {
+			pending := r.GateSettledAt == nil || (st != nil && (*st == "QUEUED" || *st == "STARTING" || *st == "SPEC_UNREADABLE"))
+			if !pending {
+				if completedCount >= ProjectCompletedLimit {
+					continue
+				}
+				completedCount++
+			}
+		}
+		out = append(out, toRequestDTO(r, st))
+	}
+	return out, nil
+}
+
+// GetRequest implements GET /deployments/api/deployment-requests/{id}.
+func (e *Engine) GetRequest(ctx context.Context, id string) (DeploymentRequestDetailResponse, error) {
+	q := store.New(e.Pool)
+	r, err := q.GetDeploymentRequestByID(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return DeploymentRequestDetailResponse{}, domain.NotFound("No deployment request " + id)
+	}
+	if err != nil {
+		return DeploymentRequestDetailResponse{}, err
+	}
+	var depDTO *reads.DeploymentDTO
+	var depStatus *string
+	if r.DeploymentID != nil && *r.DeploymentID != "" {
+		if d, dErr := q.GetDeploymentByID(ctx, *r.DeploymentID); dErr == nil {
+			s := d.Status
+			depStatus = &s
+			dto := deploymentRowToDTO(d)
+			depDTO = &dto
+		}
+	}
+	return DeploymentRequestDetailResponse{
+		DeploymentRequest: toRequestDTO(r, depStatus),
+		Deployment:        depDTO,
+	}, nil
+}
+
+// ApproveRequest implements POST /deployments/api/deployment-requests/{id}/approve.
+func (e *Engine) ApproveRequest(ctx context.Context, id, actor string) (DeploymentRequestDetailResponse, error) {
+	if strings.TrimSpace(actor) == "" {
+		actor = "an operator"
+	}
+	q := store.New(e.Pool)
+	r, err := q.GetDeploymentRequestByID(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return DeploymentRequestDetailResponse{}, domain.NotFound("No deployment request " + id)
+	}
+	if err != nil {
+		return DeploymentRequestDetailResponse{}, err
+	}
+	if err := requireHeld(r, "approve"); err != nil {
+		return DeploymentRequestDetailResponse{}, err
+	}
+	isTip, err := e.Tips.IsTip(ctx, r.ApplicationName, r.Version)
+	if err != nil {
+		return DeploymentRequestDetailResponse{}, err
+	}
+	if !isTip {
+		return DeploymentRequestDetailResponse{}, domain.Conflict(fmt.Sprintf("%s@%s is no longer the newest release of %s, so approving it would be a rollback", r.ApplicationName, r.Version, r.ApplicationName))
+	}
+	if r.RepoID == nil || *r.RepoID == "" {
+		return DeploymentRequestDetailResponse{}, domain.Conflict(fmt.Sprintf("The deployment request %s names no repository to read the spec of", id))
+	}
+	if r.EnvironmentID == nil {
+		return DeploymentRequestDetailResponse{}, domain.Conflict(fmt.Sprintf("The deployment request %s names a tier that no longer exists", id))
+	}
+	tier, err := q.GetEnvironmentByID(ctx, *r.EnvironmentID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return DeploymentRequestDetailResponse{}, domain.Conflict(fmt.Sprintf("The deployment request %s names a tier that no longer exists", id))
+	}
+	if err != nil {
+		return DeploymentRequestDetailResponse{}, err
+	}
+
+	parsed := spec.Defaults()
+	commitSha := ""
+	if e.GitHost != nil {
+		path := ".config/qits/deployments.yml"
+		if r.Variant != nil && *r.Variant != "" {
+			path = ".config/qits/deployments." + *r.Variant + ".yml"
+		}
+		blob, bErr := e.GitHost.ReadBlob(ctx, peers.RepositoryRef{
+			RepoID: deref(r.RepoID), ProjectID: deref(r.ProjectID), RepoName: deref(r.RepoName),
+		}, "refs/tags/"+r.Version, path)
+		if bErr != nil {
+			return DeploymentRequestDetailResponse{}, domain.BadGateway(fmt.Sprintf("could not read the spec of %s@%s to deploy it: %v", r.ApplicationName, r.Version, bErr))
+		}
+		if blob.Found {
+			var pErr error
+			if r.Variant != nil && *r.Variant != "" {
+				parsed, pErr = spec.ParseVariant(blob.Content, path)
+			} else {
+				parsed, pErr = spec.Parse(blob.Content, path)
+			}
+			if pErr != nil {
+				return DeploymentRequestDetailResponse{}, domain.BadGateway(fmt.Sprintf("could not read the spec of %s@%s to deploy it: %v", r.ApplicationName, r.Version, pErr))
+			}
+			commitSha = blob.CommitSha
+		}
+	}
+
+	now := time.Now().UTC()
+	depID := ids.New().String()
+	var depRow store.PdDeployment
+	err = domain.InTx(ctx, e.Pool, func(tx pgx.Tx) error {
+		tq := store.New(tx)
+		locked, err := tq.GetDeploymentRequestByIDForUpdate(ctx, id)
+		if err != nil {
+			return err
+		}
+		if err := requireHeld(locked, "approve"); err != nil {
+			return err
+		}
+		port := int32(parsed.UpstreamPort)
+		if port <= 0 {
+			port = domain.DefaultUpstreamPort
+		}
+		depRow, err = tq.InsertDeployment(ctx, store.InsertDeploymentParams{
+			ID:              depID,
+			ApplicationName: locked.ApplicationName,
+			EnvironmentID:   locked.EnvironmentID,
+			CommitSha:       strPtrOrNil(commitSha),
+			Status:          "QUEUED",
+			CreatedAt:       now,
+			CausationID:     locked.CausationID,
+			Routes:          strPtrOrNil(strings.Join(parsed.Routes, ",")),
+			UpstreamPort:    &port,
+			BrowserHost:     strPtrOrNil(browserHostOf(locked.ApplicationName, parsed)),
+			ApiDocs:         strPtrOrNil(parsed.ApiDocs),
+			Version:         &locked.Version,
+		})
+		if err != nil {
+			return err
+		}
+		detail := "approved by " + actor
+		return tq.ApproveDeploymentRequestRow(ctx, store.ApproveDeploymentRequestRowParams{
+			ID:            locked.ID,
+			GateDetail:    &detail,
+			GateSettledAt: &now,
+			ApprovedBy:    &actor,
+			DeploymentID:  &depID,
+		})
+	})
+	if err != nil {
+		return DeploymentRequestDetailResponse{}, err
+	}
+
+	if e.Announcer != nil {
+		envID, envName := tier.ID, tier.Name
+		_ = e.Announcer.DeploymentQueued(ctx, domain.DeploymentQueuedEvent{
+			ApplicationName: r.ApplicationName,
+			CommitSha:       strPtrOrNil(commitSha),
+			DeploymentID:    depID,
+			EnvironmentID:   &envID,
+			EnvironmentName: &envName,
+			ProjectID:       r.ProjectID,
+			QueuedAt:        now,
+			Version:         r.Version,
+		})
+	}
+	res, err := e.GetRequest(ctx, id)
+	if err != nil {
+		return DeploymentRequestDetailResponse{}, err
+	}
+	e.Enqueue(func(wctx context.Context) {
+		e.executeDeployment(wctx, depID, r.ApplicationName, tier, parsed, r.Version, commitSha, deref(r.Variant))
+	})
+	e.HoldIssues.Nudge()
+	_ = depRow
+	return res, nil
+}
+
+// DeclineRequest implements POST /deployments/api/deployment-requests/{id}/decline.
+func (e *Engine) DeclineRequest(ctx context.Context, id, note, actor string) (DeploymentRequestDetailResponse, error) {
+	if strings.TrimSpace(actor) == "" {
+		actor = "an operator"
+	}
+	note = strings.TrimSpace(note)
+	now := time.Now().UTC()
+	var declined []store.PdDeploymentRequest
+
+	err := domain.InTx(ctx, e.Pool, func(tx pgx.Tx) error {
+		tq := store.New(tx)
+		target, err := tq.GetDeploymentRequestByIDForUpdate(ctx, id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.NotFound("No deployment request " + id)
+		}
+		if err != nil {
+			return err
+		}
+		if err := requireHeld(target, "decline"); err != nil {
+			return err
+		}
+		toSettle := []store.PdDeploymentRequest{target}
+		if target.ReleaseRequestQualifiedID != nil && *target.ReleaseRequestQualifiedID != "" {
+			sibs, err := tq.ListDeploymentRequestsByReleaseQualifiedIDForUpdate(ctx, target.ReleaseRequestQualifiedID)
+			if err != nil {
+				return err
+			}
+			for _, sib := range sibs {
+				if sib.ApprovedAt != nil {
+					by := "an operator"
+					if sib.ApprovedBy != nil && *sib.ApprovedBy != "" {
+						by = *sib.ApprovedBy
+					}
+					return domain.Conflict(fmt.Sprintf("The release request %s cannot be declined: its deployment request %s (%s@%s) was already approved by %s",
+						*target.ReleaseRequestQualifiedID, sib.ID, sib.ApplicationName, sib.Version, by))
+				}
+				if sib.ID != target.ID && sib.DeployHold && sib.GateSettledAt == nil && sib.QualityGate != "MET" {
+					toSettle = append(toSettle, sib)
+				}
+			}
+		}
+		detail := "declined by " + actor
+		if note != "" {
+			detail += ": " + note
+		}
+		for _, row := range toSettle {
+			if err := tq.DeclineDeploymentRequestRow(ctx, store.DeclineDeploymentRequestRowParams{
+				ID:            row.ID,
+				GateDetail:    &detail,
+				GateSettledAt: &now,
+				DeclinedBy:    &actor,
+			}); err != nil {
+				return err
+			}
+			declined = append(declined, row)
+		}
+		return nil
+	})
+	if err != nil {
+		return DeploymentRequestDetailResponse{}, err
+	}
+
+	if e.Announcer != nil {
+		for _, row := range declined {
+			envName := ""
+			if row.EnvironmentID != nil {
+				if env, err := store.New(e.Pool).GetEnvironmentByID(ctx, *row.EnvironmentID); err == nil {
+					envName = env.Name
+				}
+			}
+			_ = e.Announcer.DeploymentRequestDeclined(ctx, domain.DeploymentRequestDeclinedEvent{
+				AppName:                   row.ApplicationName,
+				DeclinedAt:                now,
+				DeclinedBy:                &actor,
+				DeploymentRequestID:       row.ID,
+				Environment:               envName,
+				Note:                      strPtrOrNil(note),
+				ProjectID:                 row.ProjectID,
+				ReleaseRequestQualifiedID: deref(row.ReleaseRequestQualifiedID),
+				Version:                   row.Version,
+			})
+		}
+	}
+	e.HoldIssues.Nudge()
+	return e.GetRequest(ctx, id)
+}
+
+func requireHeld(r store.PdDeploymentRequest, verb string) error {
+	if !r.DeployHold {
+		return domain.Conflict(fmt.Sprintf("The deployment request %s was not held, so there is nothing to %s", r.ID, verb))
+	}
+	if r.QualityGate == "MET" || r.GateSettledAt != nil {
+		extra := r.QualityGate
+		if r.GateDetail != nil && *r.GateDetail != "" {
+			extra += ", " + *r.GateDetail
+		}
+		return domain.Conflict(fmt.Sprintf("The deployment request %s is not waiting for a person's answer: its gate already settled (%s)", r.ID, extra))
+	}
+	return nil
+}
+
+func (e *Engine) recordUnreadableSpec(ctx context.Context, in ReleaseInput, msg string, retryable bool) {
+	if !retryable {
+		e.recordRefusedRequest(ctx, in, in.ApplicationName, "[deployment spec unreadable: "+msg+"]")
+		return
+	}
+	tiers, _ := e.designatedTiers(ctx)
+	var heldIDs []string
+	now := time.Now().UTC()
+	detail := "[deployment spec unreadable: " + msg + "]"
+	for _, t := range tiers {
+		id := ids.New().String()
+		_, err := store.New(e.Pool).InsertDeployment(ctx, store.InsertDeploymentParams{
+			ID: id, ApplicationName: in.ApplicationName, EnvironmentID: &t.ID,
+			RunID: in.RunID, Status: "SPEC_UNREADABLE", Detail: &detail,
+			CreatedAt: now, CausationID: in.CausationID, Version: &in.Version,
+		})
+		if err == nil {
+			heldIDs = append(heldIDs, id)
+		}
+	}
+	e.retryMu.Lock()
+	e.specRetries[in.ApplicationName] = &specRetry{input: in, heldRows: heldIDs, firstAt: now, attempts: 1}
+	e.retryMu.Unlock()
+}
+
+func (e *Engine) recordRefusedRequest(ctx context.Context, in ReleaseInput, appName, reason string) {
+	now := time.Now().UTC()
+	tiers, _ := e.designatedTiers(ctx)
+	var envID *string
+	var envName *string
+	if len(tiers) > 0 {
+		id, n := tiers[0].ID, tiers[0].Name
+		envID, envName = &id, &n
+	}
+	_, _ = store.New(e.Pool).InsertDeploymentRequest(ctx, store.InsertDeploymentRequestParams{
+		ID: ids.New().String(), CausationID: in.CausationID, ApplicationName: appName, Version: in.Version,
+		EnvironmentID: envID, PackageName: in.PackageName, RepoID: strPtrOrNil(in.Repo.RepoID),
+		ProjectID: strPtrOrNil(in.Repo.ProjectID), QualityGate: "UNMET", GateDetail: &reason,
+		CreatedAt: now, GateSettledAt: &now, Priority: in.Priority, DeployHold: in.DeployHold,
+		ReleaseRequestQualifiedID: in.ReleaseRequestQualifiedID, RepoName: strPtrOrNil(in.Repo.RepoName),
+		RefusalAnnouncedAt: &now,
+	})
+	if e.Announcer != nil {
+		_ = e.Announcer.DeploymentFailed(ctx, domain.DeploymentFailedEvent{
+			ApplicationName: appName, Detail: &reason, EnvironmentID: envID, EnvironmentName: envName,
+			FinishedAt: now, ProjectID: strPtrOrNil(in.Repo.ProjectID), RunID: in.RunID,
+			Status: "DECLARATION_REFUSED", Version: in.Version,
+		})
+	}
+}
+
+func (e *Engine) refuseUndeclared(ctx context.Context, in ReleaseInput, heldRows []string) {
+	now := time.Now().UTC()
+	tiers, _ := e.designatedTiers(ctx)
+	var envID *string
+	if len(tiers) > 0 {
+		id := tiers[0].ID
+		envID = &id
+	}
+	reason := "repository declares no .config/qits/deployments.yml"
+	_, _ = store.New(e.Pool).InsertDeploymentRequest(ctx, store.InsertDeploymentRequestParams{
+		ID: ids.New().String(), CausationID: in.CausationID, ApplicationName: in.ApplicationName, Version: in.Version,
+		EnvironmentID: envID, PackageName: in.PackageName, RepoID: strPtrOrNil(in.Repo.RepoID),
+		ProjectID: strPtrOrNil(in.Repo.ProjectID), QualityGate: "UNMET", GateDetail: &reason,
+		CreatedAt: now, GateSettledAt: &now, Priority: in.Priority, DeployHold: in.DeployHold,
+		ReleaseRequestQualifiedID: in.ReleaseRequestQualifiedID, RepoName: strPtrOrNil(in.Repo.RepoName),
+	})
+	for _, id := range heldRows {
+		_ = store.New(e.Pool).UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
+			ID: id, Status: "FAILED", Detail: &reason, FinishedAt: &now,
+		})
+	}
+}
+
+func (e *Engine) designatedTiers(ctx context.Context) ([]store.PdEnvironment, error) {
+	envs, err := store.New(e.Pool).ListEnvironments(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []store.PdEnvironment
+	for _, env := range envs {
+		if env.Designated {
+			out = append(out, env)
+		}
+	}
+	return out, nil
+}
+
+func resolveHealthPath(appName string, s spec.Spec) string {
+	if s.HealthPath != "" {
+		return s.HealthPath
+	}
+	if len(s.Routes) > 0 {
+		return strings.TrimRight(s.Routes[0], "/") + "/q/health/ready"
+	}
+	seg := strings.TrimPrefix(appName, "qits-")
+	if seg == "" {
+		seg = appName
+	}
+	return "/" + seg + "/q/health/ready"
+}
+
+func browserHostOf(appName string, s spec.Spec) string {
+	if s.Host != "" {
+		return s.Host
+	}
+	if len(s.Routes) == 0 && !s.PublicName && !s.BrowserHostDeclared {
+		return ""
+	}
+	h := strings.TrimPrefix(appName, "qits-")
+	if h == "" {
+		return appName
+	}
+	return h
+}
+
+func toRequestDTO(r store.PdDeploymentRequest, depStatus *string) DeploymentRequestDTO {
+	variants := []string{}
+	if r.Variant == nil && r.DeclaredVariants != nil && strings.TrimSpace(*r.DeclaredVariants) != "" {
+		for _, v := range strings.Split(*r.DeclaredVariants, ",") {
+			if t := strings.TrimSpace(v); t != "" {
+				variants = append(variants, t)
+			}
+		}
+	}
+	return DeploymentRequestDTO{
+		ID:                        r.ID,
+		ApplicationName:           r.ApplicationName,
+		Variant:                   r.Variant,
+		Variants:                  variants,
+		Version:                   r.Version,
+		EnvironmentID:             r.EnvironmentID,
+		PackageName:               r.PackageName,
+		Priority:                  r.Priority,
+		RepoID:                    r.RepoID,
+		ProjectID:                 r.ProjectID,
+		QualityGate:               r.QualityGate,
+		GateDetail:                r.GateDetail,
+		DeploymentID:              r.DeploymentID,
+		CreatedAt:                 r.CreatedAt.UTC(),
+		GateSettledAt:             r.GateSettledAt,
+		DeploymentStatus:          depStatus,
+		DeployHold:                r.DeployHold,
+		ReleaseRequestQualifiedID: r.ReleaseRequestQualifiedID,
+		ApprovedBy:                r.ApprovedBy,
+		ApprovedAt:                r.ApprovedAt,
+		DeclinedBy:                r.DeclinedBy,
+		DeclinedAt:                r.DeclinedAt,
+	}
+}
+
+func deploymentRowToDTO(d store.PdDeployment) reads.DeploymentDTO {
+	var retired []string
+	if d.RetiredSettings != nil && strings.TrimSpace(*d.RetiredSettings) != "" {
+		for _, p := range strings.Split(*d.RetiredSettings, ",") {
+			if t := strings.TrimSpace(p); t != "" {
+				retired = append(retired, t)
+			}
+		}
+	}
+	return reads.DeploymentDTO{
+		ID:              d.ID,
+		ApplicationID:   domain.ApplicationKeyOf(d.EnvironmentID, d.ApplicationName),
+		ApplicationName: d.ApplicationName,
+		Version:         d.Version,
+		CommitSha:       d.CommitSha,
+		RunID:           d.RunID,
+		Status:          d.Status,
+		ContainerName:   d.ContainerName,
+		Detail:          d.Detail,
+		CreatedAt:       d.CreatedAt.UTC(),
+		FinishedAt:      d.FinishedAt,
+		RetiredSettings: retired,
+	}
+}
+
+func imageCarriesTag(imageRef, version string) bool {
+	return tagOfImage(imageRef) == version
+}
+
+func tagOfImage(imageRef string) string {
+	s := imageRef
+	if idx := strings.Index(s, "@"); idx > 0 {
+		s = s[:idx]
+	}
+	if lastSlash := strings.LastIndex(s, "/"); lastSlash >= 0 {
+		if colon := strings.Index(s[lastSlash+1:], ":"); colon >= 0 {
+			return s[lastSlash+1+colon+1:]
+		}
+		return ""
+	}
+	if colon := strings.Index(s, ":"); colon >= 0 {
+		return s[colon+1:]
+	}
+	return ""
+}
+
+func strPtrOrNil(s string) *string {
+	if strings.TrimSpace(s) == "" {
+		return nil
+	}
+	cp := strings.TrimSpace(s)
+	return &cp
+}
+
+func deref(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
+}
+
+var _ = slices.Sort[[]string]

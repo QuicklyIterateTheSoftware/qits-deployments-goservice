@@ -1,0 +1,604 @@
+package egress
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
+	"qits.wohlben.eu/qits-integrations-golib/db"
+)
+
+// GrantTableDTO matches Java's EgressGrantTableDto byte-for-byte.
+type GrantTableDTO struct {
+	Version int64        `json:"version"`
+	Routes  []GrantRoute `json:"routes"`
+	Refused []Refused    `json:"refused"`
+}
+
+// GrantRoute is one effective egress route in the table.
+type GrantRoute struct {
+	Principal       string   `json:"principal"`
+	Application     *string  `json:"application"`
+	Environment     *string  `json:"environment"`
+	DeployedVersion *string  `json:"deployedVersion"`
+	Name            string   `json:"name"`
+	Target          string   `json:"target"`
+	Secret          *string  `json:"secret"`
+	Inject          *string  `json:"inject"`
+	Methods         []string `json:"methods"`
+}
+
+// Refused is one declaration that failed parsing/validation.
+type Refused struct {
+	Principal       string  `json:"principal"`
+	Application     *string `json:"application"`
+	DeployedVersion *string `json:"deployedVersion"`
+	Reason          string  `json:"reason"`
+}
+
+type tableContent struct {
+	Routes  []GrantRoute `json:"routes"`
+	Refused []Refused    `json:"refused"`
+}
+
+// ProjectGrants holds the parsed routes or refusal for one project wrapper.
+type ProjectGrants struct {
+	ProjectID       string
+	Slug            string
+	DeployedVersion *string
+	Routes          []Route
+	Refused         *string
+}
+
+// Service owns egress declaration recording, project wrapper polling, grant table assembly,
+// pushing to qits-egress, and secret-change redeploy debouncing.
+type Service struct {
+	Pool             *db.Pool
+	GitHost          *peers.GitHostClient
+	Projects         *peers.ProjectsClient
+	Egress           *peers.EgressClient
+	ProjectPollEvery time.Duration
+	SecretDebounce   time.Duration
+	QueueRedeploy    func(ctx context.Context, app, envName, why string) error
+	Log              *slog.Logger
+
+	mu             sync.Mutex
+	answered       bool
+	lastProjectRun time.Time
+	projectGrants  map[string]ProjectGrants
+	pushFailing    bool
+	owedSecrets    map[string]owedSecret
+}
+
+type owedSecret struct {
+	keys      map[string]bool
+	lastWrite time.Time
+}
+
+func (s *Service) log() *slog.Logger {
+	if s.Log != nil {
+		return s.Log
+	}
+	return slog.Default()
+}
+
+// Record fetches and persists .config/qits/egress[.variant].yml at refs/tags/<version>. Never fails a deploy.
+func (s *Service) Record(ctx context.Context, ref peers.RepositoryRef, appName, version, variant string) {
+	if s.GitHost == nil || appName == "" || version == "" {
+		return
+	}
+	path := ".config/qits/egress.yml"
+	if variant != "" {
+		path = ".config/qits/egress." + variant + ".yml"
+	}
+	id := appName + "@" + version
+	blob, err := s.GitHost.ReadBlob(ctx, ref, "refs/tags/"+version, path)
+	if err != nil {
+		var be *peers.BlobError
+		if errors.As(err, &be) && be.Retryable {
+			if _, getErr := store.New(s.Pool).GetEgressDeclaration(ctx, id); getErr == nil {
+				return // keep existing row on retryable outage
+			}
+		}
+		reason := err.Error()
+		_ = store.New(s.Pool).UpsertEgressDeclaration(ctx, store.UpsertEgressDeclarationParams{
+			ID:              id,
+			ApplicationName: appName,
+			Version:         version,
+			Routes:          nil,
+			Refused:         &reason,
+			ReadAt:          time.Now().UTC(),
+		})
+		return
+	}
+	if !blob.Found {
+		_ = store.New(s.Pool).UpsertEgressDeclaration(ctx, store.UpsertEgressDeclarationParams{
+			ID:              id,
+			ApplicationName: appName,
+			Version:         version,
+			Routes:          []byte("[]"),
+			Refused:         nil,
+			ReadAt:          time.Now().UTC(),
+		})
+		return
+	}
+	routes, parseErr := ParseApplication(blob.Content, path+" of "+appName+"@"+version)
+	if parseErr != nil {
+		reason := parseErr.Error()
+		_ = store.New(s.Pool).UpsertEgressDeclaration(ctx, store.UpsertEgressDeclarationParams{
+			ID:              id,
+			ApplicationName: appName,
+			Version:         version,
+			Routes:          nil,
+			Refused:         &reason,
+			ReadAt:          time.Now().UTC(),
+		})
+		return
+	}
+	raw, _ := json.Marshal(routes)
+	_ = store.New(s.Pool).UpsertEgressDeclaration(ctx, store.UpsertEgressDeclarationParams{
+		ID:              id,
+		ApplicationName: appName,
+		Version:         version,
+		Routes:          raw,
+		Refused:         nil,
+		ReadAt:          time.Now().UTC(),
+	})
+}
+
+// RefreshProjectsIfDue polls project wrapper egress.yml files at ProjectPollEvery cadence.
+func (s *Service) RefreshProjectsIfDue(ctx context.Context) {
+	if s.Projects == nil || s.GitHost == nil {
+		return
+	}
+	every := s.ProjectPollEvery
+	if every <= 0 {
+		every = 60 * time.Second
+	}
+	s.mu.Lock()
+	due := !s.answered || time.Since(s.lastProjectRun) >= every
+	s.mu.Unlock()
+	if !due {
+		return
+	}
+
+	projects, err := s.Projects.ListProjects(ctx)
+	if err != nil {
+		s.log().Warn("failed listing projects for egress grants", "error", err)
+		return
+	}
+	s.mu.Lock()
+	prev := s.projectGrants
+	if prev == nil {
+		prev = map[string]ProjectGrants{}
+	}
+	s.mu.Unlock()
+
+	next := make(map[string]ProjectGrants, len(projects))
+	for _, proj := range projects {
+		wrap, err := s.GitHost.ProjectWrapper(ctx, proj.ID)
+		if err != nil || wrap.WrapperRepoID == "" {
+			if existing, ok := prev[proj.ID]; ok && err != nil {
+				next[proj.ID] = existing
+			}
+			continue
+		}
+		repoName := wrap.WrapperName
+		if repoName == "" {
+			repoName, _ = s.GitHost.RepositoryName(ctx, wrap.WrapperRepoID)
+		}
+		ref := peers.RepositoryRef{RepoID: wrap.WrapperRepoID, ProjectID: proj.ID, RepoName: repoName}
+		blob, err := s.GitHost.ReadBlob(ctx, ref, "refs/heads/main", ".config/qits/egress.yml")
+		if err != nil {
+			var be *peers.BlobError
+			if errors.As(err, &be) && be.Retryable {
+				if existing, ok := prev[proj.ID]; ok {
+					next[proj.ID] = existing
+					continue
+				}
+			}
+			msg := err.Error()
+			next[proj.ID] = ProjectGrants{ProjectID: proj.ID, Slug: proj.Slug, Refused: &msg}
+			continue
+		}
+		if !blob.Found {
+			continue
+		}
+		var shortSha *string
+		if blob.CommitSha != "" {
+			sh := blob.CommitSha
+			if len(sh) > 12 {
+				sh = sh[:12]
+			}
+			shortSha = &sh
+		}
+		routes, parseErr := ParseProject(blob.Content, ".config/qits/egress.yml of project "+proj.Slug, proj.Slug)
+		if parseErr != nil {
+			msg := parseErr.Error()
+			next[proj.ID] = ProjectGrants{ProjectID: proj.ID, Slug: proj.Slug, DeployedVersion: shortSha, Refused: &msg}
+			continue
+		}
+		next[proj.ID] = ProjectGrants{ProjectID: proj.ID, Slug: proj.Slug, DeployedVersion: shortSha, Routes: routes}
+	}
+
+	s.mu.Lock()
+	s.projectGrants = next
+	s.answered = true
+	s.lastProjectRun = time.Now()
+	s.mu.Unlock()
+}
+
+// Current builds (or returns unchanged cached) the GrantTableDTO matching EgressGrantTables.current.
+func (s *Service) Current(ctx context.Context) (GrantTableDTO, error) {
+	q := store.New(s.Pool)
+	envs, err := q.ListEnvironments(ctx)
+	if err != nil {
+		return GrantTableDTO{}, err
+	}
+	envNames := make(map[string]string, len(envs))
+	for _, e := range envs {
+		envNames[e.ID] = e.Name
+	}
+	actives, err := q.ListActiveDeployments(ctx)
+	if err != nil {
+		return GrantTableDTO{}, err
+	}
+	// Dedupe to newest by seq per (environmentId, applicationName).
+	latest := map[string]store.PdDeployment{}
+	for _, d := range actives {
+		envKey := ""
+		if d.EnvironmentID != nil {
+			envKey = *d.EnvironmentID
+		}
+		k := envKey + "\n" + d.ApplicationName
+		if cur, ok := latest[k]; !ok || seqVal(d.Seq) > seqVal(cur.Seq) {
+			latest[k] = d
+		}
+	}
+
+	declIDs := make([]string, 0, len(latest))
+	for _, d := range latest {
+		if d.Version != nil && *d.Version != "" {
+			declIDs = append(declIDs, d.ApplicationName+"@"+*d.Version)
+		}
+	}
+	declMap := map[string]store.PdEgressDeclaration{}
+	if len(declIDs) > 0 {
+		decls, err := q.ListEgressDeclarationsByIDs(ctx, declIDs)
+		if err != nil {
+			return GrantTableDTO{}, err
+		}
+		for _, dec := range decls {
+			declMap[dec.ID] = dec
+		}
+	}
+
+	routes := make([]GrantRoute, 0)
+	refused := make([]Refused, 0)
+	seenRefused := map[string]bool{}
+
+	for _, d := range latest {
+		if d.Version == nil || *d.Version == "" {
+			continue
+		}
+		id := d.ApplicationName + "@" + *d.Version
+		dec, ok := declMap[id]
+		if !ok {
+			continue
+		}
+		appCopy := d.ApplicationName
+		verCopy := *d.Version
+		if dec.Refused != nil {
+			if !seenRefused[dec.ID] {
+				seenRefused[dec.ID] = true
+				refused = append(refused, Refused{
+					Principal:       "application:" + appCopy,
+					Application:     &appCopy,
+					DeployedVersion: &verCopy,
+					Reason:          *dec.Refused,
+				})
+			}
+			continue
+		}
+		var parsed []Route
+		if len(dec.Routes) > 0 {
+			_ = json.Unmarshal(dec.Routes, &parsed)
+		}
+		var envPtr *string
+		if d.EnvironmentID != nil {
+			if n, ok := envNames[*d.EnvironmentID]; ok {
+				nc := n
+				envPtr = &nc
+			}
+		}
+		for _, r := range parsed {
+			routes = append(routes, GrantRoute{
+				Principal:       "application:" + appCopy,
+				Application:     &appCopy,
+				Environment:     envPtr,
+				DeployedVersion: &verCopy,
+				Name:            r.Name,
+				Target:          r.Target,
+				Secret:          r.Secret,
+				Inject:          r.Inject,
+				Methods:         r.Methods,
+			})
+		}
+	}
+
+	s.mu.Lock()
+	projSnapshot := make([]ProjectGrants, 0, len(s.projectGrants))
+	for _, pg := range s.projectGrants {
+		projSnapshot = append(projSnapshot, pg)
+	}
+	s.mu.Unlock()
+
+	for _, pg := range projSnapshot {
+		if pg.Refused != nil {
+			refused = append(refused, Refused{
+				Principal:       "project:" + pg.ProjectID,
+				Application:     nil,
+				DeployedVersion: pg.DeployedVersion,
+				Reason:          *pg.Refused,
+			})
+			continue
+		}
+		for _, r := range pg.Routes {
+			if r.ForApplication != nil && *r.ForApplication != "" {
+				fa := *r.ForApplication
+				routes = append(routes, GrantRoute{
+					Principal:       "application:" + fa,
+					Application:     &fa,
+					Environment:     nil,
+					DeployedVersion: pg.DeployedVersion,
+					Name:            "project-" + pg.ProjectID + "-" + r.Name,
+					Target:          r.Target,
+					Secret:          r.Secret,
+					Inject:          r.Inject,
+					Methods:         r.Methods,
+				})
+			} else {
+				routes = append(routes, GrantRoute{
+					Principal:       "project:" + pg.ProjectID,
+					Application:     nil,
+					Environment:     nil,
+					DeployedVersion: pg.DeployedVersion,
+					Name:            r.Name,
+					Target:          r.Target,
+					Secret:          r.Secret,
+					Inject:          r.Inject,
+					Methods:         r.Methods,
+				})
+			}
+		}
+	}
+
+	slices.SortFunc(routes, func(a, b GrantRoute) int {
+		if c := compareNullStrings(a.Environment, b.Environment); c != 0 {
+			return c
+		}
+		if c := strings.Compare(a.Principal, b.Principal); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Name, b.Name)
+	})
+	slices.SortFunc(refused, func(a, b Refused) int {
+		if c := strings.Compare(a.Principal, b.Principal); c != 0 {
+			return c
+		}
+		return compareNullStrings(a.DeployedVersion, b.DeployedVersion)
+	})
+
+	contentRaw, _ := json.Marshal(tableContent{Routes: routes, Refused: refused})
+	sum := sha256.Sum256(contentRaw)
+	hash := hex.EncodeToString(sum[:])
+
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	stored, err := q.GetEgressGrantTable(ctx)
+	if err == nil && stored.ContentHash == hash {
+		var dto GrantTableDTO
+		if json.Unmarshal(stored.Body, &dto) == nil {
+			return dto, nil
+		}
+	}
+	var prevVer *int64
+	if err == nil {
+		v := stored.Version
+		prevVer = &v
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return GrantTableDTO{}, err
+	}
+	nextVer := NextTableVersion(prevVer, now)
+	dto := GrantTableDTO{
+		Version: nextVer,
+		Routes:  routes,
+		Refused: refused,
+	}
+	body, _ := json.Marshal(dto)
+	if err := q.UpsertEgressGrantTable(ctx, store.UpsertEgressGrantTableParams{
+		Version:     nextVer,
+		ContentHash: hash,
+		Body:        body,
+		BuiltAt:     now,
+	}); err != nil {
+		return GrantTableDTO{}, err
+	}
+	return dto, nil
+}
+
+// Reconcile polls projects, pushes updated grant table to qits-egress, and settles secret redeploys.
+func (s *Service) Reconcile(ctx context.Context) {
+	s.RefreshProjectsIfDue(ctx)
+	defer s.settleSecretRedeploys(ctx)
+
+	table, err := s.Current(ctx)
+	if err != nil {
+		s.log().Warn("failed building egress grant table", "error", err)
+		return
+	}
+	s.mu.Lock()
+	ready := s.answered
+	s.mu.Unlock()
+	if !ready || s.Egress == nil {
+		return
+	}
+	held, found, err := s.Egress.HeldVersion(ctx)
+	if err != nil {
+		s.warnPush("could not read held egress grant table version", err)
+		return
+	}
+	if !found || held != table.Version {
+		raw, _ := json.Marshal(table)
+		stored, newer, err := s.Egress.PutGrantTable(ctx, raw)
+		if err != nil {
+			s.warnPush("could not push egress grant table", err)
+			return
+		}
+		if !stored && newer > 0 {
+			s.log().Debug("qits-egress holds a newer grant table version", "ours", table.Version, "held", newer)
+		}
+	}
+	s.mu.Lock()
+	s.pushFailing = false
+	s.mu.Unlock()
+}
+
+func (s *Service) warnPush(msg string, err error) {
+	s.mu.Lock()
+	already := s.pushFailing
+	s.pushFailing = true
+	s.mu.Unlock()
+	if !already {
+		s.log().Warn(msg, "error", err)
+	}
+}
+
+// NotifySettingChanged records owed redeploys for qits-egress-goservice QITS_EGRESS_SECRET_* writes/deletes.
+func (s *Service) NotifySettingChanged(appName, envName, key string) {
+	if appName != "qits-egress-goservice" || !strings.HasPrefix(key, "QITS_EGRESS_SECRET_") {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.owedSecrets == nil {
+		s.owedSecrets = map[string]owedSecret{}
+	}
+	entry := s.owedSecrets[envName]
+	if entry.keys == nil {
+		entry.keys = map[string]bool{}
+	}
+	entry.keys[key] = true
+	entry.lastWrite = time.Now().UTC().Truncate(time.Microsecond)
+	s.owedSecrets[envName] = entry
+}
+
+func (s *Service) settleSecretRedeploys(ctx context.Context) {
+	if s.QueueRedeploy == nil {
+		return
+	}
+	debounce := s.SecretDebounce
+	if debounce <= 0 {
+		debounce = 10 * time.Second
+	}
+	now := time.Now().UTC()
+	s.mu.Lock()
+	due := map[string]owedSecret{}
+	for env, entry := range s.owedSecrets {
+		if !now.Before(entry.lastWrite.Add(debounce)) {
+			due[env] = entry
+		}
+	}
+	s.mu.Unlock()
+
+	for envName, entry := range due {
+		env, err := store.New(s.Pool).GetEnvironmentByName(ctx, envName)
+		if errors.Is(err, pgx.ErrNoRows) {
+			s.clearOwedSecret(envName)
+			continue
+		}
+		if err != nil {
+			continue
+		}
+		deps, err := store.New(s.Pool).ListDeploymentsForPlaceDesc(ctx, store.ListDeploymentsForPlaceDescParams{
+			ApplicationName: "qits-egress-goservice",
+			EnvironmentID:   &env.ID,
+		})
+		if err != nil {
+			continue
+		}
+		absorbed, busy := false, false
+		for _, d := range deps {
+			if !d.CreatedAt.Before(entry.lastWrite) {
+				if d.Status == "QUEUED" || d.Status == "STARTING" || d.Status == "ACTIVE" {
+					absorbed = true
+					break
+				}
+			} else {
+				if d.Status == "QUEUED" || d.Status == "STARTING" {
+					busy = true
+				}
+				break
+			}
+		}
+		if absorbed {
+			s.clearOwedSecret(envName)
+			continue
+		}
+		if busy {
+			continue
+		}
+		if err := s.QueueRedeploy(ctx, "qits-egress-goservice", envName, "The egress secret change"); err != nil {
+			s.log().Debug("egress secret redeploy skipped or failed", "environment", envName, "error", err)
+		}
+		s.clearOwedSecret(envName)
+	}
+}
+
+func (s *Service) clearOwedSecret(envName string) {
+	s.mu.Lock()
+	delete(s.owedSecrets, envName)
+	s.mu.Unlock()
+}
+
+// NextTableVersion computes max(1, epochMillis) monotonically above stored.
+func NextTableVersion(stored *int64, builtAt time.Time) int64 {
+	floor := builtAt.Truncate(time.Millisecond).UnixMilli()
+	if floor < 1 {
+		floor = 1
+	}
+	if stored != nil && *stored+1 > floor {
+		return *stored + 1
+	}
+	return floor
+}
+
+func seqVal(p *int64) int64 {
+	if p == nil {
+		return -1 << 62
+	}
+	return *p
+}
+
+func compareNullStrings(a, b *string) int {
+	if a == nil && b == nil {
+		return 0
+	}
+	if a == nil {
+		return -1
+	}
+	if b == nil {
+		return 1
+	}
+	return strings.Compare(*a, *b)
+}

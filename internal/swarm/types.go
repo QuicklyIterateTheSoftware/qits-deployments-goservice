@@ -1,0 +1,160 @@
+// Package swarm implements the Docker Swarm orchestration driver matching
+// qits-deployments-service's SwarmDeploymentDriver, HealthGate, and DockerCredentialFile.
+package swarm
+
+import (
+	"context"
+	"strings"
+	"time"
+
+	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
+)
+
+// ApplyOutcome is the result of applying a service spec.
+type ApplyOutcome string
+
+const (
+	ApplyApplied   ApplyOutcome = "APPLIED"
+	ApplyHandedOff ApplyOutcome = "HANDED_OFF"
+)
+
+// PullStatus classifies docker pull outcomes.
+type PullStatus string
+
+const (
+	PullOK           PullStatus = "OK"
+	PullImageMissing PullStatus = "IMAGE_MISSING"
+	PullAuthRefused  PullStatus = "AUTH_REFUSED"
+	PullError        PullStatus = "ERROR"
+)
+
+// PullResult is the outcome of pulling an image.
+type PullResult struct {
+	Status PullStatus
+	Detail string
+}
+
+// ConvergeStatus classifies awaiting a Swarm rolling update / start.
+type ConvergeStatus string
+
+const (
+	ConvergeHealthy    ConvergeStatus = "HEALTHY"
+	ConvergeRolledBack ConvergeStatus = "ROLLED_BACK"
+	ConvergeFailed     ConvergeStatus = "FAILED"
+)
+
+// ConvergeResult is the outcome of AwaitConverged.
+type ConvergeResult struct {
+	Status ConvergeStatus
+	Detail string
+}
+
+// Poll is a single runtime observation of a service's tasks (HealthGate).
+type Poll struct {
+	State string
+	Gone  string
+}
+
+// Healthy reports whether observed indicates a healthy running service.
+func (p Poll) Healthy() bool {
+	return p.Gone == "" && strings.HasSuffix(p.State, "/healthy")
+}
+
+// ResourceBinding represents one QITS_RESOURCE_<NAME>_* group injected into a container.
+type ResourceBinding struct {
+	Name   string            // e.g. "db", "eventstream", "idp", "certificate"
+	Values map[string]string // uppercase suffix -> value, e.g. "URL", "USERNAME", "PASSWORD", "CLIENT_ID", "CLIENT_SECRET", "SERIAL", "MOVE"
+	// Certificate PEM & Key go into Docker Swarm secrets rather than env vars.
+	CertPEM string
+	CertKey string
+}
+
+// RouteLabels holds service-only routing/navigation labels written to Swarm.
+type RouteLabels struct {
+	Hosts        []string
+	Routes       []string
+	UpstreamPort int
+	ApiDocs      string
+	Navigation   []spec.NavigationEntry
+}
+
+// AccessShape holds ingress/TLS/public-name settings written to Swarm labels & env.
+type AccessShape struct {
+	Ingress           spec.Ingress
+	TLS               spec.TLSMode
+	PublicName        bool
+	DNSResolver       bool
+	CertificateReload spec.CertificateReload
+	TakesHostFrom     string
+	ServedHosts       []string
+}
+
+// ServesTLS reports whether TLS is configured on this service.
+func (a AccessShape) ServesTLS() bool {
+	return a.TLS == spec.TLSWildcard || a.TLS == spec.TLSOwn
+}
+
+// ServiceSpec is the complete desired state passed to Driver.Apply.
+type ServiceSpec struct {
+	ServiceName            string // wire alias, e.g. dev-qits-ci
+	EnvironmentID          string
+	EnvironmentName        string
+	ApplicationID          string // <envId>:<appName>
+	ApplicationName        string
+	Variant                string
+	DeploymentID           string
+	CommitSha              string
+	ImageRef               string
+	AvailableOnEnv         bool
+	Exposure               spec.Exposure
+	PlacementNetwork       string // qits-net or qits-private (empty for isolated)
+	Aliases                []string
+	HealthPath             string
+	HealthCmd              string
+	UpdateOrder            spec.UpdateOrder
+	PublishMode            spec.PublishMode
+	Replicas               int
+	StopGracePeriod        time.Duration
+	Memory                 string
+	CapAdd                 []string
+	Sysctls                []string
+	Volumes                []spec.VolumeSpec
+	Binds                  []spec.BindSpec
+	Publishes              []spec.PublishSpec
+	TakesOverPublishesFrom string
+	RenamedFrom            string
+	Routing                RouteLabels
+	Access                 AccessShape
+	Resources              []ResourceBinding
+	ExtraEnv               map[string]string // from settings + inherited settings
+	PublicClaimTableJSON   string
+	PublicClaimDigest      string
+	TrustAnchorsPEM        string
+	TrustAnchorsDigest     string
+	CertificateSerial      string
+}
+
+// RunningImageInfo is returned by Driver.RunningImage for startup self-deploy adoption.
+type RunningImageInfo struct {
+	Image       string
+	UpdateState string
+	Message     string
+}
+
+// CmdResult is the result of executing a CLI command.
+type CmdResult struct {
+	ExitCode int
+	Stdout   string
+	Stderr   string
+}
+
+// Combined returns stdout + stderr trimmed.
+func (r CmdResult) Combined() string {
+	s := strings.TrimSpace(r.Stdout + "\n" + r.Stderr)
+	return s
+}
+
+// Runner executes external commands (docker CLI). Abstracted for unit testing.
+type Runner interface {
+	Run(ctx context.Context, env []string, stdin string, name string, args ...string) (CmdResult, error)
+}
