@@ -233,6 +233,8 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 	})
 
 	// Wire cross-service rollout callbacks.
+	settingsSvc.Driver = engine
+	settingsSvc.OnEgressSecret = egressSvc.NotifySettingChanged
 	egressSvc.QueueRedeploy = engine.QueueRedeployLive
 	publicSvc.QueueRedeploy = engine.QueueRedeployLive
 	certMgr.QueueRedeploy = engine.QueueRedeployLive

@@ -6,6 +6,7 @@ artifacts:
 
 contracts:
   application: qits-deployments-goservice
+  provider: qits-deployments-service
   pacts:
     qits-certificates-service: { packages: [maven] }
     qits-idp-service: { packages: [maven] }

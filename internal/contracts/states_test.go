@@ -1,0 +1,654 @@
+package contracts_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"qits.wohlben.eu/qits-deployments-goservice/internal/api"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/dbmoves"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/deploy"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/egress"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/hostclaims"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/reads"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/settings"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/splitcheck"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/toggle"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/topology"
+	"qits.wohlben.eu/qits-deployments-goservice/migrations"
+	"qits.wohlben.eu/qits-integrations-golib/auth"
+	"qits.wohlben.eu/qits-integrations-golib/db"
+	"qits.wohlben.eu/qits-integrations-golib/ids"
+	"qits.wohlben.eu/qits-integrations-golib/pgtest"
+)
+
+type staticToken string
+
+func (s staticToken) Token(context.Context) (string, error) { return string(s), nil }
+
+type mockSwarmRunner struct {
+	labelled   []domain.LabelledService
+	dnsBySvc   map[string][]string
+	wantedVIP  string
+	runningImg map[string]string
+	attached   map[string][]string
+	liveEnv    map[string][]string
+}
+
+func (m *mockSwarmRunner) Run(_ context.Context, _ []string, _ string, _ string, args ...string) (swarm.CmdResult, error) {
+	joined := strings.Join(args, " ")
+	switch {
+	case strings.HasPrefix(joined, "service ls -q --filter label=qits.platform.deployments.app-name="):
+		if m.wantedVIP != "" {
+			return swarm.CmdResult{Stdout: "dns-svc-id\n"}, nil
+		}
+		return swarm.CmdResult{}, nil
+	case strings.Contains(joined, "ContainerSpec.Env"):
+		svc := args[len(args)-1]
+		if env, ok := m.liveEnv[svc]; ok {
+			return swarm.CmdResult{Stdout: strings.Join(env, "\n") + "\n"}, nil
+		}
+		return swarm.CmdResult{}, nil
+	case strings.HasPrefix(joined, "service ls -q"):
+		var ids []string
+		for _, s := range m.labelled {
+			ids = append(ids, s.Service)
+		}
+		return swarm.CmdResult{Stdout: strings.Join(ids, "\n") + "\n"}, nil
+	case strings.HasPrefix(joined, "network inspect --format {{.Id}}"):
+		if m.wantedVIP != "" {
+			return swarm.CmdResult{Stdout: "net-priv-1\n"}, nil
+		}
+		return swarm.CmdResult{ExitCode: 1}, nil
+	case strings.Contains(joined, "VirtualIPs"):
+		if m.wantedVIP != "" {
+			return swarm.CmdResult{Stdout: "net-priv-1 " + m.wantedVIP + "/20\n"}, nil
+		}
+		return swarm.CmdResult{}, nil
+	case strings.Contains(joined, "DNSConfig"):
+		svc := args[len(args)-1]
+		ns := m.dnsBySvc[svc]
+		raw, _ := json.Marshal(map[string]any{"Nameservers": ns})
+		return swarm.CmdResult{Stdout: string(raw) + "\n"}, nil
+	case strings.Contains(joined, "{{json .Spec.Labels}}"):
+		var lines []string
+		for _, s := range m.labelled {
+			raw, _ := json.Marshal(s.Labels)
+			lines = append(lines, s.Service+"\t"+string(raw))
+		}
+		return swarm.CmdResult{Stdout: strings.Join(lines, "\n") + "\n"}, nil
+	case strings.Contains(joined, "ContainerSpec.Image"):
+		svc := args[len(args)-1]
+		if img, ok := m.runningImg[svc]; ok {
+			return swarm.CmdResult{Stdout: img + "||\n"}, nil
+		}
+		return swarm.CmdResult{ExitCode: 1}, nil
+	case strings.Contains(joined, "TaskTemplate.Networks"):
+		svc := args[len(args)-1]
+		return swarm.CmdResult{Stdout: strings.Join(m.attached[svc], "\n") + "\n"}, nil
+	case strings.HasPrefix(joined, "network inspect --format {{.Name}}"):
+		return swarm.CmdResult{Stdout: args[len(args)-1] + "\n"}, nil
+	default:
+		return swarm.CmdResult{}, nil
+	}
+}
+
+type stateBackend struct {
+	pool       *db.Pool
+	srv        *httptest.Server
+	runner     *mockSwarmRunner
+	driver     *swarm.Driver
+	splitCheck *splitcheck.Checker
+	githostSrv *httptest.Server
+	blobs      map[string]string
+}
+
+func newStateBackend(t testing.TB) *stateBackend {
+	ctx := context.Background()
+	cfg, err := pgxpool.ParseConfig(pgtest.DSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.Open(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	if _, err := db.Migrate(ctx, pool, migrations.FS, db.MigrateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `TRUNCATE TABLE
+		pd_service_link, pd_service, pd_environment, pd_deployment, pd_deployment_request,
+		pd_owed_release, pd_setting, pd_resource, pd_decommission, pd_database_move,
+		pd_egress_declaration, pd_egress_grant_table, pd_publish_owner,
+		pd_public_declaration, pd_public_claim_table CASCADE`); err != nil {
+		t.Fatal(err)
+	}
+
+	b := &stateBackend{
+		pool: pool,
+		runner: &mockSwarmRunner{
+			dnsBySvc:   map[string][]string{},
+			runningImg: map[string]string{},
+			attached:   map[string][]string{},
+			liveEnv:    map[string][]string{},
+		},
+		blobs: map[string]string{},
+	}
+
+	b.githostSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for suffix, content := range b.blobs {
+			if strings.HasSuffix(r.URL.Path, suffix) {
+				w.Header().Set("Git-Commit-Sha", "0123456789abcdef0123456789abcdef01234567")
+				_, _ = w.Write([]byte(content))
+				return
+			}
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(b.githostSrv.Close)
+
+	artSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"removed":[{"type":"oci","repository":"contract-repo","name":"qits/contract-app","versions":["2026.1.1"]}]}`))
+	}))
+	t.Cleanup(artSrv.Close)
+
+	swarmCfg := swarm.DefaultConfig()
+	swarmCfg.PlatformDomain = "wohlben.eu"
+	resolvFile := filepath.Join(t.TempDir(), "resolv.conf")
+	_ = os.WriteFile(resolvFile, []byte("nameserver 185.12.64.1\n"), 0o600)
+	swarmCfg.ResolvConfPath = resolvFile
+	driver := swarm.NewDriver(swarmCfg, b.runner)
+	b.driver = driver
+
+	githostClient := &peers.GitHostClient{BaseURL: b.githostSrv.URL, Tokens: staticToken("tok")}
+	artClient := &peers.ArtifactsClient{BaseURL: artSrv.URL, Tokens: staticToken("tok")}
+
+	topoSvc := &topology.Service{Pool: pool}
+	settingsSvc := &settings.Service{Pool: pool}
+	readsSvc := &reads.Service{Pool: pool}
+	hostChecker := &hostclaims.Checker{Pool: pool, Reader: driver}
+	b.splitCheck = &splitcheck.Checker{Driver: driver, FlatNetwork: "qits-net", PrivateNetwork: "qits-private"}
+	dbMovesSvc := &dbmoves.Service{Pool: pool, Driver: driver, GitHost: githostClient}
+	egressSvc := &egress.Service{Pool: pool, GitHost: githostClient}
+	publicSvc := &publicclaims.Service{Pool: pool, GitHost: githostClient, Driver: driver}
+
+	tog := &toggle.Static{}
+	tog.Active.Store(true)
+	eng := deploy.NewEngine(&deploy.Engine{
+		Pool: pool, Driver: driver, Toggle: tog, Topology: topoSvc, Settings: settingsSvc,
+		HostClaims: hostChecker, SplitCheck: b.splitCheck, DBMoves: dbMovesSvc,
+		Egress: egressSvc, PublicClaims: publicSvc, GitHost: githostClient, Artifacts: artClient,
+		PlatformDomain: "wohlben.eu",
+	})
+	settingsSvc.Driver = eng
+
+	handlers := &api.Handlers{
+		DisableAuth:  true,
+		Topology:     topoSvc,
+		Settings:     settingsSvc,
+		Reads:        readsSvc,
+		HostChecker:  hostChecker,
+		SplitChecker: b.splitCheck,
+		Deploy:       eng,
+		DBMoves:      dbMovesSvc,
+		Egress:       egressSvc,
+		PublicClaims: publicSvc,
+		Driver:       driver,
+	}
+	mux, _ := handlers.RouteSet()
+	b.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Preserve claims injected by providerFront if running in-process, else derive from path.
+		if auth.ClaimsFrom(r.Context()) == nil {
+			r = r.WithContext(auth.WithClaims(r.Context(), defaultClaimsFor(r.Method, r.URL.Path)))
+		}
+		mux.ServeHTTP(w, r)
+	}))
+	t.Cleanup(b.srv.Close)
+	return b
+}
+
+func allStateNames() map[string]bool {
+	return map[string]bool{
+		"an environment":                                            true,
+		"the platform environment exists":                           true,
+		"no environment of the name":                                true,
+		"an environment to tear down":                               true,
+		"a service linked into an environment":                      true,
+		"an application deployed in an environment":                 true,
+		"an application running in an environment":                  true,
+		"an application serving with a rollback version":            true,
+		"an application whose only deployment failed":               true,
+		"an application that was never deployed":                    true,
+		"an application decommissioned with its artifacts purged":   true,
+		"an application with settings in an environment":            true,
+		"an application whose settings changed since its deployment": true,
+		"an application holding a database":                         true,
+		"an application holding a service client":                   true,
+		"a database move that finished":                             true,
+		"a database move that is running":                           true,
+		"a deployment request held for approval":                    true,
+		"a deployment request held for decline":                     true,
+		"a deployment request that deployed":                        true,
+		"a project with deployment requests":                        true,
+		"a project with no deployment requests":                     true,
+		"a release with a variant deployed":                         true,
+		"a release with no deployment requests":                     true,
+		"a release with one deployment request":                     true,
+		"a released version of a deployable repository":             true,
+		"the machine gate is on":                                    true,
+		"a host another application claims":                         true,
+		"a host no application claims":                              true,
+		"a bridged service":                                         true,
+		"a clean split":                                             true,
+		"a private service whose resolvers drift":                   true,
+		"an egress grant table with one route":                      true,
+		"an egress grant table with a project route":                true,
+		"an empty egress grant table":                               true,
+		"a public claim table with one claim":                       true,
+	}
+}
+
+func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]string, bool) {
+	ctx := context.Background()
+	q := store.New(b.pool)
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	str := func(s string) *string { return &s }
+
+	seedEnv := func(name string, designated bool) string {
+		id := ids.New().String()
+		_, err := q.InsertEnvironment(ctx, store.InsertEnvironmentParams{
+			ID: id, Name: name, Network: "qits-env-" + name, Designated: designated, CreatedAt: now,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+
+	seedActiveApp := func(envID, envName, app, repoID, repoName, ver string) (depID, reqID string) {
+		depID = ids.New().String()
+		reqID = ids.New().String()
+		cname := envName + "-" + app
+		port := int32(8080)
+		_, err := q.InsertDeployment(ctx, store.InsertDeploymentParams{
+			ID: depID, ApplicationName: app, EnvironmentID: &envID, CommitSha: str("0123456789abcdef"),
+			Status: "ACTIVE", ContainerName: &cname, CreatedAt: now, FinishedAt: &now,
+			Routes: str("/" + app), UpstreamPort: &port, BrowserHost: str(app), Version: &ver,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = q.InsertDeploymentRequest(ctx, store.InsertDeploymentRequestParams{
+			ID: reqID, ApplicationName: app, Version: ver, EnvironmentID: &envID,
+			RepoID: &repoID, RepoName: &repoName,
+			QualityGate: "MET", DeploymentID: &depID, CreatedAt: now, GateSettledAt: &now,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		svcID := ids.New().String()
+		_, _ = q.InsertService(ctx, store.InsertServiceParams{
+			ID: svcID, Name: app, AvailableOnEnv: true, HealthPath: str("/q/health/ready"), CreatedAt: now,
+		})
+		_ = q.InsertServiceLink(ctx, store.InsertServiceLinkParams{
+			ID: ids.New().String(), ServiceID: svcID, EnvironmentID: envID, CreatedAt: now,
+		})
+		return depID, reqID
+	}
+
+	switch state {
+	case "an environment":
+		envID := seedEnv("contract-env", false)
+		return map[string]string{"environmentId": envID}, false
+
+	case "the platform environment exists":
+		envID := seedEnv("dev", true)
+		return map[string]string{"environmentId": envID, "environmentName": "dev"}, false
+
+	case "no environment of the name":
+		return map[string]string{"environmentName": "contract-fresh", "network": "qits-env-contract-fresh"}, false
+
+	case "an environment to tear down":
+		envID := seedEnv("contract-teardown", false)
+		return map[string]string{"environmentId": envID}, false
+
+	case "a service linked into an environment":
+		envID := seedEnv("dev", true)
+		svcID := ids.New().String()
+		_, _ = q.InsertService(ctx, store.InsertServiceParams{ID: svcID, Name: "contract-svc", AvailableOnEnv: true, CreatedAt: now})
+		_ = q.InsertServiceLink(ctx, store.InsertServiceLinkParams{ID: ids.New().String(), ServiceID: svcID, EnvironmentID: envID, CreatedAt: now})
+		return map[string]string{"environmentId": envID, "serviceName": "contract-svc"}, false
+
+	case "an application deployed in an environment":
+		envID := seedEnv("dev", true)
+		seedActiveApp(envID, "dev", "contract-app", "contract-repo-id", "contract-app", "2026.1.1")
+		return map[string]string{
+			"applicationName": "contract-app", "environmentId": envID,
+			"repoId": "contract-repo-id", "version": "2026.1.1",
+		}, false
+
+	case "an application running in an environment":
+		envID := seedEnv("dev", true)
+		seedActiveApp(envID, "dev", "contract-app", "contract-repo-id", "contract-app", "2026.1.1")
+		return map[string]string{
+			"applicationId": envID + ":contract-app", "applicationName": "contract-app", "environmentId": envID,
+		}, false
+
+	case "an application serving with a rollback version":
+		envID := seedEnv("dev", true)
+		oldID := ids.New().String()
+		cname := "dev-contract-app"
+		_, _ = q.InsertDeployment(ctx, store.InsertDeploymentParams{
+			ID: oldID, ApplicationName: "contract-app", EnvironmentID: &envID, Status: "DECOMMISSIONED",
+			ContainerName: &cname, CreatedAt: now.Add(-time.Hour), FinishedAt: &now, Version: str("2026.1.1"),
+		})
+		seedActiveApp(envID, "dev", "contract-app", "contract-repo-id", "contract-app", "2026.1.2")
+		b.blobs[".config/qits/deployments.yml"] = "routes: /contract-app\nupdate_order: start-first\n"
+		return map[string]string{
+			"applicationId": envID + ":contract-app", "applicationName": "contract-app",
+			"environmentId": envID, "version": "2026.1.1",
+		}, false
+
+	case "an application whose only deployment failed":
+		envID := seedEnv("dev", true)
+		_, _ = q.InsertDeployment(ctx, store.InsertDeploymentParams{
+			ID: ids.New().String(), ApplicationName: "contract-failed", EnvironmentID: &envID,
+			Status: "FAILED", Detail: str("[failed]"), CreatedAt: now, FinishedAt: &now, Version: str("2026.1.1"),
+		})
+		return map[string]string{
+			"applicationId": envID + ":contract-failed", "applicationName": "contract-failed", "environmentId": envID,
+		}, false
+
+	case "an application that was never deployed":
+		envID := seedEnv("dev", true)
+		return map[string]string{
+			"applicationId": envID + ":contract-never", "applicationName": "contract-never",
+			"environmentId": envID, "repositoryName": "contract-never-repo",
+		}, false
+
+	case "an application decommissioned with its artifacts purged":
+		envID := seedEnv("dev", true)
+		_ = q.InsertDecommission(ctx, store.InsertDecommissionParams{
+			ID: ids.New().String(), ApplicationName: "contract-old", EnvironmentID: &envID,
+			Actor: str("an-operator"), DecommissionedAt: now, Repositories: []byte(`["contract-old"]`),
+			PurgeOutcome: "PURGED", Removed: []byte(`[{"type":"oci","repository":"contract-old","name":"qits/contract-old","versions":["2026.1.1"]}]`),
+		})
+		return map[string]string{
+			"applicationId": envID + ":contract-old", "applicationName": "contract-old", "environmentId": envID,
+		}, false
+
+	case "an application with settings in an environment":
+		envID := seedEnv("dev", true)
+		_, _ = q.UpsertSetting(ctx, store.UpsertSettingParams{
+			ID: ids.New().String(), ApplicationName: "contract-app", EnvironmentName: "dev",
+			SettingKey: "LOG_LEVEL", Value: "info", Secret: false, UpdatedAt: now, UpdatedBy: str("an-operator"),
+		})
+		_, _ = q.UpsertSetting(ctx, store.UpsertSettingParams{
+			ID: ids.New().String(), ApplicationName: "contract-app", EnvironmentName: "dev",
+			SettingKey: "API_TOKEN", Value: "contract-secret-value", Secret: true, UpdatedAt: now, UpdatedBy: str("an-operator"),
+		})
+		_ = envID
+		return map[string]string{"application": "contract-app", "environment": "dev", "key": "LOG_LEVEL"}, false
+
+	case "an application whose settings changed since its deployment":
+		envID := seedEnv("dev", true)
+		seedActiveApp(envID, "dev", "contract-app", "contract-repo-id", "contract-app", "2026.1.1")
+		otelAttrs := "service.version=2026.1.1,deployment.environment.name=dev,service.instance.id=dev-contract-app"
+		b.runner.liveEnv["dev-contract-app"] = []string{
+			"QITS_APPLICATION=contract-app",
+			"QITS_ENVIRONMENT=dev",
+			"QITS_DOMAIN=wohlben.eu",
+			"OTEL_SERVICE_NAME=contract-app",
+			"QUARKUS_OTEL_SERVICE_NAME=contract-app",
+			"OTEL_RESOURCE_ATTRIBUTES=" + otelAttrs,
+			"QUARKUS_OTEL_RESOURCE_ATTRIBUTES=" + otelAttrs,
+			"GREETING=hello",
+			"LOG_LEVEL=info",
+			"LEGACY_FLAG=on",
+		}
+		_, _ = q.UpsertSetting(ctx, store.UpsertSettingParams{
+			ID: ids.New().String(), ApplicationName: "contract-app", EnvironmentName: "dev",
+			SettingKey: "GREETING", Value: "hello", Secret: false, UpdatedAt: now, UpdatedBy: str("an-operator"),
+		})
+		_, _ = q.UpsertSetting(ctx, store.UpsertSettingParams{
+			ID: ids.New().String(), ApplicationName: "contract-app", EnvironmentName: "dev",
+			SettingKey: "LOG_LEVEL", Value: "debug", Secret: false, UpdatedAt: now, UpdatedBy: str("an-operator"),
+		})
+		_, _ = q.UpsertSetting(ctx, store.UpsertSettingParams{
+			ID: ids.New().String(), ApplicationName: "contract-app", EnvironmentName: "dev",
+			SettingKey: "NEW_FLAG", Value: "off", Secret: false, UpdatedAt: now, UpdatedBy: str("an-operator"),
+		})
+		return map[string]string{"application": "contract-app", "environment": "dev"}, false
+
+	case "an application holding a database":
+		envID := seedEnv("dev", true)
+		seedActiveApp(envID, "dev", "contract-db-app", "contract-repo-id", "contract-db-app", "2026.1.1")
+		_, _ = q.InsertResource(ctx, store.InsertResourceParams{
+			ID: ids.New().String(), ApplicationName: "contract-db-app", EnvironmentName: str("dev"),
+			ResourceName: "db", ResourceType: "postgresql", DatabaseName: str("qits_contract_db_app"),
+			RoleName: str("qits_contract_db_app"), Password: "secret", CreatedAt: now, Server: "public",
+		})
+		b.blobs[".config/qits/deployments.yml"] = "resources: postgresql:db\nexposure: public\n"
+		b.runner.runningImg["dev-qits-oci-postgresql-private"] = "postgres:18"
+		b.runner.runningImg["dev-qits-oci-postgresql"] = "postgres:18"
+		return map[string]string{"application": "contract-db-app", "environmentName": "dev", "resource": "db"}, false
+
+	case "an application holding a service client":
+		seedEnv("dev", true)
+		_, _ = q.InsertResource(ctx, store.InsertResourceParams{
+			ID: ids.New().String(), ApplicationName: "contract-idp-app", EnvironmentName: str("dev"),
+			ResourceName: "idp", ResourceType: "idp-client", ClientID: str("dev-contract-idp-app"),
+			Password: "secret", CreatedAt: now, Server: "public",
+		})
+		return map[string]string{"applicationName": "contract-idp-app", "environmentName": "dev"}, false
+
+	case "a database move that finished":
+		moveID := ids.New().String()
+		dropAfter := now.Add(7 * 24 * time.Hour)
+		one := int32(1)
+		counts := []byte(`{"public.flyway_schema_history":4,"public.items":12}`)
+		_, _ = q.InsertDatabaseMove(ctx, store.InsertDatabaseMoveParams{
+			ID: moveID, BatchID: moveID, ApplicationName: "contract-db-app", EnvironmentName: "dev",
+			ResourceName: "db", SourceServer: "public", SourceDatabase: "qits_contract_db_app",
+			TargetServer: "private", TargetDatabase: "qits_contract_db_app",
+			KeptDatabase: str("qits_contract_db_app_moved_202612201700"), Origin: "DEPLOYMENT",
+			State: "MOVED", ServiceName: str("dev-contract-db-app"), ServiceReplicas: &one,
+			SourceCounts: counts, TargetCounts: counts,
+			CreatedAt: now, StartedAt: &now, FinishedAt: &now, DropAfter: &dropAfter,
+		})
+		return map[string]string{"application": "contract-db-app", "id": moveID}, false
+
+	case "a database move that is running":
+		moveID := ids.New().String()
+		one := int32(1)
+		srcBytes := int64(20401094656)
+		freeBytes := int64(64424509440)
+		_, _ = q.InsertDatabaseMove(ctx, store.InsertDatabaseMoveParams{
+			ID: moveID, BatchID: moveID, ApplicationName: "contract-db-app", EnvironmentName: "dev",
+			ResourceName: "db", SourceServer: "public", SourceDatabase: "qits_contract_db_app",
+			TargetServer: "private", TargetDatabase: "qits_contract_db_app",
+			Origin: "DEPLOYMENT", State: "EXTRACTING",
+			ServiceName: str("dev-contract-db-app"), ServiceReplicas: &one,
+			SourceBytes: &srcBytes, TargetFreeBytes: &freeBytes, VolumeFreeBytes: &freeBytes,
+			CreatedAt: now, StartedAt: &now,
+		})
+		return map[string]string{"application": "contract-db-app", "id": moveID}, false
+
+	case "a deployment request held for approval":
+		envID := seedEnv("dev", true)
+		reqID := ids.New().String()
+		_, _ = q.InsertDeploymentRequest(ctx, store.InsertDeploymentRequestParams{
+			ID: reqID, ApplicationName: "contract-held", Version: "2026.1.1", EnvironmentID: &envID,
+			RepoID: str("contract-repo-id"), RepoName: str("contract-held"), QualityGate: "UNMET",
+			GateDetail: str("held for manual approval on qits-rr-1"), CreatedAt: now,
+			DeployHold: true, ReleaseRequestQualifiedID: str("qits-rr-1"),
+		})
+		b.blobs[".config/qits/deployments.yml"] = "routes: /contract-held\n"
+		return map[string]string{"applicationName": "contract-held", "environmentId": envID, "id": reqID}, false
+
+	case "a deployment request held for decline":
+		envID := seedEnv("dev", true)
+		reqID := ids.New().String()
+		_, _ = q.InsertDeploymentRequest(ctx, store.InsertDeploymentRequestParams{
+			ID: reqID, ApplicationName: "contract-decline", Version: "2026.1.1", EnvironmentID: &envID,
+			RepoID: str("contract-repo-id"), RepoName: str("contract-decline"), QualityGate: "UNMET",
+			GateDetail: str("held for manual approval on qits-rr-2"), CreatedAt: now,
+			DeployHold: true, ReleaseRequestQualifiedID: str("qits-rr-2"),
+		})
+		return map[string]string{"applicationName": "contract-decline", "environmentId": envID, "id": reqID}, false
+
+	case "a deployment request that deployed":
+		envID := seedEnv("dev", true)
+		_, reqID := seedActiveApp(envID, "dev", "contract-app", "contract-repo-id", "contract-app", "2026.1.1")
+		return map[string]string{"applicationName": "contract-app", "environmentId": envID, "id": reqID}, false
+
+	case "a project with deployment requests":
+		envID := seedEnv("dev", true)
+		projID := ids.New().String()
+		depID := ids.New().String()
+		_, _ = q.InsertDeployment(ctx, store.InsertDeploymentParams{
+			ID: depID, ApplicationName: "contract-app", EnvironmentID: &envID, Status: "ACTIVE",
+			CreatedAt: now, FinishedAt: &now, Version: str("2026.1.1"),
+		})
+		_, _ = q.InsertDeploymentRequest(ctx, store.InsertDeploymentRequestParams{
+			ID: ids.New().String(), ApplicationName: "contract-app", Version: "2026.1.1", EnvironmentID: &envID,
+			RepoID: str("repo-1"), ProjectID: &projID, QualityGate: "MET", DeploymentID: &depID,
+			CreatedAt: now, GateSettledAt: &now, Priority: str("HIGH"),
+		})
+		_, _ = q.InsertDeploymentRequest(ctx, store.InsertDeploymentRequestParams{
+			ID: ids.New().String(), ApplicationName: "contract-held", Version: "2026.1.2", EnvironmentID: &envID,
+			RepoID: str("repo-2"), ProjectID: &projID, QualityGate: "UNMET", GateDetail: str("held for manual approval"),
+			CreatedAt: now, DeployHold: true, ReleaseRequestQualifiedID: str("qits-rr-3"),
+		})
+		return map[string]string{"projectId": projID}, false
+
+	case "a project with no deployment requests":
+		return map[string]string{"projectId": ids.New().String()}, false
+
+	case "a release with a variant deployed":
+		envID := seedEnv("dev", true)
+		dep1 := ids.New().String()
+		dep2 := ids.New().String()
+		_, _ = q.InsertDeployment(ctx, store.InsertDeploymentParams{ID: dep1, ApplicationName: "contract-app", EnvironmentID: &envID, Status: "ACTIVE", CreatedAt: now, FinishedAt: &now, Version: str("2026.1.1")})
+		_, _ = q.InsertDeployment(ctx, store.InsertDeploymentParams{ID: dep2, ApplicationName: "contract-app-private", EnvironmentID: &envID, Status: "ACTIVE", CreatedAt: now, FinishedAt: &now, Version: str("2026.1.1")})
+		_, _ = q.InsertDeploymentRequest(ctx, store.InsertDeploymentRequestParams{
+			ID: ids.New().String(), ApplicationName: "contract-app", Version: "2026.1.1", EnvironmentID: &envID,
+			RepoID: str("repo-var"), QualityGate: "MET", DeploymentID: &dep1, CreatedAt: now, GateSettledAt: &now,
+			DeclaredVariants: str("private"),
+		})
+		_, _ = q.InsertDeploymentRequest(ctx, store.InsertDeploymentRequestParams{
+			ID: ids.New().String(), ApplicationName: "contract-app-private", Version: "2026.1.1", EnvironmentID: &envID,
+			RepoID: str("repo-var"), QualityGate: "MET", DeploymentID: &dep2, CreatedAt: now, GateSettledAt: &now,
+			Variant: str("private"),
+		})
+		return map[string]string{"applicationName": "contract-app", "environmentId": envID, "repoId": "repo-var", "version": "2026.1.1"}, false
+
+	case "a release with no deployment requests":
+		return map[string]string{"repoId": "no-such-repo", "version": "2026.0.0"}, false
+
+	case "a release with one deployment request":
+		envID := seedEnv("dev", true)
+		_, reqID := seedActiveApp(envID, "dev", "contract-app", "repo-one", "contract-app", "2026.1.1")
+		return map[string]string{"deploymentRequestId": reqID, "repoId": "repo-one", "version": "2026.1.1"}, false
+
+	case "a released version of a deployable repository":
+		seedEnv("dev", true)
+		return map[string]string{
+			"application": "contract-app", "projectId": ids.New().String(),
+			"repoId": "contract-repo", "repoName": "contract-app", "version": "2026.1.1",
+		}, false
+
+	case "the machine gate is on":
+		return map[string]string{}, true
+
+	case "a host another application claims":
+		envID := seedEnv("dev", true)
+		b.runner.labelled = []domain.LabelledService{
+			{
+				Service: "dev-incumbent",
+				Labels: map[string]string{
+					domain.LabelEnvironment: envID,
+					domain.LabelAppName:     "incumbent",
+					domain.LabelExposure:    string(spec.ExposurePublic),
+					domain.LabelHosts:       "taken",
+				},
+			},
+		}
+		return map[string]string{"repository": "newcomer", "declaration": "host: taken\nroutes: /newcomer\n"}, false
+
+	case "a host no application claims":
+		seedEnv("dev", true)
+		return map[string]string{"repository": "newcomer", "declaration": "host: freehost\nroutes: /newcomer\n"}, false
+
+	case "a bridged service":
+		b.runner.labelled = []domain.LabelledService{
+			{Service: "dev-bridged", Labels: map[string]string{domain.LabelPlacement: "qits-private", domain.LabelExposure: string(spec.ExposurePrivate)}},
+		}
+		b.runner.attached["dev-bridged"] = []string{"qits-net", "qits-private"}
+		b.splitCheck.Run(ctx, now)
+		return map[string]string{}, false
+
+	case "a clean split":
+		b.runner.labelled = []domain.LabelledService{
+			{Service: "dev-clean", Labels: map[string]string{domain.LabelPlacement: "qits-private", domain.LabelExposure: string(spec.ExposurePrivate)}},
+		}
+		b.runner.attached["dev-clean"] = []string{"qits-private"}
+		b.splitCheck.Run(ctx, now)
+		return map[string]string{}, false
+
+	case "a private service whose resolvers drift":
+		b.driver.Cfg.ResolverApplications = []string{"qits-edge-overlay", "qits-edge-private"}
+		b.runner.wantedVIP = "10.231.0.9"
+		b.runner.labelled = []domain.LabelledService{
+			{Service: "dev-contract-drift", Labels: map[string]string{domain.LabelAppName: "contract-drift", domain.LabelExposure: string(spec.ExposurePrivate)}},
+			{Service: "dev-contract-match", Labels: map[string]string{domain.LabelAppName: "contract-match", domain.LabelExposure: string(spec.ExposurePrivate)}},
+		}
+		b.runner.dnsBySvc["dev-contract-drift"] = []string{"10.231.0.5", "185.12.64.1"}
+		b.runner.dnsBySvc["dev-contract-match"] = []string{"10.231.0.9", "185.12.64.1"}
+		return map[string]string{}, false
+
+	case "an egress grant table with one route":
+		envID := seedEnv("dev", true)
+		seedActiveApp(envID, "dev", "qits-edge", "repo-edge", "qits-edge", "2026.1.1")
+		_ = q.UpsertEgressDeclaration(ctx, store.UpsertEgressDeclarationParams{
+			ID: "qits-edge@2026.1.1", ApplicationName: "qits-edge", Version: "2026.1.1",
+			Routes: []byte(`[{"name":"hetzner","target":"https://api.hetzner.cloud","secret":"HETZNER_DNS","inject":"bearer","methods":["DELETE","GET","POST","PUT"]}]`),
+			ReadAt: now,
+		})
+		return map[string]string{}, false
+
+	case "an egress grant table with a project route":
+		return map[string]string{"projectId": ids.New().String()}, false
+
+	case "an empty egress grant table":
+		return map[string]string{}, false
+
+	case "a public claim table with one claim":
+		envID := seedEnv("dev", true)
+		seedActiveApp(envID, "dev", "qits-onboarding-service", "repo-onb", "qits-onboarding-service", "2026.1.1")
+		_ = q.UpsertPublicDeclaration(ctx, store.UpsertPublicDeclarationParams{
+			ID: "qits-onboarding-service@2026.1.1", ApplicationName: "qits-onboarding-service", Version: "2026.1.1",
+			Claims: []byte(`["/onboarding/api/redeem"]`), ReadAt: now,
+		})
+		return map[string]string{}, false
+	}
+
+	t.Fatalf("unknown provider state %q", state)
+	return nil, false
+}

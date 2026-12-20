@@ -754,6 +754,12 @@ func serviceOnlyLabels(s ServiceSpec) (add []string, rm []string) {
 	return add, rm
 }
 
+// StagedEnvVars renders the deployer-owned environment variables for a service spec
+// without extras, used by GET /deployments/api/settings/preview/{app}/{env}.
+func (d *Driver) StagedEnvVars(s ServiceSpec, hasCert bool) []string {
+	return d.deployerEnvVars(s, hasCert)
+}
+
 func (d *Driver) deployerEnvVars(s ServiceSpec, hasCert bool) []string {
 	var out []string
 	if s.EnvironmentName != "" {
