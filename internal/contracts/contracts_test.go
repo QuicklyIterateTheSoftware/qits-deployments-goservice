@@ -47,11 +47,12 @@ func TestOpenAPI(t *testing.T) {
 func ownPacts(t *testing.T) []contracts.ConsumerPact {
 	return []contracts.ConsumerPact{
 		contracts.IdpPact(t, idpgoldenmasters.FS, contracts.IdpCalls{
-			Discover:        auth.PactDiscover,
-			JWKS:            auth.PactJWKS,
-			Mint:            auth.PactMint,
-			Grant:           auth.PactGrant,
-			IntrospectToken: auth.PactIntrospectToken,
+			Discover:          auth.PactDiscover,
+			JWKS:              auth.PactJWKS,
+			Mint:              auth.PactMint,
+			Grant:             auth.PactGrant,
+			IntrospectToken:   auth.PactIntrospectToken,
+			IntrospectSession: auth.PactIntrospectSession,
 		}),
 		contracts.EventsPact(t, eventsgoldenmasters.FS, contracts.EventsCalls{
 			Publish:  eventstream.PactPublish,

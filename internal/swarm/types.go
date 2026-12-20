@@ -136,9 +136,10 @@ type ServiceSpec struct {
 
 // RunningImageInfo is returned by Driver.RunningImage for startup self-deploy adoption.
 type RunningImageInfo struct {
-	Image       string
-	UpdateState string
-	Message     string
+	Image        string
+	UpdateState  string
+	Message      string
+	DeploymentID string
 }
 
 // CmdResult is the result of executing a CLI command.

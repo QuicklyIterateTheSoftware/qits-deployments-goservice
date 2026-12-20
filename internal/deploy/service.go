@@ -1080,7 +1080,7 @@ func (e *Engine) SweepInFlight(ctx context.Context) {
 		if r.Version != nil {
 			ver = *r.Version
 		}
-		if ver != "" && imageCarriesTag(info.Image, ver) {
+		if (info.DeploymentID != "" && info.DeploymentID == r.ID) || (ver != "" && imageCarriesTag(info.Image, ver)) {
 			detail := fmt.Sprintf("[adopted at startup: %s is running this deployment]", *r.ContainerName)
 			_ = domain.InTx(ctx, e.Pool, func(tx pgx.Tx) error {
 				tq := store.New(tx)

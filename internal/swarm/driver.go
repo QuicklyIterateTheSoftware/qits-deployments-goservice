@@ -304,7 +304,7 @@ func (d *Driver) Observe(ctx context.Context, name string) Poll {
 
 // RunningImage reads the current image & update status of a service (checking <name>, then qits_<name>).
 func (d *Driver) RunningImage(ctx context.Context, name string) (RunningImageInfo, bool) {
-	format := `{{.Spec.TaskTemplate.ContainerSpec.Image}}|{{if .UpdateStatus}}{{.UpdateStatus.State}}|{{.UpdateStatus.Message}}{{else}}|{{end}}`
+	format := `{{.Spec.TaskTemplate.ContainerSpec.Image}}|{{if .UpdateStatus}}{{.UpdateStatus.State}}|{{.UpdateStatus.Message}}{{else}}|{{end}}|{{index .Spec.Labels "qits.platform.deployments.deployment"}}`
 	res, err := d.docker(ctx, "service", "inspect", "--format", format, name)
 	if err != nil || res.ExitCode != 0 {
 		res, err = d.docker(ctx, "service", "inspect", "--format", format, "qits_"+name)
@@ -312,13 +312,16 @@ func (d *Driver) RunningImage(ctx context.Context, name string) (RunningImageInf
 			return RunningImageInfo{}, false
 		}
 	}
-	parts := strings.SplitN(strings.TrimSpace(res.Stdout), "|", 3)
+	parts := strings.SplitN(strings.TrimSpace(res.Stdout), "|", 4)
 	info := RunningImageInfo{Image: parts[0]}
 	if len(parts) > 1 {
 		info.UpdateState = parts[1]
 	}
 	if len(parts) > 2 {
 		info.Message = parts[2]
+	}
+	if len(parts) > 3 {
+		info.DeploymentID = strings.TrimSpace(parts[3])
 	}
 	return info, true
 }

@@ -81,7 +81,7 @@ func (o *Observer) ObserveOnce(ctx context.Context) {
 					// qits-4270: emit DeploymentActive on recovery from FAILED.
 					if cur, gErr := q.GetDeploymentByID(ctx, r.ID); gErr == nil {
 						if cur.UpstreamPort != nil && cur.Version != nil {
-							if info, ok := o.Engine.Driver.RunningImage(ctx, cname); ok && imageCarriesTag(info.Image, *cur.Version) {
+							if info, ok := o.Engine.Driver.RunningImage(ctx, cname); ok && ((info.DeploymentID != "" && info.DeploymentID == cur.ID) || imageCarriesTag(info.Image, *cur.Version)) {
 								o.Engine.AnnounceAdopted(ctx, cur, at)
 							}
 						}

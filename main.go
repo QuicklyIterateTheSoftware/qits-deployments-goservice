@@ -13,7 +13,9 @@ import (
 	"syscall"
 	"time"
 
+	"qits.wohlben.eu/qits-deployments-goservice/docs"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/api"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/apidocs"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/bus"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/certificate"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/certs"
@@ -313,6 +315,7 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 	mux := http.NewServeMux()
 	mux.Handle("/deployments/q/health", http.StripPrefix("/deployments", healthMux))
 	mux.Handle("/deployments/q/health/", http.StripPrefix("/deployments", healthMux))
+	apidocs.Register(mux, "/deployments/q", "/deployments/q", docs.OpenAPI)
 	mux.Handle("/", strangler)
 
 	handler := ingress.Wrap(mux, ingressOptions(cfg, certHolder, validator, tokens, log))
@@ -361,7 +364,8 @@ func ingressOptions(cfg config.Config, certHolder *tlscert.Holder, validator *au
 	}
 	o := ingress.Options{CORS: cfg.Ingress.CORS, Domain: cfg.Domain}
 	if cfg.Ingress.Gate {
-		o.Gate = &auth.Normalizer{Validator: validator, Client: tokens, Log: log}
+		o.Gate = &auth.Normalizer{Validator: validator, Client: tokens, Domain: cfg.Domain, Log: log}
+		o.Sessions = &auth.SessionGate{Client: tokens, Domain: cfg.Domain, Log: log}
 	}
 	return o
 }
