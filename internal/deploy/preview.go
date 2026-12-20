@@ -2,7 +2,9 @@ package deploy
 
 import (
 	"context"
+	"os"
 	"sort"
+	"strings"
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/resources"
@@ -54,7 +56,7 @@ func (e *Engine) StagedEnvironment(ctx context.Context, app, env, serviceName, v
 			}
 		case "idp-client":
 			if r.ClientID != nil {
-				idpURL := "https://idp.qits." + e.PlatformDomain
+				idpURL := "https://idp.qits." + e.PlatformDomain + "/idp"
 				bindings = append(bindings, swarm.ResourceBinding{
 					Name: r.ResourceName,
 					Values: map[string]string{
@@ -67,13 +69,11 @@ func (e *Engine) StagedEnvironment(ctx context.Context, app, env, serviceName, v
 		}
 	}
 	access := swarm.AccessShape{}
-	hasCert := false
 	if services, ok := e.Driver.LabelledServices(ctx); ok {
 		for _, ls := range services {
 			if ls.Service == serviceName {
 				if ls.Label(domain.LabelTLS) == string(spec.TLSWildcard) {
 					access.TLS = spec.TLSWildcard
-					hasCert = true
 				}
 				break
 			}
@@ -85,6 +85,7 @@ func (e *Engine) StagedEnvironment(ctx context.Context, app, env, serviceName, v
 		ServiceName:     serviceName,
 		CommitSha:       version,
 		Access:          access,
+		TrustAnchorsPEM: strings.TrimSpace(os.Getenv(domain.EnvTrustAnchors)),
 		Resources:       bindings,
-	}, hasCert)
+	}, false)
 }

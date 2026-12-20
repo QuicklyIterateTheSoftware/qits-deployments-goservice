@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -861,6 +862,12 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 		placement = "qits-net"
 	}
 
+	trustAnchorsPEM := strings.TrimSpace(os.Getenv(domain.EnvTrustAnchors))
+	var trustAnchorsDigest string
+	if trustAnchorsPEM != "" {
+		trustAnchorsDigest = publicclaims.TrustAnchorsDigest(trustAnchorsPEM)
+	}
+
 	aliases := append([]string{serviceName}, s.Aliases...)
 	svcSpec := swarm.ServiceSpec{
 		ServiceName:            serviceName,
@@ -908,6 +915,8 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 		},
 		Resources:            resBindings,
 		ExtraEnv:             extraEnv,
+		TrustAnchorsPEM:      trustAnchorsPEM,
+		TrustAnchorsDigest:   trustAnchorsDigest,
 		PublicClaimTableJSON: pubTableJSON,
 		PublicClaimDigest:    pubDigest,
 		CertificateSerial:    certSerial,
