@@ -16,7 +16,7 @@ func TestParseOwnDeploymentsYmlAndJavaDeploymentsYml(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed parsing own deployments.yml: %v", err)
 	}
-	if s.Host != "deployments" || s.TakesHostFrom != "qits-deployments" {
+	if s.Host != "deployments" || s.TakesHostFrom != "" {
 		t.Fatalf("unexpected host/takes_host_from: %+v", s)
 	}
 	if s.UpdateOrder != UpdateOrderStopFirst || s.Exposure != ExposurePrivate || s.TLS != TLSWildcard || s.Ingress != IngressDirect {
@@ -25,7 +25,7 @@ func TestParseOwnDeploymentsYmlAndJavaDeploymentsYml(t *testing.T) {
 	if len(s.Navigation) != 2 || s.Navigation[1].Subpath != "deployment-requests" {
 		t.Fatalf("unexpected navigation: %+v", s.Navigation)
 	}
-	if len(s.Resources) != 2 || s.Resources[0].Database != "qits_deployments_go_eventstream" || s.Resources[1].Type != ResourceIdpClient {
+	if len(s.Resources) != 3 || s.Resources[0].Database != "qits_deployments" || s.Resources[1].Database != "qits_deployments_go_eventstream" || s.Resources[2].Type != ResourceIdpClient {
 		t.Fatalf("unexpected resources: %+v", s.Resources)
 	}
 	if len(s.Binds) != 1 || s.Binds[0].Source != "/var/run/docker.sock" {
