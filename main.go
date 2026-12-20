@@ -48,6 +48,14 @@ import (
 // Publisher names this service on every event it publishes.
 const Publisher = "qits-deployments-goservice"
 
+// Seams for tests; the values are what the service runs with.
+var (
+	// credentialDir is where the private registry's docker config is written.
+	credentialDir = swarm.DefaultCredentialDir
+	// secureShutdownDelay is how long the TLS listener keeps serving after a stop; zero is tlsserve's default.
+	secureShutdownDelay time.Duration
+)
+
 func main() { os.Exit(start()) }
 
 func start() int {
@@ -105,7 +113,7 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 	slog.SetDefault(log)
 
 	// Write private registry Docker credentials before spawning any docker children.
-	credFile := swarm.CredentialFile{Dir: swarm.DefaultCredentialDir}
+	credFile := swarm.CredentialFile{Dir: credentialDir}
 	if err := credFile.WriteFromEnv(); err != nil {
 		log.Warn("could not write docker registry credentials file", "error", err)
 	}
@@ -154,14 +162,11 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 	certsClient := &peers.CertificatesClient{PublicCertURL: cfg.CertificatesURL, Tokens: tokens, HTTP: httpClient}
 	projectsClient := &peers.ProjectsClient{BaseURL: cfg.ProjectsURL, Tokens: tokens, HTTP: httpClient}
 	releaseClient := &peers.ReleaseClient{BaseURL: cfg.ReleaseURL, Tokens: tokens, HTTP: httpClient}
-	idpBaseURL := strings.TrimRight(strings.TrimSpace(os.Getenv("QITS_RESOURCE_IDP_URL")), "/")
-	if idpBaseURL == "" && cfg.Domain != "" {
-		idpBaseURL = "https://idp.qits." + cfg.Domain + "/idp"
-	}
+	idpBaseURL, idpClientID, idpClientSecret := idpPair(cfg)
 	idpClient := &peers.IdpServiceClient{
 		BaseURL:      idpBaseURL + "/api/service-clients",
-		ClientID:     strings.TrimSpace(os.Getenv("QITS_RESOURCE_IDP_CLIENT_ID")),
-		ClientSecret: strings.TrimSpace(os.Getenv("QITS_RESOURCE_IDP_CLIENT_SECRET")),
+		ClientID:     idpClientID,
+		ClientSecret: idpClientSecret,
 		Environment:  cfg.Environment,
 		HTTP:         httpClient,
 		Log:          log,
@@ -183,7 +188,7 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 	}
 	resProv := &resources.Provisioner{
 		Pool: pool, Pg: pgAdmin, Idp: idpClient, PlatformDomain: cfg.Domain,
-		OwnClientID: strings.TrimSpace(os.Getenv("QITS_RESOURCE_IDP_CLIENT_ID")),
+		OwnClientID:   idpClientID,
 		AdminPassword: cfg.PostgresAdminPass, Log: log,
 	}
 	dbMovesSvc := &dbmoves.Service{
@@ -279,16 +284,7 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 	}
 	nativeAPI, _ := apiHandlers.RouteSet()
 
-	healthMux := http.NewServeMux()
-	probes.Register(healthMux)
-
-	mux := http.NewServeMux()
-	mux.Handle("/deployments/q/health", http.StripPrefix("/deployments", healthMux))
-	mux.Handle("/deployments/q/health/", http.StripPrefix("/deployments", healthMux))
-	apidocs.Register(mux, "/deployments/q", "/deployments/q", docs.OpenAPI)
-	mux.Handle("/", nativeAPI)
-
-	handler := ingress.Wrap(mux, ingressOptions(cfg, certHolder, validator, tokens, log))
+	handler := ingress.Wrap(newMux(&probes, nativeAPI), ingressOptions(cfg, certHolder, validator, tokens, log))
 
 	plain, err := net.Listen("tcp", cfg.Addr)
 	if err != nil {
@@ -307,7 +303,7 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 			plain.Close()
 			return err
 		}
-		opts.Source, opts.TLSListener, opts.ShutdownDelay, secure = certHolder, tl, 0, tl.Addr()
+		opts.Source, opts.TLSListener, opts.ShutdownDelay, secure = certHolder, tl, secureShutdownDelay, tl.Addr()
 	}
 	log.Info("qits-deployments-goservice listening",
 		"addr", plain.Addr().String(),
@@ -317,6 +313,31 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 		listening(plain.Addr(), secure)
 	}
 	return tlsserve.Serve(ctx, handler, opts)
+}
+
+// idpPair is the idp's service-clients base (QITS_RESOURCE_IDP_URL, else the platform domain's idp)
+// and this service's own client pair.
+func idpPair(cfg config.Config) (baseURL, clientID, clientSecret string) {
+	baseURL = strings.TrimRight(strings.TrimSpace(os.Getenv("QITS_RESOURCE_IDP_URL")), "/")
+	if baseURL == "" && cfg.Domain != "" {
+		baseURL = "https://idp.qits." + cfg.Domain + "/idp"
+	}
+	return baseURL, strings.TrimSpace(os.Getenv("QITS_RESOURCE_IDP_CLIENT_ID")),
+		strings.TrimSpace(os.Getenv("QITS_RESOURCE_IDP_CLIENT_SECRET"))
+}
+
+// newMux serves the health probes under /deployments/q/health, the API document and swagger-ui under
+// /deployments/q, and everything else on the native API.
+func newMux(probes *health.Registry, nativeAPI http.Handler) *http.ServeMux {
+	healthMux := http.NewServeMux()
+	probes.Register(healthMux)
+
+	mux := http.NewServeMux()
+	mux.Handle("/deployments/q/health", http.StripPrefix("/deployments", healthMux))
+	mux.Handle("/deployments/q/health/", http.StripPrefix("/deployments", healthMux))
+	apidocs.Register(mux, "/deployments/q", "/deployments/q", docs.OpenAPI)
+	mux.Handle("/", nativeAPI)
+	return mux
 }
 
 func certificateFromEnv(cfg config.Config, tokens tlscert.TokenSource) (*tlscert.Holder, error) {
