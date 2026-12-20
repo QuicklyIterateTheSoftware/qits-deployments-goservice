@@ -97,9 +97,9 @@ type Driver struct {
 	Cfg    Config
 	Runner Runner
 
-	mu               sync.Mutex
-	cachedUpstreams  []string
-	cachedForVIP     string
+	mu                sync.Mutex
+	cachedUpstreams   []string
+	cachedForVIP      string
 	cachedUpstreamsAt time.Time
 }
 
@@ -243,9 +243,15 @@ func (d *Driver) LocalDigest(ctx context.Context, imageRef string) string {
 	return ""
 }
 
+// Test seams: where the container's hostname is read, and the pause between network removals.
+var (
+	hostnamePath            = "/etc/hostname"
+	networkRemoveRetryDelay = time.Second
+)
+
 // SelfServiceName returns this container's own Swarm service name via /etc/hostname + docker inspect.
 func (d *Driver) SelfServiceName(ctx context.Context) string {
-	raw, err := os.ReadFile("/etc/hostname")
+	raw, err := os.ReadFile(hostnamePath)
 	if err != nil {
 		return ""
 	}
@@ -614,7 +620,7 @@ func (d *Driver) RemoveNetwork(ctx context.Context, name string) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(time.Second):
+		case <-time.After(networkRemoveRetryDelay):
 		}
 	}
 	return lastErr

@@ -14,9 +14,14 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
 )
 
-const (
-	recreateDrainMargin = 30 * time.Second
-	dockerSocketPath    = "/var/run/docker.sock"
+const dockerSocketPath = "/var/run/docker.sock"
+
+// Test seams: the waits and the socket path stat'ed for its group. Defaults are production values.
+var (
+	recreateDrainMargin  = 30 * time.Second
+	convergePollInterval = 2 * time.Second
+	drainPollInterval    = time.Second
+	socketStatPath       = dockerSocketPath
 )
 
 // Apply creates, updates, or recreates a Docker Swarm service to match s.
@@ -159,7 +164,7 @@ func (d *Driver) AwaitConverged(ctx context.Context, name string, timeout time.D
 		timeout = d.Cfg.HealthTimeout
 	}
 	deadline := time.Now().Add(timeout)
-	ticker := time.NewTicker(2 * time.Second)
+	ticker := time.NewTicker(convergePollInterval)
 	defer ticker.Stop()
 
 	for {
@@ -233,7 +238,7 @@ func (d *Driver) waitDrained(ctx context.Context, service string, s ServiceSpec)
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(time.Second):
+		case <-time.After(drainPollInterval):
 		}
 	}
 }
@@ -428,7 +433,7 @@ func (d *Driver) buildCreateArgv(s ServiceSpec, target string, secrets certSecre
 		}
 		args = append(args, "--mount", m)
 		if b.Source == dockerSocketPath {
-			if gid, ok := socketGID(dockerSocketPath); ok {
+			if gid, ok := socketGID(socketStatPath); ok {
 				groups = append(groups, gid)
 			}
 		}
@@ -501,7 +506,7 @@ func (d *Driver) buildUpdateCommon(s ServiceSpec, target string, isSelf bool, li
 			}
 			args = append(args, "--mount-add", m)
 			if b.Source == dockerSocketPath {
-				if gid, ok := socketGID(dockerSocketPath); ok {
+				if gid, ok := socketGID(socketStatPath); ok {
 					args = append(args, "--group-add", gid)
 				}
 			}
