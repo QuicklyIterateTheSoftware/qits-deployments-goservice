@@ -1,0 +1,359 @@
+// Package settings implements pd_setting CRUD and settings preview/diff matching
+// qits-deployments-service's Settings, SettingsPreview, and SettingsDiff.
+package settings
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
+	"qits.wohlben.eu/qits-integrations-golib/db"
+	"qits.wohlben.eu/qits-integrations-golib/ids"
+)
+
+// PreviewDriver supplies live and staged environment maps for GET /settings/preview/{app}/{env}.
+type PreviewDriver interface {
+	LiveEnvironment(ctx context.Context, serviceName string) []string
+	StagedEnvironment(ctx context.Context, app, env, serviceName, version string, resources []store.PdResource) []string
+}
+
+// Service manages pd_setting rows and settings previews.
+type Service struct {
+	Pool             *db.Pool
+	Driver           PreviewDriver
+	OnEgressSecret   func(app, env, key string)
+}
+
+// SettingDTO matches Java's PdSettingDto byte-for-byte.
+type SettingDTO struct {
+	Application string    `json:"application"`
+	Environment string    `json:"environment"`
+	Key         string    `json:"key"`
+	Value       *string   `json:"value"`
+	Secret      bool      `json:"secret"`
+	UpdatedAt   time.Time `json:"updatedAt"`
+	UpdatedBy   *string   `json:"updatedBy"`
+}
+
+// PutSettingRequest is PUT /deployments/api/settings/{application}/{environment}/{key}.
+type PutSettingRequest struct {
+	Value  *string `json:"value"`
+	Secret *bool   `json:"secret"`
+}
+
+// PreviewEntryDTO matches PdSettingsPreviewDto.Entry.
+type PreviewEntryDTO struct {
+	Key    string  `json:"key"`
+	Value  *string `json:"value"`
+	Secret bool    `json:"secret"`
+}
+
+// PreviewChangeDTO matches PdSettingsPreviewDto.Change.
+type PreviewChangeDTO struct {
+	Key    string  `json:"key"`
+	From   *string `json:"from"`
+	To     *string `json:"to"`
+	Secret bool    `json:"secret"`
+}
+
+// PreviewDTO matches Java's PdSettingsPreviewDto byte-for-byte.
+type PreviewDTO struct {
+	Application    string             `json:"application"`
+	Environment    string             `json:"environment"`
+	ExtrasIncluded bool               `json:"extrasIncluded"`
+	Added          []PreviewEntryDTO  `json:"added"`
+	Removed        []PreviewEntryDTO  `json:"removed"`
+	Changed        []PreviewChangeDTO `json:"changed"`
+	Kept           []PreviewEntryDTO  `json:"kept"`
+	Unchanged      int                `json:"unchanged"`
+}
+
+func toDTO(row store.PdSetting) SettingDTO {
+	var val *string
+	if !row.Secret {
+		v := row.Value
+		val = &v
+	}
+	return SettingDTO{
+		Application: row.ApplicationName,
+		Environment: row.EnvironmentName,
+		Key:         row.SettingKey,
+		Value:       val,
+		Secret:      row.Secret,
+		UpdatedAt:   row.UpdatedAt.UTC(),
+		UpdatedBy:   row.UpdatedBy,
+	}
+}
+
+// List implements GET /deployments/api/settings.
+func (s *Service) List(ctx context.Context, application, environment string) ([]SettingDTO, error) {
+	appFilter := strings.TrimSpace(application)
+	if appFilter != "" {
+		var err error
+		if appFilter, err = domain.RequireName(appFilter, "application"); err != nil {
+			return nil, err
+		}
+	}
+	envFilter := strings.TrimSpace(environment)
+	if envFilter != "" {
+		var err error
+		if envFilter, err = domain.RequireName(envFilter, "environment"); err != nil {
+			return nil, err
+		}
+	}
+	rows, err := store.New(s.Pool).ListSettings(ctx, store.ListSettingsParams{
+		Column1: appFilter,
+		Column2: envFilter,
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]SettingDTO, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, toDTO(r))
+	}
+	return out, nil
+}
+
+// Put implements PUT /deployments/api/settings/{application}/{environment}/{key}.
+func (s *Service) Put(ctx context.Context, app, env, key string, req *PutSettingRequest, actor *string) (SettingDTO, error) {
+	if _, err := domain.RequireName(app, "application"); err != nil {
+		return SettingDTO{}, err
+	}
+	if _, err := domain.RequireName(env, "environment"); err != nil {
+		return SettingDTO{}, err
+	}
+	if _, err := domain.RequireWritableSettingKey(key); err != nil {
+		return SettingDTO{}, err
+	}
+	if req == nil || req.Value == nil {
+		return SettingDTO{}, domain.BadRequest("value is required")
+	}
+	secret := false
+	if req.Secret != nil {
+		secret = *req.Secret
+	}
+
+	var saved store.PdSetting
+	var changed bool
+	err := domain.InTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		q := store.New(tx)
+		existing, err := q.GetSetting(ctx, store.GetSettingParams{
+			ApplicationName: app,
+			EnvironmentName: env,
+			SettingKey:      key,
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			changed = true
+		} else if err != nil {
+			return err
+		} else {
+			changed = existing.Value != *req.Value || existing.Secret != secret
+		}
+		row, err := q.UpsertSetting(ctx, store.UpsertSettingParams{
+			ID:              ids.New().String(),
+			ApplicationName: app,
+			EnvironmentName: env,
+			SettingKey:      key,
+			Value:           *req.Value,
+			Secret:          secret,
+			UpdatedAt:       time.Now().UTC(),
+			UpdatedBy:       actor,
+		})
+		if err != nil {
+			return err
+		}
+		saved = row
+		return nil
+	})
+	if err != nil {
+		return SettingDTO{}, err
+	}
+	if changed && s.OnEgressSecret != nil {
+		s.OnEgressSecret(app, env, key)
+	}
+	return toDTO(saved), nil
+}
+
+// Delete implements DELETE /deployments/api/settings/{application}/{environment}/{key}.
+func (s *Service) Delete(ctx context.Context, app, env, key string) error {
+	if _, err := domain.RequireName(app, "application"); err != nil {
+		return err
+	}
+	if _, err := domain.RequireName(env, "environment"); err != nil {
+		return err
+	}
+	if _, err := domain.RequireSettingKey(key); err != nil {
+		return err
+	}
+	n, err := store.New(s.Pool).DeleteSetting(ctx, store.DeleteSettingParams{
+		ApplicationName: app,
+		EnvironmentName: env,
+		SettingKey:      key,
+	})
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return domain.NotFound(fmt.Sprintf("no setting %s for %s in %s", key, app, env))
+	}
+	if s.OnEgressSecret != nil {
+		s.OnEgressSecret(app, env, key)
+	}
+	return nil
+}
+
+// Preview implements GET /deployments/api/settings/preview/{application}/{environment}.
+func (s *Service) Preview(ctx context.Context, app, env, extras string) (PreviewDTO, error) {
+	if trimmed := strings.TrimSpace(extras); trimmed != "" && trimmed != "include" && trimmed != "exclude" {
+		return PreviewDTO{}, domain.BadRequest(fmt.Sprintf("extras is 'include' or 'exclude', not '%s'", extras))
+	}
+	if _, err := domain.RequireName(app, "application"); err != nil {
+		return PreviewDTO{}, err
+	}
+	if _, err := domain.RequireName(env, "environment"); err != nil {
+		return PreviewDTO{}, err
+	}
+	q := store.New(s.Pool)
+	tier, err := q.GetEnvironmentByName(ctx, env)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return PreviewDTO{}, domain.NotFound("no environment " + env)
+	}
+	if err != nil {
+		return PreviewDTO{}, err
+	}
+
+	var newest *store.PdDeployment
+	dep, err := q.GetNewestDeploymentForPlace(ctx, store.GetNewestDeploymentForPlaceParams{
+		ApplicationName: app,
+		EnvironmentID:   &tier.ID,
+	})
+	if err == nil {
+		newest = &dep
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return PreviewDTO{}, err
+	}
+	if newest == nil {
+		if _, err := q.GetServiceByName(ctx, app); errors.Is(err, pgx.ErrNoRows) {
+			return PreviewDTO{}, domain.NotFound(fmt.Sprintf("the deployer knows no application %s in %s", app, env))
+		} else if err != nil {
+			return PreviewDTO{}, err
+		}
+	}
+
+	envName := env
+	resources, err := q.ListResourcesForAppAndEnv(ctx, store.ListResourcesForAppAndEnvParams{
+		ApplicationName: app,
+		EnvironmentName: &envName,
+	})
+	if err != nil {
+		return PreviewDTO{}, err
+	}
+	rows, err := q.ListSettings(ctx, store.ListSettingsParams{
+		Column1: app,
+		Column2: env,
+	})
+	if err != nil {
+		return PreviewDTO{}, err
+	}
+
+	serviceName := domain.WireAlias(env, app)
+	version := ""
+	if newest != nil {
+		if newest.ContainerName != nil && strings.TrimSpace(*newest.ContainerName) != "" {
+			serviceName = *newest.ContainerName
+		}
+		version = domain.ImageTag(newest.Version, newest.CommitSha)
+	}
+
+	next := map[string]string{}
+	running := map[string]string{}
+	if s.Driver != nil {
+		next = parseEnvPairs(s.Driver.StagedEnvironment(ctx, app, env, serviceName, version, resources))
+		running = parseEnvPairs(s.Driver.LiveEnvironment(ctx, serviceName))
+	}
+	secretKeys := map[string]bool{}
+	for _, r := range rows {
+		next[r.SettingKey] = r.Value
+		if r.Secret {
+			secretKeys[r.SettingKey] = true
+		}
+	}
+
+	allKeysSet := make(map[string]struct{}, len(next)+len(running))
+	for k := range next {
+		allKeysSet[k] = struct{}{}
+	}
+	for k := range running {
+		allKeysSet[k] = struct{}{}
+	}
+	allKeys := make([]string, 0, len(allKeysSet))
+	for k := range allKeysSet {
+		allKeys = append(allKeys, k)
+	}
+	sort.Strings(allKeys)
+
+	added := []PreviewEntryDTO{}
+	removed := []PreviewEntryDTO{}
+	changed := []PreviewChangeDTO{}
+	kept := []PreviewEntryDTO{}
+	unchanged := 0
+
+	for _, k := range allKeys {
+		nextVal, inNext := next[k]
+		runVal, inRun := running[k]
+		sec := secretKeys[k] || domain.LooksSecret(k)
+		mask := func(v string) *string {
+			if sec {
+				return nil
+			}
+			cp := v
+			return &cp
+		}
+		switch {
+		case inNext && !inRun:
+			added = append(added, PreviewEntryDTO{Key: k, Value: mask(nextVal), Secret: sec})
+		case !inNext && domain.KeptByDeployer(k):
+			kept = append(kept, PreviewEntryDTO{Key: k, Value: mask(runVal), Secret: sec})
+		case !inNext:
+			removed = append(removed, PreviewEntryDTO{Key: k, Value: mask(runVal), Secret: sec})
+		case nextVal == runVal:
+			unchanged++
+		default:
+			changed = append(changed, PreviewChangeDTO{Key: k, From: mask(runVal), To: mask(nextVal), Secret: sec})
+		}
+	}
+
+	return PreviewDTO{
+		Application:    app,
+		Environment:    env,
+		ExtrasIncluded: false,
+		Added:          added,
+		Removed:        removed,
+		Changed:        changed,
+		Kept:           kept,
+		Unchanged:      unchanged,
+	}, nil
+}
+
+func parseEnvPairs(pairs []string) map[string]string {
+	out := make(map[string]string, len(pairs))
+	for _, p := range pairs {
+		if strings.HasPrefix(p, "=") || p == "" {
+			continue
+		}
+		if idx := strings.IndexByte(p, '='); idx >= 0 {
+			out[p[:idx]] = p[idx+1:]
+		} else {
+			out[p] = ""
+		}
+	}
+	return out
+}

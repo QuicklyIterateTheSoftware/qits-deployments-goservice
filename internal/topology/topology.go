@@ -1,0 +1,688 @@
+// Package topology implements environments, service catalog, and service-environment links
+// matching qits-deployments-service's EnvironmentService, ServiceCatalog, and EnvironmentOperations.
+package topology
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
+	"qits.wohlben.eu/qits-integrations-golib/db"
+	"qits.wohlben.eu/qits-integrations-golib/httpx"
+	"qits.wohlben.eu/qits-integrations-golib/ids"
+)
+
+// NetworkInfo describes an existing Docker network belonging to an environment.
+type NetworkInfo struct {
+	Name          string
+	EnvironmentID string
+	Kind          string // "bundle" or "application"
+	AppName       *string
+}
+
+// Driver abstracts the Docker operations EnvironmentOperations performs on create/delete.
+type Driver interface {
+	EnsureNetwork(ctx context.Context, net NetworkInfo) error
+	Networks(ctx context.Context) ([]NetworkInfo, error)
+	RemoveEnvironmentContainers(ctx context.Context, environmentID string) error
+	DetachPlatformPlane(ctx context.Context, networks []string) error
+	RemoveNetwork(ctx context.Context, name string) error
+}
+
+// Announcer publishes EnvironmentCreated / EnvironmentChanged / EnvironmentDeleted events.
+type Announcer interface {
+	EnvironmentCreated(ctx context.Context, ev domain.EnvironmentCreatedEvent) error
+	EnvironmentChanged(ctx context.Context, ev domain.EnvironmentChangedEvent) error
+	EnvironmentDeleted(ctx context.Context, ev domain.EnvironmentDeletedEvent) error
+}
+
+// Service manages pd_environment, pd_service, and pd_service_link rows.
+type Service struct {
+	Pool          *db.Pool
+	Driver        Driver
+	Announcer     Announcer
+	LegacyNetwork string
+	Log           *slog.Logger
+
+	catalogMu sync.Mutex
+}
+
+// EnvironmentDTO matches Java's PdEnvironmentDto byte-for-byte.
+type EnvironmentDTO struct {
+	ID           string            `json:"id"`
+	Name         string            `json:"name"`
+	Network      string            `json:"network"`
+	Designated   bool              `json:"designated"`
+	Platform     bool              `json:"platform"`
+	CreatedAt    time.Time         `json:"createdAt"`
+	Applications []ApplicationDTO  `json:"applications"`
+}
+
+// ApplicationDTO matches Java's PdApplicationDto byte-for-byte.
+type ApplicationDTO struct {
+	ID              string    `json:"id"`
+	RepoID          string    `json:"repoId"`
+	Name            string    `json:"name"`
+	EnvironmentID   *string   `json:"environmentId"`
+	EnvironmentName *string   `json:"environmentName"`
+	AvailableOnEnv  bool      `json:"availableOnEnv"`
+	Branch          *string   `json:"branch"`
+	HealthPath      *string   `json:"healthPath"`
+	CreatedAt       time.Time `json:"createdAt"`
+}
+
+// LinkedServiceDTO matches Java's PdLinkedServiceDto byte-for-byte.
+type LinkedServiceDTO struct {
+	ID             string  `json:"id"`
+	Name           string  `json:"name"`
+	AvailableOnEnv bool    `json:"availableOnEnv"`
+	HealthPath     *string `json:"healthPath"`
+}
+
+// ServiceDTO matches Java's PdServiceDto byte-for-byte.
+type ServiceDTO struct {
+	ID             string    `json:"id"`
+	Name           string    `json:"name"`
+	Branch         *string   `json:"branch"`
+	AvailableOnEnv bool      `json:"availableOnEnv"`
+	HealthPath     *string   `json:"healthPath"`
+	CreatedAt      time.Time `json:"createdAt"`
+	EnvironmentIDs []string  `json:"environmentIds"`
+}
+
+// CreateEnvironmentRequest is POST /deployments/api/environments.
+type CreateEnvironmentRequest struct {
+	Name         string `json:"name"`
+	Network      *string `json:"network"`
+	Designated   *bool  `json:"designated"`
+	Platform     *bool  `json:"platform"`
+	Applications []any  `json:"applications"`
+}
+
+// UpdateEnvironmentRequest is PATCH /deployments/api/environments/{environmentId}.
+type UpdateEnvironmentRequest struct {
+	Name       *string `json:"name"`
+	Designated *bool   `json:"designated"`
+	Platform   *bool   `json:"platform"`
+}
+
+// UpsertServiceRequest is PUT /deployments/api/services/{name}.
+type UpsertServiceRequest struct {
+	Branch         *string  `json:"branch"`
+	AvailableOnEnv bool     `json:"availableOnEnv"`
+	HealthPath     *string  `json:"healthPath"`
+	EnvironmentIDs []string `json:"environmentIds"`
+}
+
+func (s *Service) log() *slog.Logger {
+	if s.Log != nil {
+		return s.Log
+	}
+	return slog.Default()
+}
+
+func causationFrom(ctx context.Context) *string {
+	c := strings.TrimSpace(httpx.From(ctx).CausationID)
+	if c == "" {
+		return nil
+	}
+	return &c
+}
+
+func envToDTO(row store.PdEnvironment, apps []ApplicationDTO) EnvironmentDTO {
+	return EnvironmentDTO{
+		ID:           row.ID,
+		Name:         row.Name,
+		Network:      row.Network,
+		Designated:   row.Designated,
+		Platform:     row.Designated,
+		CreatedAt:    row.CreatedAt.UTC(),
+		Applications: apps,
+	}
+}
+
+// ListEnvironments implements GET /deployments/api/environments (applications is explicitly null).
+func (s *Service) ListEnvironments(ctx context.Context) ([]EnvironmentDTO, error) {
+	rows, err := store.New(s.Pool).ListEnvironments(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]EnvironmentDTO, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, envToDTO(r, nil))
+	}
+	return out, nil
+}
+
+// GetEnvironment implements GET /deployments/api/environments/{environmentId}.
+func (s *Service) GetEnvironment(ctx context.Context, envID string) (EnvironmentDTO, error) {
+	q := store.New(s.Pool)
+	row, err := q.GetEnvironmentByID(ctx, envID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return EnvironmentDTO{}, domain.NotFound("No such environment: " + envID)
+	}
+	if err != nil {
+		return EnvironmentDTO{}, err
+	}
+	apps, err := s.environmentApplications(ctx, q, row)
+	if err != nil {
+		return EnvironmentDTO{}, err
+	}
+	return envToDTO(row, apps), nil
+}
+
+func (s *Service) environmentApplications(ctx context.Context, q *store.Queries, env store.PdEnvironment) ([]ApplicationDTO, error) {
+	links, err := q.ListServiceLinksByEnvironment(ctx, env.ID)
+	if err != nil {
+		return nil, err
+	}
+	apps := make([]ApplicationDTO, 0, len(links))
+	envID := env.ID
+	envName := env.Name
+	for _, l := range links {
+		apps = append(apps, ApplicationDTO{
+			ID:              domain.ApplicationKeyOf(&envID, l.ServiceName),
+			RepoID:          l.ServiceName,
+			Name:            l.ServiceName,
+			EnvironmentID:   &envID,
+			EnvironmentName: &envName,
+			AvailableOnEnv:  l.ServiceAvailableOnEnv,
+			Branch:          l.ServiceBranch,
+			HealthPath:      l.ServiceHealthPath,
+			CreatedAt:       l.ServiceCreatedAt.UTC(),
+		})
+	}
+	return apps, nil
+}
+
+// CreateEnvironment implements POST /deployments/api/environments.
+func (s *Service) CreateEnvironment(ctx context.Context, req CreateEnvironmentRequest) (EnvironmentDTO, error) {
+	name, err := domain.RequireName(req.Name, "environment name")
+	if err != nil {
+		return EnvironmentDTO{}, err
+	}
+	var network string
+	if req.Network == nil || strings.TrimSpace(*req.Network) == "" {
+		network = domain.BundleNetwork(name)
+	} else {
+		network, err = domain.RequireName(*req.Network, "network name")
+		if err != nil {
+			return EnvironmentDTO{}, err
+		}
+	}
+	if len(req.Applications) > 0 {
+		s.log().Warn("POST /environments received deprecated applications field; ignored", "environment", name)
+	}
+	effectiveDesignation := false
+	if req.Designated != nil {
+		effectiveDesignation = *req.Designated
+	} else if req.Platform != nil {
+		effectiveDesignation = *req.Platform
+	}
+
+	var created store.PdEnvironment
+	err = domain.InTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		q := store.New(tx)
+		if _, err := q.GetEnvironmentByName(ctx, name); err == nil {
+			return domain.Conflict("Environment already exists: " + name)
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		id := ids.New().String()
+		now := time.Now().UTC()
+		row, err := q.InsertEnvironment(ctx, store.InsertEnvironmentParams{
+			ID:          id,
+			Name:        name,
+			Network:     network,
+			Designated:  effectiveDesignation,
+			CreatedAt:   now,
+			CausationID: causationFrom(ctx),
+		})
+		if err != nil {
+			return err
+		}
+		if effectiveDesignation {
+			if err := q.ClearDesignatedEnvironments(ctx, row.ID); err != nil {
+				return err
+			}
+		}
+		created = row
+		return nil
+	})
+	if err != nil {
+		return EnvironmentDTO{}, err
+	}
+
+	if s.Announcer != nil {
+		if err := s.Announcer.EnvironmentCreated(ctx, domain.EnvironmentCreatedEvent{
+			CreatedAt:       created.CreatedAt.UTC(),
+			Designated:      created.Designated,
+			EnvironmentID:   created.ID,
+			EnvironmentName: created.Name,
+		}); err != nil {
+			s.log().Warn("failed to publish EnvironmentCreated", "environmentId", created.ID, "error", err)
+		}
+	}
+
+	if s.Driver != nil {
+		if err := s.Driver.EnsureNetwork(ctx, NetworkInfo{
+			Name:          created.Network,
+			EnvironmentID: created.ID,
+			Kind:          "bundle",
+		}); err != nil {
+			s.log().Warn("failed to ensure bundle network for new environment", "network", created.Network, "error", err)
+		}
+	}
+
+	return envToDTO(created, []ApplicationDTO{}), nil
+}
+
+// UpdateEnvironment implements PATCH /deployments/api/environments/{environmentId}.
+func (s *Service) UpdateEnvironment(ctx context.Context, envID string, req UpdateEnvironmentRequest) (EnvironmentDTO, error) {
+	var newName string
+	if req.Name != nil && strings.TrimSpace(*req.Name) != "" {
+		validated, err := domain.RequireName(*req.Name, "environment name")
+		if err != nil {
+			return EnvironmentDTO{}, err
+		}
+		newName = validated
+	}
+	effectiveDesignation := req.Designated
+	if effectiveDesignation == nil {
+		effectiveDesignation = req.Platform
+	}
+
+	var updated store.PdEnvironment
+	var apps []ApplicationDTO
+	err := domain.InTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		q := store.New(tx)
+		env, err := q.GetEnvironmentByID(ctx, envID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.NotFound("No such environment: " + envID)
+		}
+		if err != nil {
+			return err
+		}
+		targetName := env.Name
+		if newName != "" && newName != env.Name {
+			if _, err := q.GetEnvironmentByName(ctx, newName); err == nil {
+				return domain.Conflict("Environment already exists: " + newName)
+			} else if !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+			targetName = newName
+		}
+		targetDesignated := env.Designated
+		if effectiveDesignation != nil {
+			if *effectiveDesignation {
+				targetDesignated = true
+				if err := q.ClearDesignatedEnvironments(ctx, env.ID); err != nil {
+					return err
+				}
+			} else if env.Designated {
+				return domain.Conflict("The platform environment cannot be cleared, only moved: designate another environment instead of undesignating " + env.Name)
+			}
+		}
+		row, err := q.UpdateEnvironment(ctx, store.UpdateEnvironmentParams{
+			ID:         env.ID,
+			Name:       targetName,
+			Designated: targetDesignated,
+		})
+		if err != nil {
+			return err
+		}
+		updated = row
+		apps, err = s.environmentApplications(ctx, q, row)
+		return err
+	})
+	if err != nil {
+		return EnvironmentDTO{}, err
+	}
+
+	if s.Announcer != nil {
+		if err := s.Announcer.EnvironmentChanged(ctx, domain.EnvironmentChangedEvent{
+			ChangedAt:       time.Now().UTC(),
+			Designated:      updated.Designated,
+			EnvironmentID:   updated.ID,
+			EnvironmentName: updated.Name,
+		}); err != nil {
+			s.log().Warn("failed to publish EnvironmentChanged", "environmentId", updated.ID, "error", err)
+		}
+	}
+
+	return envToDTO(updated, apps), nil
+}
+
+// DeleteEnvironment implements DELETE /deployments/api/environments/{environmentId}.
+func (s *Service) DeleteEnvironment(ctx context.Context, envID string) error {
+	env, err := store.New(s.Pool).GetEnvironmentByID(ctx, envID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.NotFound("No such environment: " + envID)
+	}
+	if err != nil {
+		return err
+	}
+	if env.Designated {
+		return domain.Conflict(
+			"Environment " + env.Name + " is the platform environment: a release would enter nowhere and the platform plane would have no tier to deploy into. Designate another environment first.",
+		)
+	}
+
+	// 1. Collect networks (excluding configured legacy network).
+	netSet := map[string]struct{}{env.Network: {}}
+	if s.Driver != nil {
+		if nets, err := s.Driver.Networks(ctx); err == nil {
+			for _, n := range nets {
+				if n.EnvironmentID == envID {
+					netSet[n.Name] = struct{}{}
+				}
+			}
+		}
+	}
+	if legacy := strings.TrimSpace(s.LegacyNetwork); legacy != "" {
+		delete(netSet, legacy)
+	}
+	networks := make([]string, 0, len(netSet))
+	for n := range netSet {
+		networks = append(networks, n)
+	}
+
+	// 2. Delete deployment rows for this environment.
+	if err := store.New(s.Pool).DeleteDeploymentsByEnvironment(ctx, &envID); err != nil {
+		return err
+	}
+
+	// 3-5. Tear down containers and networks via driver.
+	if s.Driver != nil {
+		if err := s.Driver.RemoveEnvironmentContainers(ctx, envID); err != nil {
+			s.log().Warn("failed removing environment containers", "environmentId", envID, "error", err)
+		}
+		if err := s.Driver.DetachPlatformPlane(ctx, networks); err != nil {
+			s.log().Warn("failed detaching platform plane from networks", "environmentId", envID, "error", err)
+		}
+		for _, n := range networks {
+			if err := s.Driver.RemoveNetwork(ctx, n); err != nil {
+				s.log().Warn("failed removing network", "network", n, "error", err)
+			}
+		}
+	}
+
+	// 6. Delete links and environment row.
+	err = domain.InTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		q := store.New(tx)
+		if _, err := q.GetEnvironmentByID(ctx, envID); errors.Is(err, pgx.ErrNoRows) {
+			return domain.NotFound("No such environment: " + envID)
+		} else if err != nil {
+			return err
+		}
+		if err := q.DeleteServiceLinksByEnvironment(ctx, envID); err != nil {
+			return err
+		}
+		return q.DeleteEnvironment(ctx, envID)
+	})
+	if err != nil {
+		return err
+	}
+
+	// 7. Publish EnvironmentDeleted.
+	if s.Announcer != nil {
+		if err := s.Announcer.EnvironmentDeleted(ctx, domain.EnvironmentDeletedEvent{
+			DeletedAt:       time.Now().UTC(),
+			EnvironmentID:   env.ID,
+			EnvironmentName: env.Name,
+		}); err != nil {
+			s.log().Warn("failed to publish EnvironmentDeleted", "environmentId", env.ID, "error", err)
+		}
+	}
+	return nil
+}
+
+// ListEnvironmentLinks implements GET /deployments/api/environments/{environmentId}/links.
+func (s *Service) ListEnvironmentLinks(ctx context.Context, envID string) ([]LinkedServiceDTO, error) {
+	q := store.New(s.Pool)
+	if _, err := q.GetEnvironmentByID(ctx, envID); errors.Is(err, pgx.ErrNoRows) {
+		return nil, domain.NotFound("No such environment: " + envID)
+	} else if err != nil {
+		return nil, err
+	}
+	links, err := q.ListServiceLinksByEnvironment(ctx, envID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]LinkedServiceDTO, 0, len(links))
+	for _, l := range links {
+		out = append(out, LinkedServiceDTO{
+			ID:             l.ServiceID,
+			Name:           l.ServiceName,
+			AvailableOnEnv: l.ServiceAvailableOnEnv,
+			HealthPath:     l.ServiceHealthPath,
+		})
+	}
+	return out, nil
+}
+
+// ListServices implements GET /deployments/api/services.
+func (s *Service) ListServices(ctx context.Context) ([]ServiceDTO, error) {
+	q := store.New(s.Pool)
+	svcs, err := q.ListServices(ctx)
+	if err != nil {
+		return nil, err
+	}
+	links, err := q.ListAllServiceLinks(ctx)
+	if err != nil {
+		return nil, err
+	}
+	bySvc := make(map[string][]string, len(svcs))
+	for _, l := range links {
+		bySvc[l.ServiceID] = append(bySvc[l.ServiceID], l.EnvironmentID)
+	}
+	out := make([]ServiceDTO, 0, len(svcs))
+	for _, svc := range svcs {
+		envIDs := bySvc[svc.ID]
+		if envIDs == nil {
+			envIDs = []string{}
+		}
+		out = append(out, ServiceDTO{
+			ID:             svc.ID,
+			Name:           svc.Name,
+			Branch:         svc.Branch,
+			AvailableOnEnv: svc.AvailableOnEnv,
+			HealthPath:     svc.HealthPath,
+			CreatedAt:      svc.CreatedAt.UTC(),
+			EnvironmentIDs: envIDs,
+		})
+	}
+	return out, nil
+}
+
+// UpsertService implements PUT /deployments/api/services/{name}. Returns (dto, created, err).
+func (s *Service) UpsertService(ctx context.Context, name string, req UpsertServiceRequest) (ServiceDTO, bool, error) {
+	validName, err := domain.RequireName(name, "service name")
+	if err != nil {
+		return ServiceDTO{}, false, err
+	}
+	var healthPath *string
+	if req.HealthPath != nil && strings.TrimSpace(*req.HealthPath) != "" {
+		hp, err := domain.RequireHealthPath(*req.HealthPath)
+		if err != nil {
+			return ServiceDTO{}, false, err
+		}
+		healthPath = &hp
+	}
+	var branch *string
+	if req.Branch != nil && strings.TrimSpace(*req.Branch) != "" {
+		b, err := domain.RequireBranch(*req.Branch)
+		if err != nil {
+			return ServiceDTO{}, false, err
+		}
+		branch = &b
+	}
+	dedup := make([]string, 0, len(req.EnvironmentIDs))
+	seen := make(map[string]struct{}, len(req.EnvironmentIDs))
+	for _, eid := range req.EnvironmentIDs {
+		if _, ok := seen[eid]; !ok {
+			seen[eid] = struct{}{}
+			dedup = append(dedup, eid)
+		}
+	}
+
+	s.catalogMu.Lock()
+	defer s.catalogMu.Unlock()
+
+	var row store.PdService
+	var created bool
+	err = domain.InTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		q := store.New(tx)
+		existing, err := q.GetServiceByName(ctx, validName)
+		if errors.Is(err, pgx.ErrNoRows) {
+			created = true
+			row, err = q.InsertService(ctx, store.InsertServiceParams{
+				ID:             ids.New().String(),
+				Name:           validName,
+				Branch:         branch,
+				AvailableOnEnv: req.AvailableOnEnv,
+				HealthPath:     healthPath,
+				CreatedAt:      time.Now().UTC(),
+				CausationID:    causationFrom(ctx),
+			})
+			if err != nil {
+				return err
+			}
+		} else if err != nil {
+			return err
+		} else {
+			created = false
+			row, err = q.UpdateService(ctx, store.UpdateServiceParams{
+				ID:             existing.ID,
+				Branch:         branch,
+				AvailableOnEnv: req.AvailableOnEnv,
+				HealthPath:     healthPath,
+			})
+			if err != nil {
+				return err
+			}
+		}
+
+		if err := q.DeleteServiceLinksByService(ctx, row.ID); err != nil {
+			return err
+		}
+		now := time.Now().UTC()
+		for _, eid := range dedup {
+			if _, err := q.GetEnvironmentByID(ctx, eid); errors.Is(err, pgx.ErrNoRows) {
+				return domain.NotFound("No such environment: " + eid)
+			} else if err != nil {
+				return err
+			}
+			if err := q.InsertServiceLink(ctx, store.InsertServiceLinkParams{
+				ID:            ids.New().String(),
+				ServiceID:     row.ID,
+				EnvironmentID: eid,
+				CreatedAt:     now,
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return ServiceDTO{}, false, err
+	}
+
+	return ServiceDTO{
+		ID:             row.ID,
+		Name:           row.Name,
+		Branch:         row.Branch,
+		AvailableOnEnv: row.AvailableOnEnv,
+		HealthPath:     row.HealthPath,
+		CreatedAt:      row.CreatedAt.UTC(),
+		EnvironmentIDs: dedup,
+	}, created, nil
+}
+
+// DeleteService implements DELETE /deployments/api/services/{name}.
+func (s *Service) DeleteService(ctx context.Context, name string) error {
+	return domain.InTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		q := store.New(tx)
+		svc, err := q.GetServiceByName(ctx, name)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.NotFound("No such service: " + name)
+		}
+		if err != nil {
+			return err
+		}
+		if err := q.DeleteServiceLinksByService(ctx, svc.ID); err != nil {
+			return err
+		}
+		return q.DeleteServiceByID(ctx, svc.ID)
+	})
+}
+
+// AllApplications implements GET /deployments/api/applications (topology tables only).
+func (s *Service) AllApplications(ctx context.Context) ([]ApplicationDTO, error) {
+	q := store.New(s.Pool)
+	envs, err := q.ListEnvironments(ctx)
+	if err != nil {
+		return nil, err
+	}
+	envNames := make(map[string]string, len(envs))
+	for _, e := range envs {
+		envNames[e.ID] = e.Name
+	}
+	svcs, err := q.ListServices(ctx)
+	if err != nil {
+		return nil, err
+	}
+	links, err := q.ListAllServiceLinks(ctx)
+	if err != nil {
+		return nil, err
+	}
+	bySvc := make(map[string][]string, len(svcs))
+	for _, l := range links {
+		bySvc[l.ServiceID] = append(bySvc[l.ServiceID], l.EnvironmentID)
+	}
+	out := make([]ApplicationDTO, 0, len(svcs))
+	for _, svc := range svcs {
+		eids := bySvc[svc.ID]
+		if len(eids) == 0 {
+			out = append(out, ApplicationDTO{
+				ID:              domain.ApplicationKeyOf(nil, svc.Name),
+				RepoID:          svc.Name,
+				Name:            svc.Name,
+				EnvironmentID:   nil,
+				EnvironmentName: nil,
+				AvailableOnEnv:  svc.AvailableOnEnv,
+				Branch:          svc.Branch,
+				HealthPath:      svc.HealthPath,
+				CreatedAt:       svc.CreatedAt.UTC(),
+			})
+			continue
+		}
+		for _, eid := range eids {
+			eidCopy := eid
+			var enPtr *string
+			if en, ok := envNames[eid]; ok {
+				enCopy := en
+				enPtr = &enCopy
+			}
+			out = append(out, ApplicationDTO{
+				ID:              domain.ApplicationKeyOf(&eidCopy, svc.Name),
+				RepoID:          svc.Name,
+				Name:            svc.Name,
+				EnvironmentID:   &eidCopy,
+				EnvironmentName: enPtr,
+				AvailableOnEnv:  svc.AvailableOnEnv,
+				Branch:          svc.Branch,
+				HealthPath:      svc.HealthPath,
+				CreatedAt:       svc.CreatedAt.UTC(),
+			})
+		}
+	}
+	return out, nil
+}

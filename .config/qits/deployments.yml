@@ -1,0 +1,31 @@
+# How qits-deployments deploys qits-deployments-goservice (epic qits-4273, feature qits-4276).
+#
+# During the toggle-gated strangler migration, this service runs beside qits-deployments-service
+# (Java, application: qits-deployments) and claims `host: deployments` via `takes_host_from:
+# qits-deployments`. Once Java switches to `host: deployments-legacy`, qits-dns routes
+# deployments.qits.<domain> here, and this service reverse-proxies verbatim to Java whenever
+# `deployments-go-active` is false or a route is not yet implemented in Go.
+#
+# Shared database: connects to qits_deployments via QITS_RESOURCE_DB_* settings during coexistence
+# (so Java keeps owning the qits_deployments claim without rotating credentials), while provisioning
+# its own eventstream database (qits_deployments_go_eventstream) and its own idp service client.
+
+host: deployments
+takes_host_from: qits-deployments
+
+routes: /deployments
+health_path: /deployments/q/health/ready
+navigation-entries: platform.Deployments:4, project.detail.Deployment Requests:5=deployment-requests
+api-docs: /deployments/q/swagger-ui
+
+exposure: private
+tls: wildcard
+ingress: direct
+certificate_reload: memory
+
+update_order: stop-first
+memory: 256m
+
+binds: /var/run/docker.sock:/var/run/docker.sock
+
+resources: postgresql:eventstream:qits_deployments_go_eventstream, idp:client

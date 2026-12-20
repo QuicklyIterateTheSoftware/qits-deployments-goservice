@@ -1,0 +1,12 @@
+archetype: go-service
+
+artifacts:
+  - { type: docker, name: qits/qits-deployments-goservice, sbom: .sbom/sbom.json }
+
+contracts:
+  application: qits-deployments-goservice
+  pacts:
+    qits-certificates-service: { packages: [maven] }
+    qits-idp-service: { packages: [maven] }
+    qits-events-service: { packages: [maven] }
+    qits-toggles-service: { packages: [maven] }

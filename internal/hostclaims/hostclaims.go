@@ -1,0 +1,404 @@
+// Package hostclaims enforces host uniqueness and preflight checks matching
+// qits-deployments-service's HostClaims and HostPreflight.
+package hostclaims
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
+
+	"qits.wohlben.eu/qits-deployments-goservice/internal/api"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
+	"qits.wohlben.eu/qits-integrations-golib/db"
+)
+
+// LabelReader reads running services' labels from the runtime.
+type LabelReader interface {
+	LabelledServices(ctx context.Context) ([]domain.LabelledService, bool)
+}
+
+// Deploying describes the labels a deployment is about to apply to a service.
+type Deploying struct {
+	Service         string
+	EnvironmentID   string
+	ApplicationName string
+	Exposure        spec.Exposure
+	Hosts           []string
+	Ingress         spec.Ingress
+	PublicName      bool
+	TakesHostFrom   string
+	RenamedFrom     string
+}
+
+var platformLabels = map[string]string{
+	"registry": "qits-artifacts",
+	"idp":      "qits-idp",
+}
+
+const (
+	neverSharedHost = "idp"
+	idpGoService    = "qits-idp-goservice"
+)
+
+// Checker validates host claims against running services and environments.
+type Checker struct {
+	Pool   *db.Pool
+	Reader LabelReader
+	Log    *slog.Logger
+}
+
+func (c *Checker) log() *slog.Logger {
+	if c.Log != nil {
+		return c.Log
+	}
+	return slog.Default()
+}
+
+// Clash returns a formatted refusal message "[<problem>; nothing was changed]" or "" when allowed.
+func (c *Checker) Clash(ctx context.Context, deploying Deploying) string {
+	refusals, ok := c.Refusals(ctx, deploying)
+	if !ok {
+		c.log().Warn("The services' labels could not be read; the hosts are not checked", "service", deploying.Service)
+		return ""
+	}
+	if len(refusals) == 0 {
+		return ""
+	}
+	problem := refusals[0]
+	c.log().Error("service refused due to host clash", "service", deploying.Service, "problem", problem)
+	return "[" + problem + "; nothing was changed]"
+}
+
+// Refusals returns the host problems deploying would ADD, and ok=false if labels could not be read.
+func (c *Checker) Refusals(ctx context.Context, deploying Deploying) ([]string, bool) {
+	if c.Reader == nil {
+		return nil, false
+	}
+	current, ok := c.Reader.LabelledServices(ctx)
+	if !ok {
+		return nil, false
+	}
+	after := make([]domain.LabelledService, 0, len(current)+1)
+	for _, other := range current {
+		if other.Service == deploying.Service || isRetiredBy(other, deploying) {
+			continue
+		}
+		after = append(after, other)
+	}
+	after = append(after, labelled(deploying))
+
+	envNames, err := c.environmentNames(ctx)
+	if err != nil {
+		return nil, false
+	}
+	nameList := make([]string, 0, len(envNames))
+	for _, n := range envNames {
+		nameList = append(nameList, n)
+	}
+
+	added := Problems(ExtractClaims(after, envNames), nameList, deploying.ApplicationName)
+	if len(added) == 0 {
+		return []string{}, true
+	}
+	already := Problems(ExtractClaims(current, envNames), nameList, deploying.ApplicationName)
+	alreadySet := make(map[string]bool, len(already))
+	for _, p := range already {
+		alreadySet[p] = true
+	}
+	var refusals []string
+	for _, p := range added {
+		if alreadySet[p] {
+			c.log().Warn("host problem already existed without this deployment", "problem", p, "service", deploying.Service)
+			continue
+		}
+		refusals = append(refusals, p)
+	}
+	if refusals == nil {
+		refusals = []string{}
+	}
+	return refusals, true
+}
+
+// Check implements api.HostChecker for POST /deployments/api/host-claims/check (HostPreflight).
+func (c *Checker) Check(ctx context.Context, repository, declaration string) (api.HostCheckResponse, error) {
+	parsed, err := spec.Parse(declaration, ".config/qits/deployments.yml of "+repository)
+	if err != nil {
+		return api.HostCheckResponse{
+			Application: repository,
+			Problems:    []string{err.Error()},
+		}, nil
+	}
+	appName := ApplicationName(repository, parsed)
+	tiers, err := c.designatedEnvironments(ctx)
+	if err != nil {
+		return api.HostCheckResponse{}, err
+	}
+	problems := make([]string, 0)
+	for _, tier := range tiers {
+		var hosts []string
+		if parsed.Host != "" {
+			hosts = []string{parsed.Host}
+		}
+		d := Deploying{
+			Service:         domain.WireAlias(tier.Name, appName),
+			EnvironmentID:   tier.ID,
+			ApplicationName: appName,
+			Exposure:        parsed.Exposure,
+			Hosts:           hosts,
+			Ingress:         parsed.Ingress,
+			PublicName:      parsed.PublicName,
+			TakesHostFrom:   parsed.TakesHostFrom,
+			RenamedFrom:     parsed.RenamedFrom,
+		}
+		refusals, ok := c.Refusals(ctx, d)
+		if !ok {
+			return api.HostCheckResponse{}, domain.ServiceUnavailable("the running services' labels could not be read; nothing was checked")
+		}
+		problems = append(problems, refusals...)
+	}
+	return api.HostCheckResponse{
+		Application: appName,
+		Problems:    problems,
+	}, nil
+}
+
+// ApplicationName derives the deployed application name from repository and spec.
+func ApplicationName(releasedName string, s spec.Spec) string {
+	if s.Application != "" {
+		return s.Application
+	}
+	return releasedName
+}
+
+func (c *Checker) environmentNames(ctx context.Context) (map[string]string, error) {
+	envs, err := store.New(c.Pool).ListEnvironments(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(envs))
+	for _, e := range envs {
+		out[e.ID] = e.Name
+	}
+	return out, nil
+}
+
+func (c *Checker) designatedEnvironments(ctx context.Context) ([]store.PdEnvironment, error) {
+	envs, err := store.New(c.Pool).ListEnvironments(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []store.PdEnvironment
+	for _, e := range envs {
+		if e.Designated {
+			out = append(out, e)
+			break
+		}
+	}
+	return out, nil
+}
+
+// HostClaim represents one application's host claim in one environment.
+type HostClaim struct {
+	Environment   string
+	Application   string
+	Host          string
+	Direct        bool
+	TakesHostFrom string
+}
+
+func linked(a, b HostClaim, host string) bool {
+	if !a.Direct || !b.Direct {
+		return false
+	}
+	if host == neverSharedHost {
+		pair := (a.Application == "qits-idp" && b.Application == idpGoService) ||
+			(b.Application == "qits-idp" && a.Application == idpGoService)
+		if !pair {
+			return false
+		}
+	}
+	return a.Application == b.TakesHostFrom || b.Application == a.TakesHostFrom
+}
+
+// ExtractClaims extracts one HostClaim per (environment, application) matching HostClaims.hostClaims.
+func ExtractClaims(services []domain.LabelledService, envNames map[string]string) []HostClaim {
+	seen := make(map[string]bool)
+	var out []HostClaim
+	for _, svc := range ordered(services, envNames) {
+		app := svc.Label(domain.LabelAppName)
+		if app == "" {
+			continue
+		}
+		hosts := splitCSV(svc.Label(domain.LabelHosts))
+		env := environmentOf(svc, app, envNames)
+		if len(hosts) == 0 || env == "" {
+			continue
+		}
+		key := env + "\n" + app
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		direct := svc.Label(domain.LabelExposure) == string(spec.ExposurePrivate) && isDirect(svc)
+		takesHostFrom := ""
+		if direct {
+			takesHostFrom = svc.Label(domain.LabelTakesHostFrom)
+		}
+		out = append(out, HostClaim{
+			Environment:   env,
+			Application:   app,
+			Host:          hosts[0],
+			Direct:        direct,
+			TakesHostFrom: takesHostFrom,
+		})
+	}
+	return out
+}
+
+// Problems computes host claim problems naming application, matching HostClaims.problems byte-for-byte.
+func Problems(claims []HostClaim, environmentNames []string, application string) []string {
+	envs := make(map[string]bool, len(environmentNames))
+	for _, n := range environmentNames {
+		if trimmed := strings.ToLower(strings.TrimSpace(n)); trimmed != "" {
+			envs[trimmed] = true
+		}
+	}
+	all := slices.Clone(claims)
+	slices.SortFunc(all, func(a, b HostClaim) int {
+		return strings.Compare(a.Application, b.Application)
+	})
+	byApp := make(map[string]HostClaim, len(all))
+	for _, claim := range all {
+		if claim.Host != "" {
+			key := claim.Environment + "\n" + strings.ToLower(strings.TrimSpace(claim.Host)) + "\n" + claim.Application
+			byApp[key] = claim
+		}
+	}
+	claimed := make(map[string]HostClaim)
+	var found []string
+	for _, app := range all {
+		raw := strings.TrimSpace(app.Host)
+		if raw == "" {
+			continue
+		}
+		host := strings.ToLower(raw)
+		name := app.Application
+		ours := name == application
+		if ours && envs[host] {
+			found = append(found, fmt.Sprintf("the host `%s` of %s is an environment name, whose door it would hide", host, name))
+		}
+		owner, hasOwner := platformLabels[host]
+		isPlatformOwner := hasOwner && (owner == name || (host == "idp" && name == idpGoService))
+		var besideOwner bool
+		if hasOwner {
+			if ownerClaim, ok := byApp[app.Environment+"\n"+host+"\n"+owner]; ok {
+				besideOwner = linked(app, ownerClaim, host)
+			}
+		}
+		if ours && hasOwner && !isPlatformOwner && !besideOwner {
+			found = append(found, fmt.Sprintf("the host `%s` is %s's platform name, and %s claims it", host, owner, name))
+		}
+		key := app.Environment + "\n" + host
+		first, exists := claimed[key]
+		if !exists {
+			claimed[key] = app
+			continue
+		}
+		incumbent := first.Application
+		if incumbent != name && !linked(first, app, host) && (ours || incumbent == application) {
+			found = append(found, fmt.Sprintf("the %s host `%s` is claimed by both %s and %s", app.Environment, host, incumbent, name))
+		}
+	}
+	return found
+}
+
+func isRetiredBy(other domain.LabelledService, deploying Deploying) bool {
+	pred := strings.TrimSpace(deploying.RenamedFrom)
+	if pred == "" {
+		return false
+	}
+	return pred == other.Label(domain.LabelAppName) && deploying.EnvironmentID == other.Label(domain.LabelEnvironment)
+}
+
+func labelled(d Deploying) domain.LabelledService {
+	exp := d.Exposure
+	if exp == "" {
+		exp = spec.ExposurePublic
+	}
+	labels := map[string]string{
+		domain.LabelAppName:  d.ApplicationName,
+		domain.LabelExposure: string(exp),
+	}
+	if d.EnvironmentID != "" {
+		labels[domain.LabelEnvironment] = d.EnvironmentID
+	}
+	if len(d.Hosts) > 0 {
+		labels[domain.LabelHosts] = strings.Join(d.Hosts, ",")
+	}
+	if d.Ingress != "" {
+		labels[domain.LabelIngress] = string(d.Ingress)
+	}
+	if d.PublicName {
+		labels[domain.LabelPublicName] = "true"
+	}
+	if d.TakesHostFrom != "" {
+		labels[domain.LabelTakesHostFrom] = d.TakesHostFrom
+	}
+	return domain.LabelledService{Service: d.Service, Labels: labels}
+}
+
+func ordered(services []domain.LabelledService, envNames map[string]string) []domain.LabelledService {
+	sorted := slices.Clone(services)
+	slices.SortFunc(sorted, func(a, b domain.LabelledService) int {
+		return strings.Compare(a.Service, b.Service)
+	})
+	var byAlias, others []domain.LabelledService
+	for _, svc := range sorted {
+		app := svc.Label(domain.LabelAppName)
+		env := environmentOf(svc, app, envNames)
+		if app != "" && env != "" && domain.WireAlias(env, app) == svc.Service {
+			byAlias = append(byAlias, svc)
+		} else {
+			others = append(others, svc)
+		}
+	}
+	return append(byAlias, others...)
+}
+
+func isDirect(svc domain.LabelledService) bool {
+	return strings.EqualFold(svc.Label(domain.LabelIngress), "direct") &&
+		!strings.EqualFold(svc.Label(domain.LabelPublicName), "true")
+}
+
+func environmentOf(svc domain.LabelledService, app string, envNames map[string]string) string {
+	if id := svc.Label(domain.LabelEnvironment); id != "" {
+		if name, ok := envNames[id]; ok {
+			return name
+		}
+	}
+	if app != "" {
+		suffix := "-" + app
+		if strings.HasSuffix(svc.Service, suffix) && len(svc.Service) > len(suffix) {
+			return svc.Service[:len(svc.Service)-len(suffix)]
+		}
+	}
+	return ""
+}
+
+func splitCSV(v string) []string {
+	if strings.TrimSpace(v) == "" {
+		return nil
+	}
+	parts := strings.Split(v, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if trimmed := strings.TrimSpace(p); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
