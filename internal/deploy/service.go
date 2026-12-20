@@ -1230,6 +1230,34 @@ func (e *Engine) OwedReleaseSweep(ctx context.Context) {
 }
 
 // AnnounceAdopted emits DeploymentActive from a deployment row's stored routing snapshot.
+func (e *Engine) liveServiceAccess(ctx context.Context, containerName string) (exposure string, ingress *string, publicName *bool) {
+	exposure = string(spec.ExposurePublic)
+	if e.Driver == nil || strings.TrimSpace(containerName) == "" {
+		return exposure, nil, nil
+	}
+	services, ok := e.Driver.LabelledServices(ctx)
+	if !ok {
+		return exposure, nil, nil
+	}
+	for _, ls := range services {
+		if ls.Service != containerName && ls.Service != "qits_"+containerName {
+			continue
+		}
+		if exp := strings.TrimSpace(ls.Label(domain.LabelExposure)); exp != "" {
+			exposure = exp
+		}
+		if ig := strings.TrimSpace(ls.Label(domain.LabelIngress)); ig != "" {
+			ingress = &ig
+		}
+		if strings.EqualFold(strings.TrimSpace(ls.Label(domain.LabelPublicName)), "true") {
+			t := true
+			publicName = &t
+		}
+		break
+	}
+	return exposure, ingress, publicName
+}
+
 func (e *Engine) AnnounceAdopted(ctx context.Context, row store.PdDeployment, at time.Time) {
 	if e.Announcer == nil || row.UpstreamPort == nil || row.ContainerName == nil {
 		return
@@ -1251,6 +1279,15 @@ func (e *Engine) AnnounceAdopted(ctx context.Context, row store.PdDeployment, at
 			}
 		}
 	}
+	nav := make([]domain.NavigationEntryEvent, 0)
+	if row.NavigationEntries != nil && *row.NavigationEntries != "" {
+		for _, n := range spec.ParseNavigationEntries(*row.NavigationEntries) {
+			nav = append(nav, domain.NavigationEntryEvent{
+				Label: n.Label, Position: n.Position, Slot: n.Slot, Subpath: strPtrOrNil(n.Subpath),
+			})
+		}
+	}
+	exposure, ingressPtr, pubPtr := e.liveServiceAccess(ctx, *row.ContainerName)
 	_ = e.Announcer.DeploymentActive(ctx, domain.DeploymentActiveEvent{
 		ApiDocsPath:     row.ApiDocs,
 		ApplicationName: row.ApplicationName,
@@ -1261,9 +1298,11 @@ func (e *Engine) AnnounceAdopted(ctx context.Context, row store.PdDeployment, at
 		Endpoints:       endpoints,
 		EnvironmentID:   row.EnvironmentID,
 		EnvironmentName: envName,
-		Exposure:        string(spec.ExposurePublic),
+		Exposure:        exposure,
 		FinishedAt:      at,
-		Navigation:      []domain.NavigationEntryEvent{},
+		Ingress:         ingressPtr,
+		Navigation:      nav,
+		PublicName:      pubPtr,
 		RunID:           row.RunID,
 		Version:         row.Version,
 	})

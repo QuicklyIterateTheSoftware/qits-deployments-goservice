@@ -1115,6 +1115,22 @@ func validateMemory(val, source string, lineNo int) error {
 	return nil
 }
 
+// ParseNavigationEntries parses a stored comma-separated navigation-entries string (e.g. from
+// pd_deployment.navigation_entries or the qits.platform.deployments.navigation label).
+func ParseNavigationEntries(raw string) []NavigationEntry {
+	var out []NavigationEntry
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		if entry, err := parseNavEntry(part, "navigation-entries", 1); err == nil {
+			out = append(out, entry)
+		}
+	}
+	return out
+}
+
 func parseNavEntry(item, source string, lineNo int) (NavigationEntry, error) {
 	colon := strings.LastIndexByte(item, ':')
 	if colon < 1 {

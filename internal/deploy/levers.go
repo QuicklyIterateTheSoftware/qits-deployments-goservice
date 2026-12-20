@@ -452,15 +452,18 @@ func (e *Engine) executeRetire(ctx context.Context, appName string, tier store.P
 	}
 	if e.Announcer != nil {
 		envID, envName := tier.ID, tier.Name
+		exposure, ingressPtr, pubPtr := e.liveServiceAccess(ctx, svcName)
 		_ = e.Announcer.DeploymentActive(ctx, domain.DeploymentActiveEvent{
 			ApplicationName: appName,
 			DeploymentID:    newestDepID,
 			Endpoints:       []domain.DeploymentEndpointEvent{},
 			EnvironmentID:   &envID,
 			EnvironmentName: &envName,
-			Exposure:        string(spec.ExposurePublic),
+			Exposure:        exposure,
 			FinishedAt:      now,
+			Ingress:         ingressPtr,
 			Navigation:      []domain.NavigationEntryEvent{},
+			PublicName:      pubPtr,
 		})
 	}
 	if e.Driver != nil {
