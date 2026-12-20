@@ -1,0 +1,1019 @@
+package egress
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
+)
+
+const hetznerYAML = `version: 1
+routes:
+  - name: hetzner                       # the first path segment at the gateway
+    target: https://api.hetzner.cloud
+    secret: HETZNER_DNS
+    inject: bearer
+    methods: [PUT, GET, DELETE, POST]
+  - name: projects
+    target: platform:projects
+    methods:
+      - GET
+`
+
+const (
+	projectA  = "7d0c8a4e-4b1f-4c3e-9a51-0e2f3c4d5e6f"
+	projectB  = "9e8d7c6b-5a4f-4e3d-8c2b-1a0f9e8d7c6b"
+	wrapperID = "1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d"
+	wrapper   = "qits-qits"
+	commit    = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c"
+)
+
+const projectGrantsYAML = `version: 1
+routes:
+  - name: github
+    target: https://api.github.com
+    secret: GITHUB_READ
+    inject: bearer
+    methods: [GET, HEAD, CONNECT]
+  - name: portal
+    target: https://portal.example.com
+    secret: SESSION
+    inject: cookie:sid
+    methods: [GET]
+`
+
+func vp(s string) *string { return &s }
+
+func mainBlob(projectID, repo string) string {
+	return blobKey(projectID+"/"+repo, "refs/heads/main", ".config/qits/egress.yml")
+}
+
+func tagBlob(app, version, path string) string {
+	return blobKey(app, "refs/tags/"+version, path)
+}
+
+// --- Record and Current: PdEgressGrantApiTest, store side ---------------------------------------
+
+func TestAnActiveReleaseGrantsTheRoutesItsFileDeclaresInTheDossiersShape(t *testing.T) {
+	ctx := context.Background()
+	pool := testPool(t)
+	g := newFakeGitHost(t)
+	envID := insertEnv(t, pool, "egress-dev")
+	app, version := "egress-app", "2026.1201.101010"
+	g.blob(tagBlob(app, version, ".config/qits/egress.yml"), fakeBlob{body: hetznerYAML})
+	s := &Service{Pool: pool, GitHost: gitHostClient(g)}
+
+	s.Record(ctx, peers.RepositoryRef{RepoID: app}, app, version, "")
+	insertDeployment(t, pool, app, &envID, &version, "ACTIVE", time.Now().UTC())
+
+	table, err := s.Current(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if table.Version <= 0 || len(table.Routes) != 2 || len(table.Refused) != 0 {
+		t.Fatalf("table %+v", table)
+	}
+	want := GrantRoute{
+		Principal: "application:" + app, Application: vp(app), Environment: vp("egress-dev"),
+		DeployedVersion: vp(version), Name: "hetzner", Target: "https://api.hetzner.cloud",
+		Secret: vp("HETZNER_DNS"), Inject: vp("bearer"), Methods: []string{"DELETE", "GET", "POST", "PUT"},
+	}
+	if !reflect.DeepEqual(table.Routes[0], want) {
+		t.Fatalf("route %+v, want %+v", table.Routes[0], want)
+	}
+	// A platform route carries no secret and no injection: both keys are there, and null.
+	raw, _ := json.Marshal(table.Routes[1])
+	if !strings.Contains(string(raw), `"secret":null`) || !strings.Contains(string(raw), `"inject":null`) ||
+		table.Routes[1].Target != "platform:projects" || !reflect.DeepEqual(table.Routes[1].Methods, []string{"GET"}) {
+		t.Fatalf("platform route %s", raw)
+	}
+}
+
+func TestAVariantReadsItsOwnEgressFile(t *testing.T) {
+	ctx := context.Background()
+	pool := testPool(t)
+	g := newFakeGitHost(t)
+	envID := insertEnv(t, pool, "egress-var")
+	app, version := "egress-var", "2026.1201.101014"
+	variantApp := app + "-private"
+	quietApp := app + "-quiet"
+	g.blob(tagBlob(app, version, ".config/qits/egress.yml"), fakeBlob{body: "version: 1\nroutes:\n  - name: projects\n    target: platform:projects\n    methods: [GET]\n"})
+	g.blob(tagBlob(app, version, ".config/qits/egress.private.yml"), fakeBlob{body: hetznerYAML})
+	s := &Service{Pool: pool, GitHost: gitHostClient(g)}
+	ref := peers.RepositoryRef{RepoID: app}
+
+	s.Record(ctx, ref, app, version, "")
+	s.Record(ctx, ref, variantApp, version, "private")
+	s.Record(ctx, ref, quietApp, version, "quiet") // no egress.quiet.yml: no routes, no refusal
+	for _, a := range []string{app, variantApp, quietApp} {
+		insertDeployment(t, pool, a, &envID, vp(version), "ACTIVE", time.Now().UTC())
+	}
+	if g.readsOf(tagBlob(app, version, ".config/qits/egress.quiet.yml")) != 1 {
+		t.Fatal("the variant's own file was not asked")
+	}
+
+	table, err := s.Current(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, r := range table.Routes {
+		got = append(got, r.Principal+" "+r.Name)
+	}
+	want := []string{
+		"application:" + app + " projects",
+		"application:" + variantApp + " hetzner",
+		"application:" + variantApp + " projects",
+	}
+	if !reflect.DeepEqual(got, want) || len(table.Refused) != 0 {
+		t.Fatalf("got %v refused %+v", got, table.Refused)
+	}
+}
+
+func TestAReleaseWhoseEgressFileIsMalformedIsListedRefusedOnce(t *testing.T) {
+	ctx := context.Background()
+	pool := testPool(t)
+	g := newFakeGitHost(t)
+	dev := insertEnv(t, pool, "egress-bad-dev")
+	prod := insertEnv(t, pool, "egress-bad-prod")
+	app, version := "egress-bad", "2026.1201.101011"
+	g.blob(tagBlob(app, version, ".config/qits/egress.yml"), fakeBlob{body: "version: 1\nroutes:\n  - name: plain\n    target: http://example.com\n    secret: X\n    inject: bearer\n    methods: [GET]\n"})
+	s := &Service{Pool: pool, GitHost: gitHostClient(g)}
+	s.Record(ctx, peers.RepositoryRef{RepoID: app}, app, version, "")
+	insertDeployment(t, pool, app, &dev, vp(version), "ACTIVE", time.Now().UTC())
+	insertDeployment(t, pool, app, &prod, vp(version), "ACTIVE", time.Now().UTC())
+
+	table, err := s.Current(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(table.Routes) != 0 || len(table.Refused) != 1 {
+		t.Fatalf("table %+v", table)
+	}
+	r := table.Refused[0]
+	if r.Principal != "application:"+app || *r.Application != app || *r.DeployedVersion != version ||
+		!strings.Contains(r.Reason, "http://example.com") || !strings.HasPrefix(r.Reason, ".config/qits/egress.yml of "+app+"@"+version) {
+		t.Fatalf("refused %+v", r)
+	}
+}
+
+func TestAReleaseWithNoEgressFileGrantsNothingAndRefusesNothing(t *testing.T) {
+	ctx := context.Background()
+	pool := testPool(t)
+	g := newFakeGitHost(t)
+	envID := insertEnv(t, pool, "egress-none")
+	s := &Service{Pool: pool, GitHost: gitHostClient(g)}
+	s.Record(ctx, peers.RepositoryRef{RepoID: "egress-none"}, "egress-none", "2026.1201.101012", "")
+	insertDeployment(t, pool, "egress-none", &envID, vp("2026.1201.101012"), "ACTIVE", time.Now().UTC())
+
+	dec, err := store.New(pool).GetEgressDeclaration(ctx, "egress-none@2026.1201.101012")
+	if err != nil || string(dec.Routes) != "[]" || dec.Refused != nil {
+		t.Fatalf("declaration %+v %v", dec, err)
+	}
+	table, err := s.Current(ctx)
+	if err != nil || len(table.Routes) != 0 || len(table.Refused) != 0 {
+		t.Fatalf("table %+v %v", table, err)
+	}
+}
+
+func TestRecordGitHostFailures(t *testing.T) {
+	ctx := context.Background()
+	pool := testPool(t)
+	g := newFakeGitHost(t)
+	s := &Service{Pool: pool, GitHost: gitHostClient(g)}
+	q := store.New(pool)
+	app := "egress-flaky"
+	ref := peers.RepositoryRef{ProjectID: "proj", RepoName: app}
+	key := func(v string) string { return blobKey("proj/"+app, "refs/tags/"+v, ".config/qits/egress.yml") }
+
+	// A retryable outage with nothing recorded yet records the refusal.
+	g.blob(key("1.0.0"), fakeBlob{status: http.StatusServiceUnavailable})
+	s.Record(ctx, ref, app, "1.0.0", "")
+	dec, err := q.GetEgressDeclaration(ctx, app+"@1.0.0")
+	if err != nil || dec.Refused == nil || !strings.Contains(*dec.Refused, "503") {
+		t.Fatalf("declaration %+v %v", dec, err)
+	}
+
+	// A retryable outage keeps a row already recorded.
+	g.blob(key("1.0.1"), fakeBlob{body: hetznerYAML})
+	s.Record(ctx, ref, app, "1.0.1", "")
+	g.blob(key("1.0.1"), fakeBlob{status: http.StatusTooManyRequests})
+	s.Record(ctx, ref, app, "1.0.1", "")
+	dec, err = q.GetEgressDeclaration(ctx, app+"@1.0.1")
+	if err != nil || dec.Refused != nil || !strings.Contains(string(dec.Routes), "hetzner") {
+		t.Fatalf("declaration %+v %v", dec, err)
+	}
+
+	// A non-retryable answer replaces it with the refusal.
+	g.blob(key("1.0.1"), fakeBlob{status: http.StatusBadRequest, body: "bad rev"})
+	s.Record(ctx, ref, app, "1.0.1", "")
+	dec, err = q.GetEgressDeclaration(ctx, app+"@1.0.1")
+	if err != nil || dec.Refused == nil || !strings.Contains(*dec.Refused, "bad rev") || dec.Routes != nil {
+		t.Fatalf("declaration %+v %v", dec, err)
+	}
+
+	// Nothing to read: no git host, no application or no version records nothing.
+	(&Service{Pool: pool}).Record(ctx, ref, app, "2.0.0", "")
+	s.Record(ctx, ref, "", "2.0.0", "")
+	s.Record(ctx, ref, app, "", "")
+	if _, err := q.GetEgressDeclaration(ctx, app+"@2.0.0"); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("expected no row, got %v", err)
+	}
+}
+
+func TestCurrentReadsTheNewestActiveDeploymentPerPlace(t *testing.T) {
+	ctx := context.Background()
+	pool := testPool(t)
+	g := newFakeGitHost(t)
+	dev := insertEnv(t, pool, "dev")
+	app := "egress-newest"
+	s := &Service{Pool: pool, GitHost: gitHostClient(g)}
+	g.blob(tagBlob(app, "1.0.0", ".config/qits/egress.yml"), fakeBlob{body: "version: 1\nroutes:\n  - name: old\n    target: platform:a\n    methods: [GET]\n"})
+	g.blob(tagBlob(app, "1.0.1", ".config/qits/egress.yml"), fakeBlob{body: "version: 1\nroutes:\n  - name: new\n    target: platform:a\n    methods: [GET]\n"})
+	s.Record(ctx, peers.RepositoryRef{RepoID: app}, app, "1.0.0", "")
+	s.Record(ctx, peers.RepositoryRef{RepoID: app}, app, "1.0.1", "")
+	insertDeployment(t, pool, app, &dev, vp("1.0.0"), "ACTIVE", time.Now().UTC())
+	insertDeployment(t, pool, app, &dev, vp("1.0.1"), "ACTIVE", time.Now().UTC())
+	// Grants nothing: no version, a version never recorded, an environment no longer listed.
+	insertDeployment(t, pool, "egress-unversioned", &dev, nil, "ACTIVE", time.Now().UTC())
+	insertDeployment(t, pool, "egress-unrecorded", &dev, vp("9.9.9"), "ACTIVE", time.Now().UTC())
+	// The same release outside any environment is granted with no environment.
+	insertDeployment(t, pool, app, nil, vp("1.0.0"), "ACTIVE", time.Now().UTC())
+	ghost := "no-such-environment"
+	insertDeployment(t, pool, app, &ghost, vp("1.0.1"), "ACTIVE", time.Now().UTC())
+
+	table, err := s.Current(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, r := range table.Routes {
+		env := "<nil>"
+		if r.Environment != nil {
+			env = *r.Environment
+		}
+		got = append(got, env+" "+r.Name)
+	}
+	want := []string{"<nil> new", "<nil> old", "dev new"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("routes %v, want %v", got, want)
+	}
+}
+
+func TestTheVersionMovesOnlyWhenTheContentDoes(t *testing.T) {
+	ctx := context.Background()
+	pool := testPool(t)
+	g := newFakeGitHost(t)
+	s := &Service{Pool: pool, GitHost: gitHostClient(g)}
+	before := time.Now().UnixMilli()
+
+	empty, err := s.Current(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if empty.Version < before {
+		t.Fatalf("version %d is not the build instant (>= %d)", empty.Version, before)
+	}
+	again, _ := s.Current(ctx)
+	if again.Version != empty.Version {
+		t.Fatalf("nothing changed, yet %d became %d", empty.Version, again.Version)
+	}
+
+	envID := insertEnv(t, pool, "egress-ver")
+	app, version := "egress-ver", "2026.1201.101013"
+	g.blob(tagBlob(app, version, ".config/qits/egress.yml"), fakeBlob{body: hetznerYAML})
+	s.Record(ctx, peers.RepositoryRef{RepoID: app}, app, version, "")
+	insertDeployment(t, pool, app, &envID, vp(version), "ACTIVE", time.Now().UTC())
+
+	withRoutes, _ := s.Current(ctx)
+	if withRoutes.Version <= empty.Version {
+		t.Fatalf("the content changed: %d after %d", withRoutes.Version, empty.Version)
+	}
+	still, _ := s.Current(ctx)
+	if still.Version != withRoutes.Version || len(still.Routes) != 2 {
+		t.Fatalf("stored table not answered: %+v", still)
+	}
+}
+
+func TestNextTableVersion(t *testing.T) {
+	at := time.Date(2025, 11, 25, 9, 0, 0, 999_999, time.UTC)
+	ms := at.Truncate(time.Millisecond).UnixMilli()
+	if got := NextTableVersion(nil, at); got != ms {
+		t.Fatalf("first table: %d, want %d", got, ms)
+	}
+	older := ms - 5
+	if got := NextTableVersion(&older, at); got != ms {
+		t.Fatalf("stored below the clock: %d, want %d", got, ms)
+	}
+	ahead := ms + 10
+	if got := NextTableVersion(&ahead, at); got != ms+11 {
+		t.Fatalf("stored ahead of the clock: %d, want %d", got, ms+11)
+	}
+	same := ms
+	if got := NextTableVersion(&same, at); got != ms+1 {
+		t.Fatalf("stored at the clock: %d, want %d", got, ms+1)
+	}
+	if got := NextTableVersion(nil, time.Unix(-100, 0)); got != 1 {
+		t.Fatalf("before the epoch: %d, want 1", got)
+	}
+}
+
+func TestSortHelpers(t *testing.T) {
+	if seqVal(nil) >= 0 {
+		t.Fatal("a missing seq sorts below every real one")
+	}
+	one := int64(1)
+	if seqVal(&one) != 1 {
+		t.Fatal("seq value")
+	}
+	a, b := "a", "b"
+	for _, c := range []struct {
+		x, y *string
+		want int
+	}{{nil, nil, 0}, {nil, &a, -1}, {&a, nil, 1}, {&a, &b, -1}, {&b, &a, 1}, {&a, &a, 0}} {
+		if got := compareNullStrings(c.x, c.y); got != c.want {
+			t.Errorf("compareNullStrings(%v, %v) = %d, want %d", c.x, c.y, got, c.want)
+		}
+	}
+}
+
+// --- EgressGrantTablesTest: project routes in the table ------------------------------------------
+
+func TestProjectForRouteEmitsApplicationPrincipalWhileOrdinaryRouteStaysOnProject(t *testing.T) {
+	ctx := context.Background()
+	pool := testPool(t)
+	parsed, err := ParseProject(`version: 1
+routes:
+  - name: github-mirror
+    target: https://github.com/org/repo.git
+    secret: GITHUB_MIRROR
+    inject: basic:x-access-token
+    methods: [POST, GET]
+    for: application:qits-githost-goservice
+  - name: github
+    target: https://api.github.com
+    secret: GITHUB_READ
+    inject: bearer
+    methods: [GET, HEAD]
+`, "egress.yml of project qits", "qits")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Service{Pool: pool, answered: true, projectGrants: map[string]ProjectGrants{
+		projectA: {ProjectID: projectA, Slug: "qits", DeployedVersion: vp("0f1e2d3c4b5a"), Routes: parsed},
+	}}
+	table, err := s.Current(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(table.Refused) != 0 || len(table.Routes) != 2 {
+		t.Fatalf("table %+v", table)
+	}
+	wantFor := GrantRoute{
+		Principal: "application:qits-githost-goservice", Application: vp("qits-githost-goservice"),
+		DeployedVersion: vp("0f1e2d3c4b5a"), Name: "project-" + projectA + "-github-mirror",
+		Target: "https://github.com/org/repo.git", Secret: vp("PROJECT_QITS_GITHUB_MIRROR"),
+		Inject: vp("basic:x-access-token"), Methods: []string{"GET", "POST"},
+	}
+	wantProject := GrantRoute{
+		Principal: "project:" + projectA, DeployedVersion: vp("0f1e2d3c4b5a"), Name: "github",
+		Target: "https://api.github.com", Secret: vp("PROJECT_QITS_GITHUB_READ"), Inject: vp("bearer"),
+		Methods: []string{"GET", "HEAD"},
+	}
+	if !reflect.DeepEqual(table.Routes[0], wantFor) || !reflect.DeepEqual(table.Routes[1], wantProject) {
+		t.Fatalf("routes %+v", table.Routes)
+	}
+}
+
+func TestTwoProjectsTargetingSameApplicationGetDistinctPrefixedNamesBesideAppOwnRoutes(t *testing.T) {
+	ctx := context.Background()
+	pool := testPool(t)
+	yaml := `version: 1
+routes:
+  - name: mirror
+    target: https://github.com/org/repo.git
+    secret: MIRROR
+    inject: basic:x-access-token
+    methods: [GET]
+    for: application:qits-githost-goservice
+`
+	ra, _ := ParseProject(yaml, "a", "alpha")
+	rb, _ := ParseProject(yaml, "b", "beta")
+	envID := insertEnv(t, pool, "dev")
+	app, version := "qits-githost-goservice", "2026.1212.100000"
+	if err := store.New(pool).UpsertEgressDeclaration(ctx, store.UpsertEgressDeclarationParams{
+		ID: app + "@" + version, ApplicationName: app, Version: version, ReadAt: time.Now().UTC(),
+		Routes: []byte(`[{"name":"own","target":"https://example.com","secret":"OWN","inject":"bearer","methods":["GET"]}]`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	insertDeployment(t, pool, app, &envID, vp(version), "ACTIVE", time.Now().UTC())
+	s := &Service{Pool: pool, answered: true, projectGrants: map[string]ProjectGrants{
+		projectB: {ProjectID: projectB, Slug: "beta", DeployedVersion: vp("bbbbbbbbbbbb"), Routes: rb},
+		projectA: {ProjectID: projectA, Slug: "alpha", DeployedVersion: vp("aaaaaaaaaaaa"), Routes: ra},
+	}}
+	table, err := s.Current(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(table.Routes) != 3 {
+		t.Fatalf("routes %+v", table.Routes)
+	}
+	r := table.Routes
+	if r[0].Name != "project-"+projectA+"-mirror" || *r[0].Secret != "PROJECT_ALPHA_MIRROR" || r[0].Environment != nil ||
+		r[1].Name != "project-"+projectB+"-mirror" || *r[1].Secret != "PROJECT_BETA_MIRROR" || r[1].Environment != nil ||
+		r[2].Name != "own" || r[2].Principal != "application:"+app || *r[2].Environment != "dev" {
+		t.Fatalf("routes %+v", r)
+	}
+}
+
+// --- PdProjectEgressGrantsTest -------------------------------------------------------------------
+
+type projectRig struct {
+	g        *fakeGitHost
+	projects *fakeProjects
+	s        *Service
+}
+
+func newProjectRig(t *testing.T) projectRig {
+	pool := testPool(t)
+	g := newFakeGitHost(t)
+	p := newFakeProjects(t)
+	s := &Service{
+		Pool: pool, GitHost: gitHostClient(g),
+		Projects:         &peers.ProjectsClient{BaseURL: p.srv.URL, Tokens: staticTokens{}},
+		ProjectPollEvery: time.Nanosecond,
+	}
+	return projectRig{g: g, projects: p, s: s}
+}
+
+func (r projectRig) current(t *testing.T) GrantTableDTO {
+	t.Helper()
+	table, err := r.s.Current(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return table
+}
+
+func TestAWrappersFileGrantsItsProjectTheRoutesInTheProjectsNamespace(t *testing.T) {
+	r := newProjectRig(t)
+	r.projects.set(peers.ProjectSummary{ID: projectA, Slug: "qits"})
+	r.g.project(projectA, wrapperID, wrapper)
+	r.g.blob(mainBlob(projectA, wrapper), fakeBlob{body: projectGrantsYAML, sha: commit})
+	r.s.RefreshProjectsIfDue(context.Background())
+
+	table := r.current(t)
+	if len(table.Routes) != 2 || len(table.Refused) != 0 {
+		t.Fatalf("table %+v", table)
+	}
+	want := GrantRoute{
+		Principal: "project:" + projectA, DeployedVersion: vp(commit[:12]), Name: "github",
+		Target: "https://api.github.com", Secret: vp("PROJECT_QITS_GITHUB_READ"), Inject: vp("bearer"),
+		Methods: []string{"CONNECT", "GET", "HEAD"},
+	}
+	if !reflect.DeepEqual(table.Routes[0], want) {
+		t.Fatalf("route %+v", table.Routes[0])
+	}
+	if table.Routes[1].Name != "portal" || *table.Routes[1].Inject != "cookie:sid" || *table.Routes[1].Secret != "PROJECT_QITS_SESSION" {
+		t.Fatalf("route %+v", table.Routes[1])
+	}
+	// The read was the wrapper's main, name-addressed.
+	if r.g.readsOf(mainBlob(projectA, wrapper)) != 1 {
+		t.Fatal("the wrapper's main was not read by name")
+	}
+}
+
+func TestTheWrappersNameIsAskedForWhenTheListingDoesNotCarryIt(t *testing.T) {
+	r := newProjectRig(t)
+	r.projects.set(peers.ProjectSummary{ID: projectA, Slug: "qits"})
+	r.g.project(projectA, wrapperID, "")
+	r.g.names[wrapperID] = wrapper
+	r.g.blob(mainBlob(projectA, wrapper), fakeBlob{body: projectGrantsYAML, sha: "abc"})
+	r.s.RefreshProjectsIfDue(context.Background())
+
+	table := r.current(t)
+	if len(table.Routes) != 2 || r.g.nameCalls != 1 || *table.Routes[0].DeployedVersion != "abc" {
+		t.Fatalf("table %+v, name calls %d", table, r.g.nameCalls)
+	}
+}
+
+func TestAWrapperWithNoFileGrantsNothingAndAProjectWithNoWrapperIsSkipped(t *testing.T) {
+	r := newProjectRig(t)
+	r.projects.set(peers.ProjectSummary{ID: projectA, Slug: "qits"}, peers.ProjectSummary{ID: projectB, Slug: "bare"})
+	r.g.project(projectA, wrapperID, wrapper)
+	r.s.RefreshProjectsIfDue(context.Background())
+
+	table := r.current(t)
+	if len(table.Routes) != 0 || len(table.Refused) != 0 {
+		t.Fatalf("table %+v", table)
+	}
+	if r.g.readsOf(mainBlob(projectA, wrapper)) != 1 {
+		t.Fatal("the 404 was not asked")
+	}
+}
+
+func TestABadFileIsRefusedWithItsPrincipalAndTheOtherProjectsKeepTheirRoutes(t *testing.T) {
+	r := newProjectRig(t)
+	r.projects.set(peers.ProjectSummary{ID: projectA, Slug: "qits"}, peers.ProjectSummary{ID: projectB, Slug: "telemetry"})
+	r.g.project(projectA, wrapperID, wrapper)
+	r.g.blob(mainBlob(projectA, wrapper), fakeBlob{body: projectGrantsYAML, sha: commit})
+	r.g.project(projectB, "2b3c4d5e", "telemetry-wrapper")
+	r.g.blob(mainBlob(projectB, "telemetry-wrapper"), fakeBlob{
+		body: "version: 1\nroutes:\n  - name: p\n    target: platform:projects\n    methods: [GET]\n", sha: commit,
+	})
+	r.s.RefreshProjectsIfDue(context.Background())
+
+	table := r.current(t)
+	if len(table.Routes) != 2 || len(table.Refused) != 1 {
+		t.Fatalf("table %+v", table)
+	}
+	for _, rt := range table.Routes {
+		if rt.Principal != "project:"+projectA {
+			t.Fatalf("route %+v", rt)
+		}
+	}
+	ref := table.Refused[0]
+	if ref.Principal != "project:"+projectB || ref.Application != nil || *ref.DeployedVersion != commit[:12] ||
+		!strings.Contains(ref.Reason, "platform target") {
+		t.Fatalf("refused %+v", ref)
+	}
+}
+
+func TestAnOutageKeepsWhatWasGrantedAndAProjectNoLongerListedLosesIt(t *testing.T) {
+	ctx := context.Background()
+	r := newProjectRig(t)
+	logs := &logBuffer{}
+	r.s.Log = logs.logger()
+	r.projects.set(peers.ProjectSummary{ID: projectA, Slug: "qits"})
+	r.g.project(projectA, wrapperID, wrapper)
+	r.g.blob(mainBlob(projectA, wrapper), fakeBlob{body: projectGrantsYAML, sha: commit})
+	r.s.RefreshProjectsIfDue(ctx)
+	if n := len(r.current(t).Routes); n != 2 {
+		t.Fatalf("routes %d", n)
+	}
+
+	r.projects.failWith(http.StatusServiceUnavailable)
+	r.s.RefreshProjectsIfDue(ctx)
+	if n := len(r.current(t).Routes); n != 2 {
+		t.Fatalf("a listing outage revoked: %d routes", n)
+	}
+	r.projects.failWith(0)
+
+	r.g.wrapFail[projectA] = http.StatusBadGateway
+	r.s.RefreshProjectsIfDue(ctx)
+	if n := len(r.current(t).Routes); n != 2 {
+		t.Fatalf("a repositories outage revoked: %d routes", n)
+	}
+	delete(r.g.wrapFail, projectA)
+
+	r.g.blob(mainBlob(projectA, wrapper), fakeBlob{status: http.StatusServiceUnavailable})
+	r.s.RefreshProjectsIfDue(ctx)
+	if n := len(r.current(t).Routes); n != 2 {
+		t.Fatalf("an unreadable file revoked: %d routes", n)
+	}
+	if !strings.Contains(logs.String(), "failed listing projects") || !strings.Contains(logs.String(), "failed reading project wrapper") {
+		t.Fatalf("logs %s", logs)
+	}
+
+	r.projects.set()
+	r.s.RefreshProjectsIfDue(ctx)
+	if n := len(r.current(t).Routes); n != 0 {
+		t.Fatalf("a project no longer listed still grants %d routes", n)
+	}
+}
+
+func TestAFirstReadOutageOrAnUnreadableFileIsRefused(t *testing.T) {
+	ctx := context.Background()
+	r := newProjectRig(t)
+	r.projects.set(peers.ProjectSummary{ID: projectA, Slug: "qits"}, peers.ProjectSummary{ID: projectB, Slug: "other"})
+	r.g.project(projectA, wrapperID, wrapper)
+	r.g.project(projectB, "repo-b", "other-wrapper")
+	r.g.wrapFail[projectB] = http.StatusInternalServerError // never read: nothing to keep
+	r.g.blob(mainBlob(projectA, wrapper), fakeBlob{status: http.StatusServiceUnavailable})
+	r.s.RefreshProjectsIfDue(ctx)
+	table := r.current(t)
+	if len(table.Refused) != 1 || table.Refused[0].Principal != "project:"+projectA || table.Refused[0].DeployedVersion != nil ||
+		!strings.Contains(table.Refused[0].Reason, "503") {
+		t.Fatalf("table %+v", table)
+	}
+
+	r.g.blob(mainBlob(projectA, wrapper), fakeBlob{status: http.StatusUnprocessableEntity, body: "no such rev"})
+	r.s.RefreshProjectsIfDue(ctx)
+	table = r.current(t)
+	if len(table.Refused) != 1 || !strings.Contains(table.Refused[0].Reason, "no such rev") {
+		t.Fatalf("table %+v", table)
+	}
+}
+
+func TestTheProjectsAreReadAtTheirCadenceAndTheVersionHoldsWhenNothingChanged(t *testing.T) {
+	ctx := context.Background()
+	r := newProjectRig(t)
+	r.projects.set(peers.ProjectSummary{ID: projectA, Slug: "qits"})
+	r.g.project(projectA, wrapperID, wrapper)
+	empty, err := (&Service{Pool: r.s.Pool}).Current(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	r.g.blob(mainBlob(projectA, wrapper), fakeBlob{body: projectGrantsYAML, sha: commit})
+	granted := r.current(t) // the first Current reads the projects itself
+	if granted.Version <= empty.Version || len(granted.Routes) != 2 {
+		t.Fatalf("granted %+v after %d", granted, empty.Version)
+	}
+	r.s.RefreshProjectsIfDue(ctx)
+	if again := r.current(t); again.Version != granted.Version {
+		t.Fatalf("the same file re-read moved the version: %d -> %d", granted.Version, again.Version)
+	}
+
+	// Inside the cadence nothing is read again.
+	r.s.ProjectPollEvery = time.Hour
+	reads := r.g.readsOf(mainBlob(projectA, wrapper))
+	r.projects.set()
+	r.s.RefreshProjectsIfDue(ctx)
+	if r.g.readsOf(mainBlob(projectA, wrapper)) != reads || len(r.current(t).Routes) != 2 {
+		t.Fatal("a pass inside the cadence read the projects")
+	}
+
+	// Without the peers there is nothing to read.
+	(&Service{Pool: r.s.Pool}).RefreshProjectsIfDue(ctx)
+	(&Service{Pool: r.s.Pool, Projects: r.s.Projects}).RefreshProjectsIfDue(ctx)
+}
+
+func TestTheDefaultCadenceIsAMinute(t *testing.T) {
+	ctx := context.Background()
+	r := newProjectRig(t)
+	r.s.ProjectPollEvery = 0
+	r.projects.set(peers.ProjectSummary{ID: projectA, Slug: "qits"})
+	r.g.project(projectA, wrapperID, wrapper)
+	r.s.RefreshProjectsIfDue(ctx)
+	r.s.RefreshProjectsIfDue(ctx)
+	if n := r.g.readsOf(mainBlob(projectA, wrapper)); n != 1 {
+		t.Fatalf("read %d times inside the default minute", n)
+	}
+}
+
+func TestAWrapperForRouteGrantsTheNamedApplication(t *testing.T) {
+	r := newProjectRig(t)
+	r.projects.set(peers.ProjectSummary{ID: projectA, Slug: "qits"})
+	r.g.project(projectA, wrapperID, wrapper)
+	r.g.blob(mainBlob(projectA, wrapper), fakeBlob{sha: commit, body: `version: 1
+routes:
+  - name: github-mirror
+    target: https://github.com/org/repo.git
+    secret: GITHUB_MIRROR
+    inject: basic:x-access-token
+    methods: [POST, GET]
+    for: application:qits-githost-goservice
+  - name: github
+    target: https://api.github.com
+    secret: GITHUB_READ
+    inject: bearer
+    methods: [GET]
+`})
+	table := r.current(t)
+	want := GrantRoute{
+		Principal: "application:qits-githost-goservice", Application: vp("qits-githost-goservice"),
+		DeployedVersion: vp(commit[:12]), Name: "project-" + projectA + "-github-mirror",
+		Target: "https://github.com/org/repo.git", Secret: vp("PROJECT_QITS_GITHUB_MIRROR"),
+		Inject: vp("basic:x-access-token"), Methods: []string{"GET", "POST"},
+	}
+	if len(table.Routes) != 2 || !reflect.DeepEqual(table.Routes[0], want) ||
+		table.Routes[1].Principal != "project:"+projectA || table.Routes[1].Application != nil ||
+		table.Routes[1].Name != "github" || *table.Routes[1].Secret != "PROJECT_QITS_GITHUB_READ" || len(table.Refused) != 0 {
+		t.Fatalf("table %+v", table)
+	}
+}
+
+// --- PdEgressGrantPushTest -----------------------------------------------------------------------
+
+func pushRig(t *testing.T) (*Service, *fakeEgress, *logBuffer) {
+	pool := testPool(t)
+	e := newFakeEgress(t)
+	logs := &logBuffer{}
+	s := &Service{
+		Pool: pool, answered: true, Log: logs.logger(),
+		Egress: &peers.EgressClient{BaseURL: e.srv.URL, Tokens: staticTokens{}},
+	}
+	return s, e, logs
+}
+
+func TestNothingHeldIsPushedTheTableVerbatimAndTheSameVersionIsNotPushedAgain(t *testing.T) {
+	ctx := context.Background()
+	s, e, _ := pushRig(t)
+	table, err := s.Current(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s.Reconcile(ctx)
+	if got := e.pushedVersions(); !reflect.DeepEqual(got, []int64{table.Version}) {
+		t.Fatalf("pushed %v, want [%d]", got, table.Version)
+	}
+	want, _ := json.Marshal(table)
+	if string(e.pushes[0]) != string(want) {
+		t.Fatalf("pushed %s, want exactly %s", e.pushes[0], want)
+	}
+	if !strings.HasPrefix(string(e.pushes[0]), `{"version":`) || !strings.Contains(string(e.pushes[0]), `"routes":[],"refused":[]}`) {
+		t.Fatalf("not the GET body's shape: %s", e.pushes[0])
+	}
+
+	s.Reconcile(ctx)
+	if len(e.pushes) != 1 || e.reads != 2 {
+		t.Fatalf("pushes %d reads %d: qits-egress holds this version", len(e.pushes), e.reads)
+	}
+}
+
+func TestAnotherHeldVersionIsPushed(t *testing.T) {
+	ctx := context.Background()
+	s, e, _ := pushRig(t)
+	table, _ := s.Current(ctx)
+	e.hold(table.Version - 1)
+	s.Reconcile(ctx)
+	if got := e.pushedVersions(); !reflect.DeepEqual(got, []int64{table.Version}) {
+		t.Fatalf("pushed %v", got)
+	}
+}
+
+func TestANewerHeldVersionIsNothingToDo(t *testing.T) {
+	ctx := context.Background()
+	s, e, logs := pushRig(t)
+	table, _ := s.Current(ctx)
+	e.hold(table.Version + 1000)
+	s.Reconcile(ctx)
+	if got := e.pushedVersions(); !reflect.DeepEqual(got, []int64{table.Version}) {
+		t.Fatalf("pushed %v: want once, answered 409", got)
+	}
+	if *e.held != table.Version+1000 {
+		t.Fatalf("held %d", *e.held)
+	}
+	if !strings.Contains(logs.String(), "holds a newer grant table version") || strings.Contains(logs.String(), "level=WARN") {
+		t.Fatalf("logs %s", logs)
+	}
+}
+
+func TestAnUnreachableEgressFailsNothingAndTheNextPassPushes(t *testing.T) {
+	ctx := context.Background()
+	s, e, logs := pushRig(t)
+	table, _ := s.Current(ctx)
+	e.getFail = http.StatusServiceUnavailable
+
+	s.Reconcile(ctx)
+	s.Reconcile(ctx)
+	if len(e.pushes) != 0 {
+		t.Fatal("a failed read pushed")
+	}
+	if n := strings.Count(logs.String(), "could not read held egress grant table version"); n != 1 {
+		t.Fatalf("the outage goes on quietly: warned %d times\n%s", n, logs)
+	}
+
+	e.getFail = 0
+	s.Reconcile(ctx)
+	if got := e.pushedVersions(); !reflect.DeepEqual(got, []int64{table.Version}) {
+		t.Fatalf("pushed %v", got)
+	}
+	if s.pushFailing {
+		t.Fatal("a successful pass did not clear the failure")
+	}
+}
+
+func TestAFailedPushIsWarnedOnce(t *testing.T) {
+	ctx := context.Background()
+	s, e, logs := pushRig(t)
+	e.putFail = http.StatusInternalServerError
+	s.Reconcile(ctx)
+	s.Reconcile(ctx)
+	if len(e.pushes) != 2 || strings.Count(logs.String(), "could not push egress grant table") != 1 {
+		t.Fatalf("pushes %d\n%s", len(e.pushes), logs)
+	}
+}
+
+func TestReconcileReadsTheProjectsAndPushesTheirRoutes(t *testing.T) {
+	ctx := context.Background()
+	r := newProjectRig(t)
+	e := newFakeEgress(t)
+	r.s.Egress = &peers.EgressClient{BaseURL: e.srv.URL, Tokens: staticTokens{}}
+	r.projects.set(peers.ProjectSummary{ID: projectA, Slug: "qits"})
+	r.g.project(projectA, wrapperID, wrapper)
+	r.g.blob(mainBlob(projectA, wrapper), fakeBlob{body: projectGrantsYAML, sha: commit})
+
+	r.s.Reconcile(ctx)
+	if len(e.pushes) != 1 {
+		t.Fatalf("pushes %d", len(e.pushes))
+	}
+	pushed := string(e.pushes[0])
+	if !strings.Contains(pushed, `"principal":"project:`+projectA+`"`) || !strings.Contains(pushed, `"secret":"PROJECT_QITS_GITHUB_READ"`) {
+		t.Fatal(pushed)
+	}
+}
+
+func TestReconcileWithoutEgressOrBeforeTheProjectsAnsweredPushesNothing(t *testing.T) {
+	ctx := context.Background()
+	pool := testPool(t)
+	(&Service{Pool: pool}).Reconcile(ctx) // no qits-egress client: builds, pushes nothing
+
+	// The projects never answered: the table is built but not pushed.
+	p := newFakeProjects(t)
+	p.failWith(http.StatusServiceUnavailable)
+	e := newFakeEgress(t)
+	g := newFakeGitHost(t)
+	s := &Service{
+		Pool: pool, GitHost: gitHostClient(g),
+		Projects: &peers.ProjectsClient{BaseURL: p.srv.URL, Tokens: staticTokens{}},
+		Egress:   &peers.EgressClient{BaseURL: e.srv.URL, Tokens: staticTokens{}},
+		Log:      (&logBuffer{}).logger(),
+	}
+	s.Reconcile(ctx)
+	if e.reads != 0 || len(e.pushes) != 0 {
+		t.Fatalf("reads %d pushes %d before the projects answered", e.reads, len(e.pushes))
+	}
+}
+
+func TestReconcileSurvivesADatabaseError(t *testing.T) {
+	pool := testPool(t)
+	logs := &logBuffer{}
+	e := newFakeEgress(t)
+	s := &Service{Pool: pool, answered: true, Log: logs.logger(),
+		Egress: &peers.EgressClient{BaseURL: e.srv.URL, Tokens: staticTokens{}}}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	s.Reconcile(ctx)
+	if !strings.Contains(logs.String(), "failed building egress grant table") || len(e.pushes) != 0 {
+		t.Fatalf("logs %s pushes %d", logs, len(e.pushes))
+	}
+}
+
+// --- PdEgressSecretRedeployTest ------------------------------------------------------------------
+
+type queued struct{ app, env, why string }
+
+type redeployRig struct {
+	s     *Service
+	calls *[]queued
+	envID string
+	tier  string
+}
+
+func newRedeployRig(t *testing.T, debounce time.Duration) redeployRig {
+	pool := testPool(t)
+	tier := "egsecret-dev"
+	envID := insertEnv(t, pool, tier)
+	calls := &[]queued{}
+	s := &Service{Pool: pool, SecretDebounce: debounce, QueueRedeploy: func(_ context.Context, app, env, why string) error {
+		*calls = append(*calls, queued{app, env, why})
+		return nil
+	}}
+	return redeployRig{s: s, calls: calls, envID: envID, tier: tier}
+}
+
+const egressApp = "qits-egress-goservice"
+
+func (r redeployRig) settle() {
+	time.Sleep(2 * time.Millisecond) // past a 1 ms debounce
+	r.s.settleSecretRedeploys(context.Background())
+}
+
+func TestAPutOfASecretQueuesExactlyOneRedeployOnceTheDebounceHasPassed(t *testing.T) {
+	r := newRedeployRig(t, time.Hour)
+	insertDeployment(t, r.s.Pool, egressApp, &r.envID, vp("2026.1202.111111"), "ACTIVE", time.Now().UTC().Add(-time.Minute))
+	r.s.NotifySettingChanged(egressApp, r.tier, "QITS_EGRESS_SECRET_X")
+
+	r.s.settleSecretRedeploys(context.Background())
+	if len(*r.calls) != 0 {
+		t.Fatal("queued inside the debounce")
+	}
+	r.s.SecretDebounce = time.Millisecond
+	r.settle()
+	if want := []queued{{egressApp, r.tier, "The egress secret change"}}; !reflect.DeepEqual(*r.calls, want) {
+		t.Fatalf("queued %+v", *r.calls)
+	}
+	r.settle()
+	if len(*r.calls) != 1 {
+		t.Fatal("a second tick queued more")
+	}
+}
+
+func TestTwoPutsWithinTheDebounceGiveOneRedeploy(t *testing.T) {
+	r := newRedeployRig(t, time.Millisecond)
+	insertDeployment(t, r.s.Pool, egressApp, &r.envID, vp("1"), "ACTIVE", time.Now().UTC().Add(-time.Minute))
+	r.s.NotifySettingChanged(egressApp, r.tier, "QITS_EGRESS_SECRET_X")
+	r.s.NotifySettingChanged(egressApp, r.tier, "QITS_EGRESS_SECRET_Y")
+	r.s.NotifySettingChanged(egressApp, r.tier, "QITS_EGRESS_SECRET_X")
+	if keys := r.s.owedSecrets[r.tier].keys; len(keys) != 2 {
+		t.Fatalf("owed keys %v", keys)
+	}
+	r.settle()
+	r.settle()
+	if len(*r.calls) != 1 {
+		t.Fatalf("queued %d for three writes", len(*r.calls))
+	}
+}
+
+func TestAWriteAfterTheRedeployQueuesOneMore(t *testing.T) {
+	r := newRedeployRig(t, time.Millisecond)
+	insertDeployment(t, r.s.Pool, egressApp, &r.envID, vp("1"), "ACTIVE", time.Now().UTC().Add(-time.Minute))
+	r.s.NotifySettingChanged(egressApp, r.tier, "QITS_EGRESS_SECRET_X")
+	r.settle()
+	r.s.NotifySettingChanged(egressApp, r.tier, "QITS_EGRESS_SECRET_X")
+	r.settle()
+	if len(*r.calls) != 2 {
+		t.Fatalf("queued %d", len(*r.calls))
+	}
+}
+
+func TestADeploymentAfterTheWriteAbsorbsIt(t *testing.T) {
+	r := newRedeployRig(t, time.Millisecond)
+	insertDeployment(t, r.s.Pool, egressApp, &r.envID, vp("1"), "ACTIVE", time.Now().UTC().Add(-time.Minute))
+	r.s.NotifySettingChanged(egressApp, r.tier, "QITS_EGRESS_SECRET_X")
+	insertDeployment(t, r.s.Pool, egressApp, &r.envID, vp("2"), "QUEUED", time.Now().UTC().Add(time.Second))
+	r.settle()
+	if len(*r.calls) != 0 || len(r.s.owedSecrets) != 0 {
+		t.Fatalf("queued %+v owed %v", *r.calls, r.s.owedSecrets)
+	}
+}
+
+func TestARolloutStillRunningFromBeforeTheWriteKeepsItOwed(t *testing.T) {
+	r := newRedeployRig(t, time.Millisecond)
+	insertDeployment(t, r.s.Pool, egressApp, &r.envID, vp("1"), "STARTING", time.Now().UTC().Add(-time.Minute))
+	r.s.NotifySettingChanged(egressApp, r.tier, "QITS_EGRESS_SECRET_X")
+	r.settle()
+	if len(*r.calls) != 0 || len(r.s.owedSecrets) != 1 {
+		t.Fatalf("queued %+v owed %v", *r.calls, r.s.owedSecrets)
+	}
+}
+
+func TestAnotherKeyOrAnotherApplicationRedeploysNothing(t *testing.T) {
+	r := newRedeployRig(t, time.Millisecond)
+	r.s.NotifySettingChanged(egressApp, r.tier, "QITS_EGRESS_LOG_LEVEL")
+	r.s.NotifySettingChanged("egsecret-other", r.tier, "QITS_EGRESS_SECRET_X")
+	if len(r.s.owedSecrets) != 0 {
+		t.Fatalf("owed %v", r.s.owedSecrets)
+	}
+	r.settle()
+	if len(*r.calls) != 0 {
+		t.Fatal("queued")
+	}
+}
+
+func TestAnOwedRedeployForAnEnvironmentThatIsGoneIsDropped(t *testing.T) {
+	r := newRedeployRig(t, time.Millisecond)
+	r.s.NotifySettingChanged(egressApp, "no-such-tier", "QITS_EGRESS_SECRET_X")
+	r.settle()
+	if len(*r.calls) != 0 || len(r.s.owedSecrets) != 0 {
+		t.Fatalf("queued %+v owed %v", *r.calls, r.s.owedSecrets)
+	}
+}
+
+func TestADatabaseErrorKeepsTheRedeployOwed(t *testing.T) {
+	r := newRedeployRig(t, time.Millisecond)
+	r.s.NotifySettingChanged(egressApp, r.tier, "QITS_EGRESS_SECRET_X")
+	time.Sleep(2 * time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	r.s.settleSecretRedeploys(ctx)
+	if len(*r.calls) != 0 || len(r.s.owedSecrets) != 1 {
+		t.Fatalf("queued %+v owed %v", *r.calls, r.s.owedSecrets)
+	}
+}
+
+func TestSettleWithoutAQueueOrWithTheDefaultDebounceQueuesNothing(t *testing.T) {
+	r := newRedeployRig(t, 0) // the default ten seconds
+	r.s.NotifySettingChanged(egressApp, r.tier, "QITS_EGRESS_SECRET_X")
+	r.settle()
+	if len(*r.calls) != 0 {
+		t.Fatal("queued inside the default debounce")
+	}
+	r.s.QueueRedeploy = nil
+	r.s.SecretDebounce = time.Millisecond
+	r.settle()
+	if len(r.s.owedSecrets) != 1 {
+		t.Fatal("no queue, yet the owed redeploy was settled")
+	}
+}
+
+func TestAQueueErrorIsLoggedAtDebug(t *testing.T) {
+	r := newRedeployRig(t, time.Millisecond)
+	logs := &logBuffer{}
+	r.s.Log = logs.logger()
+	r.s.QueueRedeploy = func(context.Context, string, string, string) error { return errors.New("worker is shutting down") }
+	r.s.NotifySettingChanged(egressApp, r.tier, "QITS_EGRESS_SECRET_X")
+	r.settle()
+	if !strings.Contains(logs.String(), "worker is shutting down") {
+		t.Fatalf("logs %s", logs)
+	}
+}
+
+func TestLogDefaultsToSlogDefault(t *testing.T) {
+	if (&Service{}).log() == nil {
+		t.Fatal("no logger")
+	}
+}
