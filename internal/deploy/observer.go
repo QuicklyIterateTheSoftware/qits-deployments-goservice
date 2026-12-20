@@ -172,7 +172,7 @@ func (h *HoldIssues) Nudge() {
 	}
 }
 
-// Run sweeps on startup, nudges, and periodic ticks while Go is active.
+// Run sweeps on nudges and periodic ticks until ctx is cancelled.
 func (h *HoldIssues) Run(ctx context.Context, every time.Duration) {
 	t := time.NewTicker(every)
 	defer t.Stop()
@@ -181,13 +181,9 @@ func (h *HoldIssues) Run(ctx context.Context, every time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-h.ch():
-			if h.Engine.active(ctx) {
-				h.Engine.runGuarded(ctx, h.Sweep)
-			}
+			h.Sweep(ctx)
 		case <-t.C:
-			if h.Engine.active(ctx) {
-				h.Engine.runGuarded(ctx, h.Sweep)
-			}
+			h.Sweep(ctx)
 		}
 	}
 }

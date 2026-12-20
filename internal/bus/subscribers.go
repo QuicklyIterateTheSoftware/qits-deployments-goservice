@@ -11,7 +11,6 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/certs"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/toggle"
 	"qits.wohlben.eu/qits-eventstream-golib"
 	"qits.wohlben.eu/qits-integrations-golib/db"
 )
@@ -49,19 +48,15 @@ type RepositoryRenamedPayload struct {
 	NewName      string `json:"newName"`
 }
 
-// Subscribers constructs the 3 durable eventstream listeners, each gated on toggle.GoActive.
+// Subscribers constructs the 3 durable eventstream listeners.
 func Subscribers(
 	pool *db.Pool,
-	tog toggle.Reader,
 	releases ReleaseReceiver,
 	certMgr *certs.Manager,
 	log *slog.Logger,
 ) []eventstream.Listener {
 	if log == nil {
 		log = slog.Default()
-	}
-	active := func(ctx context.Context) bool {
-		return tog != nil && tog.GoActive(ctx)
 	}
 	return []eventstream.Listener{
 		{
@@ -73,7 +68,7 @@ func Subscribers(
 				return json.Unmarshal([]byte(f.Payload), &p) == nil && strings.EqualFold(strings.TrimSpace(p.PackageType), "docker")
 			},
 			Handle: func(ctx context.Context, _ pgx.Tx, f eventstream.Frame) error {
-				if !active(ctx) || releases == nil {
+				if releases == nil {
 					return nil
 				}
 				var p SoftwareReleasePayload
@@ -89,9 +84,6 @@ func Subscribers(
 			Names:           []string{"RepositoryRenamed"},
 			ReplayFromEpoch: true,
 			Handle: func(ctx context.Context, _ pgx.Tx, f eventstream.Frame) error {
-				if !active(ctx) {
-					return nil
-				}
 				var p RepositoryRenamedPayload
 				if err := json.Unmarshal([]byte(f.Payload), &p); err != nil {
 					log.Warn("ignoring malformed RepositoryRenamed payload", "eventId", f.ID, "error", err)
@@ -113,7 +105,7 @@ func Subscribers(
 			Names:           []string{"CertificateIssued", "CertificateExpiring"},
 			ReplayFromEpoch: false,
 			Handle: func(ctx context.Context, _ pgx.Tx, f eventstream.Frame) error {
-				if !active(ctx) || certMgr == nil {
+				if certMgr == nil {
 					return nil
 				}
 				switch f.Name {

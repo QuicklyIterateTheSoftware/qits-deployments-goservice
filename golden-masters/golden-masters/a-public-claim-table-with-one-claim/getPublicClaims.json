@@ -1,0 +1,13 @@
+{
+  "version": 1764061200000,
+  "claims": [
+    {
+      "principal": "application:qits-onboarding-service",
+      "application": "qits-onboarding-service",
+      "environment": "contract-00000001",
+      "deployedVersion": "2026.1201.101010",
+      "prefix": "/onboarding/api/redeem"
+    }
+  ],
+  "refused": []
+}

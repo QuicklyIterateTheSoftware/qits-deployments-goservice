@@ -26,16 +26,13 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/egress"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/hostclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/ingress"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/lock"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/proxy"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/reads"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/resources"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/settings"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/splitcheck"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/toggle"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/topology"
 	"qits.wohlben.eu/qits-deployments-goservice/migrations"
 	"qits.wohlben.eu/qits-eventstream-golib"
@@ -46,7 +43,6 @@ import (
 	"qits.wohlben.eu/qits-integrations-golib/telemetry"
 	"qits.wohlben.eu/qits-integrations-golib/tlscert"
 	"qits.wohlben.eu/qits-integrations-golib/tlsserve"
-	"qits.wohlben.eu/qits-integrations-golib/toggles"
 )
 
 // Publisher names this service on every event it publishes.
@@ -138,24 +134,6 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 		return err
 	}
 
-	var toggleReader toggle.Reader = &toggle.Static{}
-	if cfg.TogglesEnabled && cfg.TogglesURL != "" {
-		tc, err := toggles.New(toggles.Options{
-			URL:        cfg.TogglesURL,
-			Tokens:     tokens,
-			HTTP:       httpx.NewClient(nil),
-			OnBehalfOf: func(ctx context.Context) string { return httpx.From(ctx).OnBehalfOf },
-			CacheFor:   -1,
-			Logger:     telemetry.Logger("toggles"),
-		})
-		if err != nil {
-			return err
-		}
-		toggleReader = toggle.NewFromClient(tc, cfg.TogglesPollEvery, telemetry.Logger("toggles"))
-	}
-
-	execLock := &lock.ExecutionLock{Pool: pool, Log: log}
-
 	// Swarm driver.
 	swarmCfg := swarm.DefaultConfig()
 	swarmCfg.Binary = cfg.ContainerRuntime
@@ -225,7 +203,7 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 	}
 
 	engine := deploy.NewEngine(&deploy.Engine{
-		Pool: pool, Driver: driver, Toggle: toggleReader, Lock: execLock,
+		Pool: pool, Driver: driver,
 		Topology: topoSvc, Settings: settingsSvc, HostClaims: hostChecker, SplitCheck: splitChecker,
 		Resources: resProv, DBMoves: dbMovesSvc, Egress: egressSvc, PublicClaims: publicSvc,
 		Certs: certMgr, Announcer: announcer, GitHost: githostClient, Artifacts: artifactsClient,
@@ -246,8 +224,8 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 		return err
 	}
 
-	// Build eventstream bus with TLS cert listener + 3 toggle-gated durable listeners.
-	listeners := bus.Subscribers(pool, toggleReader, engine, certMgr, telemetry.Logger("subscribers"))
+	// Build eventstream bus with TLS cert listener + 3 durable listeners.
+	listeners := bus.Subscribers(pool, engine, certMgr, telemetry.Logger("subscribers"))
 	if certHolder != nil {
 		listeners = append(listeners, certificate.Listener(certHolder))
 	}
@@ -268,11 +246,6 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 	announcer.Bus = eventBus
 	go eventBus.Run(ctx)
 	engine.Run(ctx)
-
-	legacyProxy, err := proxy.NewLegacyProxy(cfg.LegacyURL, nil, log)
-	if err != nil {
-		return err
-	}
 
 	var probes health.Registry
 	probes.AddReadiness("database", pool.Ping)
@@ -300,14 +273,7 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 		PublicClaims: publicSvc,
 		Driver:       driver,
 	}
-	nativeAPI, isImplemented := apiHandlers.RouteSet()
-
-	strangler := &proxy.Strangler{
-		Toggle:      toggleReader,
-		Native:      nativeAPI,
-		Legacy:      legacyProxy,
-		Implemented: isImplemented,
-	}
+	nativeAPI, _ := apiHandlers.RouteSet()
 
 	healthMux := http.NewServeMux()
 	probes.Register(healthMux)
@@ -316,7 +282,7 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 	mux.Handle("/deployments/q/health", http.StripPrefix("/deployments", healthMux))
 	mux.Handle("/deployments/q/health/", http.StripPrefix("/deployments", healthMux))
 	apidocs.Register(mux, "/deployments/q", "/deployments/q", docs.OpenAPI)
-	mux.Handle("/", strangler)
+	mux.Handle("/", nativeAPI)
 
 	handler := ingress.Wrap(mux, ingressOptions(cfg, certHolder, validator, tokens, log))
 
@@ -342,8 +308,7 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 	log.Info("qits-deployments-goservice listening",
 		"addr", plain.Addr().String(),
 		"tls", secure != nil,
-		"gate", certHolder != nil && cfg.Ingress.Gate,
-		"legacy", cfg.LegacyURL)
+		"gate", certHolder != nil && cfg.Ingress.Gate)
 	if listening != nil {
 		listening(plain.Addr(), secure)
 	}

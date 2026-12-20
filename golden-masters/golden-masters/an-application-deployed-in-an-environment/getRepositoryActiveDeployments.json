@@ -1,0 +1,12 @@
+{
+  "repository": "contract-app-00000001",
+  "active": true,
+  "applications": [
+    {
+      "applicationName": "contract-app-00000001",
+      "environmentName": "contract-00000001",
+      "status": "ACTIVE"
+    }
+  ],
+  "pendingRequests": []
+}

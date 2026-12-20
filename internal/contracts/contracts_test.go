@@ -10,8 +10,6 @@ import (
 	"qits.wohlben.eu/qits-integrations-golib/auth"
 	"qits.wohlben.eu/qits-integrations-golib/contracts"
 	"qits.wohlben.eu/qits-integrations-golib/tlscert"
-	"qits.wohlben.eu/qits-integrations-golib/toggles"
-	togglesgoldenmasters "qits.wohlben.eu/qits-toggles-golden-masters"
 
 	"qits.wohlben.eu/qits-deployments-goservice/docs"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/api"
@@ -24,7 +22,6 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/splitcheck"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/toggle"
 )
 
 func TestOpenAPI(t *testing.T) {
@@ -70,9 +67,6 @@ func ownPacts(t *testing.T) []contracts.ConsumerPact {
 		contracts.CertificatesPact(t, certificatesgoldenmasters.FS, contracts.CertificatesCalls{
 			Fetch: tlscert.PactFetch,
 		}),
-		contracts.TogglesPact(t, togglesgoldenmasters.FS, contracts.TogglesCalls{
-			Bool: toggles.PactBool,
-		}, toggle.Slug),
 	}
 }
 
@@ -86,7 +80,6 @@ func TestEveryCallHasAPact(t *testing.T) {
 	contracts.Guard(t, contracts.GuardOptions{
 		Pacts: ownPacts(t),
 		Excluded: map[string]string{
-			"internal/proxy.NewLegacyProxy":                  "strangler reverse proxy forwarding verbatim to Java qits-deployments-service during migration (removed in qits-4281)",
 			"internal/peers.BreakGlass.Do":                   "EdgeBreakGlass transport wrapper invoked by GitHostClient and IdpServiceClient",
 			"internal/peers.GitHostClient.ReadBlob":          "calls qits-githost-goservice blob read for deployments.yml/egress.yml/public.yml",
 			"internal/peers.IdpServiceClient.doWithRetry":    "calls qits-idp-service service-clients CRUD/rotate API for idp:client provisioning",

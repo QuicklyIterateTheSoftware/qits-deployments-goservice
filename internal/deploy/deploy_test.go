@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/toggle"
 	"qits.wohlben.eu/qits-deployments-goservice/migrations"
 	"qits.wohlben.eu/qits-integrations-golib/db"
 	"qits.wohlben.eu/qits-integrations-golib/ids"
@@ -53,11 +52,8 @@ func TestHeldRequestApproveAndDeclineFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	tog := &toggle.Static{}
-	tog.Active.Store(true)
 	eng := NewEngine(&Engine{
 		Pool:           pool,
-		Toggle:         tog,
 		PlatformDomain: "wohlben.eu",
 	})
 

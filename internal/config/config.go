@@ -3,7 +3,6 @@ package config
 
 import (
 	"fmt"
-	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -18,10 +17,6 @@ type Config struct {
 	DBRetryDeadline    time.Duration
 	Domain             string
 	Environment        string
-	LegacyURL          string
-	TogglesURL         string
-	TogglesPollEvery   time.Duration
-	TogglesEnabled     bool
 	GithostURL         string
 	EgressURL          string
 	ProjectsURL        string
@@ -54,22 +49,6 @@ func Load() (Config, error) {
 		envName = "dev"
 	}
 
-	legacyURL := strings.TrimSpace(os.Getenv("QITS_DEPLOYMENTS_LEGACY_URL"))
-	if legacyURL == "" {
-		legacyURL = fmt.Sprintf("http://%s-qits-deployments:8080", envName)
-	}
-	if _, err := url.ParseRequestURI(legacyURL); err != nil {
-		return Config{}, fmt.Errorf("invalid QITS_DEPLOYMENTS_LEGACY_URL %q: %w", legacyURL, err)
-	}
-
-	togglesURL := strings.TrimSpace(os.Getenv("QITS_TOGGLES_URL"))
-	if togglesURL == "" {
-		togglesURL = strings.TrimSpace(os.Getenv("QITS_DEPLOYMENTS_TOGGLES_URL"))
-	}
-	if togglesURL == "" && domain != "" {
-		togglesURL = "https://toggles.qits." + domain
-	}
-
 	githostURL := envOrDomain("QITS_DEPLOYMENTS_GIT_HOST_URL", "QITS_PLATFORM_DEPLOYMENTS_GIT_HOST_URL", domain, "githost", "")
 	egressURL := envOrDomain("QITS_DEPLOYMENTS_EGRESS_URL", "QITS_PLATFORM_DEPLOYMENTS_EGRESS_URL", domain, "egress", "/egress/api")
 	projectsURL := envOrDomain("QITS_DEPLOYMENTS_PROJECTS_URL", "QITS_PLATFORM_DEPLOYMENTS_PROJECTS_URL", domain, "projects", "/projects/api")
@@ -87,10 +66,6 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	togglesPoll, err := parseDurationEnv("QITS_DEPLOYMENTS_TOGGLES_POLL_INTERVAL", "QITS_PLATFORM_DEPLOYMENTS_TOGGLES_POLL_INTERVAL", 5*time.Second)
-	if err != nil {
-		return Config{}, err
-	}
 
 	cfg := Config{
 		Addr:        envOrDefault("QITS_HTTP_ADDR", ":8080"),
@@ -103,10 +78,6 @@ func Load() (Config, error) {
 		DBRetryDeadline:   dbRetry,
 		Domain:            domain,
 		Environment:       envName,
-		LegacyURL:         strings.TrimRight(legacyURL, "/"),
-		TogglesURL:        strings.TrimRight(togglesURL, "/"),
-		TogglesPollEvery:  togglesPoll,
-		TogglesEnabled:    boolEnv("QITS_DEPLOYMENTS_TOGGLES_ENABLED", togglesURL != ""),
 		GithostURL:        strings.TrimRight(githostURL, "/"),
 		EgressURL:         strings.TrimRight(egressURL, "/"),
 		ProjectsURL:       strings.TrimRight(projectsURL, "/"),

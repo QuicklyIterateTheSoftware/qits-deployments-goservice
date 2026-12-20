@@ -708,8 +708,10 @@ func (p *Provisioner) RetireIdpClientUnlessReferenced(ctx context.Context, appNa
 // QITS_APPLICATION == "qits-deployments" (matching BootResourceRegistration with qits-4275 guard).
 func (p *Provisioner) BootRegister(ctx context.Context) {
 	app := strings.TrimSpace(os.Getenv("QITS_APPLICATION"))
-	if app != "" && app != "qits-deployments" {
-		p.log().Info("Skipping BootResourceRegistration: running as shadow/goservice", "application", app)
+	if app == "" {
+		app = "qits-deployments-goservice"
+	}
+	if app != "qits-deployments" && app != "qits-deployments-goservice" {
 		return
 	}
 	envName := strings.TrimSpace(os.Getenv("QITS_ENVIRONMENT"))
@@ -751,18 +753,44 @@ func (p *Provisioner) BootRegister(ctx context.Context) {
 		_ = domain.InTx(ctx, p.Pool, func(tx pgx.Tx) error {
 			q := store.New(tx)
 			existing, err := q.GetResourceOne(ctx, store.GetResourceOneParams{
-				ApplicationName: "qits-deployments",
+				ApplicationName: app,
 				EnvironmentName: envPtr,
 				ResourceName:    resName,
 			})
 			if errors.Is(err, pgx.ErrNoRows) {
+				// During cutover from Java qits-deployments -> qits-deployments-goservice,
+				// adopt the existing qits_deployments claim without rotating credentials.
+				if app == "qits-deployments-goservice" && resName == "db" {
+					if legacy, lerr := q.GetResourceOne(ctx, store.GetResourceOneParams{
+						ApplicationName: "qits-deployments",
+						EnvironmentName: envPtr,
+						ResourceName:    resName,
+					}); lerr == nil {
+						if err := q.TransferResourceApplication(ctx, store.TransferResourceApplicationParams{
+							ID:              legacy.ID,
+							ApplicationName: app,
+						}); err != nil {
+							return err
+						}
+						p.log().Info("transferred qits_deployments database claim from qits-deployments to qits-deployments-goservice",
+							"resourceId", legacy.ID, "database", dbName)
+						return q.UpdateResourceBoot(ctx, store.UpdateResourceBootParams{
+							ID:           legacy.ID,
+							ResourceType: TypePostgres,
+							DatabaseName: &dbName,
+							RoleName:     &user,
+							Password:     pass,
+							Server:       server,
+						})
+					}
+				}
 				srv := server
 				if srv == "" {
 					srv = ServerPublic
 				}
 				_, err = q.InsertResource(ctx, store.InsertResourceParams{
 					ID:              ids.New().String(),
-					ApplicationName: "qits-deployments",
+					ApplicationName: app,
 					EnvironmentName: envPtr,
 					ResourceName:    resName,
 					ResourceType:    TypePostgres,

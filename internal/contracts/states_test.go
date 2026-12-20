@@ -27,7 +27,6 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/splitcheck"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/toggle"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/topology"
 	"qits.wohlben.eu/qits-deployments-goservice/migrations"
 	"qits.wohlben.eu/qits-integrations-golib/auth"
@@ -188,10 +187,8 @@ func newStateBackend(t testing.TB) *stateBackend {
 	egressSvc := &egress.Service{Pool: pool, GitHost: githostClient}
 	publicSvc := &publicclaims.Service{Pool: pool, GitHost: githostClient, Driver: driver}
 
-	tog := &toggle.Static{}
-	tog.Active.Store(true)
 	eng := deploy.NewEngine(&deploy.Engine{
-		Pool: pool, Driver: driver, Toggle: tog, Topology: topoSvc, Settings: settingsSvc,
+		Pool: pool, Driver: driver, Topology: topoSvc, Settings: settingsSvc,
 		HostClaims: hostChecker, SplitCheck: b.splitCheck, DBMoves: dbMovesSvc,
 		Egress: egressSvc, PublicClaims: publicSvc, GitHost: githostClient, Artifacts: artClient,
 		PlatformDomain: "wohlben.eu",

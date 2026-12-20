@@ -22,7 +22,6 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/egress"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/hostclaims"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/lock"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/reads"
@@ -32,7 +31,6 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/splitcheck"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/toggle"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/topology"
 	"qits.wohlben.eu/qits-integrations-golib/db"
 	"qits.wohlben.eu/qits-integrations-golib/ids"
@@ -130,8 +128,6 @@ type specRetry struct {
 type Engine struct {
 	Pool            *db.Pool
 	Driver          *swarm.Driver
-	Toggle          toggle.Reader
-	Lock            *lock.ExecutionLock
 	Topology        *topology.Service
 	Settings        *settings.Service
 	HostClaims      *hostclaims.Checker
@@ -192,12 +188,7 @@ func (e *Engine) log() *slog.Logger {
 	return slog.Default()
 }
 
-func (e *Engine) active(ctx context.Context) bool {
-	return e.Toggle != nil && e.Toggle.GoActive(ctx)
-}
-
 // Run starts the single serial deploy worker and background tickers until ctx is cancelled.
-// All active mutating/sweeping work is gated on Toggle.GoActive(ctx) + Lock.WithLock.
 func (e *Engine) Run(ctx context.Context) {
 	// Worker goroutine.
 	go func() {
@@ -206,12 +197,12 @@ func (e *Engine) Run(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case fn := <-e.workCh:
-				e.runGuarded(ctx, fn)
+				fn(ctx)
 			}
 		}
 	}()
 
-	// Startup sweeps (once active).
+	// Startup sweeps.
 	e.Enqueue(func(wctx context.Context) {
 		e.SweepInFlight(wctx)
 		e.SweepHeldSpecReads(wctx)
@@ -233,9 +224,6 @@ func (e *Engine) Run(ctx context.Context) {
 				case <-ctx.Done():
 					return
 				case <-t.C:
-					if !e.active(ctx) {
-						continue
-					}
 					if e.obsPending.CompareAndSwap(false, true) {
 						e.Enqueue(func(wctx context.Context) {
 							defer e.obsPending.Store(false)
@@ -270,9 +258,7 @@ func (e *Engine) Run(ctx context.Context) {
 				case <-ctx.Done():
 					return
 				case <-t.C:
-					if e.active(ctx) {
-						e.Enqueue(func(wctx context.Context) { e.OwedReleaseSweep(wctx) })
-					}
+					e.Enqueue(func(wctx context.Context) { e.OwedReleaseSweep(wctx) })
 				}
 			}
 		}()
@@ -291,26 +277,6 @@ func (e *Engine) Enqueue(fn func(context.Context)) {
 	default:
 		go func() { e.workCh <- fn }()
 	}
-}
-
-func (e *Engine) runGuarded(ctx context.Context, fn func(context.Context)) {
-	if !e.active(ctx) {
-		return
-	}
-	if e.Lock != nil {
-		err := e.Lock.Run(ctx, func(lctx context.Context) error {
-			if !e.active(lctx) {
-				return nil
-			}
-			fn(lctx)
-			return nil
-		})
-		if err != nil {
-			e.log().Warn("execution lock failed on deploy worker", "error", err)
-		}
-		return
-	}
-	fn(ctx)
 }
 
 // ValidateSoftwareReleased validates the HTTP intake payload matching DeploymentIdentifiers.

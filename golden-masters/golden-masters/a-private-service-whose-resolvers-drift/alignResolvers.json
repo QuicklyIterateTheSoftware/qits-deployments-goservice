@@ -1,0 +1,32 @@
+{
+  "checkedAt": "2026-01-01T00:00:00Z",
+  "resolverApplications": [
+    "qits-edge-overlay",
+    "qits-edge-private"
+  ],
+  "wanted": [
+    "10.231.0.9",
+    "185.12.64.1"
+  ],
+  "why": null,
+  "services": [
+    {
+      "service": "dev-contract-drift",
+      "application": "contract-drift",
+      "live": [
+        "10.231.0.5",
+        "185.12.64.1"
+      ],
+      "verdict": "rolling"
+    },
+    {
+      "service": "dev-contract-match",
+      "application": "contract-match",
+      "live": [
+        "10.231.0.9",
+        "185.12.64.1"
+      ],
+      "verdict": "match"
+    }
+  ]
+}

@@ -6,9 +6,10 @@ artifacts:
 
 contracts:
   application: qits-deployments-goservice
-  provider: qits-deployments-service
+  provider: qits-deployments-goservice
+  former-providers: [qits-deployments-service]
+  golden-masters: { from: golden-masters/, packages: [maven, npm, go] }
   pacts:
     qits-certificates-service: { packages: [maven] }
     qits-idp-service: { packages: [maven] }
     qits-events-service: { packages: [maven] }
-    qits-toggles-service: { packages: [maven] }
