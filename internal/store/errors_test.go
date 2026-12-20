@@ -1,0 +1,184 @@
+package store
+
+import (
+	"context"
+	"testing"
+)
+
+// TestEveryQueryFailsOnAClosedPool calls each generated method against a pool that is shut, so the
+// error return after Query/QueryRow/Exec runs for all of them. Nothing is seeded: the call must
+// fail before it matters.
+func TestEveryQueryFailsOnAClosedPool(t *testing.T) {
+	pool := open(t)
+	pool.Close()
+	q := New(pool)
+	ctx := context.Background()
+
+	calls := map[string]func() error{
+		// core_reads
+		"DeleteSetting": func() error { _, e := q.DeleteSetting(ctx, DeleteSettingParams{}); return e },
+		"GetNewestDeploymentForPlace": func() error {
+			_, e := q.GetNewestDeploymentForPlace(ctx, GetNewestDeploymentForPlaceParams{})
+			return e
+		},
+		"GetSetting":                  func() error { _, e := q.GetSetting(ctx, GetSettingParams{}); return e },
+		"ListAllDeploymentsDesc":      func() error { _, e := q.ListAllDeploymentsDesc(ctx); return e },
+		"ListAppNamesForRepoFromOwed": func() error { _, e := q.ListAppNamesForRepoFromOwed(ctx, nil); return e },
+		"ListAppNamesForRepoFromRequests": func() error {
+			_, e := q.ListAppNamesForRepoFromRequests(ctx, ListAppNamesForRepoFromRequestsParams{})
+			return e
+		},
+		"ListDatabaseClaims": func() error { _, e := q.ListDatabaseClaims(ctx); return e },
+		"ListDecommissionsByAppAndEnv": func() error {
+			_, e := q.ListDecommissionsByAppAndEnv(ctx, ListDecommissionsByAppAndEnvParams{})
+			return e
+		},
+		"ListDeploymentsByApplicationNamesDesc": func() error { _, e := q.ListDeploymentsByApplicationNamesDesc(ctx, nil); return e },
+		"ListDeploymentsByEnvironment":          func() error { _, e := q.ListDeploymentsByEnvironment(ctx, nil); return e },
+		"ListDeploymentsByIDs":                  func() error { _, e := q.ListDeploymentsByIDs(ctx, nil); return e },
+		"ListIdpClientClaims":                   func() error { _, e := q.ListIdpClientClaims(ctx); return e },
+		"ListPendingRequestsForRepo":            func() error { _, e := q.ListPendingRequestsForRepo(ctx, ListPendingRequestsForRepoParams{}); return e },
+		"ListRepoIDsByRepoNameFromOwed":         func() error { _, e := q.ListRepoIDsByRepoNameFromOwed(ctx, nil); return e },
+		"ListRepoIDsByRepoNameFromRequests":     func() error { _, e := q.ListRepoIDsByRepoNameFromRequests(ctx, nil); return e },
+		"ListResourcesForAppAndEnv":             func() error { _, e := q.ListResourcesForAppAndEnv(ctx, ListResourcesForAppAndEnvParams{}); return e },
+		"ListSettings":                          func() error { _, e := q.ListSettings(ctx, ListSettingsParams{}); return e },
+		"UpsertSetting":                         func() error { _, e := q.UpsertSetting(ctx, UpsertSettingParams{}); return e },
+		// deployments
+		"ApproveDeploymentRequestRow": func() error { return q.ApproveDeploymentRequestRow(ctx, ApproveDeploymentRequestRowParams{}) },
+		"CountDecidedRequestsForAppVersion": func() error {
+			_, e := q.CountDecidedRequestsForAppVersion(ctx, CountDecidedRequestsForAppVersionParams{})
+			return e
+		},
+		"CountRequestsForAppVersion":  func() error { _, e := q.CountRequestsForAppVersion(ctx, CountRequestsForAppVersionParams{}); return e },
+		"DeclineDeploymentRequestRow": func() error { return q.DeclineDeploymentRequestRow(ctx, DeclineDeploymentRequestRowParams{}) },
+		"DecommissionActiveDeploymentsForPlace": func() error {
+			return q.DecommissionActiveDeploymentsForPlace(ctx, DecommissionActiveDeploymentsForPlaceParams{})
+		},
+		"DeleteSettingsForPlace": func() error { return q.DeleteSettingsForPlace(ctx, DeleteSettingsForPlaceParams{}) },
+		"FindApprovedDeploymentRequest": func() error {
+			_, e := q.FindApprovedDeploymentRequest(ctx, FindApprovedDeploymentRequestParams{})
+			return e
+		},
+		"FindDeploymentRequestByDeploymentID": func() error { _, e := q.FindDeploymentRequestByDeploymentID(ctx, nil); return e },
+		"FindNewestDeploymentRequestForAppVersion": func() error {
+			_, e := q.FindNewestDeploymentRequestForAppVersion(ctx, FindNewestDeploymentRequestForAppVersionParams{})
+			return e
+		},
+		"GetDeploymentByID":                 func() error { _, e := q.GetDeploymentByID(ctx, ""); return e },
+		"GetDeploymentRequestByID":          func() error { _, e := q.GetDeploymentRequestByID(ctx, ""); return e },
+		"GetDeploymentRequestByIDForUpdate": func() error { _, e := q.GetDeploymentRequestByIDForUpdate(ctx, ""); return e },
+		"InsertDecommission":                func() error { return q.InsertDecommission(ctx, InsertDecommissionParams{}) },
+		"InsertDeployment":                  func() error { _, e := q.InsertDeployment(ctx, InsertDeploymentParams{}); return e },
+		"InsertDeploymentRequest":           func() error { _, e := q.InsertDeploymentRequest(ctx, InsertDeploymentRequestParams{}); return e },
+		"ListActiveAndDeployingDeployments": func() error { _, e := q.ListActiveAndDeployingDeployments(ctx); return e },
+		"ListActiveDeployments":             func() error { _, e := q.ListActiveDeployments(ctx); return e },
+		"ListDeploymentRequestsByEnvironment": func() error {
+			_, e := q.ListDeploymentRequestsByEnvironment(ctx, ListDeploymentRequestsByEnvironmentParams{})
+			return e
+		},
+		"ListDeploymentRequestsByProjects": func() error { _, e := q.ListDeploymentRequestsByProjects(ctx, nil); return e },
+		"ListDeploymentRequestsByReleaseQualifiedIDForUpdate": func() error {
+			_, e := q.ListDeploymentRequestsByReleaseQualifiedIDForUpdate(ctx, nil)
+			return e
+		},
+		"ListDeploymentRequestsByRepoVersion": func() error {
+			_, e := q.ListDeploymentRequestsByRepoVersion(ctx, ListDeploymentRequestsByRepoVersionParams{})
+			return e
+		},
+		"ListDeploymentsByApplicationDesc": func() error { _, e := q.ListDeploymentsByApplicationDesc(ctx, ""); return e },
+		"ListDeploymentsForPlaceDesc": func() error {
+			_, e := q.ListDeploymentsForPlaceDesc(ctx, ListDeploymentsForPlaceDescParams{})
+			return e
+		},
+		"ListDistinctVersionsForApplication": func() error { _, e := q.ListDistinctVersionsForApplication(ctx, ""); return e },
+		"ListHeldRequestsNeedingIssue":       func() error { _, e := q.ListHeldRequestsNeedingIssue(ctx); return e },
+		"ListHeldSpecDeployments":            func() error { _, e := q.ListHeldSpecDeployments(ctx); return e },
+		"ListInFlightDeployments":            func() error { _, e := q.ListInFlightDeployments(ctx); return e },
+		"ListLatestObservableDeployments":    func() error { _, e := q.ListLatestObservableDeployments(ctx); return e },
+		"ListNonSecretSettingReferences": func() error {
+			_, e := q.ListNonSecretSettingReferences(ctx, ListNonSecretSettingReferencesParams{})
+			return e
+		},
+		"ListOpenHoldIssues":                    func() error { _, e := q.ListOpenHoldIssues(ctx); return e },
+		"ListOrphanedOwedReleases":              func() error { _, e := q.ListOrphanedOwedReleases(ctx, nil); return e },
+		"ListRepositoryNamesForPackage":         func() error { _, e := q.ListRepositoryNamesForPackage(ctx, nil); return e },
+		"ListUnsettledDeploymentRequestsForApp": func() error { _, e := q.ListUnsettledDeploymentRequestsForApp(ctx, ""); return e },
+		"ReleaseOwedRelease":                    func() error { return q.ReleaseOwedRelease(ctx, ReleaseOwedReleaseParams{}) },
+		"RenameOwedReleaseRepository":           func() error { return q.RenameOwedReleaseRepository(ctx, RenameOwedReleaseRepositoryParams{}) },
+		"ResolveDeploymentRequestHoldIssue": func() error {
+			return q.ResolveDeploymentRequestHoldIssue(ctx, ResolveDeploymentRequestHoldIssueParams{})
+		},
+		"SetDeploymentRequestHoldIssue":   func() error { return q.SetDeploymentRequestHoldIssue(ctx, SetDeploymentRequestHoldIssueParams{}) },
+		"SettleOwedRelease":               func() error { return q.SettleOwedRelease(ctx, SettleOwedReleaseParams{}) },
+		"UpdateDeploymentContainerName":   func() error { return q.UpdateDeploymentContainerName(ctx, UpdateDeploymentContainerNameParams{}) },
+		"UpdateDeploymentDetailOnly":      func() error { return q.UpdateDeploymentDetailOnly(ctx, UpdateDeploymentDetailOnlyParams{}) },
+		"UpdateDeploymentRetiredSettings": func() error { return q.UpdateDeploymentRetiredSettings(ctx, UpdateDeploymentRetiredSettingsParams{}) },
+		"UpdateDeploymentStatus":          func() error { return q.UpdateDeploymentStatus(ctx, UpdateDeploymentStatusParams{}) },
+		"UpsertOwedRelease":               func() error { _, e := q.UpsertOwedRelease(ctx, UpsertOwedReleaseParams{}); return e },
+		// egress_public
+		"DeletePublishOwnerByID":         func() error { return q.DeletePublishOwnerByID(ctx, "") },
+		"GetEgressDeclaration":           func() error { _, e := q.GetEgressDeclaration(ctx, ""); return e },
+		"GetEgressGrantTable":            func() error { _, e := q.GetEgressGrantTable(ctx); return e },
+		"GetPublicClaimTable":            func() error { _, e := q.GetPublicClaimTable(ctx); return e },
+		"GetPublicDeclaration":           func() error { _, e := q.GetPublicDeclaration(ctx, ""); return e },
+		"ListEgressDeclarationsByIDs":    func() error { _, e := q.ListEgressDeclarationsByIDs(ctx, nil); return e },
+		"ListPublicDeclarationsByIDs":    func() error { _, e := q.ListPublicDeclarationsByIDs(ctx, nil); return e },
+		"ListPublishOwnersByEnvironment": func() error { _, e := q.ListPublishOwnersByEnvironment(ctx, ""); return e },
+		"UpsertEgressDeclaration":        func() error { return q.UpsertEgressDeclaration(ctx, UpsertEgressDeclarationParams{}) },
+		"UpsertEgressGrantTable":         func() error { return q.UpsertEgressGrantTable(ctx, UpsertEgressGrantTableParams{}) },
+		"UpsertPublicClaimTable":         func() error { return q.UpsertPublicClaimTable(ctx, UpsertPublicClaimTableParams{}) },
+		"UpsertPublicDeclaration":        func() error { return q.UpsertPublicDeclaration(ctx, UpsertPublicDeclarationParams{}) },
+		"UpsertPublishOwner":             func() error { return q.UpsertPublishOwner(ctx, UpsertPublishOwnerParams{}) },
+		// environments
+		"ClearDesignatedEnvironments":     func() error { return q.ClearDesignatedEnvironments(ctx, "") },
+		"DeleteDeploymentsByEnvironment":  func() error { return q.DeleteDeploymentsByEnvironment(ctx, nil) },
+		"DeleteEnvironment":               func() error { return q.DeleteEnvironment(ctx, "") },
+		"DeleteServiceByID":               func() error { return q.DeleteServiceByID(ctx, "") },
+		"DeleteServiceLinksByEnvironment": func() error { return q.DeleteServiceLinksByEnvironment(ctx, "") },
+		"DeleteServiceLinksByService":     func() error { return q.DeleteServiceLinksByService(ctx, "") },
+		"GetDesignatedEnvironment":        func() error { _, e := q.GetDesignatedEnvironment(ctx); return e },
+		"GetEnvironmentByID":              func() error { _, e := q.GetEnvironmentByID(ctx, ""); return e },
+		"GetEnvironmentByName":            func() error { _, e := q.GetEnvironmentByName(ctx, ""); return e },
+		"GetServiceByName":                func() error { _, e := q.GetServiceByName(ctx, ""); return e },
+		"InsertEnvironment":               func() error { _, e := q.InsertEnvironment(ctx, InsertEnvironmentParams{}); return e },
+		"InsertService":                   func() error { _, e := q.InsertService(ctx, InsertServiceParams{}); return e },
+		"InsertServiceLink":               func() error { return q.InsertServiceLink(ctx, InsertServiceLinkParams{}) },
+		"ListAllServiceLinks":             func() error { _, e := q.ListAllServiceLinks(ctx); return e },
+		"ListEnvironments":                func() error { _, e := q.ListEnvironments(ctx); return e },
+		"ListServiceLinksByEnvironment":   func() error { _, e := q.ListServiceLinksByEnvironment(ctx, ""); return e },
+		"ListServiceLinksByService":       func() error { _, e := q.ListServiceLinksByService(ctx, ""); return e },
+		"ListServices":                    func() error { _, e := q.ListServices(ctx); return e },
+		"UpdateEnvironment":               func() error { _, e := q.UpdateEnvironment(ctx, UpdateEnvironmentParams{}); return e },
+		"UpdateService":                   func() error { _, e := q.UpdateService(ctx, UpdateServiceParams{}); return e },
+		// resources_moves
+		"ConfirmDatabaseMovesForDeployment": func() error {
+			return q.ConfirmDatabaseMovesForDeployment(ctx, ConfirmDatabaseMovesForDeploymentParams{})
+		},
+		"DeleteResourceByID":           func() error { return q.DeleteResourceByID(ctx, "") },
+		"GetDatabaseMoveByID":          func() error { _, e := q.GetDatabaseMoveByID(ctx, ""); return e },
+		"GetResourceOne":               func() error { _, e := q.GetResourceOne(ctx, GetResourceOneParams{}); return e },
+		"InsertDatabaseMove":           func() error { _, e := q.InsertDatabaseMove(ctx, InsertDatabaseMoveParams{}); return e },
+		"InsertResource":               func() error { _, e := q.InsertResource(ctx, InsertResourceParams{}); return e },
+		"ListDatabaseMoves":            func() error { _, e := q.ListDatabaseMoves(ctx, ""); return e },
+		"ListDatabaseMovesByBatch":     func() error { _, e := q.ListDatabaseMovesByBatch(ctx, ""); return e },
+		"ListDatabaseMovesUnderWay":    func() error { _, e := q.ListDatabaseMovesUnderWay(ctx, ListDatabaseMovesUnderWayParams{}); return e },
+		"ListExpiredKeptDatabaseMoves": func() error { _, e := q.ListExpiredKeptDatabaseMoves(ctx, nil); return e },
+		"ListResourcesByClientID":      func() error { _, e := q.ListResourcesByClientID(ctx, nil); return e },
+		"ListResourcesByDatabase":      func() error { _, e := q.ListResourcesByDatabase(ctx, nil); return e },
+		"ListResourcesByRole":          func() error { _, e := q.ListResourcesByRole(ctx, nil); return e },
+		"SwitchResourceTarget":         func() error { return q.SwitchResourceTarget(ctx, SwitchResourceTargetParams{}) },
+		"TransferResourceApplication":  func() error { return q.TransferResourceApplication(ctx, TransferResourceApplicationParams{}) },
+		"UpdateDatabaseMoveCounts":     func() error { return q.UpdateDatabaseMoveCounts(ctx, UpdateDatabaseMoveCountsParams{}) },
+		"UpdateDatabaseMoveState":      func() error { return q.UpdateDatabaseMoveState(ctx, UpdateDatabaseMoveStateParams{}) },
+		"UpdateResourceBoot":           func() error { return q.UpdateResourceBoot(ctx, UpdateResourceBootParams{}) },
+		"UpdateResourceProvisioned":    func() error { return q.UpdateResourceProvisioned(ctx, UpdateResourceProvisionedParams{}) },
+	}
+	if len(calls) != 113 {
+		t.Fatalf("expected one entry per generated method (113), have %d", len(calls))
+	}
+	for name, call := range calls {
+		if err := call(); err == nil {
+			t.Errorf("%s: expected an error from a closed pool", name)
+		}
+	}
+}
