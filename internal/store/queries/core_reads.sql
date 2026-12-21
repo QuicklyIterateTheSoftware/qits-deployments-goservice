@@ -116,3 +116,15 @@ WHERE (r.repo_name = $1 OR r.repo_id = $1 OR r.repo_id = ANY($2::text[]) OR r.ap
     )
   )
 ORDER BY r.seq DESC;
+
+-- name: ListLatestDecommissions :many
+SELECT application_name, environment_id, max(decommissioned_at)::timestamptz AS decommissioned_at
+FROM pd_decommission
+GROUP BY application_name, environment_id;
+
+-- name: GetLatestDecommissionAt :one
+SELECT decommissioned_at
+FROM pd_decommission
+WHERE application_name = $1 AND environment_id = $2
+ORDER BY decommissioned_at DESC
+LIMIT 1;

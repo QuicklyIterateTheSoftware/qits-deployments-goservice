@@ -56,13 +56,13 @@ type Service struct {
 
 // EnvironmentDTO matches Java's PdEnvironmentDto byte-for-byte.
 type EnvironmentDTO struct {
-	ID           string            `json:"id"`
-	Name         string            `json:"name"`
-	Network      string            `json:"network"`
-	Designated   bool              `json:"designated"`
-	Platform     bool              `json:"platform"`
-	CreatedAt    time.Time         `json:"createdAt"`
-	Applications []ApplicationDTO  `json:"applications"`
+	ID           string           `json:"id"`
+	Name         string           `json:"name"`
+	Network      string           `json:"network"`
+	Designated   bool             `json:"designated"`
+	Platform     bool             `json:"platform"`
+	CreatedAt    time.Time        `json:"createdAt"`
+	Applications []ApplicationDTO `json:"applications"`
 }
 
 // ApplicationDTO matches Java's PdApplicationDto byte-for-byte.
@@ -99,11 +99,11 @@ type ServiceDTO struct {
 
 // CreateEnvironmentRequest is POST /deployments/api/environments.
 type CreateEnvironmentRequest struct {
-	Name         string `json:"name"`
+	Name         string  `json:"name"`
 	Network      *string `json:"network"`
-	Designated   *bool  `json:"designated"`
-	Platform     *bool  `json:"platform"`
-	Applications []any  `json:"applications"`
+	Designated   *bool   `json:"designated"`
+	Platform     *bool   `json:"platform"`
+	Applications []any   `json:"applications"`
 }
 
 // UpdateEnvironmentRequest is PATCH /deployments/api/environments/{environmentId}.

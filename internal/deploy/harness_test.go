@@ -772,6 +772,7 @@ type depSeed struct {
 	commit, runID                           string
 	interrupted                             bool
 	noEnv                                   bool
+	created                                 time.Time // zero means now
 }
 
 // seedDeployment writes a pd_deployment row directly; rows get increasing seq.
@@ -789,10 +790,14 @@ func (h *harness) seedDeployment(s depSeed) store.PdDeployment {
 		}
 		port = &p
 	}
+	created := s.created
+	if created.IsZero() {
+		created = time.Now().UTC()
+	}
 	row, err := h.q.InsertDeployment(h.ctx, store.InsertDeploymentParams{
 		ID: ids.New().String(), ApplicationName: s.app, EnvironmentID: env, Status: s.status,
 		Version: strPtrOrNil(s.version), ContainerName: strPtrOrNil(s.container), Detail: strPtrOrNil(s.detail),
-		CreatedAt: time.Now().UTC(), Routes: strPtrOrNil(s.routes), NavigationEntries: strPtrOrNil(s.nav),
+		CreatedAt: created, Routes: strPtrOrNil(s.routes), NavigationEntries: strPtrOrNil(s.nav),
 		BrowserHost: strPtrOrNil(s.browserHost), ApiDocs: strPtrOrNil(s.apiDocs), UpstreamPort: port,
 		CommitSha: strPtrOrNil(s.commit), RunID: strPtrOrNil(s.runID), Interrupted: s.interrupted,
 	})

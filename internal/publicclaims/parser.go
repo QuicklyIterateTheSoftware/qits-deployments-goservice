@@ -17,11 +17,11 @@ var (
 		"/authorize", "/token", "/oauth", "/oauth2", "/oidc",
 	}
 	platformCookies = map[string]bool{
-		"qits-session":        true,
-		"qits-device":         true,
-		"qits-sid":            true,
-		"--host-qits-device":  true,
-		"__host-qits-device":  true,
+		"qits-session":       true,
+		"qits-device":        true,
+		"qits-sid":           true,
+		"--host-qits-device": true,
+		"__host-qits-device": true,
 	}
 )
 

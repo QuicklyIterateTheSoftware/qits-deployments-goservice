@@ -29,6 +29,26 @@ func (q *Queries) DeleteSetting(ctx context.Context, arg DeleteSettingParams) (i
 	return result.RowsAffected(), nil
 }
 
+const getLatestDecommissionAt = `-- name: GetLatestDecommissionAt :one
+SELECT decommissioned_at
+FROM pd_decommission
+WHERE application_name = $1 AND environment_id = $2
+ORDER BY decommissioned_at DESC
+LIMIT 1
+`
+
+type GetLatestDecommissionAtParams struct {
+	ApplicationName string
+	EnvironmentID   *string
+}
+
+func (q *Queries) GetLatestDecommissionAt(ctx context.Context, arg GetLatestDecommissionAtParams) (time.Time, error) {
+	row := q.db.QueryRow(ctx, getLatestDecommissionAt, arg.ApplicationName, arg.EnvironmentID)
+	var decommissioned_at time.Time
+	err := row.Scan(&decommissioned_at)
+	return decommissioned_at, err
+}
+
 const getNewestDeploymentForPlace = `-- name: GetNewestDeploymentForPlace :one
 SELECT id, application_name, environment_id, commit_sha, run_id, status, container_name, detail,
        created_at, finished_at, seq, causation_id, routes, upstream_port, navigation_label,
@@ -480,6 +500,38 @@ func (q *Queries) ListIdpClientClaims(ctx context.Context) ([]ListIdpClientClaim
 			&i.EnvironmentName,
 			&i.CreatedAt,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listLatestDecommissions = `-- name: ListLatestDecommissions :many
+SELECT application_name, environment_id, max(decommissioned_at)::timestamptz AS decommissioned_at
+FROM pd_decommission
+GROUP BY application_name, environment_id
+`
+
+type ListLatestDecommissionsRow struct {
+	ApplicationName  string
+	EnvironmentID    *string
+	DecommissionedAt time.Time
+}
+
+func (q *Queries) ListLatestDecommissions(ctx context.Context) ([]ListLatestDecommissionsRow, error) {
+	rows, err := q.db.Query(ctx, listLatestDecommissions)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListLatestDecommissionsRow
+	for rows.Next() {
+		var i ListLatestDecommissionsRow
+		if err := rows.Scan(&i.ApplicationName, &i.EnvironmentID, &i.DecommissionedAt); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

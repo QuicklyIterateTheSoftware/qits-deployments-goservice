@@ -33,6 +33,11 @@ func TestEveryQueryFailsOnAClosedPool(t *testing.T) {
 			_, e := q.ListDecommissionsByAppAndEnv(ctx, ListDecommissionsByAppAndEnvParams{})
 			return e
 		},
+		"GetLatestDecommissionAt": func() error {
+			_, e := q.GetLatestDecommissionAt(ctx, GetLatestDecommissionAtParams{})
+			return e
+		},
+		"ListLatestDecommissions":               func() error { _, e := q.ListLatestDecommissions(ctx); return e },
 		"ListDeploymentsByApplicationNamesDesc": func() error { _, e := q.ListDeploymentsByApplicationNamesDesc(ctx, nil); return e },
 		"ListDeploymentsByEnvironment":          func() error { _, e := q.ListDeploymentsByEnvironment(ctx, nil); return e },
 		"ListDeploymentsByIDs":                  func() error { _, e := q.ListDeploymentsByIDs(ctx, nil); return e },
@@ -173,8 +178,8 @@ func TestEveryQueryFailsOnAClosedPool(t *testing.T) {
 		},
 		"UnmarkLiveResourceDrops": func() error { _, e := q.UnmarkLiveResourceDrops(ctx); return e },
 	}
-	if len(calls) != 111 {
-		t.Fatalf("expected one entry per generated method (111), have %d", len(calls))
+	if len(calls) != 113 {
+		t.Fatalf("expected one entry per generated method (113), have %d", len(calls))
 	}
 	for name, call := range calls {
 		if err := call(); err == nil {

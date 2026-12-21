@@ -87,16 +87,21 @@ type dep struct {
 	container, detail *string
 	finished          *time.Time
 	retired           *string
+	created           time.Time // zero means now
 }
 
 // deploy inserts a deployment row; rows inserted later are newer (seq).
 func deploy(t *testing.T, s *Service, d dep) string {
 	t.Helper()
 	id := ids.New().String()
+	created := d.created
+	if created.IsZero() {
+		created = time.Now().UTC()
+	}
 	if _, err := store.New(s.Pool).InsertDeployment(context.Background(), store.InsertDeploymentParams{
 		ID: id, ApplicationName: d.app, EnvironmentID: d.envID, Status: d.status, Version: d.version, CommitSha: d.sha,
 		ContainerName: d.container, Detail: d.detail, FinishedAt: d.finished, RetiredSettings: d.retired,
-		CreatedAt: time.Now().UTC(),
+		CreatedAt: created,
 	}); err != nil {
 		t.Fatal(err)
 	}

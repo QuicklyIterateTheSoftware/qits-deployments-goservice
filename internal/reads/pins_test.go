@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Ported from RollbackPinsTest and PdPinApiTest.
@@ -179,5 +180,92 @@ func TestSortedKeys(t *testing.T) {
 	}
 	if got := sortedKeys(nil); got == nil || len(got) != 0 {
 		t.Fatalf("sortedKeys(nil) = %#v, want []", got)
+	}
+}
+
+// A retirement is a boundary: nothing deployed at or before the newest decommission of the same
+// application in the same environment is a rollback target.
+func TestPinsStopAtARetirement(t *testing.T) {
+	t0 := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	at := func(m int) time.Time { return t0.Add(time.Duration(m) * time.Minute) }
+	type row struct {
+		sha, status string
+		min         int
+		env         string
+	}
+	type decom struct {
+		app, env string
+		min      int
+	}
+	cases := []struct {
+		name string
+		rows []row // oldest first
+		decs []decom
+		want []string
+	}{
+		{
+			name: "a row from before the retirement is no rollback target",
+			rows: []row{{shaA, "DECOMMISSIONED", 0, "e1"}, {shaB, "ACTIVE", 20, "e1"}},
+			decs: []decom{{"qits-stt", "e1", 10}},
+			want: []string{shaB},
+		},
+		{
+			name: "a row created exactly at the retirement is on the old side",
+			rows: []row{{shaA, "DECOMMISSIONED", 10, "e1"}, {shaB, "ACTIVE", 20, "e1"}},
+			decs: []decom{{"qits-stt", "e1", 10}},
+			want: []string{shaB},
+		},
+		{
+			name: "a retirement in another environment is no boundary",
+			rows: []row{{shaA, "DECOMMISSIONED", 0, "e1"}, {shaB, "ACTIVE", 20, "e1"}},
+			decs: []decom{{"qits-stt", "e2", 10}},
+			want: []string{shaB, shaA},
+		},
+		{
+			name: "a retirement of another application is no boundary",
+			rows: []row{{shaA, "DECOMMISSIONED", 0, "e1"}, {shaB, "ACTIVE", 20, "e1"}},
+			decs: []decom{{"qits-other", "e1", 10}},
+			want: []string{shaB, shaA},
+		},
+		{
+			name: "versions served after the revival still roll back, the purged ones do not",
+			rows: []row{{shaA, "DECOMMISSIONED", 0, "e1"}, {shaB, "DECOMMISSIONED", 20, "e1"}, {shaC, "ACTIVE", 30, "e1"}},
+			decs: []decom{{"qits-stt", "e1", 10}},
+			want: []string{shaC, shaB},
+		},
+		{
+			name: "the newest retirement is the boundary",
+			rows: []row{{shaA, "DECOMMISSIONED", 0, "e1"}, {shaB, "DECOMMISSIONED", 20, "e1"}, {shaC, "ACTIVE", 40, "e1"}},
+			decs: []decom{{"qits-stt", "e1", 10}, {"qits-stt", "e1", 30}},
+			want: []string{shaC},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			s := newReads(t)
+			envs := map[string]string{}
+			envOf := func(n string) string {
+				if _, ok := envs[n]; !ok {
+					envs[n] = env(t, s, n)
+				}
+				return envs[n]
+			}
+			for _, r := range c.rows {
+				id := envOf(r.env)
+				deploy(t, s, dep{app: "qits-stt", status: r.status, envID: &id, sha: ptr(r.sha), created: at(r.min)})
+			}
+			for _, d := range c.decs {
+				id := envOf(d.env)
+				decommission(t, s, d.app, &id, at(d.min), "PURGED", []byte(`[]`), nil, nil)
+			}
+			got, err := s.ListPins(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []PinDTO{{"qits-stt", c.want}}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("pins = %+v, want %+v", got, want)
+			}
+		})
 	}
 }

@@ -339,9 +339,11 @@ func (s *stateScope) Cleanup(fn func()) {
 	s.cleanups = append(s.cleanups, fn)
 }
 
-func (s *stateScope) FailNow()                          { panic(scopeFail("failed")) }
-func (s *stateScope) Fatal(args ...any)                 { panic(scopeFail(fmt.Sprint(args...))) }
-func (s *stateScope) Fatalf(format string, args ...any) { panic(scopeFail(fmt.Sprintf(format, args...))) }
+func (s *stateScope) FailNow()          { panic(scopeFail("failed")) }
+func (s *stateScope) Fatal(args ...any) { panic(scopeFail(fmt.Sprint(args...))) }
+func (s *stateScope) Fatalf(format string, args ...any) {
+	panic(scopeFail(fmt.Sprintf(format, args...)))
+}
 
 func (s *stateScope) close() {
 	s.mu.Lock()

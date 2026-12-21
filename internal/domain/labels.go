@@ -29,20 +29,20 @@ const (
 
 // Deployer-injected environment variable names matching DeploymentDriver.
 const (
-	EnvEnvironment       = "QITS_ENVIRONMENT"
-	EnvApplication       = "QITS_APPLICATION"
-	EnvVariant           = "QITS_VARIANT"
-	EnvDomain            = "QITS_DOMAIN"
-	EnvTrustAnchors      = "QITS_TRUST_ANCHORS"
-	EnvPublicClaimTable  = "QITS_PUBLIC_CLAIM_TABLE"
-	EnvResourcePrefix    = "QITS_RESOURCE_"
-	EnvServerPassword    = "POSTGRES_PASSWORD"
-	EnvTLSCertFile       = "QITS_TLS_CERT_FILE"
-	EnvTLSKeyFile        = "QITS_TLS_KEY_FILE"
-	EnvServedHosts       = "QITS_SERVED_HOSTS"
-	TLSMountTarget       = "/run/qits/tls"
-	CertificateResource  = "certificate"
-	DefaultUpstreamPort  = 8080
+	EnvEnvironment      = "QITS_ENVIRONMENT"
+	EnvApplication      = "QITS_APPLICATION"
+	EnvVariant          = "QITS_VARIANT"
+	EnvDomain           = "QITS_DOMAIN"
+	EnvTrustAnchors     = "QITS_TRUST_ANCHORS"
+	EnvPublicClaimTable = "QITS_PUBLIC_CLAIM_TABLE"
+	EnvResourcePrefix   = "QITS_RESOURCE_"
+	EnvServerPassword   = "POSTGRES_PASSWORD"
+	EnvTLSCertFile      = "QITS_TLS_CERT_FILE"
+	EnvTLSKeyFile       = "QITS_TLS_KEY_FILE"
+	EnvServedHosts      = "QITS_SERVED_HOSTS"
+	TLSMountTarget      = "/run/qits/tls"
+	CertificateResource = "certificate"
+	DefaultUpstreamPort = 8080
 )
 
 // LabelledService is a running swarm service and its labels read from Docker.

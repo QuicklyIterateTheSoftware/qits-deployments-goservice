@@ -423,6 +423,30 @@ func TestRollback(t *testing.T) {
 			mustContain(t, err.Error(), "has never served "+v+" in dev (serving 1.0.3)")
 		}
 	})
+	t.Run("a version served only before a retirement is no rollback target", func(t *testing.T) {
+		h := newHarness(t)
+		t0 := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+		h.seedDeployment(depSeed{app: "qits-x", status: "DECOMMISSIONED", version: "1.0.0", created: t0})
+		h.seedDeployment(depSeed{app: "qits-x", status: "DECOMMISSIONED", version: "1.1.0", created: t0.Add(30 * time.Minute)})
+		if err := h.q.InsertDecommission(h.ctx, store.InsertDecommissionParams{
+			ID: ids.New().String(), ApplicationName: "qits-x", EnvironmentID: &h.env.ID, DecommissionedAt: t0.Add(10 * time.Minute),
+			Repositories: []byte(`[]`), PurgeOutcome: "PURGED",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		d := h.seedDeployment(depSeed{app: "qits-x", status: "ACTIVE", version: "1.2.0", container: "dev-qits-x", created: t0.Add(time.Hour)})
+		h.seedRequest(reqSeed{app: "qits-x", version: "1.2.0", repo: "repo-qits-x", settled: true, depID: d.ID})
+		h.spec("1.0.0", "routes: /x\n")
+		h.spec("1.1.0", "routes: /x\n")
+		_, err := h.e.Rollback(h.ctx, h.appID("qits-x"), &RollbackRequest{Version: "1.0.0", Reason: "r"}, "a")
+		if statusOf(t, err) != 409 {
+			t.Fatalf("%v", err)
+		}
+		mustContain(t, err.Error(), "has never served 1.0.0 in dev since it was retired")
+		if _, err := h.e.Rollback(h.ctx, h.appID("qits-x"), &RollbackRequest{Version: "1.1.0", Reason: "r"}, "a"); err != nil {
+			t.Fatalf("a version served after the revival still rolls back: %v", err)
+		}
+	})
 	t.Run("a stop-first or undeclared application is rolled back by a person", func(t *testing.T) {
 		h, _ := setup(t)
 		_, err := h.e.Rollback(h.ctx, h.appID("qits-x"), &RollbackRequest{Version: "1.0.0", Reason: "r"}, "a")

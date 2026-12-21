@@ -325,11 +325,33 @@ func (e *Engine) Rollback(ctx context.Context, applicationID string, req *Rollba
 	if err != nil {
 		return RollbackResponse{}, err
 	}
+	// A retirement is a boundary: what was deployed at or before the newest decommission of this
+	// application in this tier had its image and pacts purged, so it is no rollback target.
+	var retiredAt time.Time
+	retired, rErr := store.New(e.Pool).GetLatestDecommissionAt(ctx, store.GetLatestDecommissionAtParams{
+		ApplicationName: appName, EnvironmentID: envID,
+	})
+	switch {
+	case rErr == nil:
+		retiredAt = retired
+	case !errors.Is(rErr, pgx.ErrNoRows):
+		return RollbackResponse{}, rErr
+	}
 	served := map[string]bool{}
+	purged := map[string]bool{}
 	for _, d := range deps {
+		if !retiredAt.IsZero() && !d.CreatedAt.After(retiredAt) {
+			if d.Version != nil && *d.Version != "" {
+				purged[*d.Version] = true
+			}
+			continue
+		}
 		if (d.Status == "ACTIVE" || d.Status == "DECOMMISSIONED") && d.Version != nil && *d.Version != "" && *d.Version != fromVer {
 			served[*d.Version] = true
 		}
+	}
+	if !served[targetVer] && purged[targetVer] {
+		return RollbackResponse{}, domain.Conflict(fmt.Sprintf("%s has never served %s in %s since it was retired (its artifacts are purged; serving %s)", appName, targetVer, tier.Name, fromVer))
 	}
 	if !served[targetVer] {
 		return RollbackResponse{}, domain.Conflict(fmt.Sprintf("%s has never served %s in %s (serving %s)", appName, targetVer, tier.Name, fromVer))

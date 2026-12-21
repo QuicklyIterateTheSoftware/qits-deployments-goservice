@@ -247,11 +247,23 @@ func (s *Service) ListIdpClientClaims(ctx context.Context) ([]IdpClientClaimDTO,
 	return out, nil
 }
 
-// ListPins implements GET /deployments/api/pins matching RollbackPins byte-for-byte.
+// ListPins implements GET /deployments/api/pins matching RollbackPins byte-for-byte, with one
+// addition: a retirement is a boundary. A deployment created at or before the newest decommission
+// of the same application in the same environment had its image and pacts purged, so it is never
+// a rollback target (it is skipped, and the scan goes on to newer rows). The serving pin is
+// unaffected.
 func (s *Service) ListPins(ctx context.Context) ([]PinDTO, error) {
 	rows, err := store.New(s.Pool).ListAllDeploymentsDesc(ctx)
 	if err != nil {
 		return nil, err
+	}
+	decs, err := store.New(s.Pool).ListLatestDecommissions(ctx)
+	if err != nil {
+		return nil, err
+	}
+	retiredAt := make(map[string]time.Time, len(decs))
+	for _, d := range decs {
+		retiredAt[domain.ApplicationKeyOf(d.EnvironmentID, d.ApplicationName)] = d.DecommissionedAt
 	}
 	groups := map[string][]store.PdDeployment{}
 	groupOrder := []string{}
@@ -286,7 +298,11 @@ func (s *Service) ListPins(ctx context.Context) ([]PinDTO, error) {
 		if activeTag != "" {
 			serving[app][activeTag] = struct{}{}
 		}
+		boundary, retired := retiredAt[key]
 		for i := activeIdx + 1; i < len(g); i++ {
+			if retired && !g[i].CreatedAt.After(boundary) {
+				continue
+			}
 			st := g[i].Status
 			if st != "ACTIVE" && st != "DECOMMISSIONED" {
 				continue
