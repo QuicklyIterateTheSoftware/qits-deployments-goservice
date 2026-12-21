@@ -40,6 +40,9 @@ func TestMain(m *testing.M) { os.Exit(pgtest.Run(m)) }
 // quiet blanks every variable the service reads, so a test sets exactly what it needs.
 func quiet(t *testing.T) {
 	t.Helper()
+	// Start the package's Postgres before QITS_DOMAIN is blanked: on a cold cache pgtest fetches
+	// the binaries through the mirror QITS_DOMAIN names.
+	pgtest.DSN(t)
 	for _, k := range []string{
 		"QITS_DOMAIN", "QITS_ENVIRONMENT", "QITS_HTTP_ADDR", "QITS_HTTPS_ADDR",
 		"QITS_INGRESS_TLS_ENABLED", "QITS_INGRESS_AUTH_ENABLED", "QITS_INGRESS_CORS_ENABLED",
