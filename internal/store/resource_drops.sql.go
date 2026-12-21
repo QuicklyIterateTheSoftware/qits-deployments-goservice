@@ -105,7 +105,7 @@ func (q *Queries) ListDueResourceDrops(ctx context.Context, now time.Time) ([]Li
 const listResourcesOnServer = `-- name: ListResourcesOnServer :many
 SELECT id, application_name, resource_type, database_name, role_name
 FROM pd_resource
-WHERE environment_name = $1 AND server = $2
+WHERE (environment_name = $1 OR environment_name IS NULL) AND server = $2
 ORDER BY application_name ASC, resource_name ASC
 `
 
@@ -122,6 +122,8 @@ type ListResourcesOnServerRow struct {
 	RoleName        *string
 }
 
+// A row with no environment claims its database on that server in every environment,
+// the same rule the provisioner uses.
 func (q *Queries) ListResourcesOnServer(ctx context.Context, arg ListResourcesOnServerParams) ([]ListResourcesOnServerRow, error) {
 	rows, err := q.db.Query(ctx, listResourcesOnServer, arg.EnvironmentName, arg.Server)
 	if err != nil {

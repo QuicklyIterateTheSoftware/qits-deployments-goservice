@@ -214,3 +214,21 @@ func TestUndroppedKeptDatabases(t *testing.T) {
 	}
 	sameIDs(t, "kept", got, []string{"kept_a", "kept_b"})
 }
+
+func TestARowWithNoEnvironmentIsOnTheServerInEveryEnvironment(t *testing.T) {
+	ctx := context.Background()
+	q, _ := setup(t)
+	pgRow(t, q, "r-dev", "a", "dev", "a_db", "public")
+	seedResource(t, q, InsertResourceParams{ID: "r-noenv", ApplicationName: "boot", ResourceName: "main", ResourceType: "postgresql",
+		DatabaseName: ptr("a_db"), RoleName: ptr("a_db"), Server: "public"})
+	seedResource(t, q, InsertResourceParams{ID: "r-noenv-private", ApplicationName: "boot", ResourceName: "other", ResourceType: "postgresql",
+		DatabaseName: ptr("b_db"), RoleName: ptr("b_db"), Server: "private"})
+
+	dev, err := q.ListResourcesOnServer(ctx, ListResourcesOnServerParams{EnvironmentName: ptr("dev"), Server: "public"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sameIDs(t, "dev public", idsOf(dev, func(r ListResourcesOnServerRow) string { return r.ID }), []string{"r-dev", "r-noenv"})
+	stage, _ := q.ListResourcesOnServer(ctx, ListResourcesOnServerParams{EnvironmentName: ptr("stage"), Server: "public"})
+	sameIDs(t, "stage public", idsOf(stage, func(r ListResourcesOnServerRow) string { return r.ID }), []string{"r-noenv"})
+}

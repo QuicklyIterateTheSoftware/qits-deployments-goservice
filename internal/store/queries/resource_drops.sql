@@ -75,10 +75,12 @@ JOIN pd_resource r ON r.id = x.resource_id
 WHERE x.drop_after <= sqlc.arg(now)::timestamptz
 ORDER BY x.drop_after ASC, r.id ASC;
 
+-- A row with no environment claims its database on that server in every environment,
+-- the same rule the provisioner uses.
 -- name: ListResourcesOnServer :many
 SELECT id, application_name, resource_type, database_name, role_name
 FROM pd_resource
-WHERE environment_name = sqlc.arg(environment_name) AND server = sqlc.arg(server)
+WHERE (environment_name = sqlc.arg(environment_name) OR environment_name IS NULL) AND server = sqlc.arg(server)
 ORDER BY application_name ASC, resource_name ASC;
 
 -- name: ListUndroppedKeptDatabases :many

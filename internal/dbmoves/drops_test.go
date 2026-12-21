@@ -400,6 +400,62 @@ func TestASharedRoleIsKept(t *testing.T) {
 	}
 }
 
+// noEnvClaim seeds a row with no environment, as boot registration leaves for the deployer itself.
+func (d *dropFixture) noEnvClaim(application, database, role, server string) string {
+	d.t.Helper()
+	id := ids.New().String()
+	if _, err := d.q.InsertResource(context.Background(), store.InsertResourceParams{
+		ID: id, ApplicationName: application, ResourceName: "db-" + id, ResourceType: resources.TypePostgres,
+		DatabaseName: &database, RoleName: &role, Password: "pw", CreatedAt: time.Now().UTC(), Server: server,
+	}); err != nil {
+		d.t.Fatal(err)
+	}
+	return id
+}
+
+// A row with no environment claims its database on that server in every environment, as the
+// provisioner holds: the database and role stay, only the retired row goes.
+func TestADatabaseClaimedByARowWithNoEnvironmentIsKept(t *testing.T) {
+	d := newDropFixture(t)
+	name := unique("qits_t_noenv")
+	d.sql.create(name)
+	d.retire("java-app")
+	retired := d.claim("java-app", d.env, "db", name, resources.ServerPublic)
+	boot := d.noEnvClaim("boot-app", name, unique("qits_t_bootrole"), resources.ServerPublic)
+	d.due(retired)
+
+	d.svc.SweepRetiredDatabases(context.Background())
+
+	if !d.sql.exists("database", name) || !d.sql.exists("role", name) {
+		t.Fatal("the database and its role stay")
+	}
+	if d.rowExists(retired) || !d.rowExists(boot) || len(d.sql.execs) != 0 {
+		t.Fatalf("only the retired row goes: execs %v", d.sql.execs)
+	}
+	if got := d.logs.find("resource row deleted", map[string]string{"database": name}); len(got) != 1 || !strings.Contains(got[0].attrs["reason"], "also claimed by boot-app") {
+		t.Fatalf("logged %+v", got)
+	}
+}
+
+func TestARoleClaimedByARowWithNoEnvironmentIsKept(t *testing.T) {
+	d := newDropFixture(t)
+	name := unique("qits_t_noenvrole")
+	d.sql.create(name)
+	d.retire("gone")
+	retired := d.claim("gone", d.env, "db", name, resources.ServerPrivate)
+	d.noEnvClaim("boot-app", unique("qits_t_bootdb"), name, resources.ServerPrivate)
+	d.due(retired)
+
+	d.svc.SweepRetiredDatabases(context.Background())
+
+	if d.sql.exists("database", name) || !d.sql.exists("role", name) || d.rowExists(retired) {
+		t.Fatal("the database goes, the role stays")
+	}
+	if len(d.logs.find("sweep: dropped", map[string]string{"database": name, "roleKeptFor": "boot-app"})) != 1 {
+		t.Fatal("the kept role is logged")
+	}
+}
+
 // AC 5: a held database is never dropped, its role stays and its row stays.
 func TestAHeldDatabaseIsNeverDropped(t *testing.T) {
 	d := newDropFixture(t)
@@ -533,10 +589,13 @@ func TestADatabaseWithNoRowIsReportedNotDropped(t *testing.T) {
 	orphan := unique("qits_t_orphan")
 	kept := unique("qits_t_kept")
 	claimed := unique("qits_t_claimed")
-	for _, n := range []string{orphan, kept, claimed} {
+	noEnv := unique("qits_t_noenvonly")
+	for _, n := range []string{orphan, kept, claimed, noEnv} {
 		d.sql.create(n)
 	}
 	d.claim("live", d.env, "db", claimed, resources.ServerPrivate)
+	d.noEnvClaim("boot-app", noEnv, noEnv, resources.ServerPublic)
+	d.noEnvClaim("boot-app", noEnv, noEnv, resources.ServerPrivate)
 	d.stage("MOVED", func(p *store.InsertDatabaseMoveParams) { p.KeptDatabase = &kept })
 
 	d.svc.SweepRetiredDatabases(context.Background())
@@ -552,6 +611,11 @@ func TestADatabaseWithNoRowIsReportedNotDropped(t *testing.T) {
 	}
 	if len(d.logs.find("has no resource row", map[string]string{"database": claimed, "server": "private"})) != 0 {
 		t.Fatal("a claimed database is not reported on its own server")
+	}
+	for _, server := range []string{"public", "private"} {
+		if len(d.logs.find("has no resource row", map[string]string{"database": noEnv, "server": server})) != 0 {
+			t.Fatalf("%s: a database a row with no environment claims is not reported", server)
+		}
 	}
 	for _, quiet := range []string{kept, "postgres", "template1"} {
 		if len(d.logs.find("has no resource row", map[string]string{"database": quiet})) != 0 {
