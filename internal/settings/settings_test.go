@@ -362,7 +362,7 @@ func TestPreviewAsksTheNewestDeploymentsContainerAndVersion(t *testing.T) {
 	}
 	if _, err := q.InsertResource(ctx, store.InsertResourceParams{
 		ID: ids.New().String(), ApplicationName: "set-deployed-app", EnvironmentName: ptr("set-deployed"), ResourceName: "db",
-		ResourceType: "postgresql", Password: "pw", CreatedAt: time.Now(), Server: "public",
+		ResourceType: "postgresql", Password: "pw", CreatedAt: time.Now(), Server: "private",
 	}); err != nil {
 		t.Fatal(err)
 	}

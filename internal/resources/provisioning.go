@@ -31,35 +31,23 @@ const (
 	TypePostgresMonitor = "postgresql-monitor"
 	TypeIdpClient       = "idp-client"
 
-	ServerPublic  = "public"
+	// ServerPrivate is the only value of pd_resource.server: every database is on the
+	// private server (qits-4323).
 	ServerPrivate = "private"
 
-	PublicPostgresApp  = "qits-oci-postgresql"
 	PrivatePostgresApp = "qits-oci-postgresql-private"
 	PostgresPort       = 5432
 	MaintenanceDB      = "postgres"
 )
 
-// ServerForExposure maps exposure to database server ("private" vs "public").
-func ServerForExposure(exp spec.Exposure) string {
-	if exp == spec.ExposurePrivate {
-		return ServerPrivate
-	}
-	return ServerPublic
-}
-
-// ServerHost returns the wire alias for server in environmentName.
-func ServerHost(server, envName string) string {
-	app := PublicPostgresApp
-	if server == ServerPrivate {
-		app = PrivatePostgresApp
-	}
-	return domain.WireAlias(envName, app)
+// ServerHost returns the wire alias of the database server in envName.
+func ServerHost(envName string) string {
+	return domain.WireAlias(envName, PrivatePostgresApp)
 }
 
 // JDBCURL constructs jdbc:postgresql://<host>:5432/<database>.
-func JDBCURL(server, envName, database string) string {
-	return fmt.Sprintf("jdbc:postgresql://%s:%d/%s", ServerHost(server, envName), PostgresPort, database)
+func JDBCURL(envName, database string) string {
+	return fmt.Sprintf("jdbc:postgresql://%s:%d/%s", ServerHost(envName), PostgresPort, database)
 }
 
 // ConventionDatabase derives qits_<app_without_qits_prefix> (dashes -> underscores).
@@ -127,8 +115,8 @@ func Resolve(appName, envName string, declared []spec.ResourceSpec) ([]Resolved,
 
 // PgAdmin executes idempotent role/database convergence on a target Postgres server.
 type PgAdmin interface {
-	EnsureDatabase(ctx context.Context, server, envName, dbName, roleName, password string, storedPassword *string) (effectivePassword string, err error)
-	EnsureMonitorRole(ctx context.Context, server, envName, roleName, password string, storedPassword *string) (effectivePassword string, err error)
+	EnsureDatabase(ctx context.Context, envName, dbName, roleName, password string, storedPassword *string) (effectivePassword string, err error)
+	EnsureMonitorRole(ctx context.Context, envName, roleName, password string, storedPassword *string) (effectivePassword string, err error)
 }
 
 // Provisioner manages pd_resource rows and provisions Postgres + IdP clients without unintended rotation.
@@ -184,7 +172,6 @@ func (p *Provisioner) RefuseAbandonedPredecessorClaims(ctx context.Context, appN
 func (p *Provisioner) EnsureAll(
 	ctx context.Context,
 	appName, envName, renamedFrom string,
-	exposure spec.Exposure,
 	declared []Resolved,
 	filter func(Resolved) bool,
 	alongsideTransfer func(pgx.Tx) error,
@@ -192,7 +179,6 @@ func (p *Provisioner) EnsureAll(
 	if appName == PrivatePostgresApp && strings.TrimSpace(p.AdminPassword) == "" {
 		return nil, fmt.Errorf("this deployment declares resources and nothing configured qits.deployments.postgres.admin-password")
 	}
-	ruleServer := ServerForExposure(exposure)
 	var bindings []swarm.ResourceBinding
 	transferRan := false
 
@@ -212,7 +198,7 @@ func (p *Provisioner) EnsureAll(
 					return alongsideTransfer(tx)
 				}
 			}
-			b, err := p.ensurePostgres(ctx, appName, envName, renamedFrom, ruleServer, r, hook)
+			b, err := p.ensurePostgres(ctx, appName, envName, renamedFrom, r, hook)
 			if err != nil {
 				return nil, err
 			}
@@ -221,7 +207,7 @@ func (p *Provisioner) EnsureAll(
 			if strings.TrimSpace(p.AdminPassword) == "" {
 				return nil, fmt.Errorf("this deployment declares resources and nothing configured qits.deployments.postgres.admin-password")
 			}
-			b, err := p.ensureMonitor(ctx, appName, envName, ruleServer, r)
+			b, err := p.ensureMonitor(ctx, appName, envName, r)
 			if err != nil {
 				return nil, err
 			}
@@ -244,12 +230,11 @@ func (p *Provisioner) EnsureAll(
 
 func (p *Provisioner) ensurePostgres(
 	ctx context.Context,
-	appName, envName, renamedFrom, ruleServer string,
+	appName, envName, renamedFrom string,
 	r Resolved,
 	alongside func(pgx.Tx) error,
 ) (swarm.ResourceBinding, error) {
 	var storedPass *string
-	targetServer := ruleServer
 
 	err := domain.InTx(ctx, p.Pool, func(tx pgx.Tx) error {
 		q := store.New(tx)
@@ -261,9 +246,8 @@ func (p *Provisioner) ensurePostgres(
 		})
 		if ownErr == nil {
 			if ownRow.DatabaseName != nil && *ownRow.DatabaseName != r.Database {
-				return fmt.Errorf("resource `%s` of %s currently claims `%s`, not `%s`; move it first", r.Name, appName, *ownRow.DatabaseName, r.Database)
+				return fmt.Errorf("resource `%s` of %s currently claims `%s`, not `%s`", r.Name, appName, *ownRow.DatabaseName, r.Database)
 			}
-			targetServer = ownRow.Server
 		} else if !errors.Is(ownErr, pgx.ErrNoRows) {
 			return ownErr
 		} else if renamedFrom != "" {
@@ -273,9 +257,8 @@ func (p *Provisioner) ensurePostgres(
 				ResourceName:    r.Name,
 			}); predErr == nil {
 				if predRow.DatabaseName != nil && *predRow.DatabaseName != r.Database {
-					return fmt.Errorf("predecessor `%s` resource `%s` claims `%s`, not `%s`; move it first", renamedFrom, r.Name, *predRow.DatabaseName, r.Database)
+					return fmt.Errorf("predecessor `%s` resource `%s` claims `%s`, not `%s`", renamedFrom, r.Name, *predRow.DatabaseName, r.Database)
 				}
-				targetServer = predRow.Server
 			}
 		}
 
@@ -300,13 +283,13 @@ func (p *Provisioner) ensurePostgres(
 				continue
 			}
 			if claim.ApplicationName != renamedFrom {
-				shares := (claim.EnvironmentName == nil || *claim.EnvironmentName == envName) && claim.Server == targetServer
+				shares := claim.EnvironmentName == nil || *claim.EnvironmentName == envName
 				if !shares {
 					continue
 				}
 				return fmt.Errorf("the database `%s` is already provisioned for %s — two repositories cannot share one database, so name a different one in `resources:`", r.Database, claim.ApplicationName)
 			}
-			// Transfer claim from renamedFrom -> appName preserving password & server.
+			// Transfer claim from renamedFrom -> appName preserving the password.
 			if _, existsErr := q.GetResourceOne(ctx, store.GetResourceOneParams{
 				ApplicationName: appName,
 				EnvironmentName: claim.EnvironmentName,
@@ -336,7 +319,6 @@ func (p *Provisioner) ensurePostgres(
 		}); err == nil {
 			pw := cur.Password
 			storedPass = &pw
-			targetServer = cur.Server
 		}
 		return nil
 	})
@@ -353,7 +335,7 @@ func (p *Provisioner) ensurePostgres(
 		inEffect = *storedPass
 	}
 	if p.Pg != nil {
-		inEffect, err = p.Pg.EnsureDatabase(ctx, targetServer, envName, r.Database, r.Role, fresh, storedPass)
+		inEffect, err = p.Pg.EnsureDatabase(ctx, envName, r.Database, r.Role, fresh, storedPass)
 		if err != nil {
 			return swarm.ResourceBinding{}, err
 		}
@@ -380,7 +362,7 @@ func (p *Provisioner) ensurePostgres(
 				CreatedAt:         now,
 				LastProvisionedAt: &now,
 				ClientID:          nil,
-				Server:            targetServer,
+				Server:            ServerPrivate,
 			})
 			return err
 		}
@@ -405,7 +387,7 @@ func (p *Provisioner) ensurePostgres(
 		}
 		if cleared > 0 {
 			p.log().Info("deploy cancels the drop of a retired application's database",
-				"application", appName, "environment", envName, "server", existing.Server,
+				"application", appName, "environment", envName,
 				"database", r.Database, "resourceId", existing.ID)
 		}
 		return nil
@@ -417,16 +399,15 @@ func (p *Provisioner) ensurePostgres(
 	return swarm.ResourceBinding{
 		Name: r.Name,
 		Values: map[string]string{
-			"URL":      JDBCURL(targetServer, envName, r.Database),
+			"URL":      JDBCURL(envName, r.Database),
 			"USERNAME": r.Role,
 			"PASSWORD": inEffect,
 		},
 	}, nil
 }
 
-func (p *Provisioner) ensureMonitor(ctx context.Context, appName, envName, ruleServer string, r Resolved) (swarm.ResourceBinding, error) {
+func (p *Provisioner) ensureMonitor(ctx context.Context, appName, envName string, r Resolved) (swarm.ResourceBinding, error) {
 	var storedPass *string
-	targetServer := ruleServer
 	err := domain.InTx(ctx, p.Pool, func(tx pgx.Tx) error {
 		q := store.New(tx)
 		byRole, err := q.ListResourcesByRole(ctx, &r.Role)
@@ -455,7 +436,6 @@ func (p *Provisioner) ensureMonitor(ctx context.Context, appName, envName, ruleS
 			}
 			pw := cur.Password
 			storedPass = &pw
-			targetServer = cur.Server
 		}
 		return nil
 	})
@@ -472,7 +452,7 @@ func (p *Provisioner) ensureMonitor(ctx context.Context, appName, envName, ruleS
 		inEffect = *storedPass
 	}
 	if p.Pg != nil {
-		inEffect, err = p.Pg.EnsureMonitorRole(ctx, targetServer, envName, r.Role, fresh, storedPass)
+		inEffect, err = p.Pg.EnsureMonitorRole(ctx, envName, r.Role, fresh, storedPass)
 		if err != nil {
 			return swarm.ResourceBinding{}, err
 		}
@@ -499,7 +479,7 @@ func (p *Provisioner) ensureMonitor(ctx context.Context, appName, envName, ruleS
 				CreatedAt:         now,
 				LastProvisionedAt: &now,
 				ClientID:          nil,
-				Server:            targetServer,
+				Server:            ServerPrivate,
 			})
 			return err
 		}
@@ -523,7 +503,7 @@ func (p *Provisioner) ensureMonitor(ctx context.Context, appName, envName, ruleS
 	return swarm.ResourceBinding{
 		Name: r.Name,
 		Values: map[string]string{
-			"URL":      JDBCURL(targetServer, envName, MaintenanceDB),
+			"URL":      JDBCURL(envName, MaintenanceDB),
 			"USERNAME": r.Role,
 			"PASSWORD": inEffect,
 		},
@@ -632,7 +612,7 @@ func (p *Provisioner) ensureIdpClient(ctx context.Context, appName, envName stri
 				CreatedAt:         now,
 				LastProvisionedAt: &now,
 				ClientID:          &r.ClientID,
-				Server:            ServerPublic,
+				Server:            ServerPrivate,
 			})
 			return err
 		}
@@ -751,17 +731,9 @@ func (p *Provisioner) BootRegister(ctx context.Context) {
 		if rawURL == "" || user == "" || pass == "" {
 			continue
 		}
-		host, dbName := parseJDBCHostAndDB(rawURL)
+		_, dbName := parseJDBCHostAndDB(rawURL)
 		if dbName == "" {
 			continue
-		}
-		server := ""
-		if envName != "" {
-			if host == ServerHost(ServerPrivate, envName) {
-				server = ServerPrivate
-			} else if host == ServerHost(ServerPublic, envName) {
-				server = ServerPublic
-			}
 		}
 		_ = domain.InTx(ctx, p.Pool, func(tx pgx.Tx) error {
 			q := store.New(tx)
@@ -793,13 +765,8 @@ func (p *Provisioner) BootRegister(ctx context.Context) {
 							DatabaseName: &dbName,
 							RoleName:     &user,
 							Password:     pass,
-							Server:       server,
 						})
 					}
-				}
-				srv := server
-				if srv == "" {
-					srv = ServerPublic
 				}
 				_, err = q.InsertResource(ctx, store.InsertResourceParams{
 					ID:              ids.New().String(),
@@ -811,7 +778,7 @@ func (p *Provisioner) BootRegister(ctx context.Context) {
 					RoleName:        &user,
 					Password:        pass,
 					CreatedAt:       time.Now().UTC(),
-					Server:          srv,
+					Server:          ServerPrivate,
 				})
 				return err
 			}
@@ -824,7 +791,6 @@ func (p *Provisioner) BootRegister(ctx context.Context) {
 				DatabaseName: &dbName,
 				RoleName:     &user,
 				Password:     pass,
-				Server:       server,
 			})
 		})
 	}

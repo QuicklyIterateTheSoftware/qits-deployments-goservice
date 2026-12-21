@@ -34,13 +34,13 @@ func dbVars(url, user, pass string) map[string]string {
 
 func TestABootRecordsTheDatabaseAndTheCredentialItWasHanded(t *testing.T) {
 	f := newFixture(t)
-	bootEnv(t, f.env, dbVars("jdbc:postgresql://"+ServerHost(ServerPublic, f.env)+":5432/qits_deployments_a", "qits_deployments_a", "0123456789abcdef0123456789abcdef"))
+	bootEnv(t, f.env, dbVars("jdbc:postgresql://"+ServerHost(f.env)+":5432/qits_deployments_a", "qits_deployments_a", "0123456789abcdef0123456789abcdef"))
 	f.prov.BootRegister(context.Background())
 	r := row(t, f.pool, deployer, &f.env, "db")
 	if r == nil {
 		t.Fatal("no row")
 	}
-	if r.ResourceType != TypePostgres || *r.DatabaseName != "qits_deployments_a" || *r.RoleName != "qits_deployments_a" || r.Password != "0123456789abcdef0123456789abcdef" || r.Server != ServerPublic {
+	if r.ResourceType != TypePostgres || *r.DatabaseName != "qits_deployments_a" || *r.RoleName != "qits_deployments_a" || r.Password != "0123456789abcdef0123456789abcdef" || r.Server != ServerPrivate {
 		t.Fatalf("row %+v", r)
 	}
 	// This component provisioned nothing — the bootstrap did — so it claims no check it never made.
@@ -49,26 +49,13 @@ func TestABootRecordsTheDatabaseAndTheCredentialItWasHanded(t *testing.T) {
 	}
 }
 
-func TestABootRecordsTheServerItsUrlNames(t *testing.T) {
-	// qits-2209: after the deployer moved its own database to the private server, the claim must say so.
+func TestABootRecordsThePrivateServerWhateverHostItsUrlNames(t *testing.T) {
+	// qits-4323: every database is on the private server, so the host does not choose one.
 	f := newFixture(t)
-	ctx := context.Background()
-	boot := func(host string) {
-		bootEnv(t, f.env, dbVars("jdbc:postgresql://"+host+":5432/qits_deployments_s", "qits_deployments_s", "pw"))
-		f.prov.BootRegister(ctx)
-	}
-	boot(ServerHost(ServerPublic, f.env))
-	if row(t, f.pool, deployer, &f.env, "db").Server != ServerPublic {
-		t.Fatal("public")
-	}
-	boot(ServerHost(ServerPrivate, f.env))
-	if row(t, f.pool, deployer, &f.env, "db").Server != ServerPrivate {
-		t.Fatal("private")
-	}
-	// A host that is neither server leaves the column as it was.
-	boot("somewhere-else")
-	if row(t, f.pool, deployer, &f.env, "db").Server != ServerPrivate {
-		t.Fatal("unchanged")
+	bootEnv(t, f.env, dbVars("jdbc:postgresql://somewhere-else:5432/qits_deployments_s", "qits_deployments_s", "pw"))
+	f.prov.BootRegister(context.Background())
+	if r := row(t, f.pool, deployer, &f.env, "db"); r == nil || r.Server != ServerPrivate {
+		t.Fatalf("row %+v", r)
 	}
 }
 
@@ -78,7 +65,7 @@ func TestASecondBootRewritesTheOneRowAndKeepsTheProvisioningStamp(t *testing.T) 
 	stamped := time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
 	id := existing(t, f.pool, seed{App: deployer, Env: f.env, Name: "db", Database: "qits_deployments_b", Password: "first-password", LastProvisionedAt: &stamped})
 	// An operator rotated the password in deployment config and restarted: the environment is the truth.
-	bootEnv(t, f.env, dbVars("jdbc:postgresql://"+ServerHost(ServerPublic, f.env)+":5432/qits_deployments_b", "qits_deployments_b", "second-password-after-a-rotation"))
+	bootEnv(t, f.env, dbVars("jdbc:postgresql://"+ServerHost(f.env)+":5432/qits_deployments_b", "qits_deployments_b", "second-password-after-a-rotation"))
 	f.prov.BootRegister(ctx)
 	r := row(t, f.pool, deployer, &f.env, "db")
 	if r.ID != id || r.Password != "second-password-after-a-rotation" {
@@ -91,8 +78,8 @@ func TestASecondBootRewritesTheOneRowAndKeepsTheProvisioningStamp(t *testing.T) 
 
 func TestTheEventstreamStoreGetsARowOfItsOwn(t *testing.T) {
 	f := newFixture(t)
-	vars := dbVars("jdbc:postgresql://"+ServerHost(ServerPrivate, f.env)+":5432/qits_deployments_d", "qits_deployments_d", "a-db-password")
-	vars["QITS_RESOURCE_EVENTSTREAM_URL"] = "jdbc:postgresql://" + ServerHost(ServerPrivate, f.env) + ":5432/qits_deployments_eventstream"
+	vars := dbVars("jdbc:postgresql://"+ServerHost(f.env)+":5432/qits_deployments_d", "qits_deployments_d", "a-db-password")
+	vars["QITS_RESOURCE_EVENTSTREAM_URL"] = "jdbc:postgresql://" + ServerHost(f.env) + ":5432/qits_deployments_eventstream"
 	vars["QITS_RESOURCE_EVENTSTREAM_USERNAME"] = "qits_deployments_eventstream"
 	vars["QITS_RESOURCE_EVENTSTREAM_PASSWORD"] = "an-eventstream-password"
 	bootEnv(t, f.env, vars)
@@ -165,21 +152,21 @@ func TestABootWithoutTheEnvironmentVariableResolvesTheDesignatedTier(t *testing.
 	if _, err := q.InsertEnvironment(ctx, store.InsertEnvironmentParams{ID: ids.New().String(), Name: f.env, Network: "qits-net", Designated: true, CreatedAt: time.Now().UTC()}); err != nil {
 		t.Fatal(err)
 	}
-	bootEnv(t, "", dbVars("jdbc:postgresql://"+ServerHost(ServerPrivate, f.env)+":5432/qits_deployments_t", "qits_deployments_t", "pw"))
+	bootEnv(t, "", dbVars("jdbc:postgresql://"+ServerHost(f.env)+":5432/qits_deployments_t", "qits_deployments_t", "pw"))
 	f.prov.BootRegister(ctx)
 	r := row(t, f.pool, deployer, &f.env, "db")
 	if r == nil || r.Server != ServerPrivate {
 		t.Fatalf("the row is keyed by the designated tier: %+v", r)
 	}
 
-	// With nothing designated, the row goes in under no tier, on the public server.
+	// With nothing designated, the row goes in under no tier.
 	if _, err := f.pool.Exec(ctx, "UPDATE pd_environment SET designated = false"); err != nil {
 		t.Fatal(err)
 	}
-	bootEnv(t, "", dbVars("jdbc:postgresql://"+ServerHost(ServerPrivate, f.env)+":5432/qits_deployments_plane", "qits_deployments_plane", "the-platform-password"))
+	bootEnv(t, "", dbVars("jdbc:postgresql://"+ServerHost(f.env)+":5432/qits_deployments_plane", "qits_deployments_plane", "the-platform-password"))
 	f.prov.BootRegister(ctx)
 	plane := row(t, f.pool, deployer, nil, "db")
-	if plane == nil || *plane.DatabaseName != "qits_deployments_plane" || plane.Password != "the-platform-password" || plane.Server != ServerPublic || plane.EnvironmentName != nil {
+	if plane == nil || *plane.DatabaseName != "qits_deployments_plane" || plane.Password != "the-platform-password" || plane.Server != ServerPrivate || plane.EnvironmentName != nil {
 		t.Fatalf("plane %+v", plane)
 	}
 	// A second such boot rewrites the one plane row: null is a value in the unique key.

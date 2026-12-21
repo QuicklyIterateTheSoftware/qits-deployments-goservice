@@ -14,7 +14,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/api"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/dbmoves"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/deploy"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/egress"
@@ -132,7 +131,7 @@ func newStateBackend(t testing.TB) *stateBackend {
 	}
 	if _, err := pool.Exec(ctx, `TRUNCATE TABLE
 		pd_service_link, pd_service, pd_environment, pd_deployment, pd_deployment_request,
-		pd_owed_release, pd_setting, pd_resource, pd_decommission, pd_database_move,
+		pd_owed_release, pd_setting, pd_resource, pd_decommission,
 		pd_egress_declaration, pd_egress_grant_table, pd_publish_owner,
 		pd_public_declaration, pd_public_claim_table CASCADE`); err != nil {
 		t.Fatal(err)
@@ -183,13 +182,12 @@ func newStateBackend(t testing.TB) *stateBackend {
 	readsSvc := &reads.Service{Pool: pool}
 	hostChecker := &hostclaims.Checker{Pool: pool, Reader: driver}
 	b.splitCheck = &splitcheck.Checker{Driver: driver, FlatNetwork: "qits-net", PrivateNetwork: "qits-private"}
-	dbMovesSvc := &dbmoves.Service{Pool: pool, Driver: driver, GitHost: githostClient}
 	egressSvc := &egress.Service{Pool: pool, GitHost: githostClient}
 	publicSvc := &publicclaims.Service{Pool: pool, GitHost: githostClient, Driver: driver}
 
 	eng := deploy.NewEngine(&deploy.Engine{
 		Pool: pool, Driver: driver, Topology: topoSvc, Settings: settingsSvc,
-		HostClaims: hostChecker, SplitCheck: b.splitCheck, DBMoves: dbMovesSvc,
+		HostClaims: hostChecker, SplitCheck: b.splitCheck,
 		Egress: egressSvc, PublicClaims: publicSvc, GitHost: githostClient, Artifacts: artClient,
 		PlatformDomain: "wohlben.eu",
 	})
@@ -203,7 +201,6 @@ func newStateBackend(t testing.TB) *stateBackend {
 		HostChecker:  hostChecker,
 		SplitChecker: b.splitCheck,
 		Deploy:       eng,
-		DBMoves:      dbMovesSvc,
 		Egress:       egressSvc,
 		PublicClaims: publicSvc,
 		Driver:       driver,
@@ -222,42 +219,40 @@ func newStateBackend(t testing.TB) *stateBackend {
 
 func allStateNames() map[string]bool {
 	return map[string]bool{
-		"an environment":                                            true,
-		"the platform environment exists":                           true,
-		"no environment of the name":                                true,
-		"an environment to tear down":                               true,
-		"a service linked into an environment":                      true,
-		"an application deployed in an environment":                 true,
-		"an application running in an environment":                  true,
-		"an application serving with a rollback version":            true,
-		"an application whose only deployment failed":               true,
-		"an application that was never deployed":                    true,
-		"an application decommissioned with its artifacts purged":   true,
-		"an application with settings in an environment":            true,
+		"an environment":                                             true,
+		"the platform environment exists":                            true,
+		"no environment of the name":                                 true,
+		"an environment to tear down":                                true,
+		"a service linked into an environment":                       true,
+		"an application deployed in an environment":                  true,
+		"an application running in an environment":                   true,
+		"an application serving with a rollback version":             true,
+		"an application whose only deployment failed":                true,
+		"an application that was never deployed":                     true,
+		"an application decommissioned with its artifacts purged":    true,
+		"an application with settings in an environment":             true,
 		"an application whose settings changed since its deployment": true,
-		"an application holding a database":                         true,
-		"an application holding a service client":                   true,
-		"a database move that finished":                             true,
-		"a database move that is running":                           true,
-		"a deployment request held for approval":                    true,
-		"a deployment request held for decline":                     true,
-		"a deployment request that deployed":                        true,
-		"a project with deployment requests":                        true,
-		"a project with no deployment requests":                     true,
-		"a release with a variant deployed":                         true,
-		"a release with no deployment requests":                     true,
-		"a release with one deployment request":                     true,
-		"a released version of a deployable repository":             true,
-		"the machine gate is on":                                    true,
-		"a host another application claims":                         true,
-		"a host no application claims":                              true,
-		"a bridged service":                                         true,
-		"a clean split":                                             true,
-		"a private service whose resolvers drift":                   true,
-		"an egress grant table with one route":                      true,
-		"an egress grant table with a project route":                true,
-		"an empty egress grant table":                               true,
-		"a public claim table with one claim":                       true,
+		"an application holding a database":                          true,
+		"an application holding a service client":                    true,
+		"a deployment request held for approval":                     true,
+		"a deployment request held for decline":                      true,
+		"a deployment request that deployed":                         true,
+		"a project with deployment requests":                         true,
+		"a project with no deployment requests":                      true,
+		"a release with a variant deployed":                          true,
+		"a release with no deployment requests":                      true,
+		"a release with one deployment request":                      true,
+		"a released version of a deployable repository":              true,
+		"the machine gate is on":                                     true,
+		"a host another application claims":                          true,
+		"a host no application claims":                               true,
+		"a bridged service":                                          true,
+		"a clean split":                                              true,
+		"a private service whose resolvers drift":                    true,
+		"an egress grant table with one route":                       true,
+		"an egress grant table with a project route":                 true,
+		"an empty egress grant table":                                true,
+		"a public claim table with one claim":                        true,
 	}
 }
 
@@ -439,11 +434,10 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 		_, _ = q.InsertResource(ctx, store.InsertResourceParams{
 			ID: ids.New().String(), ApplicationName: "contract-db-app", EnvironmentName: str("dev"),
 			ResourceName: "db", ResourceType: "postgresql", DatabaseName: str("qits_contract_db_app"),
-			RoleName: str("qits_contract_db_app"), Password: "secret", CreatedAt: now, Server: "public",
+			RoleName: str("qits_contract_db_app"), Password: "secret", CreatedAt: now, Server: "private",
 		})
-		b.blobs[".config/qits/deployments.yml"] = "resources: postgresql:db\nexposure: public\n"
+		b.blobs[".config/qits/deployments.yml"] = "resources: postgresql:db\n"
 		b.runner.runningImg["dev-qits-oci-postgresql-private"] = "postgres:18"
-		b.runner.runningImg["dev-qits-oci-postgresql"] = "postgres:18"
 		return map[string]string{"application": "contract-db-app", "environmentName": "dev", "resource": "db"}, false
 
 	case "an application holding a service client":
@@ -451,41 +445,9 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 		_, _ = q.InsertResource(ctx, store.InsertResourceParams{
 			ID: ids.New().String(), ApplicationName: "contract-idp-app", EnvironmentName: str("dev"),
 			ResourceName: "idp", ResourceType: "idp-client", ClientID: str("dev-contract-idp-app"),
-			Password: "secret", CreatedAt: now, Server: "public",
+			Password: "secret", CreatedAt: now, Server: "private",
 		})
 		return map[string]string{"applicationName": "contract-idp-app", "environmentName": "dev"}, false
-
-	case "a database move that finished":
-		moveID := ids.New().String()
-		dropAfter := now.Add(7 * 24 * time.Hour)
-		one := int32(1)
-		counts := []byte(`{"public.flyway_schema_history":4,"public.items":12}`)
-		_, _ = q.InsertDatabaseMove(ctx, store.InsertDatabaseMoveParams{
-			ID: moveID, BatchID: moveID, ApplicationName: "contract-db-app", EnvironmentName: "dev",
-			ResourceName: "db", SourceServer: "public", SourceDatabase: "qits_contract_db_app",
-			TargetServer: "private", TargetDatabase: "qits_contract_db_app",
-			KeptDatabase: str("qits_contract_db_app_moved_202612201700"), Origin: "DEPLOYMENT",
-			State: "MOVED", ServiceName: str("dev-contract-db-app"), ServiceReplicas: &one,
-			SourceCounts: counts, TargetCounts: counts,
-			CreatedAt: now, StartedAt: &now, FinishedAt: &now, DropAfter: &dropAfter,
-		})
-		return map[string]string{"application": "contract-db-app", "id": moveID}, false
-
-	case "a database move that is running":
-		moveID := ids.New().String()
-		one := int32(1)
-		srcBytes := int64(20401094656)
-		freeBytes := int64(64424509440)
-		_, _ = q.InsertDatabaseMove(ctx, store.InsertDatabaseMoveParams{
-			ID: moveID, BatchID: moveID, ApplicationName: "contract-db-app", EnvironmentName: "dev",
-			ResourceName: "db", SourceServer: "public", SourceDatabase: "qits_contract_db_app",
-			TargetServer: "private", TargetDatabase: "qits_contract_db_app",
-			Origin: "DEPLOYMENT", State: "EXTRACTING",
-			ServiceName: str("dev-contract-db-app"), ServiceReplicas: &one,
-			SourceBytes: &srcBytes, TargetFreeBytes: &freeBytes, VolumeFreeBytes: &freeBytes,
-			CreatedAt: now, StartedAt: &now,
-		})
-		return map[string]string{"application": "contract-db-app", "id": moveID}, false
 
 	case "a deployment request held for approval":
 		envID := seedEnv("dev", true)

@@ -300,7 +300,7 @@ func TestDeclaredResources(t *testing.T) {
 		if _, err := h.q.InsertResource(h.ctx, store.InsertResourceParams{
 			ID: ids.New().String(), ApplicationName: "qits-old", EnvironmentName: &envName, ResourceName: "db",
 			ResourceType: resources.TypePostgres, DatabaseName: sp("qits_old"), RoleName: sp("qits_old"), Password: "pw",
-			CreatedAt: time.Now().UTC(), Server: "public",
+			CreatedAt: time.Now().UTC(), Server: resources.ServerPrivate,
 		}); err != nil {
 			t.Fatal(err)
 		}

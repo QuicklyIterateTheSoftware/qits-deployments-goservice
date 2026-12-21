@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 
-	"qits.wohlben.eu/qits-deployments-goservice/internal/dbmoves"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/deploy"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/egress"
@@ -58,7 +57,6 @@ type Handlers struct {
 	HostChecker  HostChecker
 	SplitChecker SplitChecker
 	Deploy       *deploy.Engine
-	DBMoves      *dbmoves.Service
 	Egress       *egress.Service
 	PublicClaims *publicclaims.Service
 	Driver       *swarm.Driver
@@ -479,49 +477,6 @@ func (h *Handlers) Register(mux RouteMux) map[string]bool {
 				return err
 			}
 			domain.WriteJSON(w, http.StatusOK, res)
-			return nil
-		})
-	}
-
-	// --- Feature 5: Database Moves (4 ops) ---
-	if h.DBMoves != nil {
-		reg("POST /deployments/api/database-moves", RolesOpsAgent, false, func(w http.ResponseWriter, r *http.Request) error {
-			var body dbmoves.MoveRequest
-			if err := decodeJSON(r, &body, false); err != nil {
-				return err
-			}
-			res, err := h.DBMoves.RequestMove(r.Context(), body, actorStr(r.Context()))
-			if err != nil {
-				return err
-			}
-			domain.WriteJSON(w, http.StatusAccepted, res)
-			return nil
-		})
-
-		reg("GET /deployments/api/database-moves", RolesOpsAgent, false, func(w http.ResponseWriter, r *http.Request) error {
-			moves, err := h.DBMoves.List(r.Context(), r.URL.Query().Get("application"))
-			if err != nil {
-				return err
-			}
-			domain.WriteJSON(w, http.StatusOK, map[string]any{"moves": moves})
-			return nil
-		})
-
-		reg("GET /deployments/api/database-moves/{id}", RolesOpsAgent, false, func(w http.ResponseWriter, r *http.Request) error {
-			res, err := h.DBMoves.Get(r.Context(), r.PathValue("id"))
-			if err != nil {
-				return err
-			}
-			domain.WriteJSON(w, http.StatusOK, res)
-			return nil
-		})
-
-		reg("POST /deployments/api/database-moves/{id}/abort", RolesOps, false, func(w http.ResponseWriter, r *http.Request) error {
-			res, err := h.DBMoves.Abort(r.Context(), r.PathValue("id"), actorStr(r.Context()))
-			if err != nil {
-				return err
-			}
-			domain.WriteJSON(w, http.StatusAccepted, res)
 			return nil
 		})
 	}

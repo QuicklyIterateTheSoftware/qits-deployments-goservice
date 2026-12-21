@@ -485,8 +485,8 @@ func (e *Engine) executeRetire(ctx context.Context, appName string, tier store.P
 		e.Certs.Release(ctx, appName, svcName)
 	}
 	// The databases stay for now; the retired-database sweep drops them at this date.
-	if e.DBMoves != nil {
-		_ = e.DBMoves.MarkRetired(ctx, appName, tier.Name)
+	if e.DBDrops != nil {
+		_ = e.DBDrops.MarkRetired(ctx, appName, tier.Name)
 	}
 }
 
@@ -667,12 +667,6 @@ func (e *Engine) resolveActiveForAction(ctx context.Context, applicationID, appN
 		if d.Status == "QUEUED" || d.Status == "STARTING" {
 			return store.PdEnvironment{}, store.PdDeployment{}, store.PdDeploymentRequest{}, domain.Conflict(fmt.Sprintf("deployment %s of %s is %s: it decides what runs, so %s waits for it", d.ID, applicationID, d.Status, noun))
 		}
-	}
-	if moves, mErr := q.ListDatabaseMovesUnderWay(ctx, store.ListDatabaseMovesUnderWayParams{
-		ApplicationName: appName, EnvironmentName: tier.Name,
-	}); mErr == nil && len(moves) > 0 {
-		m := moves[0]
-		return store.PdEnvironment{}, store.PdDeployment{}, store.PdDeploymentRequest{}, domain.Conflict(fmt.Sprintf("the database move %s of `%s` of %s is %s: it decides where the data is, so %s waits for it to settle", m.ID, m.ResourceName, appName, m.State, noun))
 	}
 	var active *store.PdDeployment
 	for i := range deps {

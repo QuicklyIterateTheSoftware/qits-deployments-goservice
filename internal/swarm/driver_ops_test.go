@@ -59,7 +59,7 @@ func TestNewDriverFillsEveryUnsetKnobWithTheShippedDefault(t *testing.T) {
 		c.PrivateNetworkSubnet != "10.231.0.0/20" || !slices.Equal(c.ResolverApplications, []string{"qits-dns"}) ||
 		c.ResolvConfPath != "/etc/resolv.conf" || c.HealthInterval != def.HealthInterval ||
 		c.HealthRetries != 3 || c.HealthStartPeriod != 60*time.Second || c.UpdateMonitor != 60*time.Second ||
-		c.HealthTimeout != 180*time.Second || c.SelfMoveTimeout != 10*time.Minute {
+		c.HealthTimeout != 180*time.Second {
 		t.Fatalf("defaults not applied: %+v", c)
 	}
 	if def.Credentials.Dir != DefaultCredentialDir {
@@ -70,7 +70,7 @@ func TestNewDriverFillsEveryUnsetKnobWithTheShippedDefault(t *testing.T) {
 		Binary: "podman", FlatNetwork: "f", PrivateNetwork: "p", PrivateNetworkSubnet: "10.0.0.0/8",
 		ResolverApplications: []string{"x"}, ResolvConfPath: "/r", HealthInterval: time.Second,
 		HealthRetries: 9, HealthStartPeriod: time.Second, UpdateMonitor: time.Second,
-		HealthTimeout: time.Second, SelfMoveTimeout: time.Second,
+		HealthTimeout: time.Second,
 	}
 	r := newScript()
 	d = NewDriver(custom, r)

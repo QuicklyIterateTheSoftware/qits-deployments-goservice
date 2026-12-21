@@ -24,7 +24,7 @@ import (
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/bus"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/certs"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/dbmoves"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/dbdrops"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/egress"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/hostclaims"
@@ -565,10 +565,10 @@ type fakePg struct {
 	calls []string
 }
 
-func (p *fakePg) EnsureDatabase(_ context.Context, server, envName, dbName, roleName, password string, stored *string) (string, error) {
+func (p *fakePg) EnsureDatabase(_ context.Context, envName, dbName, roleName, password string, stored *string) (string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.calls = append(p.calls, "db:"+server+"/"+dbName+"/"+roleName)
+	p.calls = append(p.calls, "db:"+dbName+"/"+roleName)
 	if p.err != nil {
 		return "", p.err
 	}
@@ -578,10 +578,10 @@ func (p *fakePg) EnsureDatabase(_ context.Context, server, envName, dbName, role
 	return password, nil
 }
 
-func (p *fakePg) EnsureMonitorRole(_ context.Context, server, envName, roleName, password string, stored *string) (string, error) {
+func (p *fakePg) EnsureMonitorRole(_ context.Context, envName, roleName, password string, stored *string) (string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.calls = append(p.calls, "monitor:"+server+"/"+roleName)
+	p.calls = append(p.calls, "monitor:"+roleName)
 	if p.err != nil {
 		return "", p.err
 	}
@@ -651,7 +651,7 @@ func newHarness(t *testing.T) *harness {
 		HostClaims:     &hostclaims.Checker{Pool: h.pool, Reader: h.driver, Log: discardLog},
 		SplitCheck:     &splitcheck.Checker{Driver: h.driver, FlatNetwork: "qits-net", PrivateNetwork: "qits-private", Log: discardLog},
 		Resources:      &resources.Provisioner{Pool: h.pool, Pg: h.pg, PlatformDomain: "wohlben.eu", AdminPassword: "admin", Log: discardLog},
-		DBMoves:        &dbmoves.Service{Pool: h.pool, Driver: h.driver, Log: discardLog},
+		DBDrops:        &dbdrops.Service{Pool: h.pool, Driver: h.driver, Log: discardLog},
 		Egress:         &egress.Service{Pool: h.pool, GitHost: gitClient, Log: discardLog},
 		PublicClaims:   &publicclaims.Service{Pool: h.pool, GitHost: gitClient, Driver: h.driver, Log: discardLog},
 		Certs:          &certs.Manager{Pool: h.pool, Client: &peers.CertificatesClient{PublicCertURL: h.certSrv.URL + "/certificates/api/public-certificate", Tokens: staticTokens{}}, Driver: h.driver, PlatformDomain: "wohlben.eu", Log: discardLog},

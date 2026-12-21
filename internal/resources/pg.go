@@ -18,7 +18,6 @@ type ContainerPgAdmin struct {
 	Driver         *swarm.Driver
 	AdminUser      string
 	AdminPassword  string
-	FlatNetwork    string
 	PrivateNetwork string
 	Timeout        time.Duration
 }
@@ -30,21 +29,15 @@ func (a *ContainerPgAdmin) adminUser() string {
 	return "postgres"
 }
 
-func (a *ContainerPgAdmin) networkFor(server string) string {
-	if server == ServerPrivate {
-		if a.PrivateNetwork != "" {
-			return a.PrivateNetwork
-		}
-		return "qits-private"
+func (a *ContainerPgAdmin) network() string {
+	if a.PrivateNetwork != "" {
+		return a.PrivateNetwork
 	}
-	if a.FlatNetwork != "" {
-		return a.FlatNetwork
-	}
-	return "qits-net"
+	return "qits-private"
 }
 
-func (a *ContainerPgAdmin) postgresImage(ctx context.Context, server, envName string) (string, error) {
-	host := ServerHost(server, envName)
+func (a *ContainerPgAdmin) postgresImage(ctx context.Context, envName string) (string, error) {
+	host := ServerHost(envName)
 	info, ok := a.Driver.RunningImage(ctx, host)
 	if !ok || strings.TrimSpace(info.Image) == "" {
 		return "", fmt.Errorf("postgres service %s is not running; cannot provision resources", host)
@@ -53,8 +46,8 @@ func (a *ContainerPgAdmin) postgresImage(ctx context.Context, server, envName st
 }
 
 // EnsureDatabase converges role + database + grants using the 4-arm idempotency matrix.
-func (a *ContainerPgAdmin) EnsureDatabase(ctx context.Context, server, envName, dbName, roleName, freshPassword string, storedPassword *string) (string, error) {
-	image, err := a.postgresImage(ctx, server, envName)
+func (a *ContainerPgAdmin) EnsureDatabase(ctx context.Context, envName, dbName, roleName, freshPassword string, storedPassword *string) (string, error) {
+	image, err := a.postgresImage(ctx, envName)
 	if err != nil {
 		return "", err
 	}
@@ -65,7 +58,7 @@ func (a *ContainerPgAdmin) EnsureDatabase(ctx context.Context, server, envName, 
 		rotateIfExists = false
 	}
 
-	host := ServerHost(server, envName)
+	host := ServerHost(envName)
 	roleAction := fmt.Sprintf(`
 SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '%s') AS role_exists \gset
 \if :role_exists
@@ -103,15 +96,15 @@ psql -v ON_ERROR_STOP=1 -h "$PGHOST" -p %d -U "$PGUSER" -d postgres <<'EOSQL'
 EOSQL
 `, PostgresPort, roleAction)
 
-	if err := a.runOneShot(ctx, server, host, image, script, inEffect); err != nil {
-		return "", fmt.Errorf("provisioning database %s on %s/%s failed: %w", dbName, server, envName, err)
+	if err := a.runOneShot(ctx, host, image, script, inEffect); err != nil {
+		return "", fmt.Errorf("provisioning database %s in %s failed: %w", dbName, envName, err)
 	}
 	return inEffect, nil
 }
 
 // EnsureMonitorRole converges a postgresql-monitor role, pg_monitor grant, connect sweep, and pg_stat_statements.
-func (a *ContainerPgAdmin) EnsureMonitorRole(ctx context.Context, server, envName, roleName, freshPassword string, storedPassword *string) (string, error) {
-	image, err := a.postgresImage(ctx, server, envName)
+func (a *ContainerPgAdmin) EnsureMonitorRole(ctx context.Context, envName, roleName, freshPassword string, storedPassword *string) (string, error) {
+	image, err := a.postgresImage(ctx, envName)
 	if err != nil {
 		return "", err
 	}
@@ -122,7 +115,7 @@ func (a *ContainerPgAdmin) EnsureMonitorRole(ctx context.Context, server, envNam
 		rotateIfExists = false
 	}
 
-	host := ServerHost(server, envName)
+	host := ServerHost(envName)
 	sql := fmt.Sprintf(`
 SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '%s') AS role_exists \gset
 \if :role_exists
@@ -149,8 +142,8 @@ psql -v ON_ERROR_STOP=1 -h "$PGHOST" -p %d -U "$PGUSER" -d postgres <<'EOSQL'
 EOSQL
 `, PostgresPort, sql)
 
-	if err := a.runOneShot(ctx, server, host, image, script, inEffect); err != nil {
-		return "", fmt.Errorf("provisioning monitor role %s on %s/%s failed: %w", roleName, server, envName, err)
+	if err := a.runOneShot(ctx, host, image, script, inEffect); err != nil {
+		return "", fmt.Errorf("provisioning monitor role %s in %s failed: %w", roleName, envName, err)
 	}
 	return inEffect, nil
 }
@@ -162,7 +155,7 @@ func conditionalAlterRole(roleName string, rotate bool) string {
 	return fmt.Sprintf("ALTER ROLE %s WITH LOGIN PASSWORD :'role_password';", roleName)
 }
 
-func (a *ContainerPgAdmin) runOneShot(ctx context.Context, server, pgHost, image, script, rolePassword string) error {
+func (a *ContainerPgAdmin) runOneShot(ctx context.Context, pgHost, image, script, rolePassword string) error {
 	timeout := a.Timeout
 	if timeout <= 0 {
 		timeout = 2 * time.Minute
@@ -182,7 +175,7 @@ func (a *ContainerPgAdmin) runOneShot(ctx context.Context, server, pgHost, image
 		"run", "-d",
 		"--name", cname,
 		"--pull", "never",
-		"--network", a.networkFor(server),
+		"--network", a.network(),
 		"-e", "PGHOST=" + pgHost,
 		"-e", "PGUSER=" + a.adminUser(),
 		"-e", "PGPASSWORD",

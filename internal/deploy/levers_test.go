@@ -30,17 +30,6 @@ func (h *harness) served(app, version string) store.PdDeployment {
 	return d
 }
 
-func (h *harness) moveUnderWay(app, state string) {
-	h.t.Helper()
-	if _, err := h.q.InsertDatabaseMove(h.ctx, store.InsertDatabaseMoveParams{
-		ID: ids.New().String(), BatchID: ids.New().String(), ApplicationName: app, EnvironmentName: h.env.Name,
-		ResourceName: "db", SourceServer: "public", SourceDatabase: "a", TargetServer: "private", TargetDatabase: "a",
-		Origin: "OPERATOR", State: state, CreatedAt: time.Now().UTC(),
-	}); err != nil {
-		h.t.Fatal(err)
-	}
-}
-
 // ---------------------------------------------------------------- scale & restart
 
 func TestScaleRefusals(t *testing.T) {
@@ -214,8 +203,6 @@ func TestStartRedeployRollbackRefusals(t *testing.T) {
 	h := newHarness(t)
 	h.seedDeployment(depSeed{app: "qits-inflight", status: "ACTIVE", version: "1", container: "c"})
 	h.seedDeployment(depSeed{app: "qits-inflight", status: "QUEUED", version: "2"})
-	h.served("qits-moving", "1")
-	h.moveUnderWay("qits-moving", "COPYING")
 	h.seedDeployment(depSeed{app: "qits-failed", status: "FAILED", version: "1"})
 	h.seedDeployment(depSeed{app: "qits-norequest", status: "ACTIVE", version: "1", container: "c"})
 	d := h.seedDeployment(depSeed{app: "qits-norepo", status: "ACTIVE", version: "1", container: "c"})
@@ -241,7 +228,6 @@ func TestStartRedeployRollbackRefusals(t *testing.T) {
 		{"unknown-tier:qits-x", 404, "No such environment: unknown-tier"},
 		{h.appID("qits-none"), 404, "nothing has ever been deployed"},
 		{h.appID("qits-inflight"), 409, "is QUEUED: it decides what runs"},
-		{h.appID("qits-moving"), 409, "the database move"},
 		{h.appID("qits-failed"), 409, "has no ACTIVE deployment"},
 		{h.appID("qits-norequest"), 409, "no release request is on record"},
 		{h.appID("qits-norepo"), 409, "names no released version of a repository"},
@@ -266,7 +252,6 @@ func TestTheStartRedeploysTheNewestActiveVersionOnTheClaimsAsTheyAre(t *testing.
 	h := newHarness(t)
 	h.spec("1.0.0", "routes: /x\n")
 	active := h.served("qits-x", "1.0.0")
-	h.moveUnderWay("qits-x", "MOVED") // a settled move does not block
 	res, err := h.e.Start(h.ctx, h.appID("qits-x"))
 	if err != nil {
 		t.Fatal(err)

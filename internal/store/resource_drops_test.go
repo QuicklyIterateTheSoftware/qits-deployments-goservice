@@ -17,10 +17,10 @@ func seedEnvNamed(t *testing.T, q *Queries, id, name string) {
 	}
 }
 
-func pgRow(t *testing.T, q *Queries, id, app, env, database, server string) {
+func pgRow(t *testing.T, q *Queries, id, app, env, database string) {
 	t.Helper()
 	seedResource(t, q, InsertResourceParams{ID: id, ApplicationName: app, EnvironmentName: &env, ResourceName: "db-" + id,
-		ResourceType: "postgresql", DatabaseName: &database, RoleName: &database, Server: server})
+		ResourceType: "postgresql", DatabaseName: &database, RoleName: &database})
 }
 
 func markIDs[T any](rows []T, id func(T) string) map[string]bool {
@@ -42,23 +42,23 @@ func TestRetiredMeansTheNewestDeploymentIsDecommissionedAndNothingIsLive(t *test
 	seedDeployment(t, q, "d1", "retired", dev, "FAILED")
 	seedDeployment(t, q, "d2", "retired", dev, "SUPERSEDED")
 	seedDeployment(t, q, "d3", "retired", dev, "DECOMMISSIONED")
-	pgRow(t, q, "r-retired", "retired", "dev", "retired_db", "private")
+	pgRow(t, q, "r-retired", "retired", "dev", "retired_db")
 	seedResource(t, q, InsertResourceParams{ID: "r-retired-idp", ApplicationName: "retired", EnvironmentName: ptr("dev"), ResourceName: "login", ResourceType: "idp-client", ClientID: ptr("c")})
 	// Live: the newest deployment is ACTIVE.
 	seedDeployment(t, q, "d4", "live", dev, "DECOMMISSIONED")
 	seedDeployment(t, q, "d5", "live", dev, "ACTIVE")
-	pgRow(t, q, "r-live", "live", "dev", "live_db", "private")
+	pgRow(t, q, "r-live", "live", "dev", "live_db")
 	// Decommissioned newest, but an older row is still ACTIVE: not retired.
 	seedDeployment(t, q, "d6", "odd", dev, "ACTIVE")
 	seedDeployment(t, q, "d7", "odd", dev, "DECOMMISSIONED")
-	pgRow(t, q, "r-odd", "odd", "dev", "odd_db", "private")
+	pgRow(t, q, "r-odd", "odd", "dev", "odd_db")
 	// Never deployed: not retired.
-	pgRow(t, q, "r-never", "never", "dev", "never_db", "private")
+	pgRow(t, q, "r-never", "never", "dev", "never_db")
 	// Retired in stage only: its dev row stays.
 	seedDeployment(t, q, "d8", "split", stage, "DECOMMISSIONED")
 	seedDeployment(t, q, "d9", "split", dev, "ACTIVE")
-	pgRow(t, q, "r-split-dev", "split", "dev", "split_db", "private")
-	pgRow(t, q, "r-split-stage", "split", "stage", "split_db", "private")
+	pgRow(t, q, "r-split-dev", "split", "dev", "split_db")
+	pgRow(t, q, "r-split-stage", "split", "stage", "split_db")
 	// No environment: never marked.
 	seedResource(t, q, InsertResourceParams{ID: "r-noenv", ApplicationName: "retired", ResourceName: "main", ResourceType: "postgresql", DatabaseName: ptr("x"), RoleName: ptr("x")})
 
@@ -91,10 +91,10 @@ func TestRetiredMeansTheNewestDeploymentIsDecommissionedAndNothingIsLive(t *test
 func TestMarkingOnRetireCoversOnlyThatApplicationsPostgresRows(t *testing.T) {
 	ctx := context.Background()
 	q, _ := setup(t)
-	pgRow(t, q, "r-a1", "a", "dev", "a_one", "private")
-	pgRow(t, q, "r-a2", "a", "dev", "a_two", "public")
-	pgRow(t, q, "r-a-stage", "a", "stage", "a_one", "private")
-	pgRow(t, q, "r-b", "b", "dev", "b_one", "private")
+	pgRow(t, q, "r-a1", "a", "dev", "a_one")
+	pgRow(t, q, "r-a2", "a", "dev", "a_two")
+	pgRow(t, q, "r-a-stage", "a", "stage", "a_one")
+	pgRow(t, q, "r-b", "b", "dev", "b_one")
 	seedResource(t, q, InsertResourceParams{ID: "r-a-idp", ApplicationName: "a", EnvironmentName: ptr("dev"), ResourceName: "login", ResourceType: "idp-client", ClientID: ptr("c")})
 
 	rows, err := q.MarkResourcesForDrop(ctx, MarkResourcesForDropParams{DropAfter: at(60), MarkedAt: at(0), Reason: "retired", ApplicationName: "a", EnvironmentName: ptr("dev")})
@@ -119,10 +119,10 @@ func TestDropDatesOfLiveApplicationsAndGoneRowsAreCleared(t *testing.T) {
 	dev := ptr("env-dev")
 	seedDeployment(t, q, "d1", "back", dev, "DECOMMISSIONED")
 	seedDeployment(t, q, "d2", "back", dev, "QUEUED")
-	pgRow(t, q, "r-back", "back", "dev", "back_db", "private")
+	pgRow(t, q, "r-back", "back", "dev", "back_db")
 	seedDeployment(t, q, "d3", "gone", dev, "DECOMMISSIONED")
-	pgRow(t, q, "r-gone", "gone", "dev", "gone_db", "public")
-	pgRow(t, q, "r-never", "never", "dev", "never_db", "public")
+	pgRow(t, q, "r-gone", "gone", "dev", "gone_db")
+	pgRow(t, q, "r-never", "never", "dev", "never_db")
 	for _, app := range []string{"back", "gone", "never"} {
 		if _, err := q.MarkResourcesForDrop(ctx, MarkResourcesForDropParams{DropAfter: at(60), MarkedAt: at(0), Reason: "retired", ApplicationName: app, EnvironmentName: ptr("dev")}); err != nil {
 			t.Fatal(err)
@@ -143,7 +143,7 @@ func TestDropDatesOfLiveApplicationsAndGoneRowsAreCleared(t *testing.T) {
 	if len(unmarked) != 2 || unmarked[0].ID != "r-back" || unmarked[1].ID != "r-never" {
 		t.Fatalf("unmarked %+v", unmarked)
 	}
-	if unmarked[0].ApplicationName != "back" || *unmarked[0].DatabaseName != "back_db" || unmarked[0].Server != "private" || *unmarked[0].EnvironmentName != "dev" {
+	if unmarked[0].ApplicationName != "back" || *unmarked[0].DatabaseName != "back_db" || *unmarked[0].EnvironmentName != "dev" {
 		t.Fatalf("unmarked row %+v", unmarked[0])
 	}
 	if _, err := q.GetResourceDrop(ctx, "r-gone"); err != nil {
@@ -162,14 +162,14 @@ func TestDropDatesOfLiveApplicationsAndGoneRowsAreCleared(t *testing.T) {
 	}
 }
 
-func TestDueDropsAndServerListings(t *testing.T) {
+func TestDueDropsAndEnvironmentListings(t *testing.T) {
 	ctx := context.Background()
 	q, _ := setup(t)
-	pgRow(t, q, "r-late", "a", "dev", "a_db", "private")
-	pgRow(t, q, "r-early", "b", "dev", "b_db", "private")
-	pgRow(t, q, "r-future", "c", "dev", "c_db", "public")
+	pgRow(t, q, "r-late", "a", "dev", "a_db")
+	pgRow(t, q, "r-early", "b", "dev", "b_db")
+	pgRow(t, q, "r-future", "c", "dev", "c_db")
 	seedResource(t, q, InsertResourceParams{ID: "r-idp", ApplicationName: "a", EnvironmentName: ptr("dev"), ResourceName: "login", ResourceType: "idp-client", ClientID: ptr("c")})
-	pgRow(t, q, "r-stage", "a", "stage", "a_db", "private")
+	pgRow(t, q, "r-stage", "a", "stage", "a_db")
 	for app, after := range map[string]int{"a": 20, "b": 10, "c": 90} {
 		if _, err := q.MarkResourcesForDrop(ctx, MarkResourcesForDropParams{DropAfter: at(after), MarkedAt: at(0), Reason: "retired", ApplicationName: app, EnvironmentName: ptr("dev")}); err != nil {
 			t.Fatal(err)
@@ -181,54 +181,29 @@ func TestDueDropsAndServerListings(t *testing.T) {
 		t.Fatal(err)
 	}
 	sameIDs(t, "due", idsOf(due, func(r ListDueResourceDropsRow) string { return r.ID }), []string{"r-early", "r-late"})
-	if d := due[1]; d.ApplicationName != "a" || *d.DatabaseName != "a_db" || *d.RoleName != "a_db" || d.Server != "private" || *d.EnvironmentName != "dev" || !d.DropAfter.Equal(at(20)) || d.Reason != "retired" {
+	if d := due[1]; d.ApplicationName != "a" || *d.DatabaseName != "a_db" || *d.RoleName != "a_db" || *d.EnvironmentName != "dev" || !d.DropAfter.Equal(at(20)) || d.Reason != "retired" {
 		t.Fatalf("due row %+v", d)
 	}
 
-	onPrivate, err := q.ListResourcesOnServer(ctx, ListResourcesOnServerParams{EnvironmentName: ptr("dev"), Server: "private"})
+	inDev, err := q.ListResourcesInEnvironment(ctx, ptr("dev"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	sameIDs(t, "private dev", idsOf(onPrivate, func(r ListResourcesOnServerRow) string { return r.ID }), []string{"r-late", "r-early"})
-	onPublic, _ := q.ListResourcesOnServer(ctx, ListResourcesOnServerParams{EnvironmentName: ptr("dev"), Server: "public"})
-	sameIDs(t, "public dev", idsOf(onPublic, func(r ListResourcesOnServerRow) string { return r.ID }), []string{"r-idp", "r-future"})
+	sameIDs(t, "dev", idsOf(inDev, func(r ListResourcesInEnvironmentRow) string { return r.ID }), []string{"r-late", "r-idp", "r-early", "r-future"})
 }
 
-func TestUndroppedKeptDatabases(t *testing.T) {
+func TestARowWithNoEnvironmentIsInEveryEnvironment(t *testing.T) {
 	ctx := context.Background()
 	q, _ := setup(t)
-	for i, kept := range []*string{ptr("kept_b"), ptr("kept_a"), ptr(""), nil, ptr("kept_dropped"), ptr("kept_a")} {
-		p := InsertDatabaseMoveParams{ID: newID(), BatchID: "b", ApplicationName: "a", EnvironmentName: "dev", ResourceName: "db",
-			SourceServer: "public", SourceDatabase: "s", TargetServer: "private", TargetDatabase: "t", KeptDatabase: kept,
-			Origin: "OPERATOR", State: "MOVED", CreatedAt: at(i)}
-		if kept != nil && *kept == "kept_dropped" {
-			p.DroppedAt = ptr(at(1))
-		}
-		if _, err := q.InsertDatabaseMove(ctx, p); err != nil {
-			t.Fatal(err)
-		}
-	}
-	got, err := q.ListUndroppedKeptDatabases(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sameIDs(t, "kept", got, []string{"kept_a", "kept_b"})
-}
-
-func TestARowWithNoEnvironmentIsOnTheServerInEveryEnvironment(t *testing.T) {
-	ctx := context.Background()
-	q, _ := setup(t)
-	pgRow(t, q, "r-dev", "a", "dev", "a_db", "public")
+	pgRow(t, q, "r-dev", "a", "dev", "a_db")
 	seedResource(t, q, InsertResourceParams{ID: "r-noenv", ApplicationName: "boot", ResourceName: "main", ResourceType: "postgresql",
-		DatabaseName: ptr("a_db"), RoleName: ptr("a_db"), Server: "public"})
-	seedResource(t, q, InsertResourceParams{ID: "r-noenv-private", ApplicationName: "boot", ResourceName: "other", ResourceType: "postgresql",
-		DatabaseName: ptr("b_db"), RoleName: ptr("b_db"), Server: "private"})
+		DatabaseName: ptr("a_db"), RoleName: ptr("a_db")})
 
-	dev, err := q.ListResourcesOnServer(ctx, ListResourcesOnServerParams{EnvironmentName: ptr("dev"), Server: "public"})
+	dev, err := q.ListResourcesInEnvironment(ctx, ptr("dev"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	sameIDs(t, "dev public", idsOf(dev, func(r ListResourcesOnServerRow) string { return r.ID }), []string{"r-dev", "r-noenv"})
-	stage, _ := q.ListResourcesOnServer(ctx, ListResourcesOnServerParams{EnvironmentName: ptr("stage"), Server: "public"})
-	sameIDs(t, "stage public", idsOf(stage, func(r ListResourcesOnServerRow) string { return r.ID }), []string{"r-noenv"})
+	sameIDs(t, "dev", idsOf(dev, func(r ListResourcesInEnvironmentRow) string { return r.ID }), []string{"r-dev", "r-noenv"})
+	stage, _ := q.ListResourcesInEnvironment(ctx, ptr("stage"))
+	sameIDs(t, "stage", idsOf(stage, func(r ListResourcesInEnvironmentRow) string { return r.ID }), []string{"r-noenv"})
 }

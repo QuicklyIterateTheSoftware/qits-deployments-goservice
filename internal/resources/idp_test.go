@@ -126,7 +126,7 @@ func (f *idpFixture) provision(app string) (map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	bs, err := f.prov.EnsureAll(context.Background(), app, f.env, "", spec.ExposurePublic, resolved, nil, nil)
+	bs, err := f.prov.EnsureAll(context.Background(), app, f.env, "", resolved, nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -227,7 +227,7 @@ func TestAbsentPresentRotatesAndWritesTheRow(t *testing.T) {
 	assertList(t, "creates", f.idp.creates)
 	assertList(t, "rotates", f.idp.rotates, cid)
 	r := row(t, f.pool, app, &f.env, "idp")
-	if r == nil || r.Password != "rotated-"+cid || values["CLIENT_SECRET"] != r.Password || *r.ClientID != cid || r.ResourceType != TypeIdpClient || r.Server != ServerPublic {
+	if r == nil || r.Password != "rotated-"+cid || values["CLIENT_SECRET"] != r.Password || *r.ClientID != cid || r.ResourceType != TypeIdpClient || r.Server != ServerPrivate {
 		t.Fatalf("row %+v", r)
 	}
 }

@@ -668,19 +668,6 @@ func TestTheHealthProbe(t *testing.T) {
 	}
 }
 
-func TestASuccessorThatMovesItsDatabasesFirstGetsTheMoveAddedToItsStartPeriod(t *testing.T) {
-	d := newTestDriver(t, newScript())
-	s := baseSpec()
-	s.Resources = []ResourceBinding{{Name: "db", Values: map[string]string{"URL": "jdbc:x", "MOVE": "from"}}}
-	args := d.healthAndUpdateArgs(s, false)
-	if !slices.Equal(valuesOf(args, "--health-start-period"), []string{"660s"}) {
-		t.Fatalf("args %q", args)
-	}
-	if !slices.Contains(valuesOf(createArgv(d, s), "--env"), "QITS_RESOURCE_DB_MOVE=from") {
-		t.Fatal("the move rides the env")
-	}
-}
-
 func TestThePrivateEdgeIsMonitoredForAtLeastItsStartPeriod(t *testing.T) {
 	d := newTestDriver(t, newScript())
 	s := baseSpec()

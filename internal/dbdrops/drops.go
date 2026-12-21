@@ -1,7 +1,12 @@
-package dbmoves
+// Package dbdrops is the retired-database sweep (qits-4313). Retiring an application keeps its
+// Postgres databases. Seven days later this sweep drops each database and its role and deletes
+// the resource row. It also finds applications retired earlier and gives them a drop date.
+package dbdrops
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -14,11 +19,9 @@ import (
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/resources"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
+	"qits.wohlben.eu/qits-integrations-golib/db"
 )
-
-// The retired-database sweep (qits-4313). Retiring an application keeps its Postgres
-// databases. Seven days later this sweep drops each database and its role and deletes the
-// resource row. It also finds applications retired earlier and gives them a drop date.
 
 // DefaultDropDelay is how long a retired application's database is kept before it is dropped.
 const DefaultDropDelay = 7 * 24 * time.Hour
@@ -29,12 +32,50 @@ const (
 	DropReasonFound   = "found-retired"
 )
 
-// ServerSQL runs admin SQL on the database server `server` of environment envName.
+// Service runs the sweep.
+type Service struct {
+	Pool           *db.Pool
+	Driver         *swarm.Driver
+	AdminUser      string
+	AdminPassword  string
+	PrivateNetwork string
+	Log            *slog.Logger
+
+	// DropHold names databases the sweep never drops.
+	DropHold []string
+	// DropDelay is how long a retired application's database is kept; zero means DefaultDropDelay.
+	DropDelay time.Duration
+	// ServerSQL runs admin SQL on the database server; nil means a one-shot psql container.
+	ServerSQL ServerSQL
+}
+
+// ServerSQL runs admin SQL on the database server of environment envName.
 type ServerSQL interface {
 	// Exec runs each statement in order, outside a transaction, and stops at the first error.
-	Exec(ctx context.Context, server, envName string, statements []string) error
+	Exec(ctx context.Context, envName string, statements []string) error
 	// Databases lists every database on the server.
-	Databases(ctx context.Context, server, envName string) ([]string, error)
+	Databases(ctx context.Context, envName string) ([]string, error)
+}
+
+func (s *Service) log() *slog.Logger {
+	if s.Log != nil {
+		return s.Log
+	}
+	return slog.Default()
+}
+
+func (s *Service) adminUser() string {
+	if strings.TrimSpace(s.AdminUser) != "" {
+		return s.AdminUser
+	}
+	return "postgres"
+}
+
+func (s *Service) network() string {
+	if s.PrivateNetwork != "" {
+		return s.PrivateNetwork
+	}
+	return "qits-private"
 }
 
 // safeName is the set of names the sweep puts into SQL. Platform names are lower case with
@@ -116,7 +157,7 @@ func (s *Service) SweepRetiredDatabases(ctx context.Context) {
 	}
 	for _, c := range cancelled {
 		log.Info("retired-database sweep: drop cancelled, the application is no longer retired",
-			"application", c.ApplicationName, "environment", deref(c.EnvironmentName), "server", c.Server,
+			"application", c.ApplicationName, "environment", deref(c.EnvironmentName),
 			"database", deref(c.DatabaseName), "resourceId", c.ID)
 	}
 	marked, err := q.MarkRetiredResourcesForDrop(ctx, store.MarkRetiredResourcesForDropParams{
@@ -136,38 +177,37 @@ func (s *Service) SweepRetiredDatabases(ctx context.Context) {
 		log.Warn("retired-database sweep: could not list due drops", "error", err)
 		return
 	}
-	listings := map[serverKey]map[string]bool{}
+	listings := map[string]map[string]bool{}
 	for _, d := range due {
 		s.dropOne(ctx, exec, q, d, listings)
 	}
 	s.reportUnclaimed(ctx, exec, q, listings)
 }
 
-type serverKey struct{ env, server string }
-
-// databasesOn lists the databases of one server once per sweep. nil means the list is unknown.
-func (s *Service) databasesOn(ctx context.Context, exec ServerSQL, key serverKey, listings map[serverKey]map[string]bool) map[string]bool {
-	if got, ok := listings[key]; ok {
+// databasesOn lists the databases of an environment's server once per sweep. nil means the
+// list is unknown.
+func (s *Service) databasesOn(ctx context.Context, exec ServerSQL, envName string, listings map[string]map[string]bool) map[string]bool {
+	if got, ok := listings[envName]; ok {
 		return got
 	}
-	names, err := exec.Databases(ctx, key.server, key.env)
+	names, err := exec.Databases(ctx, envName)
 	if err != nil {
 		s.log().Warn("retired-database sweep: could not list the databases of a server",
-			"environment", key.env, "server", key.server, "error", err)
-		listings[key] = nil
+			"environment", envName, "error", err)
+		listings[envName] = nil
 		return nil
 	}
 	set := map[string]bool{}
 	for _, n := range names {
 		set[n] = true
 	}
-	listings[key] = set
+	listings[envName] = set
 	return set
 }
 
-func (s *Service) dropOne(ctx context.Context, exec ServerSQL, q *store.Queries, d store.ListDueResourceDropsRow, listings map[serverKey]map[string]bool) {
+func (s *Service) dropOne(ctx context.Context, exec ServerSQL, q *store.Queries, d store.ListDueResourceDropsRow, listings map[string]map[string]bool) {
 	envName, database, role := deref(d.EnvironmentName), deref(d.DatabaseName), deref(d.RoleName)
-	log := s.log().With("application", d.ApplicationName, "environment", envName, "server", d.Server,
+	log := s.log().With("application", d.ApplicationName, "environment", envName,
 		"database", database, "role", role, "resourceId", d.ID, "dropAfter", d.DropAfter.UTC(), "dropReason", d.Reason)
 
 	if database != "" && s.dropHeld(database) {
@@ -178,7 +218,7 @@ func (s *Service) dropOne(ctx context.Context, exec ServerSQL, q *store.Queries,
 		log.Warn("retired-database sweep: this is the deployer's own database, kept with its row")
 		return
 	}
-	others, err := q.ListResourcesOnServer(ctx, store.ListResourcesOnServerParams{EnvironmentName: d.EnvironmentName, Server: d.Server})
+	others, err := q.ListResourcesInEnvironment(ctx, d.EnvironmentName)
 	if err != nil {
 		log.Warn("retired-database sweep: could not read the server's other resources, tried again next sweep", "error", err)
 		return
@@ -197,7 +237,7 @@ func (s *Service) dropOne(ctx context.Context, exec ServerSQL, q *store.Queries,
 	}
 
 	if len(sharedWith) > 0 {
-		s.deleteRow(ctx, q, log, d.ID, "the database is also claimed by "+strings.Join(sharedWith, ", ")+" on this server: kept, only this row goes")
+		s.deleteRow(ctx, q, log, d.ID, "the database is also claimed by "+strings.Join(sharedWith, ", ")+": kept, only this row goes")
 		return
 	}
 
@@ -208,7 +248,7 @@ func (s *Service) dropOne(ctx context.Context, exec ServerSQL, q *store.Queries,
 			log.Warn("retired-database sweep: database name is not safe to put into SQL, left alone")
 			return
 		}
-		listed := s.databasesOn(ctx, exec, serverKey{envName, d.Server}, listings)
+		listed := s.databasesOn(ctx, exec, envName, listings)
 		if listed != nil && !listed[database] {
 			reason = "stale: the database no longer exists on its server"
 		} else {
@@ -227,7 +267,7 @@ func (s *Service) dropOne(ctx context.Context, exec ServerSQL, q *store.Queries,
 	}
 
 	if len(stmts) > 0 {
-		if err := exec.Exec(ctx, d.Server, envName, stmts); err != nil {
+		if err := exec.Exec(ctx, envName, stmts); err != nil {
 			log.Warn("retired-database sweep: drop failed, tried again next sweep", "error", err)
 			return
 		}
@@ -248,59 +288,50 @@ func (s *Service) deleteRow(ctx context.Context, q *store.Queries, log *slog.Log
 }
 
 // reportUnclaimed logs databases that no resource row names. The deployer did not create them,
-// so it never drops them. Every environment's two servers are listed.
-func (s *Service) reportUnclaimed(ctx context.Context, exec ServerSQL, q *store.Queries, listings map[serverKey]map[string]bool) {
+// so it never drops them. Every environment's server is listed.
+func (s *Service) reportUnclaimed(ctx context.Context, exec ServerSQL, q *store.Queries, listings map[string]map[string]bool) {
 	envs, err := q.ListEnvironments(ctx)
 	if err != nil {
 		s.log().Warn("retired-database sweep: could not list environments for the unclaimed-database report", "error", err)
 		return
 	}
-	kept, err := q.ListUndroppedKeptDatabases(ctx)
-	if err != nil {
-		s.log().Warn("retired-database sweep: could not list kept database copies", "error", err)
-		return
-	}
 	for _, env := range envs {
-		for _, server := range []string{resources.ServerPublic, resources.ServerPrivate} {
-			key := serverKey{env.Name, server}
-			listed := s.databasesOn(ctx, exec, key, listings)
-			if listed == nil {
+		listed := s.databasesOn(ctx, exec, env.Name, listings)
+		if listed == nil {
+			continue
+		}
+		envName := env.Name
+		rows, err := q.ListResourcesInEnvironment(ctx, &envName)
+		if err != nil {
+			s.log().Warn("retired-database sweep: could not read the server's resources", "environment", env.Name, "error", err)
+			continue
+		}
+		claimed := map[string]bool{}
+		for _, r := range rows {
+			claimed[deref(r.DatabaseName)] = true
+		}
+		names := make([]string, 0, len(listed))
+		for n := range listed {
+			names = append(names, n)
+		}
+		slices.Sort(names)
+		for _, n := range names {
+			if systemDatabases[n] || claimed[n] {
 				continue
 			}
-			envName := env.Name
-			rows, err := q.ListResourcesOnServer(ctx, store.ListResourcesOnServerParams{EnvironmentName: &envName, Server: server})
-			if err != nil {
-				s.log().Warn("retired-database sweep: could not read the server's resources", "environment", env.Name, "server", server, "error", err)
-				continue
-			}
-			claimed := map[string]bool{}
-			for _, r := range rows {
-				claimed[deref(r.DatabaseName)] = true
-			}
-			names := make([]string, 0, len(listed))
-			for n := range listed {
-				names = append(names, n)
-			}
-			slices.Sort(names)
-			for _, n := range names {
-				if systemDatabases[n] || claimed[n] || slices.Contains(kept, n) {
-					continue
-				}
-				s.log().Warn("retired-database sweep: database has no resource row; reported, never dropped",
-					"environment", env.Name, "server", server, "database", n)
-			}
+			s.log().Warn("retired-database sweep: database has no resource row; reported, never dropped",
+				"environment", env.Name, "database", n)
 		}
 	}
 }
 
-// containerSQL runs psql in a one-shot container of the server's own image, the same way the
-// kept-database drop of a move does.
+// containerSQL runs psql in a one-shot container of the server's own image.
 type containerSQL struct{ s *Service }
 
 var errServerNotRunning = errors.New("the database server is not running")
 
-func (c containerSQL) image(ctx context.Context, server, envName string) (string, string, error) {
-	host := resources.ServerHost(server, envName)
+func (c containerSQL) image(ctx context.Context, envName string) (string, string, error) {
+	host := resources.ServerHost(envName)
 	info, ok := c.s.Driver.RunningImage(ctx, host)
 	if !ok || info.Image == "" {
 		return "", "", fmt.Errorf("%w: %s", errServerNotRunning, host)
@@ -308,8 +339,8 @@ func (c containerSQL) image(ctx context.Context, server, envName string) (string
 	return host, info.Image, nil
 }
 
-func (c containerSQL) Exec(ctx context.Context, server, envName string, statements []string) error {
-	host, image, err := c.image(ctx, server, envName)
+func (c containerSQL) Exec(ctx context.Context, envName string, statements []string) error {
+	host, image, err := c.image(ctx, envName)
 	if err != nil {
 		return err
 	}
@@ -319,16 +350,17 @@ func (c containerSQL) Exec(ctx context.Context, server, envName string, statemen
 		// Names passed safeName, so the statement holds no single quote.
 		fmt.Fprintf(&b, "psql -v ON_ERROR_STOP=1 -h \"$PGHOST\" -p 5432 -U \"$PGUSER\" -d postgres -c '%s'\n", st)
 	}
-	return c.s.runScript(ctx, server, host, image, "drop-retired", "retired-"+server, b.String())
+	_, err = c.s.runScript(ctx, host, image, "drop-retired", b.String(), false)
+	return err
 }
 
-func (c containerSQL) Databases(ctx context.Context, server, envName string) ([]string, error) {
-	host, image, err := c.image(ctx, server, envName)
+func (c containerSQL) Databases(ctx context.Context, envName string) ([]string, error) {
+	host, image, err := c.image(ctx, envName)
 	if err != nil {
 		return nil, err
 	}
 	script := "set -eu\npsql -v ON_ERROR_STOP=1 -h \"$PGHOST\" -p 5432 -U \"$PGUSER\" -d postgres -At -c 'SELECT datname FROM pg_database ORDER BY 1'\n"
-	out, err := c.s.runScriptOutput(ctx, server, host, image, "list-databases", "retired-"+server, script, true)
+	out, err := c.s.runScript(ctx, host, image, "list-databases", script, true)
 	if err != nil {
 		return nil, err
 	}
@@ -339,6 +371,57 @@ func (c containerSQL) Databases(ctx context.Context, server, envName string) ([]
 		}
 	}
 	return names, nil
+}
+
+// runScript runs script in a one-shot container on the server's network. With wantOutput it
+// returns the container's standard output once the script succeeds.
+func (s *Service) runScript(ctx context.Context, pgHost, image, purpose, script string, wantOutput bool) (string, error) {
+	var b [6]byte
+	_, _ = rand.Read(b[:])
+	cname := fmt.Sprintf("qits-dbdrop-%s-%s", purpose, hex.EncodeToString(b[:]))
+	env := append(s.Driver.Cfg.Credentials.ChildEnv(), "PGPASSWORD="+s.AdminPassword)
+	args := []string{
+		"run", "-d",
+		"--name", cname,
+		"--pull", "never",
+		"--network", s.network(),
+		"-e", "PGHOST=" + pgHost,
+		"-e", "PGUSER=" + s.adminUser(),
+		"-e", "PGPASSWORD",
+		"--entrypoint", "sh",
+		image, "-c", script,
+	}
+	res, err := s.Driver.Runner.Run(ctx, env, "", s.Driver.Cfg.Binary, args...)
+	if err != nil {
+		return "", err
+	}
+	if res.ExitCode != 0 {
+		return "", fmt.Errorf("docker run failed: %s", strings.ReplaceAll(res.Combined(), s.AdminPassword, "***"))
+	}
+	defer func() {
+		rmCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		_, _ = s.Driver.Runner.Run(rmCtx, s.Driver.Cfg.Credentials.ChildEnv(), "", s.Driver.Cfg.Binary, "rm", "-f", cname)
+	}()
+	wRes, err := s.Driver.Runner.Run(ctx, s.Driver.Cfg.Credentials.ChildEnv(), "", s.Driver.Cfg.Binary, "wait", cname)
+	if err != nil {
+		return "", err
+	}
+	if wRes.ExitCode != 0 || strings.TrimSpace(wRes.Stdout) != "0" {
+		lRes, _ := s.Driver.Runner.Run(ctx, s.Driver.Cfg.Credentials.ChildEnv(), "", s.Driver.Cfg.Binary, "logs", "--tail", "500", cname)
+		return "", fmt.Errorf("psql container exited %s: %s", strings.TrimSpace(wRes.Stdout), strings.ReplaceAll(lRes.Combined(), s.AdminPassword, "***"))
+	}
+	if !wantOutput {
+		return "", nil
+	}
+	oRes, err := s.Driver.Runner.Run(ctx, s.Driver.Cfg.Credentials.ChildEnv(), "", s.Driver.Cfg.Binary, "logs", cname)
+	if err != nil {
+		return "", err
+	}
+	if oRes.ExitCode != 0 {
+		return "", fmt.Errorf("reading the output of %s failed: %s", cname, strings.ReplaceAll(oRes.Combined(), s.AdminPassword, "***"))
+	}
+	return oRes.Stdout, nil
 }
 
 func deref(p *string) string {

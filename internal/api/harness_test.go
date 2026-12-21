@@ -18,7 +18,6 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"qits.wohlben.eu/qits-deployments-goservice/internal/dbmoves"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/deploy"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/egress"
@@ -164,7 +163,7 @@ func migratedPool(t *testing.T) *db.Pool {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, `TRUNCATE pd_service_link, pd_service, pd_environment, pd_deployment, pd_deployment_request,
-		pd_owed_release, pd_resource, pd_setting, pd_decommission, pd_database_move`); err != nil {
+		pd_owed_release, pd_resource, pd_setting, pd_decommission`); err != nil {
 		t.Fatal(err)
 	}
 	return pool
@@ -201,7 +200,6 @@ func newHarness(t *testing.T, pool *db.Pool, validator *auth.Validator, disableA
 		HostChecker:  hosts,
 		SplitChecker: split,
 		Deploy:       deploy.NewEngine(&deploy.Engine{Pool: pool, PlatformDomain: "example.test"}),
-		DBMoves:      &dbmoves.Service{Pool: pool},
 		Egress:       &egress.Service{Pool: pool},
 		PublicClaims: &publicclaims.Service{Pool: pool},
 		Driver:       driver,

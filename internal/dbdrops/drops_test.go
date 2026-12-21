@@ -1,26 +1,175 @@
-package dbmoves
+package dbdrops
 
 import (
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/resources"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
+	"qits.wohlben.eu/qits-deployments-goservice/migrations"
+	"qits.wohlben.eu/qits-integrations-golib/db"
 	"qits.wohlben.eu/qits-integrations-golib/ids"
 	"qits.wohlben.eu/qits-integrations-golib/pgtest"
 )
 
 // The retired-database sweep (qits-4313). realSQL runs the sweep's statements on the test's own
 // Postgres server, so every drop below is a real DROP DATABASE and DROP ROLE.
+
+func TestMain(m *testing.M) { os.Exit(pgtest.Run(m)) }
+
+// --- a fake docker -------------------------------------------------------------------------------
+
+type call struct {
+	Env  []string
+	Args []string
+}
+
+// fakeDocker answers RunningImage for the hosts in running and runs one-shot scripts.
+type fakeDocker struct {
+	mu        sync.Mutex
+	calls     []call
+	running   map[string]string // service -> image
+	waitOut   string
+	logsOut   string // output of a plain `logs <name>`
+	logsFails bool
+	logsErr   error
+}
+
+func (d *fakeDocker) Run(_ context.Context, env []string, _ string, _ string, args ...string) (swarm.CmdResult, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.calls = append(d.calls, call{Env: append([]string(nil), env...), Args: append([]string(nil), args...)})
+	switch args[0] {
+	case "service":
+		if img, ok := d.running[args[len(args)-1]]; ok {
+			return swarm.CmdResult{Stdout: img + "|||"}, nil
+		}
+		return swarm.CmdResult{ExitCode: 1, Stderr: "no such service"}, nil
+	case "run":
+		return swarm.CmdResult{}, nil
+	case "wait":
+		out := d.waitOut
+		if out == "" {
+			out = "0"
+		}
+		return swarm.CmdResult{Stdout: out}, nil
+	case "logs":
+		if len(args) == 2 {
+			if d.logsErr != nil {
+				return swarm.CmdResult{}, d.logsErr
+			}
+			if d.logsFails {
+				return swarm.CmdResult{ExitCode: 1, Stderr: "no such container admin-pw"}, nil
+			}
+			return swarm.CmdResult{Stdout: d.logsOut}, nil
+		}
+		return swarm.CmdResult{Stdout: "ERROR: database is being accessed by other users admin-pw"}, nil
+	case "rm":
+		return swarm.CmdResult{}, nil
+	}
+	return swarm.CmdResult{ExitCode: 1}, errors.New("unexpected docker call")
+}
+
+func (d *fakeDocker) verbs(verb string) [][]string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var out [][]string
+	for _, c := range d.calls {
+		if c.Args[0] == verb {
+			out = append(out, c.Args)
+		}
+	}
+	return out
+}
+
+// --- the deployer's database ---------------------------------------------------------------------
+
+type fixture struct {
+	t      *testing.T
+	pool   *db.Pool
+	q      *store.Queries
+	envID  string
+	env    string
+	docker *fakeDocker
+	svc    *Service
+}
+
+func openPool(t *testing.T) *db.Pool {
+	t.Helper()
+	ctx := context.Background()
+	cfg, err := pgxpool.ParseConfig(pgtest.DSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.Open(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	if _, err := db.Migrate(ctx, pool, migrations.FS, db.MigrateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	return pool
+}
+
+// newFixture starts from empty tables, so tests sharing the package database do not see each
+// other's environments.
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	pool := openPool(t)
+	if _, err := pool.Exec(context.Background(), `TRUNCATE pd_environment, pd_resource, pd_deployment, pd_deployment_request CASCADE`); err != nil {
+		t.Fatal(err)
+	}
+	f := &fixture{t: t, pool: pool, q: store.New(pool), envID: ids.New().String(), env: "dev",
+		docker: &fakeDocker{running: map[string]string{}}}
+	if _, err := f.q.InsertEnvironment(context.Background(), store.InsertEnvironmentParams{
+		ID: f.envID, Name: f.env, Network: "qits-net", Designated: true, CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.svc = &Service{Pool: pool, Driver: swarm.NewDriver(swarm.Config{}, f.docker), AdminPassword: "admin-pw"}
+	return f
+}
+
+func (f *fixture) claim(application, env, name, database string) string {
+	f.t.Helper()
+	id := ids.New().String()
+	if _, err := f.q.InsertResource(context.Background(), store.InsertResourceParams{
+		ID: id, ApplicationName: application, EnvironmentName: &env, ResourceName: name, ResourceType: resources.TypePostgres,
+		DatabaseName: &database, RoleName: &database, Password: "pw", CreatedAt: time.Now().UTC(), Server: resources.ServerPrivate,
+	}); err != nil {
+		f.t.Fatal(err)
+	}
+	return id
+}
+
+func (f *fixture) deployment(application, status string, ver *string) string {
+	f.t.Helper()
+	id := ids.New().String()
+	if _, err := f.q.InsertDeployment(context.Background(), store.InsertDeploymentParams{
+		ID: id, ApplicationName: application, EnvironmentID: &f.envID, Status: status, CreatedAt: time.Now().UTC(), Version: ver,
+	}); err != nil {
+		f.t.Fatal(err)
+	}
+	return id
+}
+
+func s(v string) *string { return &v }
+
+func (f *fixture) serverRunning() {
+	f.docker.running[resources.ServerHost(f.env)] = "registry.example/qits/pg:1"
+}
 
 // --- log capture ---------------------------------------------------------------------------------
 
@@ -111,9 +260,9 @@ func (r *realSQL) conn(ctx context.Context) *pgx.Conn {
 	return c
 }
 
-func (r *realSQL) Exec(ctx context.Context, server, envName string, statements []string) error {
+func (r *realSQL) Exec(ctx context.Context, envName string, statements []string) error {
 	r.mu.Lock()
-	r.execs = append(r.execs, append([]string{server + "@" + envName}, statements...))
+	r.execs = append(r.execs, append([]string{envName}, statements...))
 	fail := r.fail
 	r.mu.Unlock()
 	if fail != nil {
@@ -129,7 +278,7 @@ func (r *realSQL) Exec(ctx context.Context, server, envName string, statements [
 	return nil
 }
 
-func (r *realSQL) Databases(ctx context.Context, _, _ string) ([]string, error) {
+func (r *realSQL) Databases(ctx context.Context, _ string) ([]string, error) {
 	if r.listFail != nil {
 		return nil, r.listFail
 	}
@@ -251,9 +400,9 @@ func (d *dropFixture) dropDate(id string) (store.PdResourceDrop, bool) {
 // AC 1: retiring gives each Postgres resource a drop date seven days later.
 func TestMarkRetiredGivesADropDateSevenDaysOut(t *testing.T) {
 	d := newDropFixture(t)
-	one := d.claim("gone", d.env, "db", "qits_gone", resources.ServerPrivate)
-	two := d.claim("gone", d.env, "events", "qits_gone_events", resources.ServerPrivate)
-	other := d.claim("other", d.env, "db", "qits_other", resources.ServerPrivate)
+	one := d.claim("gone", d.env, "db", "qits_gone")
+	two := d.claim("gone", d.env, "events", "qits_gone_events")
+	other := d.claim("other", d.env, "db", "qits_other")
 	before := time.Now().UTC().Add(-time.Millisecond) // Postgres keeps microseconds
 	if err := d.svc.MarkRetired(context.Background(), "gone", d.env); err != nil {
 		t.Fatal(err)
@@ -281,7 +430,7 @@ func TestTheSweepDatesApplicationsRetiredEarlier(t *testing.T) {
 	name := unique("qits_t_early")
 	d.sql.create(name)
 	d.retire("early")
-	id := d.claim("early", d.env, "db", name, resources.ServerPrivate)
+	id := d.claim("early", d.env, "db", name)
 	before := time.Now().UTC().Add(-time.Millisecond) // Postgres keeps microseconds
 
 	d.svc.SweepRetiredDatabases(context.Background())
@@ -302,7 +451,7 @@ func TestTheSweepDropsDatabaseAndRoleAfterTheDate(t *testing.T) {
 	name := unique("qits_t_gone")
 	d.sql.create(name)
 	d.retire("gone")
-	id := d.claim("gone", d.env, "db", name, resources.ServerPrivate)
+	id := d.claim("gone", d.env, "db", name)
 	d.due(id)
 
 	d.svc.SweepRetiredDatabases(context.Background())
@@ -316,10 +465,10 @@ func TestTheSweepDropsDatabaseAndRoleAfterTheDate(t *testing.T) {
 	if _, ok := d.dropDate(id); ok {
 		t.Fatal("date cleared with the row")
 	}
-	if len(d.sql.execs) != 1 || d.sql.execs[0][0] != "private@dev" {
+	if len(d.sql.execs) != 1 || d.sql.execs[0][0] != "dev" {
 		t.Fatalf("execs %v", d.sql.execs)
 	}
-	fields := map[string]string{"application": "gone", "environment": "dev", "server": "private", "database": name, "role": name, "resourceId": id}
+	fields := map[string]string{"application": "gone", "environment": "dev", "database": name, "role": name, "resourceId": id}
 	if len(d.logs.find("sweep: dropped", fields)) != 1 {
 		t.Fatalf("drop logged: %+v", d.logs.lines)
 	}
@@ -328,15 +477,15 @@ func TestTheSweepDropsDatabaseAndRoleAfterTheDate(t *testing.T) {
 	}
 }
 
-// AC 4: a database also claimed on the same server is never dropped; only the retired row goes.
+// AC 4: a database another row also claims is never dropped; only the retired row goes.
 func TestASharedDatabaseIsKeptAndOnlyTheRetiredRowGoes(t *testing.T) {
 	d := newDropFixture(t)
 	name := unique("qits_t_shared")
 	d.sql.create(name)
 	d.retire("java-app")
-	retired := d.claim("java-app", d.env, "db", name, resources.ServerPrivate)
+	retired := d.claim("java-app", d.env, "db", name)
 	d.deployment("go-app", "ACTIVE", s("1"))
-	live := d.claim("go-app", d.env, "db", name, resources.ServerPrivate)
+	live := d.claim("go-app", d.env, "db", name)
 	d.due(retired)
 
 	d.svc.SweepRetiredDatabases(context.Background())
@@ -355,31 +504,13 @@ func TestASharedDatabaseIsKeptAndOnlyTheRetiredRowGoes(t *testing.T) {
 	}
 }
 
-// The same database name on the other server is a different database: it does not count.
-func TestTheSameNameOnTheOtherServerIsNotShared(t *testing.T) {
-	d := newDropFixture(t)
-	name := unique("qits_t_other")
-	d.sql.create(name)
-	d.retire("gone")
-	retired := d.claim("gone", d.env, "db", name, resources.ServerPrivate)
-	d.deployment("live", "ACTIVE", s("1"))
-	d.claim("live", d.env, "db", name, resources.ServerPublic)
-	d.due(retired)
-
-	d.svc.SweepRetiredDatabases(context.Background())
-
-	if d.sql.exists("database", name) || d.rowExists(retired) {
-		t.Fatal("dropped: the live claim is on another server")
-	}
-}
-
 // A role another row still uses is kept even when the database goes.
 func TestASharedRoleIsKept(t *testing.T) {
 	d := newDropFixture(t)
 	name := unique("qits_t_role")
 	d.sql.create(name)
 	d.retire("gone")
-	retired := d.claim("gone", d.env, "db", name, resources.ServerPrivate)
+	retired := d.claim("gone", d.env, "db", name)
 	other := unique("qits_t_other")
 	ctx := context.Background()
 	if _, err := d.q.InsertResource(ctx, store.InsertResourceParams{
@@ -401,27 +532,27 @@ func TestASharedRoleIsKept(t *testing.T) {
 }
 
 // noEnvClaim seeds a row with no environment, as boot registration leaves for the deployer itself.
-func (d *dropFixture) noEnvClaim(application, database, role, server string) string {
+func (d *dropFixture) noEnvClaim(application, database, role string) string {
 	d.t.Helper()
 	id := ids.New().String()
 	if _, err := d.q.InsertResource(context.Background(), store.InsertResourceParams{
 		ID: id, ApplicationName: application, ResourceName: "db-" + id, ResourceType: resources.TypePostgres,
-		DatabaseName: &database, RoleName: &role, Password: "pw", CreatedAt: time.Now().UTC(), Server: server,
+		DatabaseName: &database, RoleName: &role, Password: "pw", CreatedAt: time.Now().UTC(), Server: resources.ServerPrivate,
 	}); err != nil {
 		d.t.Fatal(err)
 	}
 	return id
 }
 
-// A row with no environment claims its database on that server in every environment, as the
+// A row with no environment claims its database in every environment, as the
 // provisioner holds: the database and role stay, only the retired row goes.
 func TestADatabaseClaimedByARowWithNoEnvironmentIsKept(t *testing.T) {
 	d := newDropFixture(t)
 	name := unique("qits_t_noenv")
 	d.sql.create(name)
 	d.retire("java-app")
-	retired := d.claim("java-app", d.env, "db", name, resources.ServerPublic)
-	boot := d.noEnvClaim("boot-app", name, unique("qits_t_bootrole"), resources.ServerPublic)
+	retired := d.claim("java-app", d.env, "db", name)
+	boot := d.noEnvClaim("boot-app", name, unique("qits_t_bootrole"))
 	d.due(retired)
 
 	d.svc.SweepRetiredDatabases(context.Background())
@@ -442,8 +573,8 @@ func TestARoleClaimedByARowWithNoEnvironmentIsKept(t *testing.T) {
 	name := unique("qits_t_noenvrole")
 	d.sql.create(name)
 	d.retire("gone")
-	retired := d.claim("gone", d.env, "db", name, resources.ServerPrivate)
-	d.noEnvClaim("boot-app", unique("qits_t_bootdb"), name, resources.ServerPrivate)
+	retired := d.claim("gone", d.env, "db", name)
+	d.noEnvClaim("boot-app", unique("qits_t_bootdb"), name)
 	d.due(retired)
 
 	d.svc.SweepRetiredDatabases(context.Background())
@@ -462,7 +593,7 @@ func TestAHeldDatabaseIsNeverDropped(t *testing.T) {
 	name := unique("qits_t_held")
 	d.sql.create(name)
 	d.retire("gone")
-	id := d.claim("gone", d.env, "db", name, resources.ServerPrivate)
+	id := d.claim("gone", d.env, "db", name)
 	d.due(id)
 	d.svc.DropHold = []string{"qits_other", name}
 
@@ -491,7 +622,7 @@ func TestAStaleRowIsDeletedAtItsDate(t *testing.T) {
 	d := newDropFixture(t)
 	name := unique("qits_t_stale")
 	d.retire("gone")
-	id := d.claim("gone", d.env, "db", name, resources.ServerPublic)
+	id := d.claim("gone", d.env, "db", name)
 	d.due(id)
 
 	d.svc.SweepRetiredDatabases(context.Background())
@@ -514,7 +645,7 @@ func TestADeployBeforeTheDateCancelsTheDrop(t *testing.T) {
 	name := unique("qits_t_back")
 	d.sql.create(name)
 	d.retire("back")
-	id := d.claim("back", d.env, "db", name, resources.ServerPrivate)
+	id := d.claim("back", d.env, "db", name)
 	d.due(id)
 	d.deployment("back", "QUEUED", s("3"))
 
@@ -537,7 +668,7 @@ func TestAFailedRetiredDropIsTriedAgain(t *testing.T) {
 	name := unique("qits_t_retry")
 	d.sql.create(name)
 	d.retire("gone")
-	id := d.claim("gone", d.env, "db", name, resources.ServerPrivate)
+	id := d.claim("gone", d.env, "db", name)
 	d.due(id)
 	d.sql.fail = errors.New("server busy")
 
@@ -565,7 +696,7 @@ func TestDroppingWhatIsGoneSucceeds(t *testing.T) {
 	d := newDropFixture(t)
 	name := unique("qits_t_blind")
 	d.retire("gone")
-	id := d.claim("gone", d.env, "db", name, resources.ServerPrivate)
+	id := d.claim("gone", d.env, "db", name)
 	d.due(id)
 	d.sql.listFail = errors.New("cannot list")
 
@@ -582,42 +713,34 @@ func TestDroppingWhatIsGoneSucceeds(t *testing.T) {
 	}
 }
 
-// AC 10: a database with no row is reported and never dropped. Kept move copies and system
-// databases are not reported.
+// AC 10: a database with no row is reported and never dropped. System databases are not
+// reported.
 func TestADatabaseWithNoRowIsReportedNotDropped(t *testing.T) {
 	d := newDropFixture(t)
 	orphan := unique("qits_t_orphan")
-	kept := unique("qits_t_kept")
 	claimed := unique("qits_t_claimed")
 	noEnv := unique("qits_t_noenvonly")
-	for _, n := range []string{orphan, kept, claimed, noEnv} {
+	for _, n := range []string{orphan, claimed, noEnv} {
 		d.sql.create(n)
 	}
-	d.claim("live", d.env, "db", claimed, resources.ServerPrivate)
-	d.noEnvClaim("boot-app", noEnv, noEnv, resources.ServerPublic)
-	d.noEnvClaim("boot-app", noEnv, noEnv, resources.ServerPrivate)
-	d.stage("MOVED", func(p *store.InsertDatabaseMoveParams) { p.KeptDatabase = &kept })
+	d.claim("live", d.env, "db", claimed)
+	d.noEnvClaim("boot-app", noEnv, noEnv)
 
 	d.svc.SweepRetiredDatabases(context.Background())
 
 	if !d.sql.exists("database", orphan) || len(d.sql.execs) != 0 {
 		t.Fatal("never dropped")
 	}
-	for _, server := range []string{"public", "private"} {
-		got := d.logs.find("has no resource row", map[string]string{"database": orphan, "server": server, "environment": "dev"})
-		if len(got) != 1 || got[0].level != slog.LevelWarn {
-			t.Fatalf("%s: reported %+v", server, got)
-		}
+	if got := d.logs.find("has no resource row", map[string]string{"database": orphan, "environment": "dev"}); len(got) != 1 || got[0].level != slog.LevelWarn {
+		t.Fatalf("reported %+v", got)
 	}
-	if len(d.logs.find("has no resource row", map[string]string{"database": claimed, "server": "private"})) != 0 {
-		t.Fatal("a claimed database is not reported on its own server")
+	if len(d.logs.find("has no resource row", map[string]string{"database": claimed})) != 0 {
+		t.Fatal("a claimed database is not reported")
 	}
-	for _, server := range []string{"public", "private"} {
-		if len(d.logs.find("has no resource row", map[string]string{"database": noEnv, "server": server})) != 0 {
-			t.Fatalf("%s: a database a row with no environment claims is not reported", server)
-		}
+	if len(d.logs.find("has no resource row", map[string]string{"database": noEnv})) != 0 {
+		t.Fatal("a database a row with no environment claims is not reported")
 	}
-	for _, quiet := range []string{kept, "postgres", "template1"} {
+	for _, quiet := range []string{"postgres", "template1"} {
 		if len(d.logs.find("has no resource row", map[string]string{"database": quiet})) != 0 {
 			t.Fatalf("%s is not reported", quiet)
 		}
@@ -629,7 +752,7 @@ func TestADatabaseWithNoRowIsReportedNotDropped(t *testing.T) {
 func TestNamesThatAreNotSafeAreLeftAlone(t *testing.T) {
 	d := newDropFixture(t)
 	d.retire("gone")
-	badDB := d.claim("gone", d.env, "db", `bad'name`, resources.ServerPrivate)
+	badDB := d.claim("gone", d.env, "db", `bad'name`)
 	d.due(badDB)
 	ctx := context.Background()
 	good := unique("qits_t_good")
@@ -659,7 +782,7 @@ func TestTheDeployersOwnDatabaseIsNeverDropped(t *testing.T) {
 		t.Fatal("the pool names its database")
 	}
 	d.retire("old-deployer")
-	id := d.claim("old-deployer", d.env, "db", own, resources.ServerPrivate)
+	id := d.claim("old-deployer", d.env, "db", own)
 	d.due(id)
 	d.svc.SweepRetiredDatabases(context.Background())
 	if len(d.sql.execs) != 0 || !d.rowExists(id) || !d.sql.exists("database", own) {
@@ -706,6 +829,12 @@ func TestTheSweepNeedsAServer(t *testing.T) {
 	if deref(nil) != "" {
 		t.Fatal("deref")
 	}
+	if (&Service{}).adminUser() != "postgres" || (&Service{AdminUser: "admin"}).adminUser() != "admin" {
+		t.Fatal("admin user")
+	}
+	if (&Service{}).network() != "qits-private" || (&Service{PrivateNetwork: "priv"}).network() != "priv" {
+		t.Fatal("network")
+	}
 }
 
 func TestStoreFailuresStopTheSweepQuietly(t *testing.T) {
@@ -724,11 +853,11 @@ func TestStoreFailuresStopTheSweepQuietly(t *testing.T) {
 
 func TestContainerSQLRunsPsqlInTheServersImage(t *testing.T) {
 	f := newFixture(t)
-	f.privateRunning()
+	f.serverRunning()
 	c := containerSQL{s: f.svc}
 	ctx := context.Background()
 
-	if err := c.Exec(ctx, resources.ServerPrivate, f.env, []string{`DROP DATABASE IF EXISTS "qits_x";`, `DROP ROLE IF EXISTS "qits_x";`}); err != nil {
+	if err := c.Exec(ctx, f.env, []string{`DROP DATABASE IF EXISTS "qits_x";`, `DROP ROLE IF EXISTS "qits_x";`}); err != nil {
 		t.Fatal(err)
 	}
 	runs := f.docker.verbs("run")
@@ -737,7 +866,7 @@ func TestContainerSQLRunsPsqlInTheServersImage(t *testing.T) {
 	}
 	args := strings.Join(runs[0], " ")
 	for _, want := range []string{
-		"--name qits-dbmove-drop-retired-", "--network qits-private", "-e PGHOST=dev-qits-oci-postgresql-private",
+		"--name qits-dbdrop-drop-retired-", "--network qits-private", "-e PGHOST=dev-qits-oci-postgresql-private",
 		"registry.example/qits/pg:1 -c set -eu",
 		`-d postgres -c 'DROP DATABASE IF EXISTS "qits_x";'`, `-d postgres -c 'DROP ROLE IF EXISTS "qits_x";'`,
 	} {
@@ -749,20 +878,20 @@ func TestContainerSQLRunsPsqlInTheServersImage(t *testing.T) {
 		t.Fatal("the password stays out of argv")
 	}
 
-	if err := c.Exec(ctx, resources.ServerPublic, f.env, []string{"SELECT 1;"}); !errors.Is(err, errServerNotRunning) {
+	if err := c.Exec(ctx, "prod", []string{"SELECT 1;"}); !errors.Is(err, errServerNotRunning) {
 		t.Fatalf("not running: %v", err)
 	}
-	if _, err := c.Databases(ctx, resources.ServerPublic, f.env); !errors.Is(err, errServerNotRunning) {
+	if _, err := c.Databases(ctx, "prod"); !errors.Is(err, errServerNotRunning) {
 		t.Fatalf("not running: %v", err)
 	}
 }
 
 func TestContainerSQLListsDatabasesFromTheContainerOutput(t *testing.T) {
 	f := newFixture(t)
-	f.privateRunning()
+	f.serverRunning()
 	f.docker.logsOut = "postgres\ntemplate0\n\n qits_a \nqits_b\n"
 	c := containerSQL{s: f.svc}
-	names, err := c.Databases(context.Background(), resources.ServerPrivate, f.env)
+	names, err := c.Databases(context.Background(), f.env)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -770,7 +899,7 @@ func TestContainerSQLListsDatabasesFromTheContainerOutput(t *testing.T) {
 		t.Fatalf("names %q", names)
 	}
 	args := strings.Join(f.docker.verbs("run")[0], " ")
-	if !strings.Contains(args, "--name qits-dbmove-list-databases-") || !strings.Contains(args, "-At -c 'SELECT datname FROM pg_database ORDER BY 1'") {
+	if !strings.Contains(args, "--name qits-dbdrop-list-databases-") || !strings.Contains(args, "-At -c 'SELECT datname FROM pg_database ORDER BY 1'") {
 		t.Fatalf("argv %s", args)
 	}
 	if logs := f.docker.verbs("logs"); len(logs) != 1 || len(logs[0]) != 2 {
@@ -778,15 +907,15 @@ func TestContainerSQLListsDatabasesFromTheContainerOutput(t *testing.T) {
 	}
 
 	f.docker.logsFails = true
-	if _, err := c.Databases(context.Background(), resources.ServerPrivate, f.env); err == nil || strings.Contains(err.Error(), "admin-pw") {
+	if _, err := c.Databases(context.Background(), f.env); err == nil || strings.Contains(err.Error(), "admin-pw") {
 		t.Fatalf("a failed read: %v", err)
 	}
 	f.docker.logsFails, f.docker.logsErr = false, errors.New("docker gone")
-	if _, err := c.Databases(context.Background(), resources.ServerPrivate, f.env); err == nil {
+	if _, err := c.Databases(context.Background(), f.env); err == nil {
 		t.Fatal("a docker error")
 	}
 	f.docker.logsErr, f.docker.waitOut = nil, "1"
-	if _, err := c.Databases(context.Background(), resources.ServerPrivate, f.env); err == nil {
+	if _, err := c.Databases(context.Background(), f.env); err == nil {
 		t.Fatal("psql failed")
 	}
 }
@@ -798,10 +927,10 @@ func TestTheSweepRunsThroughContainersByDefault(t *testing.T) {
 	if _, err := f.pool.Exec(context.Background(), `TRUNCATE pd_resource_drop`); err != nil {
 		t.Fatal(err)
 	}
-	f.privateRunning()
+	f.serverRunning()
 	f.docker.logsOut = "postgres\nqits_gone\n"
 	f.deployment("gone", "DECOMMISSIONED", s("1"))
-	id := f.claim("gone", f.env, "db", "qits_gone", resources.ServerPrivate)
+	id := f.claim("gone", f.env, "db", "qits_gone")
 	if _, err := f.pool.Exec(context.Background(), `INSERT INTO pd_resource_drop VALUES ($1, $2, $2, 'retired')`, id, time.Now().UTC().Add(-time.Minute)); err != nil {
 		t.Fatal(err)
 	}
@@ -812,7 +941,7 @@ func TestTheSweepRunsThroughContainersByDefault(t *testing.T) {
 	for _, r := range f.docker.verbs("run") {
 		names = append(names, r[3])
 	}
-	if len(names) != 2 || !strings.HasPrefix(names[0], "qits-dbmove-list-databases-") || !strings.HasPrefix(names[1], "qits-dbmove-drop-retired-") {
+	if len(names) != 2 || !strings.HasPrefix(names[0], "qits-dbdrop-list-databases-") || !strings.HasPrefix(names[1], "qits-dbdrop-drop-retired-") {
 		t.Fatalf("containers %v", names)
 	}
 	var n int

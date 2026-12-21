@@ -9,25 +9,11 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
 )
 
-func TestServerForExposure(t *testing.T) {
-	if ServerForExposure(spec.ExposurePrivate) != ServerPrivate {
-		t.Fatal("a private application's databases live on the private server")
-	}
-	for _, e := range []spec.Exposure{spec.ExposurePublic, spec.ExposureIsolated, ""} {
-		if ServerForExposure(e) != ServerPublic {
-			t.Fatalf("exposure %q must map to the public server", e)
-		}
-	}
-}
-
 func TestServerHostAndJDBCURL(t *testing.T) {
-	if got := ServerHost(ServerPublic, "dev"); got != "dev-qits-oci-postgresql" {
-		t.Fatalf("public host %q", got)
+	if got := ServerHost("dev"); got != "dev-qits-oci-postgresql-private" {
+		t.Fatalf("host %q", got)
 	}
-	if got := ServerHost(ServerPrivate, "dev"); got != "dev-qits-oci-postgresql-private" {
-		t.Fatalf("private host %q", got)
-	}
-	if got := JDBCURL(ServerPrivate, "prod", "qits_ci"); got != "jdbc:postgresql://prod-qits-oci-postgresql-private:5432/qits_ci" {
+	if got := JDBCURL("prod", "qits_ci"); got != "jdbc:postgresql://prod-qits-oci-postgresql-private:5432/qits_ci" {
 		t.Fatalf("jdbc url %q", got)
 	}
 }

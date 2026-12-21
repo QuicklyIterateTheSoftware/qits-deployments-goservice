@@ -606,12 +606,6 @@ func (d *Driver) buildUpdateCommon(s ServiceSpec, target string, isSelf bool, li
 func (d *Driver) healthAndUpdateArgs(s ServiceSpec, hasCert bool) []string {
 	healthCmd := d.buildHealthCmd(s, hasCert)
 	startPeriod := d.Cfg.HealthStartPeriod
-	for _, rb := range s.Resources {
-		if _, hasMove := rb.Values["MOVE"]; hasMove {
-			startPeriod += d.Cfg.SelfMoveTimeout
-			break
-		}
-	}
 	order := s.UpdateOrder
 	if order == "" {
 		order = spec.UpdateOrderStartFirst

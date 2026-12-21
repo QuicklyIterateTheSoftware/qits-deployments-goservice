@@ -48,7 +48,7 @@ func (e *Engine) StagedEnvironment(ctx context.Context, app, env, serviceName, v
 				bindings = append(bindings, swarm.ResourceBinding{
 					Name: r.ResourceName,
 					Values: map[string]string{
-						"URL":      resources.JDBCURL(r.Server, env, *r.DatabaseName),
+						"URL":      resources.JDBCURL(env, *r.DatabaseName),
 						"USERNAME": *r.RoleName,
 						"PASSWORD": r.Password,
 					},

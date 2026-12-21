@@ -150,35 +150,22 @@ func TestEveryQueryFailsOnAClosedPool(t *testing.T) {
 		"ListServices":                    func() error { _, e := q.ListServices(ctx); return e },
 		"UpdateEnvironment":               func() error { _, e := q.UpdateEnvironment(ctx, UpdateEnvironmentParams{}); return e },
 		"UpdateService":                   func() error { _, e := q.UpdateService(ctx, UpdateServiceParams{}); return e },
-		// resources_moves
-		"ConfirmDatabaseMovesForDeployment": func() error {
-			return q.ConfirmDatabaseMovesForDeployment(ctx, ConfirmDatabaseMovesForDeploymentParams{})
-		},
-		"DeleteResourceByID":           func() error { return q.DeleteResourceByID(ctx, "") },
-		"GetDatabaseMoveByID":          func() error { _, e := q.GetDatabaseMoveByID(ctx, ""); return e },
-		"GetResourceOne":               func() error { _, e := q.GetResourceOne(ctx, GetResourceOneParams{}); return e },
-		"InsertDatabaseMove":           func() error { _, e := q.InsertDatabaseMove(ctx, InsertDatabaseMoveParams{}); return e },
-		"InsertResource":               func() error { _, e := q.InsertResource(ctx, InsertResourceParams{}); return e },
-		"ListDatabaseMoves":            func() error { _, e := q.ListDatabaseMoves(ctx, ""); return e },
-		"ListDatabaseMovesByBatch":     func() error { _, e := q.ListDatabaseMovesByBatch(ctx, ""); return e },
-		"ListDatabaseMovesUnderWay":    func() error { _, e := q.ListDatabaseMovesUnderWay(ctx, ListDatabaseMovesUnderWayParams{}); return e },
-		"ListExpiredKeptDatabaseMoves": func() error { _, e := q.ListExpiredKeptDatabaseMoves(ctx, nil); return e },
-		"ListResourcesByClientID":      func() error { _, e := q.ListResourcesByClientID(ctx, nil); return e },
-		"ListResourcesByDatabase":      func() error { _, e := q.ListResourcesByDatabase(ctx, nil); return e },
-		"ListResourcesByRole":          func() error { _, e := q.ListResourcesByRole(ctx, nil); return e },
-		"SwitchResourceTarget":         func() error { return q.SwitchResourceTarget(ctx, SwitchResourceTargetParams{}) },
-		"TransferResourceApplication":  func() error { return q.TransferResourceApplication(ctx, TransferResourceApplicationParams{}) },
-		"UpdateDatabaseMoveCounts":     func() error { return q.UpdateDatabaseMoveCounts(ctx, UpdateDatabaseMoveCountsParams{}) },
-		"UpdateDatabaseMoveState":      func() error { return q.UpdateDatabaseMoveState(ctx, UpdateDatabaseMoveStateParams{}) },
-		"UpdateResourceBoot":           func() error { return q.UpdateResourceBoot(ctx, UpdateResourceBootParams{}) },
-		"UpdateResourceProvisioned":    func() error { return q.UpdateResourceProvisioned(ctx, UpdateResourceProvisionedParams{}) },
+		// resources
+		"DeleteResourceByID":          func() error { return q.DeleteResourceByID(ctx, "") },
+		"GetResourceOne":              func() error { _, e := q.GetResourceOne(ctx, GetResourceOneParams{}); return e },
+		"InsertResource":              func() error { _, e := q.InsertResource(ctx, InsertResourceParams{}); return e },
+		"ListResourcesByClientID":     func() error { _, e := q.ListResourcesByClientID(ctx, nil); return e },
+		"ListResourcesByDatabase":     func() error { _, e := q.ListResourcesByDatabase(ctx, nil); return e },
+		"ListResourcesByRole":         func() error { _, e := q.ListResourcesByRole(ctx, nil); return e },
+		"TransferResourceApplication": func() error { return q.TransferResourceApplication(ctx, TransferResourceApplicationParams{}) },
+		"UpdateResourceBoot":          func() error { return q.UpdateResourceBoot(ctx, UpdateResourceBootParams{}) },
+		"UpdateResourceProvisioned":   func() error { return q.UpdateResourceProvisioned(ctx, UpdateResourceProvisionedParams{}) },
 		// resource_drops
 		"ClearResourceDrop":          func() error { _, e := q.ClearResourceDrop(ctx, ""); return e },
 		"DeleteOrphanResourceDrops":  func() error { _, e := q.DeleteOrphanResourceDrops(ctx); return e },
 		"GetResourceDrop":            func() error { _, e := q.GetResourceDrop(ctx, ""); return e },
 		"ListDueResourceDrops":       func() error { _, e := q.ListDueResourceDrops(ctx, at(0)); return e },
-		"ListResourcesOnServer":      func() error { _, e := q.ListResourcesOnServer(ctx, ListResourcesOnServerParams{}); return e },
-		"ListUndroppedKeptDatabases": func() error { _, e := q.ListUndroppedKeptDatabases(ctx); return e },
+		"ListResourcesInEnvironment": func() error { _, e := q.ListResourcesInEnvironment(ctx, nil); return e },
 		"MarkResourcesForDrop":       func() error { _, e := q.MarkResourcesForDrop(ctx, MarkResourcesForDropParams{}); return e },
 		"MarkRetiredResourcesForDrop": func() error {
 			_, e := q.MarkRetiredResourcesForDrop(ctx, MarkRetiredResourcesForDropParams{})
@@ -186,8 +173,8 @@ func TestEveryQueryFailsOnAClosedPool(t *testing.T) {
 		},
 		"UnmarkLiveResourceDrops": func() error { _, e := q.UnmarkLiveResourceDrops(ctx); return e },
 	}
-	if len(calls) != 122 {
-		t.Fatalf("expected one entry per generated method (122), have %d", len(calls))
+	if len(calls) != 111 {
+		t.Fatalf("expected one entry per generated method (111), have %d", len(calls))
 	}
 	for name, call := range calls {
 		if err := call(); err == nil {

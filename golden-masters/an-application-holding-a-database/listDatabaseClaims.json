@@ -6,7 +6,7 @@
       "environmentName": "contract-00000001",
       "resourceName": "db",
       "roleName": "qits_contract_app_00000001",
-      "server": "public"
+      "server": "private"
     }
   ]
 }

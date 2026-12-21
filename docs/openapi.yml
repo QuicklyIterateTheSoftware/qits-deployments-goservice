@@ -136,9 +136,8 @@ paths:
           description: "Nothing has ever been deployed for this application, or its\
             \ tier is gone"
         "409":
-          description: "A deployment or a database move of it is in flight, nothing\
-            \ of it is ACTIVE, no request is on record for its version, or it is this\
-            \ deployer itself"
+          description: "A deployment of it is in flight, nothing of it is ACTIVE,\
+            \ no request is on record for its version, or it is this deployer itself"
         "401":
           description: Not Authorized
         "403":
@@ -246,7 +245,7 @@ paths:
           description: "Nothing has ever been deployed for this application, or its\
             \ tier is gone"
         "409":
-          description: "A deployment or database move of it is in flight, nothing\
+          description: "A deployment of it is in flight, nothing\
             \ of it is ACTIVE, the version never served here or is serving now, it\
             \ is stop-first or undeclared at that version, no request is on record\
             \ for it, or it is this deployer itself"
@@ -305,7 +304,7 @@ paths:
   /deployments/api/applications/{applicationId}/start:
     post:
       summary: "Start an application on its current database claims — its newest ACTIVE\
-        \ version redeployed, no database move planned"
+        \ version redeployed"
       operationId: startApplication
       parameters:
       - name: applicationId
@@ -323,8 +322,8 @@ paths:
           description: "Nothing has ever been deployed for this application, or its\
             \ tier is gone"
         "409":
-          description: "A deployment or a database move of it is in flight, it has\
-            \ no ACTIVE deployment to start, or it is this deployer itself"
+          description: "A deployment of it is in flight, it has no ACTIVE deployment\
+            \ to start, or it is this deployer itself"
         "401":
           description: Not Authorized
         "403":
@@ -383,140 +382,6 @@ paths:
       - SecurityScheme:
         - qits:system
         - qits:agent
-  /deployments/api/database-moves:
-    post:
-      summary: "Move an application's database to another server or name — queued\
-        \ as a redeploy of its live version whose provisioning copies, verifies and\
-        \ switches it"
-      operationId: moveDatabase
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/MoveRequest"
-        required: true
-      responses:
-        "202":
-          description: Queued on the deploy worker; the move is named
-        "400":
-          description: "No application, a malformed name, an unknown server, or no\
-            \ resource named for an application holding several databases"
-        "404":
-          description: The application holds no such database
-        "409":
-          description: "Already there, the deployer's own database, a target another\
-            \ application holds, or nothing serving to redeploy"
-        "502":
-          description: The live version's spec could not be read
-        "401":
-          description: Not Authorized
-        "403":
-          description: Not Allowed
-      tags:
-      - Pd Database Move Controller
-      security:
-      - SecurityScheme:
-        - qits:admin
-        - qits:admin-agent
-        - qits:desk-admin
-        - qits:desk
-        - qits:agent
-    get:
-      summary: "The database moves, newest first — of one application, or of every\
-        \ one"
-      operationId: listDatabaseMoves
-      parameters:
-      - name: application
-        in: query
-        schema:
-          type: string
-      responses:
-        "200":
-          description: "The moves, newest first; at most 200"
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ListMovesResponse"
-        "400":
-          description: A malformed application name
-        "401":
-          description: Not Authorized
-        "403":
-          description: Not Allowed
-      tags:
-      - Pd Database Move Controller
-      security:
-      - SecurityScheme:
-        - qits:admin
-        - qits:admin-agent
-        - qits:desk-admin
-        - qits:desk
-        - qits:agent
-  /deployments/api/database-moves/{id}:
-    get:
-      summary: "One database move: its state, both sides' counts, and when its kept\
-        \ copy goes"
-      operationId: getDatabaseMove
-      parameters:
-      - name: id
-        in: path
-        required: true
-        schema:
-          type: string
-      responses:
-        "200":
-          description: The move
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/MoveResponse"
-        "404":
-          description: No move of that id
-        "401":
-          description: Not Authorized
-        "403":
-          description: Not Allowed
-      tags:
-      - Pd Database Move Controller
-      security:
-      - SecurityScheme:
-        - qits:admin
-        - qits:admin-agent
-        - qits:desk-admin
-        - qits:desk
-        - qits:agent
-  /deployments/api/database-moves/{id}/abort:
-    post:
-      summary: "Abort a running database move — its extract or ingest killed, the\
-        \ target dropped, the source re-opened and its service scaled back up"
-      operationId: abortDatabaseMove
-      parameters:
-      - name: id
-        in: path
-        required: true
-        schema:
-          type: string
-      responses:
-        "202":
-          description: The abort is asked for; the move ends ABORTED once its running
-            step is killed
-        "404":
-          description: No move of that id
-        "409":
-          description: "The move is queued (nothing runs yet), already finished, or\
-            \ at its switch or later, where an abort would strand the claim"
-        "401":
-          description: Not Authorized
-        "403":
-          description: Not Allowed
-      tags:
-      - Pd Database Move Controller
-      security:
-      - SecurityScheme:
-        - qits:admin
-        - qits:admin-agent
-        - qits:desk-admin
-        - qits:desk
   /deployments/api/deployment-requests:
     get:
       summary: "Deployment requests, newest-first — by environment, by project, or\
@@ -1617,13 +1482,6 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/PdLinkedServiceDto"
-    ListMovesResponse:
-      type: object
-      properties:
-        moves:
-          type: array
-          items:
-            $ref: "#/components/schemas/PdDatabaseMoveDto"
     ListPinsResponse:
       type: object
       properties:
@@ -1656,24 +1514,6 @@ components:
           type: array
           items:
             type: string
-    MoveRequest:
-      type: object
-      properties:
-        application:
-          type: string
-        resource:
-          type: string
-        server:
-          type: string
-        database:
-          type: string
-    MoveResponse:
-      type: object
-      properties:
-        move:
-          $ref: "#/components/schemas/PdDatabaseMoveDto"
-        note:
-          type: string
     PdApplicationDto:
       type: object
       properties:
@@ -1710,76 +1550,6 @@ components:
           type: string
         server:
           type: string
-    PdDatabaseMoveDto:
-      type: object
-      properties:
-        id:
-          type: string
-        batchId:
-          type: string
-        applicationName:
-          type: string
-        environmentName:
-          type: string
-        resourceName:
-          type: string
-        sourceServer:
-          type: string
-        sourceDatabase:
-          type: string
-        targetServer:
-          type: string
-        targetDatabase:
-          type: string
-        specServer:
-          type: string
-        specDatabase:
-          type: string
-        keptDatabase:
-          type: string
-        origin:
-          type: string
-        requestedBy:
-          type: string
-        state:
-          type: string
-        sourceCounts:
-          type: object
-          additionalProperties:
-            type: integer
-            format: int64
-        targetCounts:
-          type: object
-          additionalProperties:
-            type: integer
-            format: int64
-        sourceRows:
-          type: integer
-          format: int64
-        targetRows:
-          type: integer
-          format: int64
-        sourceBytes:
-          type: integer
-          format: int64
-        targetFreeBytes:
-          type: integer
-          format: int64
-        volumeFreeBytes:
-          type: integer
-          format: int64
-        detail:
-          type: string
-        createdAt:
-          $ref: "#/components/schemas/Instant"
-        startedAt:
-          $ref: "#/components/schemas/Instant"
-        finishedAt:
-          $ref: "#/components/schemas/Instant"
-        dropAfter:
-          $ref: "#/components/schemas/Instant"
-        droppedAt:
-          $ref: "#/components/schemas/Instant"
     PdDecommissionDto:
       type: object
       properties:

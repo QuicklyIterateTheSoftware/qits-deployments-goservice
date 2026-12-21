@@ -20,15 +20,15 @@ type fakePgAdmin struct {
 	ensured []string
 }
 
-func (f *fakePgAdmin) EnsureDatabase(_ context.Context, server, envName, dbName, roleName, fresh string, stored *string) (string, error) {
-	f.ensured = append(f.ensured, server+"/"+envName+"/"+dbName)
+func (f *fakePgAdmin) EnsureDatabase(_ context.Context, envName, dbName, roleName, fresh string, stored *string) (string, error) {
+	f.ensured = append(f.ensured, envName+"/"+dbName)
 	if stored != nil {
 		return *stored, nil
 	}
 	return fresh, nil
 }
 
-func (f *fakePgAdmin) EnsureMonitorRole(_ context.Context, server, envName, roleName, fresh string, stored *string) (string, error) {
+func (f *fakePgAdmin) EnsureMonitorRole(_ context.Context, envName, roleName, fresh string, stored *string) (string, error) {
 	f.ensured = append(f.ensured, "monitor:"+roleName)
 	if stored != nil {
 		return *stored, nil
@@ -71,7 +71,7 @@ func TestProvisioningNoPasswordRotationAndRenameTransfer(t *testing.T) {
 		t.Fatal(err)
 	}
 	// First provision mints a password.
-	b1, err := prov.EnsureAll(ctx, "qits-demo", "dev", "", spec.ExposurePrivate, resolved, nil, nil)
+	b1, err := prov.EnsureAll(ctx, "qits-demo", "dev", "", resolved, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +81,7 @@ func TestProvisioningNoPasswordRotationAndRenameTransfer(t *testing.T) {
 	}
 
 	// Second provision MUST NOT rotate password.
-	b2, err := prov.EnsureAll(ctx, "qits-demo", "dev", "", spec.ExposurePrivate, resolved, nil, nil)
+	b2, err := prov.EnsureAll(ctx, "qits-demo", "dev", "", resolved, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +93,7 @@ func TestProvisioningNoPasswordRotationAndRenameTransfer(t *testing.T) {
 	resolvedOther, _ := Resolve("qits-other", "dev", []spec.ResourceSpec{
 		{Type: spec.ResourcePostgres, Name: "db", Database: "qits_demo"},
 	})
-	if _, err := prov.EnsureAll(ctx, "qits-other", "dev", "", spec.ExposurePrivate, resolvedOther, nil, nil); err == nil {
+	if _, err := prov.EnsureAll(ctx, "qits-other", "dev", "", resolvedOther, nil, nil); err == nil {
 		t.Fatal("expected cross-app collision refusal")
 	}
 
@@ -101,7 +101,7 @@ func TestProvisioningNoPasswordRotationAndRenameTransfer(t *testing.T) {
 	resolvedNew, _ := Resolve("qits-demo-goservice", "dev", []spec.ResourceSpec{
 		{Type: spec.ResourcePostgres, Name: "db", Database: "qits_demo"},
 	})
-	b3, err := prov.EnsureAll(ctx, "qits-demo-goservice", "dev", "qits-demo", spec.ExposurePrivate, resolvedNew, nil, nil)
+	b3, err := prov.EnsureAll(ctx, "qits-demo-goservice", "dev", "qits-demo", resolvedNew, nil, nil)
 	if err != nil {
 		t.Fatalf("rename transfer failed: %v", err)
 	}

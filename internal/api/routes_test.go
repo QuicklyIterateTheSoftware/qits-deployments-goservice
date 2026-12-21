@@ -68,7 +68,6 @@ func TestBodiesThatAreNotJSONAre400(t *testing.T) {
 		{"POST", "/deployments/api/applications/env:app/scale", false},
 		{"POST", "/deployments/api/applications/env:app/rollback", false},
 		{"POST", "/deployments/api/applications/env:app/decommission", true},
-		{"POST", "/deployments/api/database-moves", false},
 	}
 	for _, b := range bodied {
 		if rec := call(t, hh.mux, b.method, b.path, []byte(`{not json`), nil); rec.Code != http.StatusBadRequest {
@@ -196,10 +195,6 @@ func TestDomainErrorsKeepTheirStatusThroughEveryDoor(t *testing.T) {
 		{"POST", "/deployments/api/applications/env:app/rollback", `{"version":"","reason":"r"}`, 400},
 		{"POST", "/deployments/api/applications/env:app/retire", "", 404},
 		{"POST", "/deployments/api/applications/env:app/decommission", "", 404},
-		{"POST", "/deployments/api/database-moves", `{"application":""}`, 400},
-		{"GET", "/deployments/api/database-moves?application=Bad_App", "", 400},
-		{"GET", "/deployments/api/database-moves/nope", "", 404},
-		{"POST", "/deployments/api/database-moves/nope/abort", "", 404},
 	} {
 		var body []byte
 		if c.body != "" {
@@ -431,43 +426,5 @@ func TestADeclineNoteThatIsNotJSONIsRefusedWithTheShape(t *testing.T) {
 	rec = call(t, hh.mux, "POST", "/deployments/api/applications/e:a/scale", []byte(`{"replicas":"x"}`), nil)
 	if rec.Code != http.StatusBadRequest || message(t, rec) != "replicas is required" {
 		t.Fatalf("scale = %d %s", rec.Code, rec.Body)
-	}
-}
-
-// --- database moves -------------------------------------------------------------------------------
-
-func TestTheDatabaseMoveDoors(t *testing.T) {
-	hh := newHarness(t, migratedPool(t), nil, true)
-	ctx := context.Background()
-	id := ids.New().String()
-	if _, err := hh.pool.Exec(ctx, `
-		INSERT INTO pd_database_move (id, batch_id, application_name, environment_name, resource_name, source_server, source_database,
-			target_server, target_database, origin, state, created_at)
-		VALUES ($1, $1, 'mv-app', 'dev', 'db', 'public', 'qits_dev_mv', 'private', 'qits_dev_mv', 'OPERATOR', 'COPYING', now())`, id); err != nil {
-		t.Fatal(err)
-	}
-	for _, c := range []struct {
-		method, path, body string
-		want               int
-		key                string
-	}{
-		{"GET", "/deployments/api/database-moves?application=mv-app", "", 200, "moves"},
-		{"GET", "/deployments/api/database-moves/" + id, "", 200, "move"},
-		{"POST", "/deployments/api/database-moves/" + id + "/abort", "", 202, "move"},
-		// No designated environment: the request is refused before anything runs.
-		{"POST", "/deployments/api/database-moves", `{"application":"mv-app"}`, 409, "message"},
-	} {
-		var body []byte
-		if c.body != "" {
-			body = []byte(c.body)
-		}
-		rec := call(t, hh.mux, c.method, c.path, body, nil)
-		if rec.Code != c.want {
-			t.Errorf("%s %s = %d %s, want %d", c.method, c.path, rec.Code, rec.Body, c.want)
-			continue
-		}
-		if _, ok := decode[map[string]any](t, rec)[c.key]; !ok {
-			t.Errorf("%s %s answers no %q: %s", c.method, c.path, c.key, rec.Body)
-		}
 	}
 }

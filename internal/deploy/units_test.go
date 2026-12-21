@@ -311,8 +311,8 @@ func TestEngineRunSweepsAtStartupAndOnEveryTicker(t *testing.T) {
 // countingSQL counts the retired-database sweeps by their database listings.
 type countingSQL struct{ lists atomic.Int32 }
 
-func (c *countingSQL) Exec(context.Context, string, string, []string) error { return nil }
-func (c *countingSQL) Databases(context.Context, string, string) ([]string, error) {
+func (c *countingSQL) Exec(context.Context, string, []string) error { return nil }
+func (c *countingSQL) Databases(context.Context, string) ([]string, error) {
 	c.lists.Add(1)
 	return nil, nil
 }
@@ -322,14 +322,14 @@ func TestTheRetiredDatabaseSweepRunsAtBootAndOnItsTimer(t *testing.T) {
 	for _, every := range []time.Duration{0, 3 * time.Millisecond} {
 		h := newHarness(t)
 		sql := &countingSQL{}
-		h.e.DBMoves.ServerSQL = sql
+		h.e.DBDrops.ServerSQL = sql
 		h.e.DropSweepEvery = every
 		ctx, cancel := context.WithCancel(h.ctx)
 		h.e.Run(ctx)
-		// One environment, two servers: each sweep lists two servers.
-		want := int32(2)
+		// One environment, one server: each sweep lists it once.
+		want := int32(1)
 		if every > 0 {
-			want = 6
+			want = 3
 		}
 		waitFor(t, func() bool { return sql.lists.Load() >= want })
 		done := make(chan struct{})
@@ -338,7 +338,7 @@ func TestTheRetiredDatabaseSweepRunsAtBootAndOnItsTimer(t *testing.T) {
 		cancel()
 		if every == 0 {
 			time.Sleep(20 * time.Millisecond)
-			if got := sql.lists.Load(); got != 2 {
+			if got := sql.lists.Load(); got != 1 {
 				t.Fatalf("without a timer the sweep runs once at boot: %d listings", got)
 			}
 		}
@@ -347,7 +347,7 @@ func TestTheRetiredDatabaseSweepRunsAtBootAndOnItsTimer(t *testing.T) {
 
 func TestTheRunLoopRunsOptionalSweepersOnlyWhenWired(t *testing.T) {
 	h := newHarness(t)
-	h.e.Resources, h.e.Egress, h.e.DBMoves, h.e.PublicClaims, h.e.SplitCheck = nil, nil, nil, nil, nil
+	h.e.Resources, h.e.Egress, h.e.DBDrops, h.e.PublicClaims, h.e.SplitCheck = nil, nil, nil, nil, nil
 	h.e.ObserveEvery = 2 * time.Millisecond
 	vanished := h.seedDeployment(depSeed{app: "qits-c", status: "ACTIVE", version: "1", container: "dev-qits-c"})
 	ctx, cancel := context.WithCancel(h.ctx)

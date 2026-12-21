@@ -18,7 +18,7 @@ import (
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/bus"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/certs"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/dbmoves"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/dbdrops"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/egress"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/hostclaims"
@@ -133,7 +133,7 @@ type Engine struct {
 	HostClaims      *hostclaims.Checker
 	SplitCheck      *splitcheck.Checker
 	Resources       *resources.Provisioner
-	DBMoves         *dbmoves.Service
+	DBDrops         *dbdrops.Service
 	Egress          *egress.Service
 	PublicClaims    *publicclaims.Service
 	Certs           *certs.Manager
@@ -214,8 +214,8 @@ func (e *Engine) Run(ctx context.Context) {
 		if e.Egress != nil {
 			e.Egress.Reconcile(wctx)
 		}
-		if e.DBMoves != nil {
-			e.DBMoves.SweepRetiredDatabases(wctx)
+		if e.DBDrops != nil {
+			e.DBDrops.SweepRetiredDatabases(wctx)
 		}
 	})
 
@@ -234,9 +234,6 @@ func (e *Engine) Run(ctx context.Context) {
 							defer e.obsPending.Store(false)
 							e.RetrySpecReads(wctx)
 							e.Observer.ObserveOnce(wctx)
-							if e.DBMoves != nil {
-								e.DBMoves.SweepExpired(wctx)
-							}
 							if e.Egress != nil {
 								e.Egress.Reconcile(wctx)
 							}
@@ -270,7 +267,7 @@ func (e *Engine) Run(ctx context.Context) {
 	}
 
 	// Retired-database sweep ticker.
-	if e.DropSweepEvery > 0 && e.DBMoves != nil {
+	if e.DropSweepEvery > 0 && e.DBDrops != nil {
 		go func() {
 			t := time.NewTicker(e.DropSweepEvery)
 			defer t.Stop()
@@ -279,7 +276,7 @@ func (e *Engine) Run(ctx context.Context) {
 				case <-ctx.Done():
 					return
 				case <-t.C:
-					e.Enqueue(func(wctx context.Context) { e.DBMoves.SweepRetiredDatabases(wctx) })
+					e.Enqueue(func(wctx context.Context) { e.DBDrops.SweepRetiredDatabases(wctx) })
 				}
 			}
 		}()
@@ -745,7 +742,7 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 			fail("FAILED", "["+err.Error()+"]")
 			return
 		}
-		resBindings, err = e.Resources.EnsureAll(ctx, appName, tier.Name, s.RenamedFrom, s.Exposure, resolved, nil, nil)
+		resBindings, err = e.Resources.EnsureAll(ctx, appName, tier.Name, s.RenamedFrom, resolved, nil, nil)
 		if err != nil {
 			fail("FAILED", "[resource provisioning failed: "+err.Error()+"]")
 			return
@@ -965,9 +962,6 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 			ID: depID, Status: "ACTIVE", FinishedAt: &fin,
 		})
 	})
-	if e.DBMoves != nil {
-		_ = e.DBMoves.Confirm(ctx, depID)
-	}
 	if e.Announcer != nil {
 		envName := tier.Name
 		envID := tier.ID
@@ -1078,9 +1072,6 @@ func (e *Engine) SweepInFlight(ctx context.Context) {
 					ID: r.ID, Status: "ACTIVE", Detail: &detail, FinishedAt: &now,
 				})
 			})
-			if e.DBMoves != nil {
-				_ = e.DBMoves.Confirm(ctx, r.ID)
-			}
 			e.AnnounceAdopted(ctx, r, now)
 			continue
 		}

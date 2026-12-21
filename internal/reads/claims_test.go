@@ -24,7 +24,7 @@ func resource(t *testing.T, s *Service, p store.InsertResourceParams) {
 		p.Password = "pw-" + p.ID
 	}
 	if p.Server == "" {
-		p.Server = "public"
+		p.Server = "private"
 	}
 	p.CreatedAt = time.Now().UTC()
 	if _, err := store.New(s.Pool).InsertResource(context.Background(), p); err != nil {
@@ -47,7 +47,7 @@ func TestDatabaseClaims(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []DatabaseClaimDTO{
-		{Database: "qits_a", ApplicationName: "app-a", EnvironmentName: nil, ResourceName: "db", RoleName: ptr("qits_a"), Server: "public"},
+		{Database: "qits_a", ApplicationName: "app-a", EnvironmentName: nil, ResourceName: "db", RoleName: ptr("qits_a"), Server: "private"},
 		{Database: "qits_dev_b", ApplicationName: "app-b", EnvironmentName: ptr("dev"), ResourceName: "db", RoleName: ptr("qits_dev_b"), Server: "private"},
 	}
 	if !reflect.DeepEqual(got, want) {

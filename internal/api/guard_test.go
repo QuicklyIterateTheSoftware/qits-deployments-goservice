@@ -60,10 +60,6 @@ func routes() []route {
 		{"POST", "/deployments/api/applications/env:app/rollback", `{"version":"1","reason":"r"}`, RolesOps, false},
 		{"POST", "/deployments/api/applications/env:app/retire", "", RolesOps, false},
 		{"POST", "/deployments/api/applications/env:app/decommission", "", RolesOps, false},
-		{"POST", "/deployments/api/database-moves", `{"application":"app"}`, RolesOpsAgent, false},
-		{"GET", "/deployments/api/database-moves", "", RolesOpsAgent, false},
-		{"GET", "/deployments/api/database-moves/none", "", RolesOpsAgent, false},
-		{"POST", "/deployments/api/database-moves/none/abort", "", RolesOps, false},
 		{"GET", "/deployments/api/egress-grants", "", RolesTables, false},
 		{"GET", "/deployments/api/public-claims", "", RolesTables, false},
 		{"GET", "/deployments/api/resolver-drift", "", RolesOpsAgent, false},
@@ -117,7 +113,6 @@ func TestOptionalDoorsAreOnlyRegisteredWithTheirDependency(t *testing.T) {
 		"POST /deployments/api/host-claims/check",
 		"GET /deployments/api/split-check",
 		"POST /deployments/api/events/software-released",
-		"GET /deployments/api/database-moves",
 		"GET /deployments/api/egress-grants",
 		"GET /deployments/api/public-claims",
 		"GET /deployments/api/resolver-drift",
@@ -311,7 +306,7 @@ func TestAnAgentReadsAndCannotWrite(t *testing.T) {
 		{"DELETE", "/deployments/api/services/agt-refused"}, {"POST", "/deployments/api/events/software-released"},
 		{"POST", "/deployments/api/applications/x:agt-refused/scale"}, {"POST", "/deployments/api/applications/x:agt-refused/restart"},
 		{"POST", "/deployments/api/applications/x:agt-refused/decommission"}, {"POST", "/deployments/api/applications/x:agt-refused/retire"},
-		{"POST", "/deployments/api/database-moves/none/abort"}, {"PUT", "/deployments/api/settings/a/b/C"},
+		{"PUT", "/deployments/api/settings/a/b/C"},
 		{"POST", "/deployments/api/resolver-drift/align"},
 	}
 	for _, w := range writes {
@@ -328,7 +323,6 @@ func TestAnAdminAgentAndTheDeskOperateTheLeversAndAPlainAgentCannot(t *testing.T
 		{"/deployments/api/applications/nowhere:no-such-app/restart", ""},
 		{"/deployments/api/applications/nowhere:no-such-app/decommission", ""},
 		{"/deployments/api/applications/nowhere:no-such-app/retire", ""},
-		{"/deployments/api/database-moves/no-such-move/abort", ""},
 	}
 	for _, role := range []string{"qits:admin-agent", "qits:desk", "qits:desk-admin"} {
 		tok := bearer(idp.mint(t, "lever", auth.Audience, role))

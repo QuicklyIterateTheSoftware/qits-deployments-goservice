@@ -67,7 +67,6 @@ type Config struct {
 	HealthStartPeriod    time.Duration
 	UpdateMonitor        time.Duration
 	HealthTimeout        time.Duration
-	SelfMoveTimeout      time.Duration
 	PostgresAdminPass    string
 	Credentials          CredentialFile
 	Log                  *slog.Logger
@@ -87,7 +86,6 @@ func DefaultConfig() Config {
 		HealthStartPeriod:    60 * time.Second,
 		UpdateMonitor:        60 * time.Second,
 		HealthTimeout:        180 * time.Second,
-		SelfMoveTimeout:      10 * time.Minute,
 		Credentials:          CredentialFile{Dir: DefaultCredentialDir},
 	}
 }
@@ -138,9 +136,6 @@ func NewDriver(cfg Config, runner Runner) *Driver {
 	}
 	if cfg.HealthTimeout <= 0 {
 		cfg.HealthTimeout = def.HealthTimeout
-	}
-	if cfg.SelfMoveTimeout <= 0 {
-		cfg.SelfMoveTimeout = def.SelfMoveTimeout
 	}
 	if runner == nil {
 		runner = ExecRunner{}

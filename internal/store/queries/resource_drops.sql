@@ -50,7 +50,7 @@ WITH gone AS (
                   AND d.status IN ('ACTIVE', 'SCALED_TO_ZERO', 'QUEUED', 'STARTING'))))
     RETURNING x.resource_id
 )
-SELECT r.id, r.application_name, r.environment_name, r.database_name, r.server
+SELECT r.id, r.application_name, r.environment_name, r.database_name
 FROM pd_resource r
 JOIN gone ON gone.resource_id = r.id
 ORDER BY r.application_name ASC, r.id ASC;
@@ -68,23 +68,17 @@ FROM pd_resource_drop
 WHERE resource_id = $1;
 
 -- name: ListDueResourceDrops :many
-SELECT r.id, r.application_name, r.environment_name, r.database_name, r.role_name, r.server,
+SELECT r.id, r.application_name, r.environment_name, r.database_name, r.role_name,
        x.drop_after, x.reason
 FROM pd_resource_drop x
 JOIN pd_resource r ON r.id = x.resource_id
 WHERE x.drop_after <= sqlc.arg(now)::timestamptz
 ORDER BY x.drop_after ASC, r.id ASC;
 
--- A row with no environment claims its database on that server in every environment,
+-- A row with no environment claims its database in every environment,
 -- the same rule the provisioner uses.
--- name: ListResourcesOnServer :many
+-- name: ListResourcesInEnvironment :many
 SELECT id, application_name, resource_type, database_name, role_name
 FROM pd_resource
-WHERE (environment_name = sqlc.arg(environment_name) OR environment_name IS NULL) AND server = sqlc.arg(server)
+WHERE environment_name = sqlc.narg(environment_name)::varchar OR environment_name IS NULL
 ORDER BY application_name ASC, resource_name ASC;
-
--- name: ListUndroppedKeptDatabases :many
-SELECT DISTINCT kept_database::text
-FROM pd_database_move
-WHERE kept_database IS NOT NULL AND kept_database <> '' AND dropped_at IS NULL
-ORDER BY 1;

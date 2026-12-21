@@ -20,7 +20,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/certificate"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/certs"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/config"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/dbmoves"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/dbdrops"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/deploy"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/egress"
@@ -184,18 +184,17 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 	}
 	pgAdmin := &resources.ContainerPgAdmin{
 		Driver: driver, AdminUser: cfg.PostgresAdminUser, AdminPassword: cfg.PostgresAdminPass,
-		FlatNetwork: swarmCfg.FlatNetwork, PrivateNetwork: swarmCfg.PrivateNetwork,
+		PrivateNetwork: swarmCfg.PrivateNetwork,
 	}
 	resProv := &resources.Provisioner{
 		Pool: pool, Pg: pgAdmin, Idp: idpClient, PlatformDomain: cfg.Domain,
 		OwnClientID:   idpClientID,
 		AdminPassword: cfg.PostgresAdminPass, Log: log,
 	}
-	dbMovesSvc := &dbmoves.Service{
-		Pool: pool, Driver: driver, GitHost: githostClient,
+	dbDropsSvc := &dbdrops.Service{
+		Pool: pool, Driver: driver,
 		AdminUser: cfg.PostgresAdminUser, AdminPassword: cfg.PostgresAdminPass,
-		FlatNetwork: swarmCfg.FlatNetwork, PrivateNetwork: swarmCfg.PrivateNetwork,
-		Stream: true, Log: log,
+		PrivateNetwork: swarmCfg.PrivateNetwork, Log: log,
 		DropHold: cfg.DatabaseDropHold,
 	}
 	egressSvc := &egress.Service{
@@ -215,7 +214,7 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 	engine := deploy.NewEngine(&deploy.Engine{
 		Pool: pool, Driver: driver,
 		Topology: topoSvc, Settings: settingsSvc, HostClaims: hostChecker, SplitCheck: splitChecker,
-		Resources: resProv, DBMoves: dbMovesSvc, Egress: egressSvc, PublicClaims: publicSvc,
+		Resources: resProv, DBDrops: dbDropsSvc, Egress: egressSvc, PublicClaims: publicSvc,
 		Certs: certMgr, Announcer: announcer, GitHost: githostClient, Artifacts: artifactsClient,
 		Projects: projectsClient, Release: releaseClient, PlatformDomain: cfg.Domain,
 		ImageRepository: cfg.ImageRepository, ObserveEvery: cfg.ObserveInterval,
@@ -229,11 +228,6 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 	egressSvc.QueueRedeploy = engine.QueueRedeployLive
 	publicSvc.QueueRedeploy = engine.QueueRedeployLive
 	certMgr.QueueRedeploy = engine.QueueRedeployLive
-	dbMovesSvc.EnqueueMove = engine.Enqueue
-	dbMovesSvc.RedeployLive = func(rctx context.Context, app, envID string) error {
-		_, err := engine.Redeploy(rctx, domain.ApplicationKeyOf(&envID, app))
-		return err
-	}
 
 	// Build eventstream bus with TLS cert listener + 3 durable listeners.
 	listeners := bus.Subscribers(pool, engine, certMgr, telemetry.Logger("subscribers"))
@@ -279,7 +273,6 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 		HostChecker:  hostChecker,
 		SplitChecker: splitChecker,
 		Deploy:       engine,
-		DBMoves:      dbMovesSvc,
 		Egress:       egressSvc,
 		PublicClaims: publicSvc,
 		Driver:       driver,

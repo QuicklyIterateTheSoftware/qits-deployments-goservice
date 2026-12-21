@@ -63,7 +63,7 @@ func (p Poll) Healthy() bool {
 // ResourceBinding represents one QITS_RESOURCE_<NAME>_* group injected into a container.
 type ResourceBinding struct {
 	Name   string            // e.g. "db", "eventstream", "idp", "certificate"
-	Values map[string]string // uppercase suffix -> value, e.g. "URL", "USERNAME", "PASSWORD", "CLIENT_ID", "CLIENT_SECRET", "SERIAL", "MOVE"
+	Values map[string]string // uppercase suffix -> value, e.g. "URL", "USERNAME", "PASSWORD", "CLIENT_ID", "CLIENT_SECRET", "SERIAL"
 	// Certificate PEM & Key go into Docker Swarm secrets rather than env vars.
 	CertPEM string
 	CertKey string

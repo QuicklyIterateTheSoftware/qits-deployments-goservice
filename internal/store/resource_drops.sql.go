@@ -54,7 +54,7 @@ func (q *Queries) GetResourceDrop(ctx context.Context, resourceID string) (PdRes
 }
 
 const listDueResourceDrops = `-- name: ListDueResourceDrops :many
-SELECT r.id, r.application_name, r.environment_name, r.database_name, r.role_name, r.server,
+SELECT r.id, r.application_name, r.environment_name, r.database_name, r.role_name,
        x.drop_after, x.reason
 FROM pd_resource_drop x
 JOIN pd_resource r ON r.id = x.resource_id
@@ -68,7 +68,6 @@ type ListDueResourceDropsRow struct {
 	EnvironmentName *string
 	DatabaseName    *string
 	RoleName        *string
-	Server          string
 	DropAfter       time.Time
 	Reason          string
 }
@@ -88,7 +87,6 @@ func (q *Queries) ListDueResourceDrops(ctx context.Context, now time.Time) ([]Li
 			&i.EnvironmentName,
 			&i.DatabaseName,
 			&i.RoleName,
-			&i.Server,
 			&i.DropAfter,
 			&i.Reason,
 		); err != nil {
@@ -102,19 +100,14 @@ func (q *Queries) ListDueResourceDrops(ctx context.Context, now time.Time) ([]Li
 	return items, nil
 }
 
-const listResourcesOnServer = `-- name: ListResourcesOnServer :many
+const listResourcesInEnvironment = `-- name: ListResourcesInEnvironment :many
 SELECT id, application_name, resource_type, database_name, role_name
 FROM pd_resource
-WHERE (environment_name = $1 OR environment_name IS NULL) AND server = $2
+WHERE environment_name = $1::varchar OR environment_name IS NULL
 ORDER BY application_name ASC, resource_name ASC
 `
 
-type ListResourcesOnServerParams struct {
-	EnvironmentName *string
-	Server          string
-}
-
-type ListResourcesOnServerRow struct {
+type ListResourcesInEnvironmentRow struct {
 	ID              string
 	ApplicationName string
 	ResourceType    string
@@ -122,17 +115,17 @@ type ListResourcesOnServerRow struct {
 	RoleName        *string
 }
 
-// A row with no environment claims its database on that server in every environment,
+// A row with no environment claims its database in every environment,
 // the same rule the provisioner uses.
-func (q *Queries) ListResourcesOnServer(ctx context.Context, arg ListResourcesOnServerParams) ([]ListResourcesOnServerRow, error) {
-	rows, err := q.db.Query(ctx, listResourcesOnServer, arg.EnvironmentName, arg.Server)
+func (q *Queries) ListResourcesInEnvironment(ctx context.Context, environmentName *string) ([]ListResourcesInEnvironmentRow, error) {
+	rows, err := q.db.Query(ctx, listResourcesInEnvironment, environmentName)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListResourcesOnServerRow
+	var items []ListResourcesInEnvironmentRow
 	for rows.Next() {
-		var i ListResourcesOnServerRow
+		var i ListResourcesInEnvironmentRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.ApplicationName,
@@ -143,33 +136,6 @@ func (q *Queries) ListResourcesOnServer(ctx context.Context, arg ListResourcesOn
 			return nil, err
 		}
 		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listUndroppedKeptDatabases = `-- name: ListUndroppedKeptDatabases :many
-SELECT DISTINCT kept_database::text
-FROM pd_database_move
-WHERE kept_database IS NOT NULL AND kept_database <> '' AND dropped_at IS NULL
-ORDER BY 1
-`
-
-func (q *Queries) ListUndroppedKeptDatabases(ctx context.Context) ([]string, error) {
-	rows, err := q.db.Query(ctx, listUndroppedKeptDatabases)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []string
-	for rows.Next() {
-		var kept_database string
-		if err := rows.Scan(&kept_database); err != nil {
-			return nil, err
-		}
-		items = append(items, kept_database)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -301,7 +267,7 @@ WITH gone AS (
                   AND d.status IN ('ACTIVE', 'SCALED_TO_ZERO', 'QUEUED', 'STARTING'))))
     RETURNING x.resource_id
 )
-SELECT r.id, r.application_name, r.environment_name, r.database_name, r.server
+SELECT r.id, r.application_name, r.environment_name, r.database_name
 FROM pd_resource r
 JOIN gone ON gone.resource_id = r.id
 ORDER BY r.application_name ASC, r.id ASC
@@ -312,7 +278,6 @@ type UnmarkLiveResourceDropsRow struct {
 	ApplicationName string
 	EnvironmentName *string
 	DatabaseName    *string
-	Server          string
 }
 
 func (q *Queries) UnmarkLiveResourceDrops(ctx context.Context) ([]UnmarkLiveResourceDropsRow, error) {
@@ -329,7 +294,6 @@ func (q *Queries) UnmarkLiveResourceDrops(ctx context.Context) ([]UnmarkLiveReso
 			&i.ApplicationName,
 			&i.EnvironmentName,
 			&i.DatabaseName,
-			&i.Server,
 		); err != nil {
 			return nil, err
 		}

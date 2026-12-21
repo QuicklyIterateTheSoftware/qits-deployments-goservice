@@ -8,38 +8,6 @@ import (
 	"time"
 )
 
-type PdDatabaseMove struct {
-	ID              string
-	BatchID         string
-	ApplicationName string
-	EnvironmentName string
-	ResourceName    string
-	SourceServer    string
-	SourceDatabase  string
-	TargetServer    string
-	TargetDatabase  string
-	SpecServer      *string
-	SpecDatabase    *string
-	KeptDatabase    *string
-	Origin          string
-	RequestedBy     *string
-	State           string
-	ServiceName     *string
-	ServiceReplicas *int32
-	SourceCounts    []byte
-	TargetCounts    []byte
-	Detail          *string
-	CreatedAt       time.Time
-	StartedAt       *time.Time
-	FinishedAt      *time.Time
-	DropAfter       *time.Time
-	DroppedAt       *time.Time
-	SourceBytes     *int64
-	TargetFreeBytes *int64
-	VolumeFreeBytes *int64
-	DeploymentID    *string
-}
-
 type PdDecommission struct {
 	ID               string
 	ApplicationName  string

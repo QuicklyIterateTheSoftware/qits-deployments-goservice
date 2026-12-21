@@ -54,7 +54,6 @@ func tok() string {
 // pgRequest is what the PgAdmin seam was asked.
 type pgRequest struct {
 	Kind     string // "database" | "monitor"
-	Server   string
 	Env      string
 	Database string
 	Role     string
@@ -91,12 +90,12 @@ func (p *scriptedPg) record(r pgRequest) (string, error) {
 	return r.Fresh, nil
 }
 
-func (p *scriptedPg) EnsureDatabase(_ context.Context, server, envName, dbName, roleName, fresh string, stored *string) (string, error) {
-	return p.record(pgRequest{Kind: "database", Server: server, Env: envName, Database: dbName, Role: roleName, Fresh: fresh, Stored: stored})
+func (p *scriptedPg) EnsureDatabase(_ context.Context, envName, dbName, roleName, fresh string, stored *string) (string, error) {
+	return p.record(pgRequest{Kind: "database", Env: envName, Database: dbName, Role: roleName, Fresh: fresh, Stored: stored})
 }
 
-func (p *scriptedPg) EnsureMonitorRole(_ context.Context, server, envName, roleName, fresh string, stored *string) (string, error) {
-	return p.record(pgRequest{Kind: "monitor", Server: server, Env: envName, Role: roleName, Fresh: fresh, Stored: stored})
+func (p *scriptedPg) EnsureMonitorRole(_ context.Context, envName, roleName, fresh string, stored *string) (string, error) {
+	return p.record(pgRequest{Kind: "monitor", Env: envName, Role: roleName, Fresh: fresh, Stored: stored})
 }
 
 // row reads the one pd_resource row of (app, env, name), or nil.
@@ -125,7 +124,7 @@ func existing(t *testing.T, pool *db.Pool, s seed) string {
 		s.Type = TypePostgres
 	}
 	if s.Server == "" {
-		s.Server = ServerPublic
+		s.Server = ServerPrivate
 	}
 	if s.Role == "" && s.Type == TypePostgres {
 		s.Role = s.Database

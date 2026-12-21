@@ -95,7 +95,7 @@ func scriptOf(t *testing.T, run *dockerCall) string {
 func TestNothingExistsSoBothAreCreatedAndTheFreshPasswordIsInEffect(t *testing.T) {
 	d := &fakeDocker{image: "registry.example/qits/pg:18"}
 	a := newPgAdmin(d)
-	got, err := a.EnsureDatabase(context.Background(), ServerPublic, "dev", "qits_prov_new", "qits_prov_new", "fresh-password", nil)
+	got, err := a.EnsureDatabase(context.Background(), "dev", "qits_prov_new", "qits_prov_new", "fresh-password", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,8 +105,8 @@ func TestNothingExistsSoBothAreCreatedAndTheFreshPasswordIsInEffect(t *testing.T
 	run := d.find("run")
 	args := strings.Join(run.Args, " ")
 	for _, want := range []string{
-		"run -d --name qits-pgprov-", "--pull never", "--network qits-net",
-		"-e PGHOST=dev-qits-oci-postgresql", "-e PGUSER=postgres", "-e PGPASSWORD -e QITS_ROLE_PASSWORD",
+		"run -d --name qits-pgprov-", "--pull never", "--network qits-private",
+		"-e PGHOST=dev-qits-oci-postgresql-private ", "-e PGUSER=postgres", "-e PGPASSWORD -e QITS_ROLE_PASSWORD",
 		"--entrypoint sh registry.example/qits/pg:18 -c",
 	} {
 		if !strings.Contains(args, want) {
@@ -155,7 +155,7 @@ func TestASecondRunKeepsTheRecordedPassword(t *testing.T) {
 	// The ordinary redeployment, and the arm that must never rotate.
 	d := &fakeDocker{image: "pg:18"}
 	stored := "the-stored-password"
-	got, err := newPgAdmin(d).EnsureDatabase(context.Background(), ServerPublic, "dev", "qits_a", "qits_a", "fresh-password", &stored)
+	got, err := newPgAdmin(d).EnsureDatabase(context.Background(), "dev", "qits_a", "qits_a", "fresh-password", &stored)
 	if err != nil || got != stored {
 		t.Fatalf("in effect %q err %v", got, err)
 	}
@@ -170,11 +170,11 @@ func TestASecondRunKeepsTheRecordedPassword(t *testing.T) {
 	}
 }
 
-func TestAPrivateServerIsReachedOnItsNetworkAsTheConfiguredAdmin(t *testing.T) {
+func TestTheServerIsReachedOnTheConfiguredNetworkAsTheConfiguredAdmin(t *testing.T) {
 	d := &fakeDocker{image: "pg:18"}
 	a := newPgAdmin(d)
 	a.AdminUser, a.PrivateNetwork, a.Timeout = "root", "custom-private", time.Second
-	if _, err := a.EnsureDatabase(context.Background(), ServerPrivate, "prod", "qits_a", "qits_a", "f", nil); err != nil {
+	if _, err := a.EnsureDatabase(context.Background(), "prod", "qits_a", "qits_a", "f", nil); err != nil {
 		t.Fatal(err)
 	}
 	args := strings.Join(d.find("run").Args, " ")
@@ -187,14 +187,12 @@ func TestAPrivateServerIsReachedOnItsNetworkAsTheConfiguredAdmin(t *testing.T) {
 	}
 }
 
-func TestNetworkFor(t *testing.T) {
-	a := &ContainerPgAdmin{}
-	if a.networkFor(ServerPrivate) != "qits-private" || a.networkFor(ServerPublic) != "qits-net" {
-		t.Fatal("defaults")
+func TestNetwork(t *testing.T) {
+	if (&ContainerPgAdmin{}).network() != "qits-private" {
+		t.Fatal("default")
 	}
-	a = &ContainerPgAdmin{FlatNetwork: "flat", PrivateNetwork: "priv"}
-	if a.networkFor(ServerPrivate) != "priv" || a.networkFor(ServerPublic) != "flat" {
-		t.Fatal("configured networks")
+	if (&ContainerPgAdmin{PrivateNetwork: "priv"}).network() != "priv" {
+		t.Fatal("configured network")
 	}
 	if (&ContainerPgAdmin{AdminUser: " "}).adminUser() != "postgres" {
 		t.Fatal("blank admin user falls back to postgres")
@@ -203,7 +201,7 @@ func TestNetworkFor(t *testing.T) {
 
 func TestAMonitorRoleHoldsPgMonitorAndConnectsToEveryDatabase(t *testing.T) {
 	d := &fakeDocker{image: "pg:18"}
-	got, err := newPgAdmin(d).EnsureMonitorRole(context.Background(), ServerPublic, "dev", "qits_ci_monitor", "fresh", nil)
+	got, err := newPgAdmin(d).EnsureMonitorRole(context.Background(), "dev", "qits_ci_monitor", "fresh", nil)
 	if err != nil || got != "fresh" {
 		t.Fatalf("in effect %q err %v", got, err)
 	}
@@ -227,7 +225,7 @@ func TestAMonitorRoleHoldsPgMonitorAndConnectsToEveryDatabase(t *testing.T) {
 
 	d2 := &fakeDocker{image: "pg:18"}
 	stored := "kept"
-	got, err = newPgAdmin(d2).EnsureMonitorRole(context.Background(), ServerPublic, "dev", "qits_ci_monitor", "fresh", &stored)
+	got, err = newPgAdmin(d2).EnsureMonitorRole(context.Background(), "dev", "qits_ci_monitor", "fresh", &stored)
 	if err != nil || got != "kept" || strings.Contains(scriptOf(t, d2.find("run")), "ALTER ROLE") {
 		t.Fatalf("a recorded monitor password is never rotated: %q %v", got, err)
 	}
@@ -235,16 +233,16 @@ func TestAMonitorRoleHoldsPgMonitorAndConnectsToEveryDatabase(t *testing.T) {
 
 func TestAPostgresThatIsNotRunningIsRefusedNamingIt(t *testing.T) {
 	a := newPgAdmin(&fakeDocker{})
-	_, err := a.EnsureDatabase(context.Background(), ServerPublic, "dev", "qits_a", "qits_a", "f", nil)
-	mustContain(t, err, "dev-qits-oci-postgresql is not running")
-	_, err = a.EnsureMonitorRole(context.Background(), ServerPrivate, "dev", "qits_a_monitor", "f", nil)
+	_, err := a.EnsureDatabase(context.Background(), "dev", "qits_a", "qits_a", "f", nil)
+	mustContain(t, err, "dev-qits-oci-postgresql-private is not running")
+	_, err = a.EnsureMonitorRole(context.Background(), "dev", "qits_a_monitor", "f", nil)
 	mustContain(t, err, "dev-qits-oci-postgresql-private is not running")
 }
 
 func TestARefusedProvisioningCarriesPostgresOwnWordsAndNoPassword(t *testing.T) {
 	// The container ran and psql failed: its log tail is the detail, with every secret redacted.
 	d := &fakeDocker{image: "pg:18", waitOut: "3", logs: "ERROR: permission denied for fresh-password and the-admin-password"}
-	_, err := newPgAdmin(d).EnsureDatabase(context.Background(), ServerPublic, "dev", "qits_prov_refused", "qits_prov_refused", "fresh-password", nil)
+	_, err := newPgAdmin(d).EnsureDatabase(context.Background(), "dev", "qits_prov_refused", "qits_prov_refused", "fresh-password", nil)
 	mustContain(t, err, "qits_prov_refused", "psql container exited 3", "permission denied")
 	if strings.Contains(err.Error(), "fresh-password") || strings.Contains(err.Error(), "the-admin-password") {
 		t.Fatalf("a secret leaked: %v", err)
@@ -258,7 +256,7 @@ func TestARefusedProvisioningCarriesPostgresOwnWordsAndNoPassword(t *testing.T) 
 
 	// docker run itself refusing.
 	d = &fakeDocker{image: "pg:18", runResult: swarm.CmdResult{ExitCode: 125, Stderr: "network qits-net not found the-admin-password"}}
-	_, err = newPgAdmin(d).EnsureMonitorRole(context.Background(), ServerPublic, "dev", "qits_a_monitor", "a-role-password", nil)
+	_, err = newPgAdmin(d).EnsureMonitorRole(context.Background(), "dev", "qits_a_monitor", "a-role-password", nil)
 	mustContain(t, err, "qits_a_monitor", "docker run failed", "network qits-net not found")
 	if strings.Contains(err.Error(), "the-admin-password") {
 		t.Fatalf("a secret leaked: %v", err)
@@ -269,9 +267,9 @@ func TestARefusedProvisioningCarriesPostgresOwnWordsAndNoPassword(t *testing.T) 
 
 	// The docker binary failing to start, and the wait failing.
 	d = &fakeDocker{image: "pg:18", runErr: errors.New("exec: docker not found")}
-	_, err = newPgAdmin(d).EnsureDatabase(context.Background(), ServerPublic, "dev", "qits_a", "qits_a", "f", nil)
+	_, err = newPgAdmin(d).EnsureDatabase(context.Background(), "dev", "qits_a", "qits_a", "f", nil)
 	mustContain(t, err, "docker not found")
 	d = &fakeDocker{image: "pg:18", waitErr: errors.New("wait interrupted")}
-	_, err = newPgAdmin(d).EnsureDatabase(context.Background(), ServerPublic, "dev", "qits_a", "qits_a", "f", nil)
+	_, err = newPgAdmin(d).EnsureDatabase(context.Background(), "dev", "qits_a", "qits_a", "f", nil)
 	mustContain(t, err, "wait interrupted")
 }

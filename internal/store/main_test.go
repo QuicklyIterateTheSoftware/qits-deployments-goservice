@@ -18,7 +18,7 @@ func TestMain(m *testing.M) { os.Exit(pgtest.Run(m)) }
 
 // tables lists every table the migration creates, so a test can start from an empty schema.
 const tables = "pd_environment, pd_service, pd_service_link, pd_deployment, pd_resource, " +
-	"pd_deployment_request, pd_owed_release, pd_setting, pd_decommission, pd_database_move, " +
+	"pd_deployment_request, pd_owed_release, pd_setting, pd_decommission, " +
 	"pd_egress_declaration, pd_egress_grant_table, pd_publish_owner, pd_public_declaration, " +
 	"pd_public_claim_table, pd_resource_drop"
 
