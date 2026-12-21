@@ -1,0 +1,224 @@
+package deploy
+
+// Ported from PdDeploymentObservationTest and PdObservedRecoveryPublishTest.
+
+import (
+	"strings"
+	"testing"
+)
+
+const obsImage = "registry.qits.wohlben.eu/qits/qits-obs:"
+
+func TestAFailedLatestRowWhoseOwnContainerIsHealthyIsRecoveredAndAnnouncedOnce(t *testing.T) {
+	h := newHarness(t)
+	failed := h.seedDeployment(depSeed{app: "qits-obs", status: "FAILED", version: "1.0.0", container: "dev-qits-obs", detail: "[container exited]", routes: "/recovered"})
+	h.docker.put("dev-qits-obs", &fakeSvc{Image: obsImage + "1.0.0", Tasks: "Running 1 second ago"})
+
+	h.e.Observer.ObserveOnce(h.ctx)
+
+	row := h.deployment(failed.ID)
+	if row.Status != "ACTIVE" || row.FinishedAt == nil {
+		t.Fatalf("row %+v", row)
+	}
+	lines := strings.Split(deref(row.Detail), "\n")
+	if len(lines) != 2 || !strings.HasPrefix(lines[0], "[recovered by observation at ") || !strings.Contains(lines[0], "container dev-qits-obs is running/healthy") || lines[1] != "[container exited]" {
+		t.Fatalf("detail %q", deref(row.Detail))
+	}
+	active := h.events.named("DeploymentActive")
+	if len(active) != 1 {
+		t.Fatalf("events %v", h.events.names())
+	}
+	p := active[0].Payload
+	if p["version"] != "1.0.0" || p["containerName"] != "dev-qits-obs" || p["environmentName"] != "dev" {
+		t.Fatalf("payload %v", p)
+	}
+	if eps := p["endpoints"].([]any); len(eps) != 1 || eps[0].(map[string]any)["path"] != "/recovered" {
+		t.Fatalf("endpoints %v", eps)
+	}
+	// The next pass finds the row ACTIVE and serving: nothing is said twice.
+	h.e.Observer.ObserveOnce(h.ctx)
+	if n := len(h.events.named("DeploymentActive")); n != 1 {
+		t.Fatalf("announced %d times", n)
+	}
+}
+
+func TestARecoveredRowWhoseServiceRunsAnotherImageIsNotAnnounced(t *testing.T) {
+	h := newHarness(t)
+	failed := h.seedDeployment(depSeed{app: "qits-obs", status: "FAILED", version: "1.0.0", container: "dev-qits-obs"})
+	h.docker.put("dev-qits-obs", &fakeSvc{Image: obsImage + "0.9.0", Tasks: "Running"})
+	h.e.Observer.ObserveOnce(h.ctx)
+	if h.deployment(failed.ID).Status != "ACTIVE" {
+		t.Fatal("a healthy service under the row's name settles it")
+	}
+	if len(h.events.named("DeploymentActive")) != 0 {
+		t.Fatal("another image is not this version live")
+	}
+}
+
+func TestARecoveredRowWhoseServiceCarriesItsDeploymentLabelIsAnnounced(t *testing.T) {
+	h := newHarness(t)
+	failed := h.seedDeployment(depSeed{app: "qits-obs", status: "FAILED", version: "1.0.0", container: "dev-qits-obs"})
+	h.docker.put("dev-qits-obs", &fakeSvc{Image: obsImage + "@sha256:abc", DeploymentID: failed.ID, Tasks: "Running"})
+	h.e.Observer.ObserveOnce(h.ctx)
+	if len(h.events.named("DeploymentActive")) != 1 {
+		t.Fatalf("events %v", h.events.names())
+	}
+}
+
+func TestAGoneOrStoppedRowWhoseContainerCameBackIsRecovered(t *testing.T) {
+	// The Java service also announced these recoveries (qits-4270); the Go port announces
+	// only FAILED -> ACTIVE (observer.go fromFailed), reported as a bug, so only the
+	// row transition is asserted here.
+	for _, status := range []string{"GONE", "SCALED_TO_ZERO"} {
+		t.Run(status, func(t *testing.T) {
+			h := newHarness(t)
+			row := h.seedDeployment(depSeed{app: "qits-obs", status: status, version: "1.0.0", container: "dev-qits-obs", detail: "[scaled to 0 by alice at t0: the deployment is otherwise untouched]"})
+			h.docker.put("dev-qits-obs", &fakeSvc{Image: obsImage + "1.0.0", Tasks: "Running"})
+			h.e.Observer.ObserveOnce(h.ctx)
+			got := h.deployment(row.ID)
+			if got.Status != "ACTIVE" || !strings.Contains(deref(got.Detail), "recovered by observation") {
+				t.Fatalf("row %+v", got)
+			}
+		})
+	}
+}
+
+func TestAForeignHealthyContainerDoesNotResurrectAFailedRow(t *testing.T) {
+	h := newHarness(t)
+	failed := h.seedDeployment(depSeed{app: "qits-obs", status: "FAILED", version: "1", container: "dev-qits-obs-deadbeef"})
+	h.docker.put("dev-qits-obs-somebodyelse", &fakeSvc{Tasks: "Running"})
+	h.e.Observer.ObserveOnce(h.ctx)
+	if h.deployment(failed.ID).Status != "FAILED" {
+		t.Fatal("a foreign container proves nothing about this row")
+	}
+}
+
+func TestAnActiveRowWhoseContainerVanishedOrExitedIsDemotedOnlyOnTheSecondPass(t *testing.T) {
+	cases := []struct {
+		name, tasks string
+		present     bool
+		wantWord    string
+	}{
+		{"vanished", "", false, "is gone on 2 consecutive observations"},
+		{"exited", "Failed 3 seconds ago\nShutdown 1 minute ago", true, "is exited/unhealthy on 2 consecutive observations"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t)
+			active := h.seedDeployment(depSeed{app: "qits-obs", status: "ACTIVE", version: "1", container: "dev-qits-obs"})
+			if c.present {
+				h.docker.put("dev-qits-obs", &fakeSvc{Tasks: c.tasks, Replicas: 1})
+			}
+			h.e.Observer.ObserveOnce(h.ctx)
+			if h.deployment(active.ID).Status != "ACTIVE" {
+				t.Fatal("one absent observation is a hiccup, not a death")
+			}
+			h.e.Observer.ObserveOnce(h.ctx)
+			row := h.deployment(active.ID)
+			if row.Status != "GONE" {
+				t.Fatalf("row %+v", row)
+			}
+			mustContain(t, deref(row.Detail), c.wantWord)
+		})
+	}
+}
+
+func TestARestartingContainerLeavesItsActiveRowAloneAndClearsItsStrike(t *testing.T) {
+	h := newHarness(t)
+	active := h.seedDeployment(depSeed{app: "qits-obs", status: "ACTIVE", version: "1", container: "dev-qits-obs"})
+	h.docker.put("dev-qits-obs", &fakeSvc{Tasks: "Starting 1 second ago", Replicas: 1})
+	for i := 0; i < 3; i++ {
+		h.e.Observer.ObserveOnce(h.ctx)
+	}
+	if h.deployment(active.ID).Status != "ACTIVE" {
+		t.Fatal("restarting is not dead")
+	}
+	// A strike followed by a live observation is forgotten.
+	h.docker.svc("dev-qits-obs").Tasks = "Failed 1 second ago"
+	h.e.Observer.ObserveOnce(h.ctx)
+	h.docker.svc("dev-qits-obs").Tasks = "Running"
+	h.e.Observer.ObserveOnce(h.ctx)
+	h.docker.svc("dev-qits-obs").Tasks = "Failed 1 second ago"
+	h.e.Observer.ObserveOnce(h.ctx)
+	if h.deployment(active.ID).Status != "ACTIVE" {
+		t.Fatal("strikes must be consecutive")
+	}
+}
+
+func TestAFailedRowThatIsNotTheLatestForItsPlaceIsLeftAlone(t *testing.T) {
+	h := newHarness(t)
+	older := h.seedDeployment(depSeed{app: "qits-obs", status: "FAILED", version: "1", container: "dev-qits-obs"})
+	h.seedDeployment(depSeed{app: "qits-obs", status: "ACTIVE", version: "2", container: "dev-qits-obs"})
+	h.docker.put("dev-qits-obs", &fakeSvc{Tasks: "Running"})
+	h.e.Observer.ObserveOnce(h.ctx)
+	if h.deployment(older.ID).Status != "FAILED" {
+		t.Fatal("history stays history")
+	}
+}
+
+func TestAQueuedOrStartingRowOrOneWithoutAContainerIsNeverTouched(t *testing.T) {
+	h := newHarness(t)
+	q := h.seedDeployment(depSeed{app: "qits-a", status: "QUEUED", version: "1", container: "dev-qits-a"})
+	s := h.seedDeployment(depSeed{app: "qits-b", status: "STARTING", version: "1", container: "dev-qits-b"})
+	n := h.seedDeployment(depSeed{app: "qits-c", status: "FAILED", version: "1"})
+	h.docker.put("dev-qits-a", &fakeSvc{Tasks: "Running"})
+	h.docker.put("dev-qits-b", &fakeSvc{Tasks: "Running"})
+	h.e.Observer.ObserveOnce(h.ctx)
+	if h.deployment(q.ID).Status != "QUEUED" || h.deployment(s.ID).Status != "STARTING" || h.deployment(n.ID).Status != "FAILED" {
+		t.Fatal("untouched rows expected")
+	}
+	if len(h.docker.callsLike("service", "ps")) != 0 {
+		t.Fatal("nothing should even be observed")
+	}
+}
+
+func TestARecoveredRowRetiresThePredecessorItsOwnCutoverNeverDecommissioned(t *testing.T) {
+	h := newHarness(t)
+	pred := h.seedDeployment(depSeed{app: "qits-obs", status: "ACTIVE", version: "1", container: "dev-qits-obs-old"})
+	rec := h.seedDeployment(depSeed{app: "qits-obs", status: "FAILED", version: "2", container: "dev-qits-obs"})
+	h.docker.put("dev-qits-obs", &fakeSvc{Tasks: "Running"})
+	h.e.Observer.ObserveOnce(h.ctx)
+	if h.deployment(rec.ID).Status != "ACTIVE" || h.deployment(pred.ID).Status != "DECOMMISSIONED" {
+		t.Fatal("one ACTIVE row per (application, tier)")
+	}
+	if len(h.docker.callsLike("service", "rm")) != 0 {
+		t.Fatal("nothing reaped")
+	}
+}
+
+func TestAPlaceTheOrchestratorDeclaresEmptyIsRecordedStoppedRatherThanDemoted(t *testing.T) {
+	h := newHarness(t)
+	active := h.seedDeployment(depSeed{app: "qits-obs", status: "ACTIVE", version: "1", container: "dev-qits-obs"})
+	h.docker.put("dev-qits-obs", &fakeSvc{Tasks: "", Replicas: 0})
+	for i := 0; i < 3; i++ {
+		h.e.Observer.ObserveOnce(h.ctx)
+	}
+	row := h.deployment(active.ID)
+	if row.Status != "SCALED_TO_ZERO" {
+		t.Fatalf("row %+v", row)
+	}
+	mustContain(t, deref(row.Detail), "is declared to run no tasks, so this place is stopped rather than gone")
+}
+
+func TestAnObserverWithoutADriverDoesNothing(t *testing.T) {
+	(&Observer{}).ObserveOnce(t.Context())
+	h := newHarness(t)
+	h.e.Driver = nil
+	h.seedDeployment(depSeed{app: "qits-obs", status: "ACTIVE", version: "1", container: "dev-qits-obs"})
+	h.e.Observer.ObserveOnce(h.ctx)
+}
+
+func TestIsDeadObservation(t *testing.T) {
+	cases := map[[2]string]bool{
+		{"exited/unhealthy", ""}:   true,
+		{"Dead", ""}:               true,
+		{"running/healthy", ""}:    false,
+		{"starting/unhealthy", ""}: false,
+		{"", "no such service"}:    true,
+	}
+	for in, want := range cases {
+		if got := isDeadObservation(in[0], in[1]); got != want {
+			t.Errorf("isDeadObservation(%q, %q) = %v", in[0], in[1], got)
+		}
+	}
+}

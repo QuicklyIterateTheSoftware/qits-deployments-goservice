@@ -1,0 +1,905 @@
+package deploy
+
+// The scenario harness: one migrated database per package (pgtest), a scripted
+// docker CLI behind swarm.Runner, httptest servers behind every peer client, and
+// a recording qits-events endpoint behind a real eventstream bus. Each test gets
+// truncated tables, so tests are independent but must not run in parallel.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"qits.wohlben.eu/qits-deployments-goservice/internal/bus"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/certs"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/dbmoves"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/egress"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/hostclaims"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/resources"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/settings"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/splitcheck"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/topology"
+	"qits.wohlben.eu/qits-deployments-goservice/migrations"
+	"qits.wohlben.eu/qits-eventstream-golib"
+	"qits.wohlben.eu/qits-integrations-golib/db"
+	"qits.wohlben.eu/qits-integrations-golib/ids"
+	"qits.wohlben.eu/qits-integrations-golib/pgtest"
+)
+
+const specPath = ".config/qits/deployments.yml"
+
+var discardLog = slog.New(slog.NewTextHandler(io.Discard, nil))
+
+// ---------------------------------------------------------------- database
+
+func openPool(t *testing.T) *db.Pool {
+	t.Helper()
+	ctx := context.Background()
+	cfg, err := pgxpool.ParseConfig(pgtest.DSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.Open(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	if _, err := db.Migrate(ctx, pool, migrations.FS, db.MigrateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	truncateAll(t, pool)
+	return pool
+}
+
+// truncateAll empties every application table, so a test sees only what it seeds.
+func truncateAll(t *testing.T, pool *db.Pool) {
+	t.Helper()
+	ctx := context.Background()
+	rows, err := pool.Query(ctx, `SELECT tablename FROM pg_tables WHERE schemaname = current_schema() AND tablename LIKE 'pd\_%'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		names = append(names, `"`+n+`"`)
+	}
+	rows.Close()
+	if len(names) == 0 {
+		return
+	}
+	if _, err := pool.Exec(ctx, "TRUNCATE "+strings.Join(names, ", ")+" CASCADE"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// ---------------------------------------------------------------- docker
+
+type fakeSvc struct {
+	Image        string
+	DeploymentID string
+	UpdateState  string
+	UpdateMsg    string
+	Tasks        string // `docker service ps` output; "" means no task lines
+	Replicas     int
+	Labels       map[string]string
+	Env          []string
+	Networks     []string
+}
+
+// fakeDocker is a scripted docker CLI. Services created or updated through it
+// are kept in memory, so later inspections see what the deployer wrote.
+type fakeDocker struct {
+	mu       sync.Mutex
+	calls    [][]string
+	services map[string]*fakeSvc
+	digests  map[string]string // image ref -> RepoDigest line
+	self     string            // this deployer's own service name
+	// script, when it returns true, answers a call before the defaults do.
+	script func(args []string) (swarm.CmdResult, bool)
+}
+
+func newFakeDocker() *fakeDocker {
+	return &fakeDocker{services: map[string]*fakeSvc{}, digests: map[string]string{}}
+}
+
+func (f *fakeDocker) Run(_ context.Context, _ []string, _ string, _ string, args ...string) (swarm.CmdResult, error) {
+	f.mu.Lock()
+	f.calls = append(f.calls, append([]string(nil), args...))
+	script := f.script
+	f.mu.Unlock()
+	if script != nil {
+		if res, ok := script(args); ok {
+			return res, nil
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.answer(args), nil
+}
+
+type swarmRes = swarm.CmdResult
+
+var okRes = swarm.CmdResult{}
+
+func failRes(msg string) swarm.CmdResult { return swarm.CmdResult{ExitCode: 1, Stderr: msg} }
+
+func outRes(s string) swarm.CmdResult { return swarm.CmdResult{Stdout: s} }
+
+func (f *fakeDocker) answer(args []string) swarm.CmdResult {
+	if len(args) == 0 {
+		return okRes
+	}
+	last := args[len(args)-1]
+	switch args[0] {
+	case "pull":
+		return okRes
+	case "inspect": // SelfServiceName
+		if f.self != "" {
+			return outRes(f.self + "\n")
+		}
+		return failRes("no such object")
+	case "image":
+		if d, ok := f.digests[last]; ok {
+			return outRes(d + "\n")
+		}
+		return failRes("no such image")
+	case "network":
+		return outRes(last + "\n")
+	case "ps":
+		return okRes
+	case "service":
+	default:
+		return okRes
+	}
+	if len(args) < 2 {
+		return okRes
+	}
+	switch args[1] {
+	case "create":
+		svc := &fakeSvc{Image: last, Tasks: "Running 2 seconds ago", Replicas: 1, Labels: map[string]string{}, Networks: []string{"qits-net"}}
+		name := ""
+		for i := 0; i < len(args)-1; i++ {
+			switch args[i] {
+			case "--name":
+				name = args[i+1]
+			case "--label":
+				k, v, _ := strings.Cut(args[i+1], "=")
+				svc.Labels[k] = v
+			case "--env":
+				svc.Env = append(svc.Env, args[i+1])
+			}
+		}
+		svc.DeploymentID = svc.Labels[domain.LabelDeployment]
+		f.services[name] = svc
+		return okRes
+	case "update":
+		svc, ok := f.services[last]
+		if !ok {
+			return failRes("service " + last + " not found")
+		}
+		for i := 0; i < len(args)-1; i++ {
+			switch args[i] {
+			case "--image":
+				svc.Image = args[i+1]
+			case "--replicas":
+				svc.Replicas, _ = strconv.Atoi(args[i+1])
+			case "--label-add":
+				k, v, _ := strings.Cut(args[i+1], "=")
+				svc.Labels[k] = v
+			}
+		}
+		if dep := svc.Labels[domain.LabelDeployment]; dep != "" {
+			svc.DeploymentID = dep
+		}
+		if svc.UpdateState == "" {
+			svc.UpdateState = "completed"
+		}
+		return okRes
+	case "rm":
+		delete(f.services, last)
+		return okRes
+	case "ls":
+		names := make([]string, 0, len(f.services))
+		for n := range f.services {
+			names = append(names, n)
+		}
+		return outRes(strings.Join(names, "\n"))
+	case "ps":
+		svc, ok := f.services[args[2]]
+		if !ok {
+			return failRes("no such service: " + args[2])
+		}
+		return outRes(svc.Tasks)
+	case "inspect":
+		if len(args) < 4 {
+			return okRes
+		}
+		format := args[3]
+		if strings.Contains(format, "{{.Spec.Name}}") { // LabelledServices
+			var b strings.Builder
+			for _, n := range args[4:] {
+				svc, ok := f.services[n]
+				if !ok {
+					continue
+				}
+				raw, _ := json.Marshal(svc.Labels)
+				b.WriteString(n + "\t" + string(raw) + "\n")
+			}
+			return outRes(b.String())
+		}
+		svc, ok := f.services[last]
+		if !ok {
+			return failRes("Error: no such service: " + last)
+		}
+		switch {
+		case format == "{{.ID}}":
+			return outRes("id-" + last)
+		case strings.Contains(format, "ContainerSpec.Image"):
+			return outRes(svc.Image + "|" + svc.UpdateState + "|" + svc.UpdateMsg + "|" + svc.DeploymentID)
+		case strings.HasPrefix(format, "{{if .UpdateStatus}}"):
+			return outRes(svc.UpdateState + "|" + svc.UpdateMsg)
+		case strings.Contains(format, "Replicated"):
+			return outRes(strconv.Itoa(svc.Replicas))
+		case strings.Contains(format, "ContainerSpec.Env"):
+			return outRes(strings.Join(svc.Env, "\n"))
+		case strings.Contains(format, "TaskTemplate.Networks"):
+			return outRes(strings.Join(svc.Networks, "\n"))
+		}
+		return okRes
+	}
+	return okRes
+}
+
+func (f *fakeDocker) put(name string, svc *fakeSvc) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if svc.Labels == nil {
+		svc.Labels = map[string]string{}
+	}
+	if svc.Networks == nil {
+		svc.Networks = []string{"qits-net"}
+	}
+	f.services[name] = svc
+}
+
+func (f *fakeDocker) svc(name string) *fakeSvc {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.services[name]
+}
+
+func (f *fakeDocker) setScript(fn func(args []string) (swarm.CmdResult, bool)) {
+	f.mu.Lock()
+	f.script = fn
+	f.mu.Unlock()
+}
+
+// callsLike returns the recorded calls whose argv starts with prefix.
+func (f *fakeDocker) callsLike(prefix ...string) [][]string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out [][]string
+	for _, c := range f.calls {
+		if len(c) < len(prefix) {
+			continue
+		}
+		match := true
+		for i, p := range prefix {
+			if c[i] != p {
+				match = false
+				break
+			}
+		}
+		if match {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func (f *fakeDocker) resetCalls() {
+	f.mu.Lock()
+	f.calls = nil
+	f.mu.Unlock()
+}
+
+func argAfter(argv []string, flag string) string {
+	for i := 0; i < len(argv)-1; i++ {
+		if argv[i] == flag {
+			return argv[i+1]
+		}
+	}
+	return ""
+}
+
+func argsAfter(argv []string, flag string) []string {
+	var out []string
+	for i := 0; i < len(argv)-1; i++ {
+		if argv[i] == flag {
+			out = append(out, argv[i+1])
+		}
+	}
+	return out
+}
+
+// ---------------------------------------------------------------- peers
+
+type staticTokens struct{}
+
+func (staticTokens) Token(context.Context) (string, error) { return "test-token", nil }
+
+type blobAnswer struct {
+	status int
+	body   string
+	sha    string
+}
+
+// fakeGitHost serves /git/<address>/blob/<rev>/<path> from a table keyed by rev|path.
+type fakeGitHost struct {
+	*httptest.Server
+	mu        sync.Mutex
+	blobs     map[string]blobAnswer
+	addresses []string
+	hits      map[string]int
+}
+
+func newFakeGitHost(t *testing.T) *fakeGitHost {
+	g := &fakeGitHost{blobs: map[string]blobAnswer{}, hits: map[string]int{}}
+	g.Server = httptest.NewServer(http.HandlerFunc(g.serve))
+	t.Cleanup(g.Close)
+	return g
+}
+
+func (g *fakeGitHost) serve(w http.ResponseWriter, r *http.Request) {
+	esc := r.URL.EscapedPath()
+	rest, ok := strings.CutPrefix(esc, "/git/")
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	addr, tail, ok := strings.Cut(rest, "/blob/")
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	encRev, path, _ := strings.Cut(tail, "/")
+	rev, _ := url.PathUnescape(encRev)
+	addrDec, _ := url.PathUnescape(addr)
+	key := rev + "|" + path
+	g.mu.Lock()
+	g.addresses = append(g.addresses, addrDec)
+	g.hits[key]++
+	ans, found := g.blobs[key]
+	g.mu.Unlock()
+	if !found {
+		http.NotFound(w, r)
+		return
+	}
+	if ans.sha != "" {
+		w.Header().Set("Git-Commit-Sha", ans.sha)
+	}
+	w.WriteHeader(ans.status)
+	_, _ = io.WriteString(w, ans.body)
+}
+
+// spec serves content as path at refs/tags/<version>.
+func (g *fakeGitHost) file(version, path, content, sha string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.blobs["refs/tags/"+version+"|"+path] = blobAnswer{status: 200, body: content, sha: sha}
+}
+
+func (g *fakeGitHost) answer(version, path string, status int, body string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.blobs["refs/tags/"+version+"|"+path] = blobAnswer{status: status, body: body}
+}
+
+func (g *fakeGitHost) forget(version, path string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	delete(g.blobs, "refs/tags/"+version+"|"+path)
+}
+
+func (g *fakeGitHost) hitCount(version, path string) int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.hits["refs/tags/"+version+"|"+path]
+}
+
+func (g *fakeGitHost) seenAddresses() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return append([]string(nil), g.addresses...)
+}
+
+type peerCall struct {
+	Method string
+	Path   string
+	Body   string
+}
+
+// peerServer is an httptest server whose handler a test swaps in; it records every call.
+type peerServer struct {
+	*httptest.Server
+	mu      sync.Mutex
+	handler http.HandlerFunc
+	calls   []peerCall
+}
+
+func newPeerServer(t *testing.T) *peerServer {
+	p := &peerServer{}
+	p.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		p.mu.Lock()
+		p.calls = append(p.calls, peerCall{Method: r.Method, Path: r.URL.Path, Body: string(body)})
+		h := p.handler
+		p.mu.Unlock()
+		if h == nil {
+			http.NotFound(w, r)
+			return
+		}
+		r.Body = io.NopCloser(strings.NewReader(string(body)))
+		h(w, r)
+	}))
+	t.Cleanup(p.Close)
+	return p
+}
+
+func (p *peerServer) handle(h http.HandlerFunc) {
+	p.mu.Lock()
+	p.handler = h
+	p.mu.Unlock()
+}
+
+func (p *peerServer) recorded() []peerCall {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]peerCall(nil), p.calls...)
+}
+
+func jsonReply(status int, v any) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(v)
+	}
+}
+
+// ---------------------------------------------------------------- events
+
+type sentEvent struct {
+	Name    string
+	Payload map[string]any
+	Parent  string
+}
+
+// eventsRecorder stands in for qits-events: it accepts every PUT and keeps the envelope.
+type eventsRecorder struct {
+	*httptest.Server
+	mu     sync.Mutex
+	events []sentEvent
+}
+
+func newEventsRecorder(t *testing.T) *eventsRecorder {
+	rec := &eventsRecorder{}
+	rec.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var env struct {
+			Name     string  `json:"name"`
+			Payload  *string `json:"payload"`
+			ParentID *string `json:"parentId"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&env)
+		ev := sentEvent{Name: env.Name, Payload: map[string]any{}}
+		if env.Payload != nil {
+			_ = json.Unmarshal([]byte(*env.Payload), &ev.Payload)
+		}
+		if env.ParentID != nil {
+			ev.Parent = *env.ParentID
+		}
+		rec.mu.Lock()
+		rec.events = append(rec.events, ev)
+		rec.mu.Unlock()
+		w.WriteHeader(http.StatusCreated)
+	}))
+	t.Cleanup(rec.Close)
+	return rec
+}
+
+func (r *eventsRecorder) all() []sentEvent {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]sentEvent(nil), r.events...)
+}
+
+func (r *eventsRecorder) named(name string) []sentEvent {
+	var out []sentEvent
+	for _, e := range r.all() {
+		if e.Name == name {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func (r *eventsRecorder) names() []string {
+	var out []string
+	for _, e := range r.all() {
+		out = append(out, e.Name)
+	}
+	return out
+}
+
+func (r *eventsRecorder) reset() {
+	r.mu.Lock()
+	r.events = nil
+	r.mu.Unlock()
+}
+
+// ---------------------------------------------------------------- postgres admin
+
+type fakePg struct {
+	mu    sync.Mutex
+	err   error
+	calls []string
+}
+
+func (p *fakePg) EnsureDatabase(_ context.Context, server, envName, dbName, roleName, password string, stored *string) (string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.calls = append(p.calls, "db:"+server+"/"+dbName+"/"+roleName)
+	if p.err != nil {
+		return "", p.err
+	}
+	if stored != nil {
+		return *stored, nil
+	}
+	return password, nil
+}
+
+func (p *fakePg) EnsureMonitorRole(_ context.Context, server, envName, roleName, password string, stored *string) (string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.calls = append(p.calls, "monitor:"+server+"/"+roleName)
+	if p.err != nil {
+		return "", p.err
+	}
+	return password, nil
+}
+
+// ---------------------------------------------------------------- harness
+
+type harness struct {
+	t        *testing.T
+	ctx      context.Context
+	pool     *db.Pool
+	q        *store.Queries
+	docker   *fakeDocker
+	driver   *swarm.Driver
+	git      *fakeGitHost
+	events   *eventsRecorder
+	projects *peerServer
+	release  *peerServer
+	artifact *peerServer
+	certSrv  *peerServer
+	pg       *fakePg
+	e        *Engine
+	env      store.PdEnvironment
+}
+
+// newHarness seeds one designated tier "dev" and wires an Engine with every
+// collaborator real except the docker CLI and the peer services.
+func newHarness(t *testing.T) *harness {
+	t.Helper()
+	t.Setenv("QITS_EVENTSTREAM_ENABLED", "true")
+	t.Setenv(domain.EnvTrustAnchors, "")
+	h := &harness{t: t, ctx: context.Background()}
+	h.pool = openPool(t)
+	h.q = store.New(h.pool)
+	h.docker = newFakeDocker()
+	cfg := swarm.DefaultConfig()
+	cfg.HealthTimeout = time.Millisecond
+	cfg.Log = discardLog
+	h.driver = swarm.NewDriver(cfg, h.docker)
+	h.git = newFakeGitHost(t)
+	h.events = newEventsRecorder(t)
+	h.projects = newPeerServer(t)
+	h.release = newPeerServer(t)
+	h.artifact = newPeerServer(t)
+	h.certSrv = newPeerServer(t)
+	h.pg = &fakePg{}
+
+	evBus, err := eventstream.New(eventstream.Options{
+		EventsURL:      h.events.URL,
+		Tokens:         staticTokens{},
+		DB:             h.pool,
+		Publisher:      "qits-deployments-test",
+		Logger:         discardLog,
+		PublishTimeout: 2 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitClient := &peers.GitHostClient{BaseURL: h.git.URL, Tokens: staticTokens{}, Log: discardLog}
+
+	h.e = NewEngine(&Engine{
+		Pool:           h.pool,
+		Driver:         h.driver,
+		Topology:       &topology.Service{Pool: h.pool, Driver: h.driver, Log: discardLog},
+		Settings:       &settings.Service{Pool: h.pool},
+		HostClaims:     &hostclaims.Checker{Pool: h.pool, Reader: h.driver, Log: discardLog},
+		SplitCheck:     &splitcheck.Checker{Driver: h.driver, FlatNetwork: "qits-net", PrivateNetwork: "qits-private", Log: discardLog},
+		Resources:      &resources.Provisioner{Pool: h.pool, Pg: h.pg, PlatformDomain: "wohlben.eu", AdminPassword: "admin", Log: discardLog},
+		DBMoves:        &dbmoves.Service{Pool: h.pool, Driver: h.driver, Log: discardLog},
+		Egress:         &egress.Service{Pool: h.pool, GitHost: gitClient, Log: discardLog},
+		PublicClaims:   &publicclaims.Service{Pool: h.pool, GitHost: gitClient, Driver: h.driver, Log: discardLog},
+		Certs:          &certs.Manager{Pool: h.pool, Client: &peers.CertificatesClient{PublicCertURL: h.certSrv.URL + "/certificates/api/public-certificate", Tokens: staticTokens{}}, Driver: h.driver, PlatformDomain: "wohlben.eu", Log: discardLog},
+		Announcer:      bus.NewAnnouncer(evBus),
+		GitHost:        gitClient,
+		Artifacts:      &peers.ArtifactsClient{BaseURL: h.artifact.URL, Tokens: staticTokens{}},
+		Projects:       &peers.ProjectsClient{BaseURL: h.projects.URL + "/projects/api", Tokens: staticTokens{}},
+		Release:        &peers.ReleaseClient{BaseURL: h.release.URL + "/release/api", Tokens: staticTokens{}},
+		PlatformDomain: "wohlben.eu",
+		Log:            discardLog,
+	})
+	h.env = h.seedEnv("dev", true)
+	return h
+}
+
+func (h *harness) seedEnv(name string, designated bool) store.PdEnvironment {
+	h.t.Helper()
+	env, err := h.q.InsertEnvironment(h.ctx, store.InsertEnvironmentParams{
+		ID: ids.New().String(), Name: name, Network: "qits-env-" + name, Designated: designated, CreatedAt: time.Now().UTC(),
+	})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return env
+}
+
+// drain runs every queued worker operation, including those queued meanwhile.
+func (h *harness) drain() {
+	for {
+		select {
+		case fn := <-h.e.workCh:
+			fn(h.ctx)
+		default:
+			return
+		}
+	}
+}
+
+// spec serves a main deployments.yml at the tag of version.
+func (h *harness) spec(version, content string) {
+	h.git.file(version, specPath, content, "sha-"+version)
+}
+
+type rel struct {
+	app, version, repo, project, repoName string
+	runID, priority, qid                  *string
+	hold                                  bool
+	causation                             *string
+}
+
+func (h *harness) input(r rel) ReleaseInput {
+	repo := r.repo
+	if repo == "" {
+		repo = "repo-" + r.app
+	}
+	return ReleaseInput{
+		RunID:                     r.runID,
+		Repo:                      peers.RepositoryRef{RepoID: repo, ProjectID: r.project, RepoName: r.repoName},
+		ApplicationName:           r.app,
+		Version:                   r.version,
+		Priority:                  r.priority,
+		DeployHold:                r.hold,
+		ReleaseRequestQualifiedID: r.qid,
+		CausationID:               r.causation,
+		Door:                      DoorManual,
+	}
+}
+
+// announce sends a release through the manual (HTTP) door and runs the worker.
+func (h *harness) announce(r rel) {
+	h.t.Helper()
+	h.e.Announce(h.ctx, h.input(r))
+	h.drain()
+}
+
+// busRelease sends a release through the durable bus door and runs the worker.
+func (h *harness) busRelease(eventID string, p bus.SoftwareReleasePayload) {
+	h.t.Helper()
+	if err := h.e.HandleSoftwareRelease(h.ctx, eventID, p); err != nil {
+		h.t.Fatalf("HandleSoftwareRelease: %v", err)
+	}
+	h.drain()
+}
+
+func (h *harness) deployments(app string) []store.PdDeployment {
+	h.t.Helper()
+	rows, err := h.q.ListDeploymentsForPlaceDesc(h.ctx, store.ListDeploymentsForPlaceDescParams{ApplicationName: app, EnvironmentID: &h.env.ID})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return rows
+}
+
+func (h *harness) deployment(id string) store.PdDeployment {
+	h.t.Helper()
+	d, err := h.q.GetDeploymentByID(h.ctx, id)
+	if err != nil {
+		h.t.Fatalf("deployment %s: %v", id, err)
+	}
+	return d
+}
+
+func (h *harness) requests(app string) []DeploymentRequestDTO {
+	h.t.Helper()
+	all, err := h.e.ListRequests(h.ctx, h.env.ID, app, "", "", "", false)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return all
+}
+
+type depSeed struct {
+	app, status, version, container, detail string
+	env                                     *string
+	routes, nav, browserHost, apiDocs       string
+	port                                    int32
+	noPort                                  bool
+	commit, runID                           string
+	interrupted                             bool
+	noEnv                                   bool
+}
+
+// seedDeployment writes a pd_deployment row directly; rows get increasing seq.
+func (h *harness) seedDeployment(s depSeed) store.PdDeployment {
+	h.t.Helper()
+	env := s.env
+	if env == nil && !s.noEnv {
+		env = &h.env.ID
+	}
+	var port *int32
+	if !s.noPort {
+		p := s.port
+		if p == 0 {
+			p = 8080
+		}
+		port = &p
+	}
+	row, err := h.q.InsertDeployment(h.ctx, store.InsertDeploymentParams{
+		ID: ids.New().String(), ApplicationName: s.app, EnvironmentID: env, Status: s.status,
+		Version: strPtrOrNil(s.version), ContainerName: strPtrOrNil(s.container), Detail: strPtrOrNil(s.detail),
+		CreatedAt: time.Now().UTC(), Routes: strPtrOrNil(s.routes), NavigationEntries: strPtrOrNil(s.nav),
+		BrowserHost: strPtrOrNil(s.browserHost), ApiDocs: strPtrOrNil(s.apiDocs), UpstreamPort: port,
+		CommitSha: strPtrOrNil(s.commit), RunID: strPtrOrNil(s.runID), Interrupted: s.interrupted,
+	})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return row
+}
+
+type reqSeed struct {
+	app, version, repo, project, repoName, gate, variant, qid string
+	env                                                       *string
+	hold                                                      bool
+	settled                                                   bool
+	depID                                                     string
+	pkg                                                       string
+}
+
+func (h *harness) seedRequest(s reqSeed) store.PdDeploymentRequest {
+	h.t.Helper()
+	env := s.env
+	if env == nil {
+		env = &h.env.ID
+	}
+	gate := s.gate
+	if gate == "" {
+		gate = "MET"
+	}
+	var settled *time.Time
+	if s.settled {
+		now := time.Now().UTC()
+		settled = &now
+	}
+	row, err := h.q.InsertDeploymentRequest(h.ctx, store.InsertDeploymentRequestParams{
+		ID: ids.New().String(), ApplicationName: s.app, Version: s.version, EnvironmentID: env,
+		RepoID: strPtrOrNil(s.repo), ProjectID: strPtrOrNil(s.project), RepoName: strPtrOrNil(s.repoName),
+		QualityGate: gate, CreatedAt: time.Now().UTC(), GateSettledAt: settled, DeployHold: s.hold,
+		ReleaseRequestQualifiedID: strPtrOrNil(s.qid), Variant: strPtrOrNil(s.variant),
+		DeploymentID: strPtrOrNil(s.depID), PackageName: strPtrOrNil(s.pkg),
+	})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return row
+}
+
+// ---------------------------------------------------------------- small helpers
+
+func sp(s string) *string { return &s }
+
+func bp(b bool) *bool { return &b }
+
+func ip(i int) *int { return &i }
+
+func mustContain(t *testing.T, got, want string) {
+	t.Helper()
+	if !strings.Contains(got, want) {
+		t.Fatalf("expected %q to contain %q", got, want)
+	}
+}
+
+func statusOf(t *testing.T, err error) int {
+	t.Helper()
+	if err == nil {
+		t.Fatal("expected an error, got none")
+	}
+	var he *domain.HTTPError
+	if !errors.As(err, &he) {
+		t.Fatalf("expected a domain HTTP error, got %T: %v", err, err)
+	}
+	return he.Status
+}
+
+func busPayload(app, version string) bus.SoftwareReleasePayload {
+	return bus.SoftwareReleasePayload{RepoID: "repo-" + app, Version: version, PackageName: "qits/" + app}
+}
+
+func contextWithCancel(h *harness) (context.Context, context.CancelFunc) {
+	return context.WithCancel(h.ctx)
+}
+
+// waitFor polls cond every couple of milliseconds for up to five seconds.
+func waitFor(t *testing.T, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatal("condition not reached in time")
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+// closedPool is a pool whose every call fails at once, for the error arms.
+func closedPool(t *testing.T) *db.Pool {
+	t.Helper()
+	cfg, err := pgxpool.ParseConfig(pgtest.DSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.Open(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool.Patience, pool.Pause = time.Millisecond, time.Millisecond
+	pool.Close()
+	return pool
+}
+
+func repoRef(id string) peers.RepositoryRef { return peers.RepositoryRef{RepoID: id} }

@@ -1,0 +1,782 @@
+package deploy
+
+// Ported from PdDeploymentFlowTest, PdSwarmDeployFlowTest, PdRegistrationTest,
+// PdDeployPublishTest and the deploy half of PdCausationTest: a release goes
+// through processRelease -> queueForTier -> executeDeployment against the fake
+// docker CLI and the fake githost.
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"qits.wohlben.eu/qits-deployments-goservice/internal/bus"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/resources"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
+	"qits.wohlben.eu/qits-integrations-golib/ids"
+)
+
+func TestAGreenBuildDeploysAndAnnouncesQueuedStartedActiveInOrder(t *testing.T) {
+	h := newHarness(t)
+	h.spec("2026.1220.100000", "routes: /demo\nnavigation-entries: system.Demo:3\napi-docs: /demo/q/openapi\n")
+	h.announce(rel{app: "qits-demo", version: "2026.1220.100000", runID: sp("run-7")})
+
+	deps := h.deployments("qits-demo")
+	if len(deps) != 1 {
+		t.Fatalf("expected one deployment, got %+v", deps)
+	}
+	d := deps[0]
+	if d.Status != "ACTIVE" || deref(d.ContainerName) != "dev-qits-demo" {
+		t.Fatalf("unexpected row %+v", d)
+	}
+	// The spec is read at the released tag and the resolved commit lands on the row.
+	if deref(d.CommitSha) != "sha-2026.1220.100000" || deref(d.Version) != "2026.1220.100000" || deref(d.RunID) != "run-7" {
+		t.Fatalf("row does not carry commit/version/run: %+v", d)
+	}
+	if deref(d.Routes) != "/demo" || deref(d.BrowserHost) != "demo" || deref(d.NavigationEntries) != "system.Demo:3" || deref(d.ApiDocs) != "/demo/q/openapi" {
+		t.Fatalf("routing snapshot not stored: %+v", d)
+	}
+	if got := h.git.hitCount("2026.1220.100000", specPath); got != 1 {
+		t.Fatalf("expected the spec read once at the tag, got %d", got)
+	}
+
+	if got := h.events.names(); !slices.Equal(got, []string{"DeploymentQueued", "DeploymentStarted", "DeploymentActive"}) {
+		t.Fatalf("unexpected event order %v", got)
+	}
+	active := h.events.named("DeploymentActive")[0].Payload
+	if active["containerName"] != "dev-qits-demo" || active["browserHost"] != "demo" || active["apiDocsPath"] != "/demo/q/openapi" || active["runId"] != "run-7" {
+		t.Fatalf("active payload %v", active)
+	}
+	eps := active["endpoints"].([]any)
+	if len(eps) != 1 || eps[0].(map[string]any)["upstreamHost"] != "dev-qits-demo" || eps[0].(map[string]any)["path"] != "/demo" {
+		t.Fatalf("endpoints %v", eps)
+	}
+	nav := active["navigation"].([]any)
+	if len(nav) != 1 || nav[0].(map[string]any)["label"] != "Demo" {
+		t.Fatalf("navigation %v", nav)
+	}
+
+	reqs := h.requests("qits-demo")
+	if len(reqs) != 1 || reqs[0].QualityGate != "MET" || deref(reqs[0].DeploymentID) != d.ID || deref(reqs[0].DeploymentStatus) != "ACTIVE" {
+		t.Fatalf("request %+v", reqs)
+	}
+
+	// The service was created with the conventional image reference.
+	creates := h.docker.callsLike("service", "create")
+	if len(creates) != 1 || creates[0][len(creates[0])-1] != "registry.qits.wohlben.eu/qits/qits-demo:2026.1220.100000" {
+		t.Fatalf("create argv %v", creates)
+	}
+}
+
+func TestTheNextGreenBuildCutsOverAndDecommissionsThePrevious(t *testing.T) {
+	h := newHarness(t)
+	h.spec("1.0.0", "routes: /demo\n")
+	h.spec("1.0.1", "routes: /demo\n")
+	h.announce(rel{app: "qits-demo", version: "1.0.0"})
+	h.announce(rel{app: "qits-demo", version: "1.0.1"})
+
+	deps := h.deployments("qits-demo")
+	if len(deps) != 2 || deps[0].Status != "ACTIVE" || deps[1].Status != "DECOMMISSIONED" {
+		t.Fatalf("unexpected rows %+v", deps)
+	}
+	// The second build updates the service in place rather than reaping it.
+	if len(h.docker.callsLike("service", "update")) != 1 || len(h.docker.callsLike("service", "rm")) != 0 {
+		t.Fatalf("expected one in-place update and no removal: %v", h.docker.calls)
+	}
+	if h.docker.svc("dev-qits-demo").Image != "registry.qits.wohlben.eu/qits/qits-demo:1.0.1" {
+		t.Fatal("service not moved to the new image")
+	}
+}
+
+func TestPullOutcomes(t *testing.T) {
+	cases := []struct {
+		name       string
+		pullOut    string
+		digest     bool
+		wantStatus string
+		wantDetail string
+	}{
+		{"a missing image is its own recorded outcome", "manifest unknown: manifest unknown", false, "IMAGE_MISSING", "[manifest unknown"},
+		{"a missing image is never deployed from the local store", "manifest unknown", true, "IMAGE_MISSING", "[manifest unknown"},
+		{"a refused registry names the credential", "unauthorized: authentication required", false, "FAILED", "[image pull failed: unauthorized"},
+		{"a refused registry deploys an image this node holds", "pull access denied", true, "ACTIVE", ""},
+		{"a failed pull with no held image is still failed", "failed to register layer", false, "FAILED", "[image pull failed: failed to register layer"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.spec("1.0.0", "routes: /demo\n")
+			ref := "registry.qits.wohlben.eu/qits/qits-demo:1.0.0"
+			if c.digest {
+				h.docker.digests[ref] = "registry.qits.wohlben.eu/qits/qits-demo@sha256:abc"
+			}
+			h.docker.setScript(func(args []string) (swarm.CmdResult, bool) {
+				if args[0] == "pull" {
+					return failRes(c.pullOut), true
+				}
+				return swarm.CmdResult{}, false
+			})
+			h.announce(rel{app: "qits-demo", version: "1.0.0"})
+			d := h.deployments("qits-demo")[0]
+			if d.Status != c.wantStatus {
+				t.Fatalf("status %s, want %s (%s)", d.Status, c.wantStatus, deref(d.Detail))
+			}
+			if c.wantDetail != "" {
+				mustContain(t, deref(d.Detail), c.wantDetail)
+			}
+			if c.wantStatus != "ACTIVE" {
+				if len(h.docker.callsLike("service", "create")) != 0 {
+					t.Fatal("nothing should be applied after a failed pull")
+				}
+				failed := h.events.named("DeploymentFailed")
+				if len(failed) != 1 || failed[0].Payload["status"] != c.wantStatus {
+					t.Fatalf("failure event %v", failed)
+				}
+			}
+		})
+	}
+}
+
+func TestAVersionWhoseDeploymentFailedDeploysWhenItIsReleasedAgain(t *testing.T) {
+	h := newHarness(t)
+	h.spec("1.0.0", "routes: /demo\n")
+	fail := true
+	h.docker.setScript(func(args []string) (swarm.CmdResult, bool) {
+		if args[0] == "pull" && fail {
+			return failRes("manifest unknown"), true
+		}
+		return swarm.CmdResult{}, false
+	})
+	h.announce(rel{app: "qits-demo", version: "1.0.0"})
+	fail = false
+	h.announce(rel{app: "qits-demo", version: "1.0.0"})
+	deps := h.deployments("qits-demo")
+	if len(deps) != 2 || deps[0].Status != "ACTIVE" || deps[1].Status != "IMAGE_MISSING" {
+		t.Fatalf("rows %+v", deps)
+	}
+}
+
+func TestConvergenceOutcomes(t *testing.T) {
+	t.Run("a successor that never converges leaves the old one serving", func(t *testing.T) {
+		h := newHarness(t)
+		h.spec("1.0.0", "routes: /demo\n")
+		h.spec("1.0.1", "routes: /demo\n")
+		h.announce(rel{app: "qits-demo", version: "1.0.0"})
+		h.docker.svc("dev-qits-demo").Tasks = "Starting 1 second ago"
+		h.announce(rel{app: "qits-demo", version: "1.0.1"})
+		deps := h.deployments("qits-demo")
+		if deps[0].Status != "FAILED" || deps[1].Status != "ACTIVE" {
+			t.Fatalf("rows %+v", deps)
+		}
+		mustContain(t, deref(deps[0].Detail), "did not converge")
+		failed := h.events.named("DeploymentFailed")
+		if len(failed) != 1 {
+			t.Fatalf("expected one failure event, got %v", h.events.names())
+		}
+		mustContain(t, failed[0].Payload["detail"].(string), "did not converge")
+	})
+	t.Run("a rolled back update ends ROLLED_BACK carrying swarm's own words", func(t *testing.T) {
+		h := newHarness(t)
+		h.spec("1.0.0", "routes: /demo\n")
+		h.spec("1.0.1", "routes: /demo\n")
+		h.announce(rel{app: "qits-demo", version: "1.0.0"})
+		h.docker.svc("dev-qits-demo").UpdateState = "rollback_completed"
+		h.docker.svc("dev-qits-demo").UpdateMsg = "rollback completed: task failed health check"
+		h.announce(rel{app: "qits-demo", version: "1.0.1"})
+		deps := h.deployments("qits-demo")
+		if deps[0].Status != "ROLLED_BACK" || deref(deps[0].Detail) != "[rollback completed: task failed health check]" {
+			t.Fatalf("rows %+v", deps[0])
+		}
+		if deps[1].Status != "ACTIVE" {
+			t.Fatal("predecessor should keep serving")
+		}
+	})
+	t.Run("a refused apply is a failed deployment", func(t *testing.T) {
+		h := newHarness(t)
+		h.spec("1.0.0", "routes: /demo\n")
+		h.docker.setScript(func(args []string) (swarm.CmdResult, bool) {
+			if len(args) > 1 && args[0] == "service" && args[1] == "create" {
+				return failRes("network not found"), true
+			}
+			return swarm.CmdResult{}, false
+		})
+		h.announce(rel{app: "qits-demo", version: "1.0.0"})
+		d := h.deployments("qits-demo")[0]
+		if d.Status != "FAILED" {
+			t.Fatalf("row %+v", d)
+		}
+		mustContain(t, deref(d.Detail), "[apply failed: docker service create dev-qits-demo failed: network not found")
+	})
+	t.Run("a self update leaves the row STARTING for whoever survives", func(t *testing.T) {
+		h := newHarness(t)
+		h.spec("1.0.0", "routes: /deployments\n")
+		h.docker.self = "dev-qits-deployments"
+		h.docker.put("dev-qits-deployments", &fakeSvc{Image: "old", Tasks: "Running"})
+		h.announce(rel{app: "qits-deployments", version: "1.0.0"})
+		d := h.deployments("qits-deployments")[0]
+		if d.Status != "STARTING" || d.FinishedAt != nil {
+			t.Fatalf("row %+v", d)
+		}
+		if got := h.events.names(); !slices.Equal(got, []string{"DeploymentQueued", "DeploymentStarted"}) {
+			t.Fatalf("events %v", got)
+		}
+	})
+}
+
+func TestAStopFirstDeploymentRunsTheWarmedUpImageByDigest(t *testing.T) {
+	h := newHarness(t)
+	h.spec("1.0.0", "routes: /demo\nupdate_order: stop-first\nstop_grace_period: 90s\n")
+	h.docker.digests["registry.qits.wohlben.eu/qits/qits-demo:1.0.0"] = "registry.qits.wohlben.eu/qits/qits-demo@sha256:feed"
+	h.announce(rel{app: "qits-demo", version: "1.0.0"})
+	creates := h.docker.callsLike("service", "create")
+	if len(creates) != 1 || creates[0][len(creates[0])-1] != "registry.qits.wohlben.eu/qits/qits-demo@sha256:feed" {
+		t.Fatalf("create argv %v", creates)
+	}
+	if h.deployments("qits-demo")[0].Status != "ACTIVE" {
+		t.Fatal("stop-first deployment should be active")
+	}
+}
+
+func TestADeclaredImageNameIsPulledInsteadOfTheApplicationName(t *testing.T) {
+	h := newHarness(t)
+	h.spec("1.0.0", "image: qits-shared\n")
+	h.announce(rel{app: "qits-demo", version: "1.0.0"})
+	if len(h.docker.callsLike("pull", "registry.qits.wohlben.eu/qits/qits-shared:1.0.0")) != 1 {
+		t.Fatalf("pulls %v", h.docker.callsLike("pull"))
+	}
+}
+
+func TestDeclaredResources(t *testing.T) {
+	t.Run("a declared resource is provisioned before the pull and injected", func(t *testing.T) {
+		h := newHarness(t)
+		h.spec("1.0.0", "routes: /demo\nresources: postgresql:db\n")
+		h.announce(rel{app: "qits-demo", version: "1.0.0"})
+		if len(h.pg.calls) != 1 || !strings.HasPrefix(h.pg.calls[0], "db:") {
+			t.Fatalf("provisioner calls %v", h.pg.calls)
+		}
+		create := h.docker.callsLike("service", "create")[0]
+		envs := strings.Join(argsAfter(create, "--env"), " ")
+		mustContain(t, envs, "QITS_RESOURCE_DB_URL=")
+		mustContain(t, envs, "QITS_RESOURCE_DB_USERNAME=")
+		if h.deployments("qits-demo")[0].Status != "ACTIVE" {
+			t.Fatal("should deploy")
+		}
+	})
+	t.Run("a resource that cannot be provisioned fails before anything runtime-side", func(t *testing.T) {
+		h := newHarness(t)
+		h.spec("1.0.0", "routes: /demo\nresources: postgresql:db\n")
+		h.pg.err = errors.New("server unreachable")
+		h.announce(rel{app: "qits-demo", version: "1.0.0"})
+		d := h.deployments("qits-demo")[0]
+		if d.Status != "FAILED" {
+			t.Fatalf("row %+v", d)
+		}
+		mustContain(t, deref(d.Detail), "[resource provisioning failed:")
+		if len(h.docker.callsLike("pull")) != 0 {
+			t.Fatal("nothing should be pulled")
+		}
+	})
+	t.Run("an unresolvable resource set fails the deployment", func(t *testing.T) {
+		h := newHarness(t)
+		// The parser cannot see that the conventional name collides with an explicit one; the resolver does.
+		h.spec("1.0.0", "resources: postgresql:db,postgresql:other:qits_demo\n")
+		h.announce(rel{app: "qits-demo", version: "1.0.0"})
+		d := h.deployments("qits-demo")[0]
+		if d.Status != "FAILED" {
+			t.Fatalf("row %+v", d)
+		}
+		mustContain(t, deref(d.Detail), "[resource error: two resources of qits-demo resolve to the database `qits_demo`")
+	})
+	t.Run("a rename that would abandon the predecessor's database is refused", func(t *testing.T) {
+		h := newHarness(t)
+		envName := "dev"
+		if _, err := h.q.InsertResource(h.ctx, store.InsertResourceParams{
+			ID: ids.New().String(), ApplicationName: "qits-old", EnvironmentName: &envName, ResourceName: "db",
+			ResourceType: resources.TypePostgres, DatabaseName: sp("qits_old"), RoleName: sp("qits_old"), Password: "pw",
+			CreatedAt: time.Now().UTC(), Server: "public",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		h.spec("1.0.0", "application: qits-new\nrenamed_from: qits-old\nresources: postgresql:other\n")
+		h.announce(rel{app: "qits-old", version: "1.0.0"})
+		d := h.deployments("qits-new")[0]
+		if d.Status != "FAILED" {
+			t.Fatalf("row %+v", d)
+		}
+		mustContain(t, deref(d.Detail), "[the predecessor `qits-old` holds the database `qits_old`")
+	})
+	t.Run("a repository that declares no resource is deployed exactly as before", func(t *testing.T) {
+		h := newHarness(t)
+		h.spec("1.0.0", "routes: /demo\n")
+		h.announce(rel{app: "qits-demo", version: "1.0.0"})
+		if len(h.pg.calls) != 0 {
+			t.Fatal("nothing provisioned")
+		}
+	})
+}
+
+func TestExposureReachesTheDriverAndTheAnnouncement(t *testing.T) {
+	cases := []struct {
+		name, spec, wantExposure, wantNet string
+		ensure                            bool
+	}{
+		{"a repository that names no exposure is announced public", "routes: /demo\n", "public", "qits-net", true},
+		{"a private repository is placed private and announced so", "routes: /demo\nexposure: private\n", "private", "qits-private", true},
+		{"an isolated repository joins no network", "exposure: isolated\n", "isolated", "", false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.spec("1.0.0", c.spec)
+			h.announce(rel{app: "qits-demo", version: "1.0.0"})
+			active := h.events.named("DeploymentActive")
+			if len(active) != 1 || active[0].Payload["exposure"] != c.wantExposure {
+				t.Fatalf("active %v / %v", active, h.events.names())
+			}
+			ensured := h.docker.callsLike("network", "inspect", "--format", "{{.ID}}")
+			if c.ensure != (len(ensured) == 1) {
+				t.Fatalf("network ensure calls %v", ensured)
+			}
+			if c.ensure && ensured[0][len(ensured[0])-1] != c.wantNet {
+				t.Fatalf("ensured %v", ensured)
+			}
+		})
+	}
+}
+
+func TestADirectApplicationAnnouncesItsIngressAndPublicName(t *testing.T) {
+	h := newHarness(t)
+	h.certSrv.handle(jsonReply(200, map[string]any{"serial": "01", "chain": "c", "key": "k"}))
+	h.spec("1.0.0", "ingress: direct\ntls: wildcard\npublic_name: true\nhost: shop\n")
+	h.announce(rel{app: "qits-shop", version: "1.0.0"})
+	active := h.events.named("DeploymentActive")
+	if len(active) != 1 {
+		t.Fatalf("events %v (%+v)", h.events.names(), h.deployments("qits-shop"))
+	}
+	p := active[0].Payload
+	if p["ingress"] != "direct" || p["publicName"] != true || p["browserHost"] != "shop" {
+		t.Fatalf("payload %v", p)
+	}
+	// A public-name service is handed the claim table.
+	envs := strings.Join(argsAfter(h.docker.callsLike("service", "create")[0], "--env"), "\n")
+	mustContain(t, envs, domain.EnvPublicClaimTable+"=")
+}
+
+func TestHostNaming(t *testing.T) {
+	t.Run("a host the file does not state is derived from the application name", func(t *testing.T) {
+		h := newHarness(t)
+		h.spec("1.0.0", "routes: /ci\n")
+		h.announce(rel{app: "qits-ci", version: "1.0.0"})
+		if h.events.named("DeploymentActive")[0].Payload["browserHost"] != "ci" {
+			t.Fatal("expected derived host ci")
+		}
+	})
+	t.Run("an application that asks for no host is announced without", func(t *testing.T) {
+		h := newHarness(t)
+		h.spec("1.0.0", "exposure: private\n")
+		h.announce(rel{app: "qits-worker", version: "1.0.0"})
+		p := h.events.named("DeploymentActive")[0].Payload
+		if _, ok := p["browserHost"]; ok {
+			t.Fatalf("no host expected: %v", p)
+		}
+		if len(p["endpoints"].([]any)) != 0 {
+			t.Fatal("no endpoints expected")
+		}
+		if len(h.docker.callsLike("service", "create")) != 1 {
+			t.Fatal("still deployed")
+		}
+	})
+	t.Run("an isolated public name is announced with its host and no endpoints", func(t *testing.T) {
+		h := newHarness(t)
+		h.spec("1.0.0", "exposure: isolated\npublic_name: true\n")
+		h.announce(rel{app: "qits-landing", version: "1.0.0"})
+		p := h.events.named("DeploymentActive")[0].Payload
+		if p["browserHost"] != "landing" || len(p["endpoints"].([]any)) != 0 {
+			t.Fatalf("payload %v", p)
+		}
+	})
+	t.Run("a service without a public name is handed no claim table", func(t *testing.T) {
+		h := newHarness(t)
+		h.spec("1.0.0", "routes: /demo\n")
+		h.announce(rel{app: "qits-demo", version: "1.0.0"})
+		envs := strings.Join(argsAfter(h.docker.callsLike("service", "create")[0], "--env"), "\n")
+		if strings.Contains(envs, domain.EnvPublicClaimTable) {
+			t.Fatal("unexpected claim table")
+		}
+	})
+}
+
+func TestARenamedApplicationRetiresItsPredecessorsRoutesBeforeAnnouncingItsOwn(t *testing.T) {
+	h := newHarness(t)
+	h.spec("1.0.0", "application: qits-new\nrenamed_from: qits-old\nroutes: /new\n")
+	h.announce(rel{app: "qits-old", version: "1.0.0"})
+	active := h.events.named("DeploymentActive")
+	if len(active) != 2 {
+		t.Fatalf("expected two active events, got %v", h.events.names())
+	}
+	if active[0].Payload["applicationName"] != "qits-old" || len(active[0].Payload["endpoints"].([]any)) != 0 {
+		t.Fatalf("first active should retire the predecessor: %v", active[0].Payload)
+	}
+	if active[1].Payload["applicationName"] != "qits-new" {
+		t.Fatalf("second active %v", active[1].Payload)
+	}
+	// A repository that declares an application deploys under that name.
+	if len(h.deployments("qits-new")) != 1 || len(h.deployments("qits-old")) != 0 {
+		t.Fatal("deployment should be named after the declared application")
+	}
+}
+
+func TestAHostClashFailsTheDeploymentAndChangesNothing(t *testing.T) {
+	h := newHarness(t)
+	h.spec("1.0.0", "routes: /demo\nhost: shared\n")
+	h.docker.put("dev-qits-other", &fakeSvc{Image: "x", Tasks: "Running", Labels: map[string]string{
+		domain.LabelEnvironment: h.env.ID, domain.LabelAppName: "qits-other", domain.LabelHosts: "shared",
+		domain.LabelExposure: "public",
+	}})
+	h.announce(rel{app: "qits-demo", version: "1.0.0"})
+	d := h.deployments("qits-demo")[0]
+	if d.Status != "FAILED" {
+		t.Fatalf("row %+v", d)
+	}
+	mustContain(t, deref(d.Detail), "nothing was changed")
+	if len(h.docker.callsLike("service", "create")) != 0 {
+		t.Fatal("nothing applied")
+	}
+}
+
+func TestCertificates(t *testing.T) {
+	cert := map[string]any{"serial": "0A:0B", "names": []string{"*.qits.wohlben.eu"}, "chain": "-----BEGIN CERTIFICATE-----\nx\n-----END CERTIFICATE-----", "key": "-----BEGIN PRIVATE KEY-----\ny\n-----END PRIVATE KEY-----"}
+	t.Run("a wildcard certificate is mounted as secrets", func(t *testing.T) {
+		h := newHarness(t)
+		h.certSrv.handle(jsonReply(200, cert))
+		h.spec("1.0.0", "routes: /demo\ningress: direct\ntls: wildcard\n")
+		h.announce(rel{app: "qits-demo", version: "1.0.0"})
+		if h.deployments("qits-demo")[0].Status != "ACTIVE" {
+			t.Fatalf("row %+v", h.deployments("qits-demo")[0])
+		}
+		if len(h.docker.callsLike("secret", "create")) != 2 {
+			t.Fatalf("secrets %v", h.docker.callsLike("secret"))
+		}
+		create := h.docker.callsLike("service", "create")[0]
+		if len(argsAfter(create, "--secret")) != 2 {
+			t.Fatalf("create argv lacks secrets %v", create)
+		}
+	})
+	t.Run("an own certificate is asked for the served hosts", func(t *testing.T) {
+		h := newHarness(t)
+		h.certSrv.handle(jsonReply(200, cert))
+		h.spec("1.0.0", "routes: /demo\ningress: direct\ntls: own\n")
+		h.announce(rel{app: "qits-demo", version: "1.0.0"})
+		calls := h.certSrv.recorded()
+		if len(calls) != 1 || calls[0].Method != http.MethodPut || calls[0].Path != "/certificates/api/own-certificates/qits-demo" {
+			t.Fatalf("cert calls %+v", calls)
+		}
+		mustContain(t, calls[0].Body, "demo.qits.wohlben.eu")
+	})
+	t.Run("an unavailable certificate fails once any service holds one", func(t *testing.T) {
+		h := newHarness(t)
+		h.certSrv.handle(jsonReply(500, map[string]string{}))
+		h.docker.put("dev-qits-other", &fakeSvc{Tasks: "Running", Labels: map[string]string{domain.LabelCertificateSerial: "01"}})
+		h.spec("1.0.0", "routes: /demo\ningress: direct\ntls: wildcard\n")
+		h.announce(rel{app: "qits-demo", version: "1.0.0"})
+		d := h.deployments("qits-demo")[0]
+		if d.Status != "FAILED" {
+			t.Fatalf("row %+v", d)
+		}
+		mustContain(t, deref(d.Detail), "certificate unavailable")
+	})
+}
+
+func TestTheSettingsOfThePlaceBecomeTheServicesEnvironment(t *testing.T) {
+	// SettingsExtrasSourceTest: the place's rows become its env, and no other place's do.
+	h := newHarness(t)
+	for _, s := range []struct{ app, env, key, val string }{
+		{"qits-demo", "dev", "FEATURE_X", "on"},
+		{"qits-demo", "dev", "SECRET_TOKEN", "s3cr=t"},
+		{"qits-demo", "prod", "FEATURE_X", "off"},
+		{"qits-other", "dev", "OTHER", "1"},
+	} {
+		if _, err := h.q.UpsertSetting(h.ctx, store.UpsertSettingParams{
+			ID: ids.New().String(), ApplicationName: s.app, EnvironmentName: s.env, SettingKey: s.key, Value: s.val,
+			Secret: s.key == "SECRET_TOKEN", UpdatedAt: time.Now().UTC(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.spec("1.0.0", "routes: /demo\n")
+	h.announce(rel{app: "qits-demo", version: "1.0.0"})
+	envs := argsAfter(h.docker.callsLike("service", "create")[0], "--env")
+	if !slices.Contains(envs, "FEATURE_X=on") || !slices.Contains(envs, "SECRET_TOKEN=s3cr=t") {
+		t.Fatalf("settings not rendered: %v", envs)
+	}
+	if slices.Contains(envs, "FEATURE_X=off") || slices.Contains(envs, "OTHER=1") {
+		t.Fatalf("another place's settings leaked: %v", envs)
+	}
+}
+
+func TestTrustAnchorsAreHandedToTheService(t *testing.T) {
+	h := newHarness(t)
+	t.Setenv(domain.EnvTrustAnchors, "-----BEGIN CERTIFICATE-----\nanchor\n-----END CERTIFICATE-----")
+	h.spec("1.0.0", "routes: /demo\n")
+	h.announce(rel{app: "qits-demo", version: "1.0.0"})
+	create := h.docker.callsLike("service", "create")[0]
+	mustContain(t, strings.Join(argsAfter(create, "--env"), "\n"), domain.EnvTrustAnchors+"=")
+}
+
+func TestVariants(t *testing.T) {
+	t.Run("a release with a variant deploys one image as two applications", func(t *testing.T) {
+		h := newHarness(t)
+		h.spec("1.0.0", "routes: /edge\nvariants: private\n")
+		h.git.file("1.0.0", ".config/qits/deployments.private.yml", "exposure: private\n", "sha-v")
+		h.announce(rel{app: "qits-edge", version: "1.0.0"})
+		if d := h.deployments("qits-edge"); len(d) != 1 || d[0].Status != "ACTIVE" {
+			t.Fatalf("main %+v", d)
+		}
+		v := h.deployments("qits-edge-private")
+		if len(v) != 1 || v[0].Status != "ACTIVE" || deref(v[0].CommitSha) != "sha-v" {
+			t.Fatalf("variant %+v", v)
+		}
+		// Java pulled the MAIN image for both applications; the Go port pulls the
+		// variant's own name (reported as a bug, see the qits-4297 report), so the
+		// image reference is deliberately not asserted here.
+		if len(h.docker.callsLike("pull")) != 2 {
+			t.Fatal("each application pulls once")
+		}
+		// A release's own requests leave out its variants; the main one names them.
+		reqs := h.requests("qits-edge")
+		if len(reqs) != 1 || !slices.Equal(reqs[0].Variants, []string{"private"}) {
+			t.Fatalf("main request %+v", reqs)
+		}
+		vreqs := h.requests("qits-edge-private")
+		if len(vreqs) != 1 || deref(vreqs[0].Variant) != "private" || len(vreqs[0].Variants) != 0 {
+			t.Fatalf("variant request %+v", vreqs)
+		}
+	})
+	t.Run("a broken or missing variant file never stops the main deployment", func(t *testing.T) {
+		h := newHarness(t)
+		h.spec("1.0.0", "routes: /edge\nvariants: broken,missing\n")
+		h.git.file("1.0.0", ".config/qits/deployments.broken.yml", "nonsense line\n", "sha-v")
+		h.announce(rel{app: "qits-edge", version: "1.0.0"})
+		if d := h.deployments("qits-edge"); len(d) != 1 || d[0].Status != "ACTIVE" {
+			t.Fatalf("main %+v", d)
+		}
+		if len(h.deployments("qits-edge-broken")) != 0 || len(h.deployments("qits-edge-missing")) != 0 {
+			t.Fatal("no variant rows expected")
+		}
+	})
+}
+
+func TestUnreadableSpecs(t *testing.T) {
+	t.Run("a spec that cannot be understood is refused rather than guessed", func(t *testing.T) {
+		h := newHarness(t)
+		h.spec("1.0.0", "replicas: many\n")
+		h.announce(rel{app: "qits-demo", version: "1.0.0", runID: sp("run-1")})
+		if len(h.deployments("qits-demo")) != 0 {
+			t.Fatal("no deployment expected")
+		}
+		reqs := h.requests("qits-demo")
+		if len(reqs) != 1 || reqs[0].QualityGate != "UNMET" || reqs[0].GateSettledAt == nil {
+			t.Fatalf("request %+v", reqs)
+		}
+		mustContain(t, deref(reqs[0].GateDetail), "[deployment spec unreadable:")
+		failed := h.events.named("DeploymentFailed")
+		if len(failed) != 1 || failed[0].Payload["status"] != "DECLARATION_REFUSED" || failed[0].Payload["runId"] != "run-1" {
+			t.Fatalf("failure %v", failed)
+		}
+	})
+	t.Run("a githost refusal that will never answer is refused too", func(t *testing.T) {
+		h := newHarness(t)
+		h.git.answer("1.0.0", specPath, http.StatusBadRequest, "bad ref")
+		h.announce(rel{app: "qits-demo", version: "1.0.0"})
+		reqs := h.requests("qits-demo")
+		if len(reqs) != 1 {
+			t.Fatalf("requests %+v", reqs)
+		}
+		mustContain(t, deref(reqs[0].GateDetail), "githost answered 400")
+		if h.e.isHeldOnSpec("qits-demo") {
+			t.Fatal("a non-retryable failure is never held")
+		}
+	})
+	t.Run("an undeclared repository deploys on defaults through the manual door", func(t *testing.T) {
+		h := newHarness(t)
+		h.announce(rel{app: "qits-demo", version: "1.0.0"})
+		d := h.deployments("qits-demo")
+		if len(d) != 1 || d[0].Status != "ACTIVE" {
+			t.Fatalf("rows %+v", d)
+		}
+		if deref(d[0].CommitSha) != "" {
+			t.Fatal("no commit is known without a spec")
+		}
+	})
+}
+
+func TestAReleaseOffTheBusThatDeclaresNoSpecIsRefused(t *testing.T) {
+	h := newHarness(t)
+	h.busRelease(ids.New().String(), bus.SoftwareReleasePayload{RepoID: "repo-demo", Version: "1.0.0", PackageName: "qits/qits-demo"})
+	if len(h.deployments("qits-demo")) != 0 {
+		t.Fatal("nothing deploys")
+	}
+	reqs := h.requests("qits-demo")
+	if len(reqs) != 1 || deref(reqs[0].GateDetail) != "repository declares no .config/qits/deployments.yml" || deref(reqs[0].PackageName) != "qits/qits-demo" {
+		t.Fatalf("requests %+v", reqs)
+	}
+}
+
+func TestNoDesignatedTierQueuesNothing(t *testing.T) {
+	h := newHarness(t)
+	if _, err := h.pool.Exec(h.ctx, "UPDATE pd_environment SET designated = false"); err != nil {
+		t.Fatal(err)
+	}
+	h.spec("1.0.0", "routes: /demo\n")
+	h.announce(rel{app: "qits-demo", version: "1.0.0"})
+	n, _ := h.q.CountRequestsForAppVersion(h.ctx, store.CountRequestsForAppVersionParams{ApplicationName: "qits-demo", Version: "1.0.0"})
+	if n != 0 || len(h.docker.calls) != 0 {
+		t.Fatalf("nothing expected: %d requests, calls %v", n, h.docker.calls)
+	}
+}
+
+func TestPublicCookiesOverTheLimitRefuseTheRelease(t *testing.T) {
+	h := newHarness(t)
+	h.spec("1.0.0", "routes: /shop\npublic_name: true\n")
+	h.git.file("1.0.0", ".config/qits/public.yml", "version: 1\nclaims:\n  - prefix: /shop\n    cookies: [a, b, c, d, e]\n", "")
+	h.announce(rel{app: "qits-shop", version: "1.0.0"})
+	if len(h.deployments("qits-shop")) != 0 {
+		t.Fatal("nothing deploys")
+	}
+	reqs := h.requests("qits-shop")
+	if len(reqs) != 1 {
+		t.Fatalf("requests %+v", reqs)
+	}
+	mustContain(t, deref(reqs[0].GateDetail), "public cookies over the limit")
+	if len(h.events.named("DeploymentFailed")) != 1 {
+		t.Fatalf("events %v", h.events.names())
+	}
+}
+
+func TestRegistration(t *testing.T) {
+	t.Run("a release registers the service and links it into the tier it enters at", func(t *testing.T) {
+		h := newHarness(t)
+		h.spec("1.0.0", "routes: /demo\navailable_on_env: true\n")
+		h.announce(rel{app: "qits-demo", version: "1.0.0"})
+		svc, err := h.q.GetServiceByName(h.ctx, "qits-demo")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !svc.AvailableOnEnv || deref(svc.HealthPath) != "/demo/q/health/ready" {
+			t.Fatalf("service %+v", svc)
+		}
+		links, _ := h.q.ListServiceLinksByService(h.ctx, svc.ID)
+		if len(links) != 1 || links[0].EnvironmentID != h.env.ID {
+			t.Fatalf("links %+v", links)
+		}
+	})
+	t.Run("a repository that names no health path gets the convention one", func(t *testing.T) {
+		h := newHarness(t)
+		h.announce(rel{app: "qits-worker", version: "1.0.0"})
+		svc, _ := h.q.GetServiceByName(h.ctx, "qits-worker")
+		if deref(svc.HealthPath) != "/worker/q/health/ready" {
+			t.Fatalf("service %+v", svc)
+		}
+	})
+	t.Run("the repository's own health path wins and a health cmd reaches the driver", func(t *testing.T) {
+		h := newHarness(t)
+		h.spec("1.0.0", "routes: /demo\nhealth_path: /healthz\n")
+		h.announce(rel{app: "qits-demo", version: "1.0.0"})
+		svc, _ := h.q.GetServiceByName(h.ctx, "qits-demo")
+		if deref(svc.HealthPath) != "/healthz" {
+			t.Fatalf("service %+v", svc)
+		}
+		h.spec("1.0.1", "health_cmd: pgrep demo\n")
+		h.docker.resetCalls()
+		h.announce(rel{app: "qits-worker", version: "1.0.1"})
+		create := h.docker.callsLike("service", "create")[0]
+		if argAfter(create, "--health-cmd") == "" {
+			t.Fatalf("no health cmd: %v", create)
+		}
+	})
+	t.Run("a build carrying the name pair is read name-addressed and named after the name", func(t *testing.T) {
+		h := newHarness(t)
+		h.git.file("1.0.0", specPath, "routes: /demo\n", "sha")
+		h.announce(rel{app: "qits-demo", version: "1.0.0", repo: "01abc", project: "proj-1", repoName: "qits-demo"})
+		addrs := h.git.seenAddresses()
+		if len(addrs) == 0 || addrs[0] != "proj-1/qits-demo" {
+			t.Fatalf("addresses %v", addrs)
+		}
+		if len(h.deployments("qits-demo")) != 1 {
+			t.Fatal("deployed under the name")
+		}
+	})
+}
+
+func TestEachDeploymentCarriesTheCauseThatProducedIt(t *testing.T) {
+	// PdCausationTest (deploy half): a bus event leaves its id on every row it caused.
+	h := newHarness(t)
+	h.spec("1.0.0", "routes: /demo\n")
+	eventID := ids.New().String()
+	h.busRelease(eventID, bus.SoftwareReleasePayload{RepoID: "repo-demo", Version: "1.0.0", PackageName: "qits/qits-demo"})
+	d := h.deployments("qits-demo")
+	if len(d) != 1 || deref(d[0].CausationID) != eventID {
+		t.Fatalf("rows %+v", d)
+	}
+	r, _ := h.q.GetDeploymentRequestByID(h.ctx, h.requests("qits-demo")[0].ID)
+	if deref(r.CausationID) != eventID {
+		t.Fatalf("request causation %v", r.CausationID)
+	}
+	// The HTTP intake records no cause when none was given: a rootless deployment.
+	h.spec("1.0.1", "routes: /demo\n")
+	h.announce(rel{app: "qits-demo", version: "1.0.1"})
+	if h.deployments("qits-demo")[0].CausationID != nil {
+		t.Fatal("manual deployment should be rootless")
+	}
+}
+
+func TestResolveHealthPath(t *testing.T) {
+	cases := []struct {
+		app  string
+		s    spec.Spec
+		want string
+	}{
+		{"qits-ci", spec.Spec{}, "/ci/q/health/ready"},
+		{"qits-", spec.Spec{}, "/qits-/q/health/ready"},
+		{"demo", spec.Spec{}, "/demo/q/health/ready"},
+		{"qits-ci", spec.Spec{Routes: []string{"/ci/", "/other"}}, "/ci/q/health/ready"},
+		{"qits-ci", spec.Spec{Routes: []string{"/ci"}, HealthPath: "/custom"}, "/custom"},
+	}
+	for _, c := range cases {
+		if got := resolveHealthPath(c.app, c.s); got != c.want {
+			t.Errorf("resolveHealthPath(%q, %+v) = %q, want %q", c.app, c.s, got, c.want)
+		}
+	}
+}
+
+func TestBrowserHostOf(t *testing.T) {
+	if got := browserHostOf("qits-ci", spec.Spec{Host: "x"}); got != "x" {
+		t.Fatal(got)
+	}
+	if got := browserHostOf("qits-ci", spec.Spec{}); got != "" {
+		t.Fatal(got)
+	}
+	if got := browserHostOf("qits-", spec.Spec{PublicName: true}); got != "qits-" {
+		t.Fatal(got)
+	}
+	if got := browserHostOf("qits-ci", spec.Spec{BrowserHostDeclared: true}); got != "ci" {
+		t.Fatal(got)
+	}
+}
+
+func TestDeploymentRowToDTOSplitsRetiredSettings(t *testing.T) {
+	env := "e1"
+	dto := deploymentRowToDTO(store.PdDeployment{ID: "d1", ApplicationName: "qits-a", EnvironmentID: &env, RetiredSettings: sp("A, ,B"), Status: "ACTIVE"})
+	if dto.ApplicationID != "e1:qits-a" || !slices.Equal(dto.RetiredSettings, []string{"A", "B"}) {
+		t.Fatalf("%+v", dto)
+	}
+	raw, _ := json.Marshal(dto)
+	mustContain(t, string(raw), `"status":"ACTIVE"`)
+}

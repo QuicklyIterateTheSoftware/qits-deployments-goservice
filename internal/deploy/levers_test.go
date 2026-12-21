@@ -1,0 +1,714 @@
+package deploy
+
+// Ported from PdApplicationScaleTest, PdApplicationStartTest, PdApplicationRedeployTest,
+// PdApplicationRollbackTest, PdApplicationRetireTest, PdApplicationRetirementTest and
+// PdApplicationDecommissionPurgeTest.
+
+import (
+	"encoding/json"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/topology"
+	"qits.wohlben.eu/qits-integrations-golib/ids"
+)
+
+func (h *harness) appID(app string) string { return h.env.ID + ":" + app }
+
+// served seeds an ACTIVE deployment of app at version with the request that produced it.
+func (h *harness) served(app, version string) store.PdDeployment {
+	h.t.Helper()
+	d := h.seedDeployment(depSeed{app: app, status: "ACTIVE", version: version, container: "dev-" + app})
+	h.seedRequest(reqSeed{app: app, version: version, repo: "repo-" + app, settled: true, depID: d.ID})
+	return d
+}
+
+func (h *harness) moveUnderWay(app, state string) {
+	h.t.Helper()
+	if _, err := h.q.InsertDatabaseMove(h.ctx, store.InsertDatabaseMoveParams{
+		ID: ids.New().String(), BatchID: ids.New().String(), ApplicationName: app, EnvironmentName: h.env.Name,
+		ResourceName: "db", SourceServer: "public", SourceDatabase: "a", TargetServer: "private", TargetDatabase: "a",
+		Origin: "OPERATOR", State: state, CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// ---------------------------------------------------------------- scale & restart
+
+func TestScaleRefusals(t *testing.T) {
+	h := newHarness(t)
+	h.seedDeployment(depSeed{app: "qits-never", status: "FAILED", version: "1"})
+	cases := []struct {
+		name     string
+		id       string
+		replicas *int
+		status   int
+		msg      string
+	}{
+		{"a scale with no count is refused rather than read as zero", h.appID("qits-x"), nil, 400, "replicas is required"},
+		{"a negative count", h.appID("qits-x"), ip(-1), 400, "cannot be negative"},
+		{"a replica count above one", h.appID("qits-x"), ip(2), 400, "between 0 and 1"},
+		{"a malformed application id", "no-colon", ip(1), 400, "or platform:<name> for an application on no tier"},
+		{"an invalid name", h.env.ID + ":Bad_Name", ip(1), 400, ""},
+		{"nothing ever deployed", h.appID("qits-x"), ip(1), 404, "nothing has ever been deployed"},
+		{"a deployment that never reached the orchestrator", h.appID("qits-never"), ip(0), 409, "never reached the orchestrator"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			_, err := h.e.Scale(h.ctx, c.id, c.replicas, "alice")
+			if got := statusOf(t, err); got != c.status {
+				t.Fatalf("status %d: %v", got, err)
+			}
+			if c.msg != "" {
+				mustContain(t, err.Error(), c.msg)
+			}
+		})
+	}
+	if len(h.e.workCh) != 0 {
+		t.Fatal("nothing should be queued")
+	}
+}
+
+func TestScalingToZeroStopsTheWorkloadAndTheRowSaysSo(t *testing.T) {
+	h := newHarness(t)
+	d := h.seedDeployment(depSeed{app: "qits-x", status: "ACTIVE", version: "1", container: "dev-qits-x", detail: "[adopted at startup: fine]"})
+	h.docker.put("dev-qits-x", &fakeSvc{Tasks: "Running", Replicas: 1})
+	res, err := h.e.Scale(h.ctx, h.appID("qits-x"), ip(0), "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.ServiceName != "dev-qits-x" || res.DeploymentID != d.ID || *res.Replicas != 0 || res.EnvironmentID != h.env.ID {
+		t.Fatalf("response %+v", res)
+	}
+	h.drain()
+	if h.docker.svc("dev-qits-x").Replicas != 0 {
+		t.Fatal("the orchestrator was not asked")
+	}
+	row := h.deployment(d.ID)
+	lines := strings.Split(deref(row.Detail), "\n")
+	if row.Status != "SCALED_TO_ZERO" || !strings.HasPrefix(lines[0], "[scaled to 0 by alice at ") || lines[1] != "[adopted at startup: fine]" {
+		t.Fatalf("row %+v", row)
+	}
+
+	// Scaling back up asks the orchestrator and leaves the row to the observation.
+	if _, err := h.e.Scale(h.ctx, h.appID("qits-x"), ip(1), ""); err != nil {
+		t.Fatal(err)
+	}
+	h.drain()
+	row = h.deployment(d.ID)
+	lines = strings.Split(deref(row.Detail), "\n")
+	if row.Status != "SCALED_TO_ZERO" || !strings.HasPrefix(lines[0], "[scaled to 1 by an operator at ") || len(lines) != 2 || lines[1] != "[adopted at startup: fine]" {
+		t.Fatalf("an operator stamp replaces the previous one: %q", deref(row.Detail))
+	}
+	h.e.Observer.ObserveOnce(h.ctx)
+	if h.deployment(d.ID).Status != "ACTIVE" {
+		t.Fatal("the observation settles the row")
+	}
+}
+
+func TestScaleKeepsAnInFlightStatusAndARefusedScaleLeavesTheRowAlone(t *testing.T) {
+	h := newHarness(t)
+	d := h.seedDeployment(depSeed{app: "qits-x", status: "STARTING", version: "1", container: "dev-qits-x"})
+	h.docker.put("dev-qits-x", &fakeSvc{Replicas: 1})
+	if _, err := h.e.Scale(h.ctx, h.appID("qits-x"), ip(0), "a"); err != nil {
+		t.Fatal(err)
+	}
+	h.drain()
+	if row := h.deployment(d.ID); row.Status != "STARTING" || !strings.HasPrefix(deref(row.Detail), "[scaled to 0") {
+		t.Fatalf("row %+v", row)
+	}
+	h2 := newHarness(t)
+	d2 := h2.seedDeployment(depSeed{app: "qits-y", status: "ACTIVE", version: "1", container: "dev-qits-y"})
+	h2.docker.setScript(func(args []string) (swarm.CmdResult, bool) {
+		if len(args) > 1 && args[1] == "update" {
+			return failRes("no such service"), true
+		}
+		return swarm.CmdResult{}, false
+	})
+	if _, err := h2.e.Scale(h2.ctx, h2.appID("qits-y"), ip(0), "a"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h2.e.Restart(h2.ctx, h2.appID("qits-y"), "a"); err != nil {
+		t.Fatal(err)
+	}
+	h2.drain()
+	if row := h2.deployment(d2.ID); row.Status != "ACTIVE" || row.Detail != nil {
+		t.Fatalf("row %+v", row)
+	}
+}
+
+func TestAPlatformApplicationIsAddressedByPlatformColonName(t *testing.T) {
+	h := newHarness(t)
+	h.e.Driver = nil
+	d := h.seedDeployment(depSeed{app: "qits-x", status: "ACTIVE", version: "1", container: "qits-x", noEnv: true})
+	res, err := h.e.Scale(h.ctx, "platform:qits-x", ip(1), "a")
+	if err != nil || res.EnvironmentID != "" {
+		t.Fatalf("%v %+v", err, res)
+	}
+	h.drain()
+	if !strings.HasPrefix(deref(h.deployment(d.ID).Detail), "[scaled to 1 by a") {
+		t.Fatal("stamped without a driver")
+	}
+}
+
+func TestARestartBouncesTheServiceAndCreatesNoDeploymentRow(t *testing.T) {
+	h := newHarness(t)
+	d := h.seedDeployment(depSeed{app: "qits-x", status: "ACTIVE", version: "1", container: "dev-qits-x", detail: "[scaled to 1 by bob at t: x]\n[own diagnosis]"})
+	h.docker.put("dev-qits-x", &fakeSvc{Tasks: "Running", Replicas: 1})
+	res, err := h.e.Restart(h.ctx, h.appID("qits-x"), "")
+	if err != nil || res.Replicas != nil || res.ServiceName != "dev-qits-x" {
+		t.Fatalf("%v %+v", err, res)
+	}
+	h.drain()
+	if len(h.docker.callsLike("service", "update", "--detach", "--force", "dev-qits-x")) != 1 {
+		t.Fatalf("calls %v", h.docker.calls)
+	}
+	if len(h.deployments("qits-x")) != 1 {
+		t.Fatal("no new row")
+	}
+	lines := strings.Split(deref(h.deployment(d.ID).Detail), "\n")
+	if len(lines) != 2 || !strings.HasPrefix(lines[0], "[restarted by an operator at ") || lines[1] != "[own diagnosis]" {
+		t.Fatalf("detail %q", lines)
+	}
+	// Refusals mirror the scale door.
+	if _, err := h.e.Restart(h.ctx, "bad", ""); statusOf(t, err) != 400 {
+		t.Fatal()
+	}
+	if _, err := h.e.Restart(h.ctx, h.appID("qits-none"), ""); statusOf(t, err) != 404 {
+		t.Fatal()
+	}
+	h.seedDeployment(depSeed{app: "qits-nocontainer", status: "FAILED", version: "1"})
+	if _, err := h.e.Restart(h.ctx, h.appID("qits-nocontainer"), ""); statusOf(t, err) != 409 {
+		t.Fatal()
+	}
+}
+
+func TestReplaceLeadingStamp(t *testing.T) {
+	cases := []struct{ existing, want string }{
+		{"", "NEW"},
+		{"[scaled to 0 by a at t: x]", "NEW"},
+		{"[restarted by a at t: x]\n", "NEW"},
+		{"[decommissioned by a at t]\nolder", "NEW\nolder"},
+		{"[own diagnosis]", "NEW\n[own diagnosis]"},
+		{"[own]\n[scaled to 0 by a]", "NEW\n[own]\n[scaled to 0 by a]"},
+	}
+	for _, c := range cases {
+		if got := replaceLeadingStamp(c.existing, "NEW"); got != c.want {
+			t.Errorf("replaceLeadingStamp(%q) = %q, want %q", c.existing, got, c.want)
+		}
+	}
+}
+
+// ---------------------------------------------------------------- start / redeploy / rollback refusals
+
+// actionRefusals covers resolveActiveForAction and the self/platform guards each lever shares.
+func TestStartRedeployRollbackRefusals(t *testing.T) {
+	h := newHarness(t)
+	h.seedDeployment(depSeed{app: "qits-inflight", status: "ACTIVE", version: "1", container: "c"})
+	h.seedDeployment(depSeed{app: "qits-inflight", status: "QUEUED", version: "2"})
+	h.served("qits-moving", "1")
+	h.moveUnderWay("qits-moving", "COPYING")
+	h.seedDeployment(depSeed{app: "qits-failed", status: "FAILED", version: "1"})
+	h.seedDeployment(depSeed{app: "qits-norequest", status: "ACTIVE", version: "1", container: "c"})
+	d := h.seedDeployment(depSeed{app: "qits-norepo", status: "ACTIVE", version: "1", container: "c"})
+	h.seedRequest(reqSeed{app: "qits-norepo", version: "1", settled: true, depID: d.ID})
+
+	type lever func(id string) error
+	levers := map[string]lever{
+		"start":    func(id string) error { _, err := h.e.Start(h.ctx, id); return err },
+		"redeploy": func(id string) error { _, err := h.e.Redeploy(h.ctx, id); return err },
+		"rollback": func(id string) error {
+			_, err := h.e.Rollback(h.ctx, id, &RollbackRequest{Version: "0.9", Reason: "bad"}, "a")
+			return err
+		},
+	}
+	cases := []struct {
+		id     string
+		status int
+		msg    string
+	}{
+		{"bad-id", 400, "is not an application id"},
+		{h.appID("qits-deployments"), 409, "is this deployer"},
+		{"platform:qits-x", 404, "names no tier"},
+		{"unknown-tier:qits-x", 404, "No such environment: unknown-tier"},
+		{h.appID("qits-none"), 404, "nothing has ever been deployed"},
+		{h.appID("qits-inflight"), 409, "is QUEUED: it decides what runs"},
+		{h.appID("qits-moving"), 409, "the database move"},
+		{h.appID("qits-failed"), 409, "has no ACTIVE deployment"},
+		{h.appID("qits-norequest"), 409, "no release request is on record"},
+		{h.appID("qits-norepo"), 409, "names no released version of a repository"},
+	}
+	for name, fn := range levers {
+		for _, c := range cases {
+			t.Run(name+" "+c.id, func(t *testing.T) {
+				err := fn(c.id)
+				if got := statusOf(t, err); got != c.status {
+					t.Fatalf("status %d: %v", got, err)
+				}
+				mustContain(t, err.Error(), c.msg)
+			})
+		}
+	}
+	if len(h.e.workCh) != 0 {
+		t.Fatal("nothing queued by a refusal")
+	}
+}
+
+func TestTheStartRedeploysTheNewestActiveVersionOnTheClaimsAsTheyAre(t *testing.T) {
+	h := newHarness(t)
+	h.spec("1.0.0", "routes: /x\n")
+	active := h.served("qits-x", "1.0.0")
+	h.moveUnderWay("qits-x", "MOVED") // a settled move does not block
+	res, err := h.e.Start(h.ctx, h.appID("qits-x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.DeploymentID != active.ID || res.Version != "1.0.0" || res.EnvironmentID != h.env.ID {
+		t.Fatalf("response %+v", res)
+	}
+	h.drain()
+	rows := h.deployments("qits-x")
+	if len(rows) != 2 || rows[0].Status != "ACTIVE" || deref(rows[0].Version) != "1.0.0" || rows[1].Status != "DECOMMISSIONED" {
+		t.Fatalf("rows %+v", rows)
+	}
+}
+
+func TestARedeployDeploysTheServingVersionAgainAsADeploymentOfItsOwn(t *testing.T) {
+	h := newHarness(t)
+	h.spec("1.0.0", "routes: /x\nupdate_order: stop-first\n")
+	active := h.seedDeployment(depSeed{app: "qits-x", status: "ACTIVE", version: "1.0.0", container: "dev-qits-x"})
+	// Found by application and version when no request points at the deployment itself.
+	h.seedRequest(reqSeed{app: "qits-x", version: "1.0.0", repo: "repo-x", settled: true})
+	res, err := h.e.Redeploy(h.ctx, h.appID("qits-x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.DeploymentID == active.ID || !slices.Equal(res.Services, []string{"dev-qits-x"}) || len(res.VariantsNotRedeployed) != 0 {
+		t.Fatalf("response %+v", res)
+	}
+	h.drain()
+	row := h.deployment(res.DeploymentID)
+	if row.Status != "ACTIVE" || deref(row.Version) != "1.0.0" || deref(row.CommitSha) != "sha-1.0.0" {
+		t.Fatalf("row %+v", row)
+	}
+	if h.deployment(active.ID).Status != "DECOMMISSIONED" {
+		t.Fatal("the predecessor is decommissioned")
+	}
+}
+
+func TestAVariantIsRedeployedAloneFromItsOwnFile(t *testing.T) {
+	h := newHarness(t)
+	h.git.file("1.0.0", ".config/qits/deployments.private.yml", "exposure: private\n", "sha-v")
+	d := h.seedDeployment(depSeed{app: "qits-edge-private", status: "ACTIVE", version: "1.0.0", container: "dev-qits-edge-private"})
+	h.seedRequest(reqSeed{app: "qits-edge-private", version: "1.0.0", repo: "repo-edge", variant: "private", settled: true, depID: d.ID})
+	res, err := h.e.Redeploy(h.ctx, h.appID("qits-edge-private"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.drain()
+	if row := h.deployment(res.DeploymentID); row.Status != "ACTIVE" || deref(row.CommitSha) != "sha-v" {
+		t.Fatalf("row %+v", row)
+	}
+	if h.git.hitCount("1.0.0", specPath) != 0 {
+		t.Fatal("the main file is not read for a variant")
+	}
+}
+
+func TestRedeployOneRecordsAnInsertFailureAndStops(t *testing.T) {
+	h := newHarness(t)
+	existing := h.seedDeployment(depSeed{app: "qits-x", status: "ACTIVE", version: "1"})
+	h.e.redeployOne(h.ctx, existing.ID, "qits-x", h.env, store.PdDeploymentRequest{RepoID: sp("r")}, "1", nil)
+	if len(h.deployments("qits-x")) != 1 || len(h.docker.calls) != 0 {
+		t.Fatal("a duplicate id inserts and runs nothing")
+	}
+}
+
+func TestQueueRedeployLive(t *testing.T) {
+	h := newHarness(t)
+	h.served("qits-x", "1.0.0")
+	if err := h.e.QueueRedeployLive(h.ctx, "qits-x", "dev", "the certificate rotated"); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.e.workCh) != 1 {
+		t.Fatal("one redeploy queued")
+	}
+	if err := h.e.QueueRedeployLive(h.ctx, "qits-x", "nowhere", "x"); err == nil {
+		t.Fatal("an unknown tier is an error")
+	}
+}
+
+func TestRollback(t *testing.T) {
+	setup := func(t *testing.T) (*harness, store.PdDeployment) {
+		h := newHarness(t)
+		old := h.served("qits-x", "1.0.0")
+		_ = old
+		h.seedDeployment(depSeed{app: "qits-x", status: "FAILED", version: "1.0.1"})
+		h.seedDeployment(depSeed{app: "qits-x", status: "DECOMMISSIONED", version: "1.0.2"})
+		if _, err := h.pool.Exec(h.ctx, "UPDATE pd_deployment SET status = 'DECOMMISSIONED' WHERE id = $1", old.ID); err != nil {
+			t.Fatal(err)
+		}
+		active := h.served("qits-x", "1.0.3")
+		return h, active
+	}
+
+	t.Run("a rollback puts the earlier served version back and announces the decision", func(t *testing.T) {
+		h, active := setup(t)
+		h.spec("1.0.0", "routes: /x\n")
+		res, err := h.e.Rollback(h.ctx, h.appID("qits-x"), &RollbackRequest{Version: " 1.0.0 ", Reason: " broke checkout "}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.FromVersion != "1.0.3" || res.ToVersion != "1.0.0" || res.DeploymentID != active.ID {
+			t.Fatalf("response %+v", res)
+		}
+		ev := h.events.named("ApplicationRollbackRequested")
+		if len(ev) != 1 || ev[0].Payload["reason"] != "broke checkout" || ev[0].Payload["requestedBy"] != "an operator" || ev[0].Payload["fromVersion"] != "1.0.3" {
+			t.Fatalf("events %v", ev)
+		}
+		h.drain()
+		rows := h.deployments("qits-x")
+		if rows[0].Status != "ACTIVE" || deref(rows[0].Version) != "1.0.0" || rows[0].CausationID == nil {
+			t.Fatalf("rows %+v", rows[0])
+		}
+		if h.deployment(active.ID).Status != "DECOMMISSIONED" {
+			t.Fatal("the rolled-back deployment is decommissioned")
+		}
+		// The rolled-back version stays through an observation pass.
+		h.e.Observer.ObserveOnce(h.ctx)
+		if h.deployments("qits-x")[0].Status != "ACTIVE" {
+			t.Fatal("stays")
+		}
+	})
+	t.Run("a rollback whose image is gone ends IMAGE_MISSING and the serving deployment stays", func(t *testing.T) {
+		h, active := setup(t)
+		h.spec("1.0.2", "routes: /x\n")
+		h.docker.setScript(func(args []string) (swarm.CmdResult, bool) {
+			if args[0] == "pull" {
+				return failRes("manifest unknown"), true
+			}
+			return swarm.CmdResult{}, false
+		})
+		if _, err := h.e.Rollback(h.ctx, h.appID("qits-x"), &RollbackRequest{Version: "1.0.2", Reason: "r"}, "alice"); err != nil {
+			t.Fatal(err)
+		}
+		h.drain()
+		if rows := h.deployments("qits-x"); rows[0].Status != "IMAGE_MISSING" {
+			t.Fatalf("rows %+v", rows[0])
+		}
+		if h.deployment(active.ID).Status != "ACTIVE" {
+			t.Fatal("serving deployment stays")
+		}
+	})
+	t.Run("the body is checked before anything is read", func(t *testing.T) {
+		h := newHarness(t)
+		cases := []struct {
+			req *RollbackRequest
+			id  string
+			msg string
+		}{
+			{nil, h.appID("qits-x"), "the rollback body must be"},
+			{&RollbackRequest{Version: "1", Reason: "r"}, "bad", "is not an application id"},
+			{&RollbackRequest{Version: " ", Reason: "r"}, h.appID("qits-x"), "version is required"},
+			{&RollbackRequest{Version: "1", Reason: ""}, h.appID("qits-x"), "reason is required"},
+			{&RollbackRequest{Version: "1", Reason: strings.Repeat("x", 501)}, h.appID("qits-x"), "at most 500 characters, and this one is 501"},
+		}
+		for _, c := range cases {
+			_, err := h.e.Rollback(h.ctx, c.id, c.req, "a")
+			if statusOf(t, err) != 400 {
+				t.Fatalf("%v", err)
+			}
+			mustContain(t, err.Error(), c.msg)
+		}
+	})
+	t.Run("only a version that served here and is not serving now is accepted", func(t *testing.T) {
+		h, _ := setup(t)
+		for _, v := range []string{"1.0.1", "1.0.3", "9.9.9"} {
+			_, err := h.e.Rollback(h.ctx, h.appID("qits-x"), &RollbackRequest{Version: v, Reason: "r"}, "a")
+			if statusOf(t, err) != 409 {
+				t.Fatalf("%s: %v", v, err)
+			}
+			mustContain(t, err.Error(), "has never served "+v+" in dev (serving 1.0.3)")
+		}
+	})
+	t.Run("a stop-first or undeclared application is rolled back by a person", func(t *testing.T) {
+		h, _ := setup(t)
+		_, err := h.e.Rollback(h.ctx, h.appID("qits-x"), &RollbackRequest{Version: "1.0.0", Reason: "r"}, "a")
+		mustContain(t, err.Error(), "declares no .config/qits/deployments.yml at 1.0.0")
+		h.spec("1.0.0", "update_order: stop-first\n")
+		_, err = h.e.Rollback(h.ctx, h.appID("qits-x"), &RollbackRequest{Version: "1.0.0", Reason: "r"}, "a")
+		mustContain(t, err.Error(), "is stop-first at 1.0.0")
+		h.spec("1.0.0", "bogus\n")
+		_, err = h.e.Rollback(h.ctx, h.appID("qits-x"), &RollbackRequest{Version: "1.0.0", Reason: "r"}, "a")
+		if statusOf(t, err) != http.StatusBadGateway {
+			t.Fatal(err)
+		}
+		h.git.answer("1.0.0", specPath, 503, "")
+		_, err = h.e.Rollback(h.ctx, h.appID("qits-x"), &RollbackRequest{Version: "1.0.0", Reason: "r"}, "a")
+		if statusOf(t, err) != http.StatusBadGateway {
+			t.Fatal(err)
+		}
+	})
+}
+
+// ---------------------------------------------------------------- retire
+
+func TestAnActiveApplicationIsRetiredCompletely(t *testing.T) {
+	h := newHarness(t)
+	h.certSrv.handle(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	older := h.seedDeployment(depSeed{app: "qits-x", status: "FAILED", version: "0.9", detail: "[pull failed]"})
+	held := h.seedDeployment(depSeed{app: "qits-x", status: "SPEC_UNREADABLE", version: "1.0"})
+	active := h.seedDeployment(depSeed{app: "qits-x", status: "ACTIVE", version: "1.1", container: "dev-qits-x"})
+	h.docker.put("dev-qits-x", &fakeSvc{Tasks: "Running", Labels: map[string]string{domain.LabelExposure: "private"}})
+	if _, _, err := h.e.Topology.UpsertService(h.ctx, "qits-x", topology.UpsertServiceRequest{EnvironmentIDs: []string{h.env.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.q.UpsertSetting(h.ctx, store.UpsertSettingParams{ID: ids.New().String(), ApplicationName: "qits-x", EnvironmentName: "dev", SettingKey: "K", Value: "v", UpdatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := h.e.Retire(h.ctx, h.appID("qits-x"), "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.ServiceName != "dev-qits-x" || res.PreviousStatus != "ACTIVE" || res.DeploymentID != active.ID {
+		t.Fatalf("response %+v", res)
+	}
+	h.drain()
+
+	if got := h.deployment(active.ID); got.Status != "DECOMMISSIONED" || !strings.HasPrefix(deref(got.Detail), "[decommissioned by alice at ") {
+		t.Fatalf("active %+v", got)
+	}
+	if got := h.deployment(held.ID); got.Status != "DECOMMISSIONED" {
+		t.Fatal("a SPEC_UNREADABLE row stops being retried wherever it sits")
+	}
+	if got := h.deployment(older.ID); got.Status != "FAILED" || deref(got.Detail) != "[pull failed]" {
+		t.Fatal("every older row keeps the word it earned")
+	}
+	if h.docker.svc("dev-qits-x") != nil {
+		t.Fatal("service removed")
+	}
+	if _, err := h.q.GetServiceByName(h.ctx, "qits-x"); err == nil {
+		t.Fatal("catalog entry removed")
+	}
+	if rows, _ := h.q.ListSettings(h.ctx, store.ListSettingsParams{Column1: "qits-x", Column2: "dev"}); len(rows) != 0 {
+		t.Fatal("settings removed")
+	}
+	active2 := h.events.named("DeploymentActive")
+	if len(active2) != 1 || len(active2[0].Payload["endpoints"].([]any)) != 0 || active2[0].Payload["exposure"] != "private" {
+		t.Fatalf("retirement announcement %v", active2)
+	}
+	if calls := h.certSrv.recorded(); len(calls) != 1 || calls[0].Method != http.MethodDelete {
+		t.Fatalf("own certificate released: %+v", calls)
+	}
+}
+
+func TestRetireRefusals(t *testing.T) {
+	h := newHarness(t)
+	h.seedDeployment(depSeed{app: "qits-busy", status: "STARTING", version: "1", container: "c"})
+	h.seedDeployment(depSeed{app: "qits-plat", status: "ACTIVE", version: "1", container: "c", noEnv: true})
+	h.seedDeployment(depSeed{app: "qits-deployments", status: "ACTIVE", version: "1", container: "dev-qits-deployments"})
+	h.docker.self = "qits_dev-qits-deployments"
+	cases := []struct {
+		id     string
+		status int
+		msg    string
+	}{
+		{"bad", 400, "it reads <environmentId>:<name>"},
+		{h.appID("qits-none"), 404, "nothing to retire"},
+		{h.appID("qits-busy"), 409, "is STARTING, so the deploy worker still has work"},
+		{"platform:qits-plat", 404, "No such environment: platform"},
+		{h.appID("qits-deployments"), 409, "is this deployer's own service"},
+	}
+	for _, c := range cases {
+		_, err := h.e.Retire(h.ctx, c.id, "")
+		if got := statusOf(t, err); got != c.status {
+			t.Fatalf("%s: status %d (%v)", c.id, got, err)
+		}
+		mustContain(t, err.Error(), c.msg)
+	}
+	if strings.Contains(func() string { _, err := h.e.Retire(h.ctx, "bad", ""); return err.Error() }(), "platform:<name>") {
+		t.Fatal("the retire door uses the short id message")
+	}
+}
+
+func TestRetireWithoutOptionalCollaboratorsStillRetiresTheRows(t *testing.T) {
+	h := newHarness(t)
+	active := h.seedDeployment(depSeed{app: "qits-x", status: "SCALED_TO_ZERO", version: "1", container: "dev-qits-x"})
+	h.e.Driver, h.e.Topology, h.e.Resources, h.e.PublicClaims, h.e.Certs, h.e.Announcer = nil, nil, nil, nil, nil, nil
+	if _, err := h.e.Retire(h.ctx, h.appID("qits-x"), ""); err != nil {
+		t.Fatal(err)
+	}
+	h.drain()
+	if got := h.deployment(active.ID); got.Status != "DECOMMISSIONED" || !strings.Contains(deref(got.Detail), "by an operator") {
+		t.Fatalf("row %+v", got)
+	}
+}
+
+// ---------------------------------------------------------------- decommission
+
+type decommissionRow struct {
+	outcome string
+	repos   []string
+	removed []peers.RemovedArtifact
+	failure string
+	actor   string
+}
+
+func decommissions(h *harness, app string) []decommissionRow {
+	h.t.Helper()
+	rows, err := h.pool.Query(h.ctx, "SELECT purge_outcome, repositories, removed, failure_detail, actor FROM pd_decommission WHERE application_name = $1 ORDER BY decommissioned_at", app)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []decommissionRow
+	for rows.Next() {
+		var r decommissionRow
+		var repos, removed []byte
+		var failure, actor *string
+		if err := rows.Scan(&r.outcome, &repos, &removed, &failure, &actor); err != nil {
+			h.t.Fatal(err)
+		}
+		_ = json.Unmarshal(repos, &r.repos)
+		_ = json.Unmarshal(removed, &r.removed)
+		r.failure, r.actor = deref(failure), deref(actor)
+		out = append(out, r)
+	}
+	return out
+}
+
+func TestADecommissionPurgesOnceWithTheNameAndEveryRepositoryAndRecordsWhatWent(t *testing.T) {
+	h := newHarness(t)
+	h.artifact.handle(jsonReply(200, map[string]any{"removed": []map[string]any{{"type": "oci", "repository": "qits-x", "name": "qits/qits-x", "versions": []string{"1"}}}}))
+	h.seedOrphan(owedSeed{app: "qits-x", version: "1"}) // the ledger names repository "qits-x"
+	older := h.seedDeployment(depSeed{app: "qits-x", status: "SPEC_UNREADABLE", version: "0.9"})
+	newest := h.seedDeployment(depSeed{app: "qits-x", status: "FAILED", version: "1", detail: "[decommissioned by bob at t0: old]\n[pull failed]"})
+
+	res, err := h.e.Decommission(h.ctx, h.appID("qits-x"), []string{"qits-x-extra"}, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deref(res.CurrentDeploymentID) != newest.ID || deref(res.PreviousStatus) != "FAILED" || !slices.Equal(res.DecommissionedIDs, []string{newest.ID, older.ID}) {
+		t.Fatalf("response %+v", res)
+	}
+	if len(res.RemovedArtifacts) != 1 || res.RemovedArtifacts[0].Name != "qits/qits-x" {
+		t.Fatalf("removed %+v", res.RemovedArtifacts)
+	}
+	calls := h.artifact.recorded()
+	if len(calls) != 1 || calls[0].Path != "/artifacts/api/applications/qits-x/purge" || calls[0].Body != `{"repositories":["qits-x","qits-x-extra"]}` {
+		t.Fatalf("purge calls %+v", calls)
+	}
+	got := h.deployment(newest.ID)
+	lines := strings.Split(deref(got.Detail), "\n")
+	if got.Status != "DECOMMISSIONED" || len(lines) != 2 || !strings.HasPrefix(lines[0], "[decommissioned by alice at ") || lines[1] != "[pull failed]" {
+		t.Fatalf("retiring twice says the same thing once: %q", deref(got.Detail))
+	}
+	recs := decommissions(h, "qits-x")
+	if len(recs) != 1 || recs[0].outcome != "PURGED" || !slices.Equal(recs[0].repos, []string{"qits-x", "qits-x-extra"}) || recs[0].actor != "alice" || len(recs[0].removed) != 1 {
+		t.Fatalf("records %+v", recs)
+	}
+
+	// A second decommission purges again, finds nothing, and records a second run.
+	h.artifact.handle(jsonReply(200, map[string]any{"removed": nil}))
+	res, err = h.e.Decommission(h.ctx, h.appID("qits-x"), nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.RemovedArtifacts) != 0 || res.RemovedArtifacts == nil || len(res.DecommissionedIDs) != 0 {
+		t.Fatalf("second run %+v", res)
+	}
+	if recs := decommissions(h, "qits-x"); len(recs) != 2 || recs[1].actor != "an operator" {
+		t.Fatalf("records %+v", recs)
+	}
+}
+
+func TestDecommissionRefusals(t *testing.T) {
+	h := newHarness(t)
+	h.seedDeployment(depSeed{app: "qits-live", status: "ACTIVE", version: "1", container: "c"})
+	h.seedDeployment(depSeed{app: "qits-stopped", status: "SCALED_TO_ZERO", version: "1", container: "c"})
+	h.seedDeployment(depSeed{app: "qits-busy", status: "QUEUED", version: "1"})
+	other := h.seedEnv("prod", false)
+	h.seedDeployment(depSeed{app: "qits-elsewhere", status: "FAILED", version: "1", env: &other.ID})
+	h.seedRequest(reqSeed{app: "qits-waiting", version: "1", repo: "r", gate: "UNMET", hold: true})
+	cases := []struct {
+		id     string
+		repos  []string
+		status int
+		msg    string
+	}{
+		{"bad", nil, 400, "is not an application id"},
+		{h.appID("qits-x"), []string{"Bad Repo"}, 400, ""},
+		{h.appID("qits-never"), nil, 404, "nothing to retire"},
+		{h.appID("qits-live"), nil, 409, "is ACTIVE, so this application is still deployed"},
+		{h.appID("qits-stopped"), nil, 409, "is SCALED_TO_ZERO"},
+		{h.appID("qits-busy"), nil, 409, "is QUEUED, so the deploy worker still has work"},
+		{h.appID("qits-elsewhere"), []string{"qits-elsewhere"}, 409, "has deployments in other tiers"},
+		{h.appID("qits-waiting"), []string{"qits-waiting"}, 409, "has a deployment request waiting for approval"},
+	}
+	for _, c := range cases {
+		_, err := h.e.Decommission(h.ctx, c.id, c.repos, "a")
+		if got := statusOf(t, err); got != c.status {
+			t.Fatalf("%s: status %d (%v)", c.id, got, err)
+		}
+		mustContain(t, err.Error(), c.msg)
+	}
+	if len(h.artifact.recorded()) != 0 || len(decommissions(h, "qits-elsewhere")) != 0 {
+		t.Fatal("a refusal purges nothing and records nothing")
+	}
+}
+
+func TestANeverDeployedNameWithRepositoriesIsPurgedAndAFailedPurgeIsRecordedAndRetried(t *testing.T) {
+	h := newHarness(t)
+	h.artifact.handle(jsonReply(500, map[string]string{"message": "disk full"}))
+	_, err := h.e.Decommission(h.ctx, h.appID("qits-ghost"), []string{"qits-ghost"}, "a")
+	if statusOf(t, err) != http.StatusBadGateway {
+		t.Fatal(err)
+	}
+	mustContain(t, err.Error(), "call decommission again to retry the purge")
+	recs := decommissions(h, "qits-ghost")
+	if len(recs) != 1 || recs[0].outcome != "FAILED" || !strings.Contains(recs[0].failure, "qits-artifacts answered 500") {
+		t.Fatalf("records %+v", recs)
+	}
+	h.artifact.handle(jsonReply(200, map[string]any{"removed": []any{}}))
+	res, err := h.e.Decommission(h.ctx, h.appID("qits-ghost"), []string{"qits-ghost"}, "a")
+	if err != nil || res.CurrentDeploymentID != nil || res.PreviousStatus != nil {
+		t.Fatalf("%v %+v", err, res)
+	}
+	if recs := decommissions(h, "qits-ghost"); len(recs) != 2 || recs[1].outcome != "PURGED" {
+		t.Fatalf("records %+v", recs)
+	}
+}
+
+func TestADecommissionWithoutAnArtifactsClientRecordsAnEmptyPurge(t *testing.T) {
+	h := newHarness(t)
+	h.e.Artifacts, h.e.Certs, h.e.PublicClaims = nil, nil, nil
+	h.seedDeployment(depSeed{app: "qits-x", status: "GONE", version: "1"})
+	res, err := h.e.Decommission(h.ctx, h.appID("qits-x"), nil, "a")
+	if err != nil || len(res.RemovedArtifacts) != 0 || res.RemovedArtifacts == nil {
+		t.Fatalf("%v %+v", err, res)
+	}
+}
+
+func TestParseApplicationID(t *testing.T) {
+	env, app, err := parseApplicationID("platform:qits-x", false)
+	if err != nil || env != nil || app != "qits-x" {
+		t.Fatal(env, app, err)
+	}
+	env, app, err = parseApplicationID("e1:qits-x", true)
+	if err != nil || *env != "e1" || app != "qits-x" {
+		t.Fatal(env, app, err)
+	}
+	for _, bad := range []string{":x", "x:", "nocolon"} {
+		if _, _, err := parseApplicationID(bad, true); err == nil {
+			t.Fatalf("%q accepted", bad)
+		}
+	}
+}
