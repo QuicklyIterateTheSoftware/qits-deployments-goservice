@@ -3,6 +3,7 @@ package swarm
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
@@ -80,6 +81,10 @@ func (d *Driver) resolvePrivateVolumes(ctx context.Context, s ServiceSpec, liveM
 			out[v.Target] = live
 			continue
 		}
+		if pre := s.PrivateVolumeSources[v.Target]; pre != "" {
+			out[v.Target] = pre
+			continue
+		}
 		own := ownPrivateVolume(s.ApplicationName, v)
 		if predecessor == "" {
 			out[v.Target] = own
@@ -116,4 +121,41 @@ func (d *Driver) resolvePrivateVolumes(ctx context.Context, s ServiceSpec, liveM
 func unknownVolume(s ServiceSpec, volume, detail string) error {
 	return fmt.Errorf("could not tell whether the volume %s exists, which decides whether %s (renamed_from: %s) mounts its own private volume or its predecessor's; nothing was deployed: %s",
 		volume, s.ApplicationName, strings.TrimSpace(s.RenamedFrom), detail)
+}
+
+// ResolvePrivateVolumes is the deployment's own call of the resolution above, made once before
+// anything is provisioned, pulled or stopped (qits-4310 cutover step 3): a host that cannot answer
+// fails the deployment while nothing has moved. It returns the sources by target, for
+// ServiceSpec.PrivateVolumeSources, and the volumes pinned to the renamed_from predecessor, which
+// force a live rename's swap to stop the predecessor first.
+func (d *Driver) ResolvePrivateVolumes(ctx context.Context, s ServiceSpec) (map[string]string, []string, error) {
+	sources, err := d.resolvePrivateVolumes(ctx, s, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	var pinned []string
+	if predecessor := renamedPredecessor(s); predecessor != "" {
+		for _, v := range s.Volumes {
+			if v.Scope != spec.VolumePrivate {
+				continue
+			}
+			if src := sources[v.Target]; src == ownPrivateVolume(predecessor, v) && !slices.Contains(pinned, src) {
+				pinned = append(pinned, src)
+			}
+		}
+	}
+	return sources, pinned, nil
+}
+
+// PredecessorVolumeSources maps each private volume of s to the predecessor's own
+// "<predecessor>-<name>": what a restored predecessor mounts, whichever way the successor's
+// volumes resolved.
+func PredecessorVolumeSources(predecessor string, volumes []spec.VolumeSpec) map[string]string {
+	out := map[string]string{}
+	for _, v := range volumes {
+		if v.Scope == spec.VolumePrivate {
+			out[v.Target] = ownPrivateVolume(predecessor, v)
+		}
+	}
+	return out
 }

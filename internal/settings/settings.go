@@ -357,3 +357,88 @@ func parseEnvPairs(pairs []string) map[string]string {
 	}
 	return out
 }
+
+// CopyForRename copies the settings renamedFrom holds in environment onto applicationName,
+// for a rename's first deployment (Java Settings.copyForRename). A key the successor already
+// has is left as it is, the secret flag is kept, and nothing of another environment is read.
+// It returns the copied keys, sorted. A renamedFrom that is empty or the application itself
+// copies nothing. q runs it inside the caller's transaction.
+func CopyForRename(ctx context.Context, q *store.Queries, renamedFrom, applicationName, environment string) ([]string, error) {
+	if strings.TrimSpace(renamedFrom) == "" || renamedFrom == applicationName {
+		return nil, nil
+	}
+	env, err := domain.RequireName(environment, "environment")
+	if err != nil {
+		return nil, err
+	}
+	predecessorRows, err := q.ListSettings(ctx, store.ListSettingsParams{Column1: renamedFrom, Column2: env})
+	if err != nil || len(predecessorRows) == 0 {
+		return nil, err
+	}
+	own, err := q.ListSettings(ctx, store.ListSettingsParams{Column1: applicationName, Column2: env})
+	if err != nil {
+		return nil, err
+	}
+	existing := map[string]bool{}
+	for _, row := range own {
+		existing[row.SettingKey] = true
+	}
+	by := "rename from " + renamedFrom
+	now := time.Now().UTC()
+	var copied []string
+	for _, row := range predecessorRows {
+		if existing[row.SettingKey] {
+			continue
+		}
+		if _, err := q.UpsertSetting(ctx, store.UpsertSettingParams{
+			ID:              ids.New().String(),
+			ApplicationName: applicationName,
+			EnvironmentName: env,
+			SettingKey:      row.SettingKey,
+			Value:           row.Value,
+			Secret:          row.Secret,
+			UpdatedAt:       now,
+			UpdatedBy:       &by,
+		}); err != nil {
+			return nil, err
+		}
+		copied = append(copied, row.SettingKey)
+	}
+	sort.Strings(copied)
+	return copied, nil
+}
+
+// CopyForRename is the package function in a transaction of its own.
+func (s *Service) CopyForRename(ctx context.Context, renamedFrom, applicationName, environment string) ([]string, error) {
+	var copied []string
+	err := domain.InTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		var err error
+		copied, err = CopyForRename(ctx, store.New(tx), renamedFrom, applicationName, environment)
+		return err
+	})
+	return copied, err
+}
+
+// Retire deletes every setting applicationName holds in environment and returns how many
+// went (Java Settings.retire). A second call finds nothing and deletes nothing.
+func (s *Service) Retire(ctx context.Context, applicationName, environment string) (int, error) {
+	app, err := domain.RequireName(applicationName, "application")
+	if err != nil {
+		return 0, err
+	}
+	env, err := domain.RequireName(environment, "environment")
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	err = domain.InTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		q := store.New(tx)
+		rows, err := q.ListSettings(ctx, store.ListSettingsParams{Column1: app, Column2: env})
+		if err != nil {
+			return err
+		}
+		n = len(rows)
+		return q.DeleteSettingsForPlace(ctx, store.DeleteSettingsForPlaceParams{ApplicationName: app, EnvironmentName: env})
+	})
+	return n, err
+}

@@ -77,6 +77,14 @@ func (d *Driver) Apply(ctx context.Context, s ServiceSpec) (ApplyOutcome, error)
 	// Non-self deployment: check if service exists.
 	exists := d.ServiceExists(ctx, target)
 	if !exists {
+		// The seed stack's twin of this service holds its wire alias and any host ports, so it
+		// goes before the successor is created.
+		if twin := "qits_" + target; d.ServiceExists(ctx, twin) {
+			d.log().Info("removing the seed stack's twin before creating its successor", "twin", twin, "service", target)
+			if err := d.RemoveService(ctx, twin); err != nil {
+				return "", err
+			}
+		}
 		if wantsDNS && upstreamMissing {
 			return "", fmt.Errorf("private service %s has resolver VIP but no upstream DNS servers; refusing to create", target)
 		}
@@ -127,6 +135,10 @@ func (d *Driver) Apply(ctx context.Context, s ServiceSpec) (ApplyOutcome, error)
 			needsRecreate = true
 			break
 		}
+	}
+	// A declared alias the live service lacks: an update cannot add one, so it is recreated.
+	if !needsRecreate && d.missingAlias(ctx, target, s) {
+		needsRecreate = true
 	}
 
 	if needsRecreate {
@@ -371,11 +383,11 @@ func (d *Driver) buildCreateArgv(s ServiceSpec, target string, secrets certSecre
 	}
 
 	if s.Exposure != spec.ExposureIsolated && s.PlacementNetwork != "" {
-		if len(s.Aliases) == 0 {
+		if aliases := networkAliases(s); len(aliases) == 0 {
 			args = append(args, "--network", s.PlacementNetwork)
 		} else {
 			parts := []string{"name=" + s.PlacementNetwork}
-			for _, a := range s.Aliases {
+			for _, a := range aliases {
 				parts = append(parts, "alias="+a)
 			}
 			args = append(args, "--network", strings.Join(parts, ","))
@@ -603,7 +615,7 @@ func (d *Driver) buildUpdateCommon(s ServiceSpec, target string, isSelf bool, li
 	}
 	if isSelf && s.PlacementNetwork != "" && !liveNets[s.PlacementNetwork] {
 		parts := []string{"name=" + s.PlacementNetwork}
-		for _, a := range s.Aliases {
+		for _, a := range networkAliases(s) {
 			parts = append(parts, "alias="+a)
 		}
 		args = append(args, "--network-add", strings.Join(parts, ","))
@@ -847,4 +859,57 @@ func sortedKeys(m map[string]string) []string {
 	}
 	slices.Sort(keys)
 	return keys
+}
+
+// aliasesQuery reads every network alias a service's spec declares.
+const aliasesQuery = "{{range .Spec.TaskTemplate.Networks}}{{range .Aliases}}{{println .}}{{end}}{{end}}"
+
+// networkAliases is what the placement network attachment declares: the spec's aliases, then
+// the renamed_from predecessor's wire alias, so a dialer still holding the old address reaches
+// the successor once the predecessor's service is gone.
+func networkAliases(s ServiceSpec) []string {
+	out := slices.Clone(s.Aliases)
+	if pred := renamedPredecessor(s); pred != "" && s.EnvironmentName != "" {
+		if old := domain.WireAlias(s.EnvironmentName, pred); !slices.Contains(out, old) {
+			out = append(out, old)
+		}
+	}
+	return out
+}
+
+// missingAlias reports whether the live service lacks an alias it must answer to: one the spec
+// declares, or the predecessor's wire alias when it takes over a live predecessor. Only a
+// declared alias that is missing counts; an alias the live service carries that nothing declares
+// is no reason to recreate. A service that declares none is not asked, and an inspect that
+// cannot answer recreates nothing.
+func (d *Driver) missingAlias(ctx context.Context, target string, s ServiceSpec) bool {
+	var wanted []string
+	for _, a := range s.Aliases {
+		if a != s.ServiceName && a != target {
+			wanted = append(wanted, a)
+		}
+	}
+	if pred := renamedPredecessor(s); pred != "" && s.TakesOverPredecessor && s.EnvironmentName != "" {
+		wanted = append(wanted, domain.WireAlias(s.EnvironmentName, pred))
+	}
+	if len(wanted) == 0 {
+		return false
+	}
+	res, err := d.docker(ctx, "service", "inspect", "--format", aliasesQuery, target)
+	if err != nil || res.ExitCode != 0 {
+		return false
+	}
+	live := map[string]bool{}
+	for _, line := range strings.Split(res.Stdout, "\n") {
+		if a := strings.TrimSpace(line); a != "" {
+			live[a] = true
+		}
+	}
+	for _, a := range wanted {
+		if !live[a] {
+			d.log().Info("the live service lacks a declared alias, so it is recreated to gain it", "service", target, "alias", a)
+			return true
+		}
+	}
+	return false
 }

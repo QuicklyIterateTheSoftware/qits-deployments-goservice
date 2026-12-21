@@ -223,7 +223,7 @@ func TestATransferOntoAKeyTheSuccessorAlreadyHoldsIsRefused(t *testing.T) {
 	existing(t, f.pool, seed{App: pred, Env: f.env, Name: "db", Database: theirs, Password: "pred"})
 	_, err := f.ensure(succ, pred, one("db", theirs))
 	// The successor's own claim names another database.
-	mustContain(t, err, own, "currently claims")
+	mustContain(t, err, "the resource `db` of "+succ+" is the database `"+own+"`", "a deployment cannot change a resource's database name", "declare `database: "+own+"`")
 	if len(f.pg.requests) != 0 || row(t, f.pool, pred, &f.env, "db") == nil {
 		t.Fatal("refused, nothing provisioned, nothing transferred")
 	}
@@ -245,7 +245,7 @@ func TestARenameThatResolvesThePredecessorsResourceElsewhereIsRefused(t *testing
 	old, fresh := f.db("prov_drop_old"), f.db("prov_drop_new")
 	existing(t, f.pool, seed{App: pred, Env: f.env, Name: "db", Database: old, Password: "pred"})
 	_, err := f.ensure(succ, pred, one("db", fresh))
-	mustContain(t, err, pred, old, fresh)
+	mustContain(t, err, pred, old, fresh, "a rename keeps the database name", "declare `database: "+old+"` for `db`")
 	if len(f.pg.requests) != 0 || row(t, f.pool, succ, &f.env, "db") != nil {
 		t.Fatal("nothing was provisioned, and nothing was written down")
 	}
@@ -257,7 +257,7 @@ func TestAPinRemovedIsNeverAnEmptyDatabaseUnderTheNewName(t *testing.T) {
 	pinned, convention := f.db("platform_prov_x"), f.db("prov_x")
 	existing(t, f.pool, seed{App: app, Env: f.env, Name: "db", Database: pinned, Password: "the-working-password"})
 	_, err := f.ensure(app, "", one("db", convention))
-	mustContain(t, err, pinned, convention)
+	mustContain(t, err, "the resource `db` of "+app+" is the database `"+pinned+"`", "cannot change a resource's database name", "declare `database: "+pinned+"`")
 	r := row(t, f.pool, app, &f.env, "db")
 	if len(f.pg.requests) != 0 || *r.DatabaseName != pinned || r.Password != "the-working-password" {
 		t.Fatalf("the claim is where it was: %+v", r)
@@ -522,12 +522,13 @@ func TestARenameThatStopsDeclaringThePredecessorsResourceIsRefusedNamingIt(t *te
 	existing(t, f.pool, seed{App: pred, Env: f.env, Name: "db", Database: old, Password: "x"})
 	existing(t, f.pool, seed{App: pred, Env: f.env, Name: "stats", Type: TypePostgresMonitor, Role: "qits_abandon_monitor_" + f.t, Password: "x"})
 	// Abandonment is by resource NAME: `db` has no counterpart in a spec that only declares `cache`.
-	err := f.prov.RefuseAbandonedPredecessorClaims(ctx, succ, f.env, pred, one("cache", f.db("prov_cache")))
+	err := f.prov.RefuseAbandonedPredecessorClaims(ctx, succ, f.env, pred, one("cache", f.db("prov_cache")), true)
 	mustContain(t, err, pred, old, "`db`", "declare `db` in `resources:`")
-	// A rename that declares no resources at all is refused too.
-	mustContain(t, f.prov.RefuseAbandonedPredecessorClaims(ctx, succ, f.env, pred, nil), old)
-	// Declaring the name is enough, whatever database it resolves to (that is a move).
-	if err := f.prov.RefuseAbandonedPredecessorClaims(ctx, succ, f.env, pred, one("db", f.db("prov_elsewhere"))); err != nil {
+	// A rename that declares no resources at all is refused too, deployed predecessor or not.
+	mustContain(t, f.prov.RefuseAbandonedPredecessorClaims(ctx, succ, f.env, pred, nil, true), old)
+	mustContain(t, f.prov.RefuseAbandonedPredecessorClaims(ctx, succ, f.env, pred, nil, false), old)
+	// The same name and the same database is the rename's claim transfer.
+	if err := f.prov.RefuseAbandonedPredecessorClaims(ctx, succ, f.env, pred, one("db", old), true); err != nil {
 		t.Fatal(err)
 	}
 	if len(f.pg.requests) != 0 {
@@ -535,22 +536,45 @@ func TestARenameThatStopsDeclaringThePredecessorsResourceIsRefusedNamingIt(t *te
 	}
 }
 
+func TestARenameThatChangesADatabaseNameIsRefusedSayingTheNameMustStay(t *testing.T) {
+	// qits-4310: there are no moves, so a rename keeps every database name.
+	f := newFixture(t)
+	ctx := context.Background()
+	pred, succ := "prov-keep-old-"+f.t, "prov-keep-new-"+f.t
+	old, fresh := f.db("prov_keep_old"), f.db("prov_keep_new")
+	existing(t, f.pool, seed{App: pred, Env: f.env, Name: "db", Database: old, Password: "x"})
+	err := f.prov.RefuseAbandonedPredecessorClaims(ctx, succ, f.env, pred, one("db", fresh), true)
+	mustContain(t, err, "the predecessor `"+pred+"` holds the database `"+old+"` as its resource `db`",
+		"this spec resolves `db` to `"+fresh+"`", "a rename keeps the database name", "declare `database: "+old+"` for `db`")
+	// A predecessor that is no longer deployed is refused the same way while the successor holds
+	// no claim of its own for the resource...
+	mustContain(t, f.prov.RefuseAbandonedPredecessorClaims(ctx, succ, f.env, pred, one("db", fresh), false), "a rename keeps the database name")
+	// ...and a successor that already runs on its own claim is a rename completed earlier.
+	existing(t, f.pool, seed{App: succ, Env: f.env, Name: "db", Database: fresh, Password: "own"})
+	if err := f.prov.RefuseAbandonedPredecessorClaims(ctx, succ, f.env, pred, one("db", fresh), false); err != nil {
+		t.Fatal(err)
+	}
+	// While the predecessor is deployed it is refused even then: its retirement would leave the
+	// database behind.
+	mustContain(t, f.prov.RefuseAbandonedPredecessorClaims(ctx, succ, f.env, pred, one("db", fresh), true), "a rename keeps the database name")
+}
+
 func TestAPredecessorsDatabaseInAnotherTierDoesNotRefuseThisOne(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
 	pred := "prov-tier-old-" + f.t
 	existing(t, f.pool, seed{App: pred, Env: "other-" + f.t, Name: "db", Database: f.db("prov_tier_old"), Password: "x"})
-	if err := f.prov.RefuseAbandonedPredecessorClaims(ctx, "prov-tier-new-"+f.t, f.env, pred, nil); err != nil {
+	if err := f.prov.RefuseAbandonedPredecessorClaims(ctx, "prov-tier-new-"+f.t, f.env, pred, nil, true); err != nil {
 		t.Fatal(err)
 	}
 	// Nothing to check without a predecessor, a tier, or with one's own name.
 	for _, c := range [][3]string{{"app", f.env, ""}, {"app", "", pred}, {pred, f.env, pred}} {
-		if err := f.prov.RefuseAbandonedPredecessorClaims(ctx, c[0], c[1], c[2], nil); err != nil {
+		if err := f.prov.RefuseAbandonedPredecessorClaims(ctx, c[0], c[1], c[2], nil, true); err != nil {
 			t.Fatalf("%v: %v", c, err)
 		}
 	}
 	f.prov.Pool = closedPool(t)
-	if err := f.prov.RefuseAbandonedPredecessorClaims(ctx, "x", f.env, pred, nil); err == nil {
+	if err := f.prov.RefuseAbandonedPredecessorClaims(ctx, "x", f.env, pred, nil, true); err == nil {
 		t.Fatal("expected a database error")
 	}
 }

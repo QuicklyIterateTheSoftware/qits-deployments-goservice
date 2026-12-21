@@ -137,34 +137,65 @@ func (p *Provisioner) log() *slog.Logger {
 	return slog.Default()
 }
 
-// RefuseAbandonedPredecessorClaims verifies every Postgres claim of renamedFrom is declared by successor.
-func (p *Provisioner) RefuseAbandonedPredecessorClaims(ctx context.Context, appName, envName, renamedFrom string, declared []Resolved) error {
+// RefuseAbandonedPredecessorClaims checks every Postgres claim renamedFrom holds in envName
+// before anything is transferred, provisioned, pulled or stopped (qits-4310). It reads the
+// database only. A claim the successor does not declare under the same resource name is
+// refused, because a rename would leave that data behind. A claim the successor declares under
+// a different database name is refused too: a rename keeps the database name, and there are no
+// moves. When the predecessor is no longer deployed in the tier (predecessorDeployed false),
+// a resource the successor already holds a claim of its own for is a rename completed earlier
+// and is not refused for its name.
+func (p *Provisioner) RefuseAbandonedPredecessorClaims(ctx context.Context, appName, envName, renamedFrom string, declared []Resolved, predecessorDeployed bool) error {
 	if renamedFrom == "" || envName == "" || renamedFrom == appName {
 		return nil
 	}
-	rows, err := store.New(p.Pool).ListResourcesForAppAndEnv(ctx, store.ListResourcesForAppAndEnvParams{
+	q := store.New(p.Pool)
+	rows, err := q.ListResourcesForAppAndEnv(ctx, store.ListResourcesForAppAndEnvParams{
 		ApplicationName: renamedFrom,
 		EnvironmentName: &envName,
 	})
 	if err != nil {
 		return err
 	}
-	declaredPG := map[string]bool{}
+	declaredPG := map[string]string{}
 	for _, r := range declared {
 		if r.Type == spec.ResourcePostgres {
-			declaredPG[r.Name] = true
+			declaredPG[r.Name] = r.Database
 		}
 	}
 	slices.SortFunc(rows, func(a, b store.PdResource) int {
 		return strings.Compare(a.ResourceName, b.ResourceName)
 	})
 	for _, row := range rows {
-		if row.ResourceType == TypePostgres && row.DatabaseName != nil && !declaredPG[row.ResourceName] {
+		if row.ResourceType != TypePostgres || row.DatabaseName == nil {
+			continue
+		}
+		resolved, ok := declaredPG[row.ResourceName]
+		if !ok {
 			return fmt.Errorf("the predecessor `%s` holds the database `%s` as its resource `%s`, which this spec does not declare; a rename would leave that data behind — declare `%s` in `resources:`",
 				renamedFrom, *row.DatabaseName, row.ResourceName, row.ResourceName)
 		}
+		if resolved == *row.DatabaseName {
+			continue
+		}
+		if !predecessorDeployed {
+			if _, err := q.GetResourceOne(ctx, store.GetResourceOneParams{
+				ApplicationName: appName, EnvironmentName: &envName, ResourceName: row.ResourceName,
+			}); err == nil {
+				continue
+			} else if !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+		}
+		return renameKeepsTheName(renamedFrom, *row.DatabaseName, row.ResourceName, resolved)
 	}
 	return nil
+}
+
+// renameKeepsTheName is the refusal of a rename that would change a database name.
+func renameKeepsTheName(predecessor, database, resource, resolved string) error {
+	return fmt.Errorf("the predecessor `%s` holds the database `%s` as its resource `%s`, and this spec resolves `%s` to `%s`; a rename keeps the database name, so declare `database: %s` for `%s` in `resources:`",
+		predecessor, database, resource, resource, resolved, database, resource)
 }
 
 // EnsureAll provisions all resolved resources matching filter (nil filter = all).
@@ -246,7 +277,7 @@ func (p *Provisioner) ensurePostgres(
 		})
 		if ownErr == nil {
 			if ownRow.DatabaseName != nil && *ownRow.DatabaseName != r.Database {
-				return fmt.Errorf("resource `%s` of %s currently claims `%s`, not `%s`", r.Name, appName, *ownRow.DatabaseName, r.Database)
+				return fmt.Errorf("the resource `%s` of %s is the database `%s`; a deployment cannot change a resource's database name, so declare `database: %s`", r.Name, appName, *ownRow.DatabaseName, *ownRow.DatabaseName)
 			}
 		} else if !errors.Is(ownErr, pgx.ErrNoRows) {
 			return ownErr
@@ -257,7 +288,7 @@ func (p *Provisioner) ensurePostgres(
 				ResourceName:    r.Name,
 			}); predErr == nil {
 				if predRow.DatabaseName != nil && *predRow.DatabaseName != r.Database {
-					return fmt.Errorf("predecessor `%s` resource `%s` claims `%s`, not `%s`", renamedFrom, r.Name, *predRow.DatabaseName, r.Database)
+					return renameKeepsTheName(renamedFrom, *predRow.DatabaseName, r.Name, r.Database)
 				}
 			}
 		}
@@ -678,7 +709,12 @@ func (p *Provisioner) RetireIdpClientUnlessReferenced(ctx context.Context, appNa
 			return err
 		}
 		if len(refs) > 0 {
-			p.log().Warn("skipping idp client retirement: referenced by settings", "clientId", cid, "count", len(refs))
+			names := make([]string, 0, len(refs))
+			for _, ref := range refs {
+				names = append(names, ref.ApplicationName+":"+ref.SettingKey)
+			}
+			p.log().Warn(fmt.Sprintf("Not retiring the idp client %s of %s in %s: the settings %v still name it, and deleting it would refuse their next token. Point them at their own client and retire it again",
+				cid, appName, envName, names))
 			continue
 		}
 		if p.rotationRefused(appName, cid) {
@@ -695,6 +731,76 @@ func (p *Provisioner) RetireIdpClientUnlessReferenced(ctx context.Context, appNa
 		}
 	}
 	return nil
+}
+
+// IdpClientOwed reports whether appName holds an idp client in envName that a retirement may
+// still delete: one no non-secret setting of the tier names. A client a setting names is left
+// on purpose, so it does not count as owed.
+func (p *Provisioner) IdpClientOwed(ctx context.Context, appName, envName string) (bool, error) {
+	q := store.New(p.Pool)
+	rows, err := q.ListResourcesForAppAndEnv(ctx, store.ListResourcesForAppAndEnvParams{
+		ApplicationName: appName,
+		EnvironmentName: &envName,
+	})
+	if err != nil {
+		return false, err
+	}
+	for _, row := range rows {
+		if row.ResourceType != TypeIdpClient {
+			continue
+		}
+		if row.ClientID == nil || *row.ClientID == "" {
+			return true, nil
+		}
+		refs, err := q.ListNonSecretSettingReferences(ctx, store.ListNonSecretSettingReferencesParams{
+			EnvironmentName: envName,
+			Value:           *row.ClientID,
+		})
+		if err != nil {
+			return false, err
+		}
+		if len(refs) == 0 {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// RecordedBindings are the bindings appName's stored claims in envName give, without asking
+// any server: what a restored service is handed (a rename's failed stop-first swap).
+func (p *Provisioner) RecordedBindings(ctx context.Context, appName, envName string) ([]swarm.ResourceBinding, error) {
+	rows, err := store.New(p.Pool).ListResourcesForAppAndEnv(ctx, store.ListResourcesForAppAndEnvParams{
+		ApplicationName: appName,
+		EnvironmentName: &envName,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var out []swarm.ResourceBinding
+	for _, row := range rows {
+		switch row.ResourceType {
+		case TypePostgres:
+			if row.DatabaseName == nil || row.RoleName == nil {
+				continue
+			}
+			out = append(out, swarm.ResourceBinding{Name: row.ResourceName, Values: map[string]string{
+				"URL": JDBCURL(envName, *row.DatabaseName), "USERNAME": *row.RoleName, "PASSWORD": row.Password,
+			}})
+		case TypePostgresMonitor:
+			if row.RoleName == nil {
+				continue
+			}
+			out = append(out, swarm.ResourceBinding{Name: row.ResourceName, Values: map[string]string{
+				"URL": JDBCURL(envName, MaintenanceDB), "USERNAME": *row.RoleName, "PASSWORD": row.Password,
+			}})
+		case TypeIdpClient:
+			if row.ClientID == nil {
+				continue
+			}
+			out = append(out, idpBinding("https://idp.qits."+p.PlatformDomain+"/idp", *row.ClientID, row.Password))
+		}
+	}
+	return out, nil
 }
 
 // BootRegister adopts this deployer's own bootstrap credentials into pd_resource ONLY when

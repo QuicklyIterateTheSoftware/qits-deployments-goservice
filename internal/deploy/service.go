@@ -165,6 +165,11 @@ type Engine struct {
 
 	retryMu     sync.Mutex
 	specRetries map[string]*specRetry
+
+	// owedRetirements are the rename retirements a failed step left, keyed by tier and
+	// predecessor; RetryRetirements finishes them on the observation's cadence.
+	retireMu        sync.Mutex
+	owedRetirements map[string]retirement
 }
 
 // NewEngine wires defaults and internal sub-components.
@@ -241,6 +246,7 @@ func (e *Engine) Run(ctx context.Context) {
 							defer e.obsPending.Store(false)
 							e.RetrySpecReads(wctx)
 							e.Observer.ObserveOnce(wctx)
+							e.RetryRetirements(wctx)
 							if e.Egress != nil {
 								e.Egress.Reconcile(wctx)
 							}
@@ -748,21 +754,81 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 		}
 	}
 
-	// 1. Provision declared resources.
-	var resBindings []swarm.ResourceBinding
+	// The rename cutover (qits-4310): everything that can refuse a rename is asked first, while
+	// nothing has been transferred, provisioned, pulled or stopped.
+	predecessor := renamedPredecessorOf(appName, s)
+	var rename *renameCutover
+	if predecessor != "" {
+		// Renaming the deployer is refused: a cutover retires the predecessor's service, and this
+		// process cannot be the successor whose gate decides it.
+		if e.isOwnService(ctx, serviceName) {
+			fail("FAILED", selfRenameRefusal(appName, predecessor))
+			return
+		}
+		var err error
+		if rename, err = e.renameOf(ctx, depID, appName, tier, predecessor); err != nil {
+			fail("FAILED", "[could not read the predecessor "+predecessor+": "+err.Error()+"]")
+			return
+		}
+	}
+
+	var resolved []resources.Resolved
 	if len(s.Resources) > 0 && e.Resources != nil {
-		resolved, err := resources.Resolve(appName, tier.Name, s.Resources)
-		if err != nil {
+		var err error
+		if resolved, err = resources.Resolve(appName, tier.Name, s.Resources); err != nil {
 			fail("FAILED", "[resource error: "+err.Error()+"]")
 			return
 		}
-		if err := e.Resources.RefuseAbandonedPredecessorClaims(ctx, appName, tier.Name, s.RenamedFrom, resolved); err != nil {
+	}
+	// Every Postgres claim of the predecessor must be declared under the same name and resolve
+	// to the same database: a rename keeps every database name, and there are no moves.
+	if predecessor != "" && e.Resources != nil {
+		if err := e.Resources.RefuseAbandonedPredecessorClaims(ctx, appName, tier.Name, predecessor, resolved, rename != nil); err != nil {
 			fail("FAILED", "["+err.Error()+"]")
 			return
 		}
-		resBindings, err = e.Resources.EnsureAll(ctx, appName, tier.Name, s.RenamedFrom, resolved, nil, nil)
+	}
+	// Volumes under a rename are resolved here, once: a private volume mounts the predecessor's
+	// only while the application's own does not exist and the predecessor's does, and a host that
+	// cannot answer fails the row rather than guess onto the wrong data.
+	var volumeSources map[string]string
+	var pinnedVolumes []string
+	if predecessor != "" && e.Driver != nil && len(s.Volumes) > 0 {
+		var err error
+		volumeSources, pinnedVolumes, err = e.Driver.ResolvePrivateVolumes(ctx, swarm.ServiceSpec{
+			ApplicationName: appName, RenamedFrom: predecessor, Volumes: s.Volumes,
+		})
+		if err != nil {
+			e.log().Warn("could not resolve the volumes of a renamed application", "application", appName, "error", err)
+			fail("FAILED", "["+err.Error()+"]")
+			return
+		}
+	}
+	// A rename's first deployment takes the predecessor's settings, in the claim transfer's
+	// transaction. A successor deployed before has been configured since, so it takes none.
+	var settingsCopy func(pgx.Tx) error
+	if rename != nil && rename.firstDeploy {
+		settingsCopy = func(tx pgx.Tx) error {
+			copied, err := settings.CopyForRename(ctx, store.New(tx), predecessor, appName, tier.Name)
+			if err == nil && len(copied) > 0 {
+				e.log().Info(fmt.Sprintf("Copied %d setting(s) from %s to %s (%s) for a rename: %v", len(copied), predecessor, appName, tier.Name, copied))
+			}
+			return err
+		}
+	}
+
+	// 1. Provision declared resources.
+	var resBindings []swarm.ResourceBinding
+	if len(resolved) > 0 {
+		var err error
+		resBindings, err = e.Resources.EnsureAll(ctx, appName, tier.Name, s.RenamedFrom, resolved, nil, settingsCopy)
 		if err != nil {
 			fail("FAILED", "[resource provisioning failed: "+err.Error()+"]")
+			return
+		}
+	} else if settingsCopy != nil {
+		if err := domain.InTx(ctx, e.Pool, settingsCopy); err != nil {
+			fail("FAILED", "[could not copy the settings of "+predecessor+": "+err.Error()+"]")
 			return
 		}
 	}
@@ -870,7 +936,7 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 		trustAnchorsDigest = publicclaims.TrustAnchorsDigest(trustAnchorsPEM)
 	}
 
-	aliases := append([]string{serviceName}, s.Aliases...)
+	aliases := append([]string{serviceName}, s.AliasesFor(tier.Name)...)
 	svcSpec := swarm.ServiceSpec{
 		ServiceName:            serviceName,
 		EnvironmentID:          tier.ID,
@@ -899,6 +965,8 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 		Publishes:              s.Publishes,
 		TakesOverPublishesFrom: s.TakesOverPublishesFrom,
 		RenamedFrom:            s.RenamedFrom,
+		TakesOverPredecessor:   rename != nil && rename.live,
+		PrivateVolumeSources:   volumeSources,
 		Routing: swarm.RouteLabels{
 			Hosts:        hosts,
 			Routes:       s.Routes,
@@ -932,9 +1000,20 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 		if placement != "" {
 			_ = e.Driver.EnsureNetwork(ctx, topology.NetworkInfo{Name: placement, EnvironmentID: tier.ID})
 		}
+		// A live predecessor the successor cannot start beside is stopped first: the successor is
+		// stop-first, publishes a host port, or mounts the predecessor's private volume.
+		stopOld := rename != nil && rename.live &&
+			(s.UpdateOrder == spec.UpdateOrderStopFirst || len(pinnedVolumes) > 0 || len(s.Publishes) > 0)
+		if stopOld {
+			e.stopPredecessor(ctx, appName, serviceName, tier, s, rename, pinnedVolumes)
+		}
 		outcome, err := e.Driver.Apply(ctx, svcSpec)
 		if err != nil {
-			fail("FAILED", "[apply failed: "+err.Error()+"]")
+			detail := "[apply failed: " + err.Error() + "]"
+			if stopOld {
+				detail = e.restorePredecessor(ctx, tier, s, rename, resBindings, serviceName, detail)
+			}
+			fail("FAILED", detail)
 			return
 		}
 		if outcome == swarm.ApplyHandedOff {
@@ -955,6 +1034,11 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 		}
 		conv := e.Driver.AwaitConverged(ctx, serviceName, timeout)
 		if conv.Status != swarm.ConvergeHealthy {
+			if stopOld {
+				// The predecessor was stopped for this successor, so nothing serves the place.
+				fail("FAILED", e.restorePredecessor(ctx, tier, s, rename, resBindings, serviceName, "["+conv.Detail+"]"))
+				return
+			}
 			st := "FAILED"
 			if conv.Status == swarm.ConvergeRolledBack {
 				st = "ROLLED_BACK"
@@ -997,6 +1081,8 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 		}
 		e.announceActive(ctx, depID, appName, tier, s, version, commitSha, variant, serviceName, row.RunID, fin)
 	}
+	// ...and then the predecessor itself, every step after the frames.
+	e.retireAfterCutover(ctx, tier, appName, predecessor, serviceName, rename)
 	if e.Egress != nil {
 		e.Egress.Reconcile(ctx)
 	}

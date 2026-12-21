@@ -270,3 +270,42 @@ func TestARecreateOfARenamedApplicationMissingTheMountIsResolvedAgainstTheHost(t
 		t.Fatalf("mounts %v", got)
 	}
 }
+
+// --- the deployment's own resolution (qits-4310 cutover step 3) ---------------------------------
+
+func TestTheDeploymentsResolutionNamesThePinnedVolumes(t *testing.T) {
+	r := existing(newScript(), renamedOld+"-letsencrypt")
+	sources, pinned, err := newTestDriver(t, r).ResolvePrivateVolumes(context.Background(), renamedSpec(renamedOld, letsencrypt, sharedM2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sources["/work/.letsencrypt"] != renamedOld+"-letsencrypt" || !slices.Equal(pinned, []string{renamedOld + "-letsencrypt"}) {
+		t.Fatalf("sources %v pinned %v", sources, pinned)
+	}
+	r = existing(newScript(), renamedApp+"-letsencrypt")
+	if _, pinned, err = newTestDriver(t, r).ResolvePrivateVolumes(context.Background(), renamedSpec(renamedOld, letsencrypt)); err != nil || len(pinned) != 0 {
+		t.Fatalf("its own volume pins nothing: %v %v", pinned, err)
+	}
+}
+
+func TestAResolvedSourceIsMountedWithoutAskingTheHostAgain(t *testing.T) {
+	r := absentService(newScript(), "dev-"+renamedApp)
+	s := renamedSpec(renamedOld, letsencrypt)
+	s.PrivateVolumeSources = map[string]string{"/work/.letsencrypt": renamedOld + "-letsencrypt"}
+	if _, err := newTestDriver(t, r).Apply(context.Background(), s); err != nil {
+		t.Fatal(err)
+	}
+	if calls := volumeCalls(r); len(calls) != 0 {
+		t.Fatalf("asked %v", calls)
+	}
+	if !contains(r.only(t, "service create"), "--mount", "type=volume,source="+renamedOld+"-letsencrypt,target=/work/.letsencrypt") {
+		t.Fatalf("create %v", r.joined())
+	}
+}
+
+func TestARestoredPredecessorMountsItsOwnPrivateVolumes(t *testing.T) {
+	got := PredecessorVolumeSources(renamedOld, []spec.VolumeSpec{letsencrypt, sharedM2})
+	if len(got) != 1 || got["/work/.letsencrypt"] != renamedOld+"-letsencrypt" {
+		t.Fatalf("got %v", got)
+	}
+}

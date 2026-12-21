@@ -123,15 +123,21 @@ type ServiceSpec struct {
 	Publishes              []spec.PublishSpec
 	TakesOverPublishesFrom string
 	RenamedFrom            string
-	Routing                RouteLabels
-	Access                 AccessShape
-	Resources              []ResourceBinding
-	ExtraEnv               map[string]string // from settings + inherited settings
-	PublicClaimTableJSON   string
-	PublicClaimDigest      string
-	TrustAnchorsPEM        string
-	TrustAnchorsDigest     string
-	CertificateSerial      string
+	// TakesOverPredecessor is set when the renamed_from predecessor is live in this tier: a
+	// successor that exists without the predecessor's wire alias is recreated once to gain it.
+	TakesOverPredecessor bool
+	// PrivateVolumeSources maps a private volume's target to the volume the deployment already
+	// resolved for it (ResolvePrivateVolumes); a target missing here is resolved by Apply.
+	PrivateVolumeSources map[string]string
+	Routing              RouteLabels
+	Access               AccessShape
+	Resources            []ResourceBinding
+	ExtraEnv             map[string]string // from settings + inherited settings
+	PublicClaimTableJSON string
+	PublicClaimDigest    string
+	TrustAnchorsPEM      string
+	TrustAnchorsDigest   string
+	CertificateSerial    string
 }
 
 // RunningImageInfo is returned by Driver.RunningImage for startup self-deploy adoption.

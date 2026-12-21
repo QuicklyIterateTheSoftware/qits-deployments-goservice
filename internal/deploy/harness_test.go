@@ -105,6 +105,7 @@ type fakeSvc struct {
 	Labels       map[string]string
 	Env          []string
 	Networks     []string
+	Aliases      []string // network aliases the create declared
 }
 
 // fakeDocker is a scripted docker CLI. Services created or updated through it
@@ -188,6 +189,12 @@ func (f *fakeDocker) answer(args []string) swarm.CmdResult {
 				svc.Labels[k] = v
 			case "--env":
 				svc.Env = append(svc.Env, args[i+1])
+			case "--network":
+				for _, part := range strings.Split(args[i+1], ",") {
+					if a, ok := strings.CutPrefix(part, "alias="); ok {
+						svc.Aliases = append(svc.Aliases, a)
+					}
+				}
 			}
 		}
 		svc.DeploymentID = svc.Labels[domain.LabelDeployment]
@@ -263,6 +270,8 @@ func (f *fakeDocker) answer(args []string) swarm.CmdResult {
 			return outRes(strconv.Itoa(svc.Replicas))
 		case strings.Contains(format, "ContainerSpec.Env"):
 			return outRes(strings.Join(svc.Env, "\n"))
+		case strings.Contains(format, "{{range .Aliases}}"):
+			return outRes(strings.Join(svc.Aliases, "\n"))
 		case strings.Contains(format, "TaskTemplate.Networks"):
 			return outRes(strings.Join(svc.Networks, "\n"))
 		}
