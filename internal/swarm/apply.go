@@ -80,7 +80,11 @@ func (d *Driver) Apply(ctx context.Context, s ServiceSpec) (ApplyOutcome, error)
 		if wantsDNS && upstreamMissing {
 			return "", fmt.Errorf("private service %s has resolver VIP but no upstream DNS servers; refusing to create", target)
 		}
-		argv := d.buildCreateArgv(s, target, certSecrets, wantedDNS, nil)
+		sources, err := d.resolvePrivateVolumes(ctx, s, nil)
+		if err != nil {
+			return "", err
+		}
+		argv := d.buildCreateArgv(s, target, certSecrets, wantedDNS, sources)
 		res, err := d.docker(ctx, argv...)
 		if err != nil {
 			return "", err
@@ -129,13 +133,18 @@ func (d *Driver) Apply(ctx context.Context, s ServiceSpec) (ApplyOutcome, error)
 		if wantsDNS && upstreamMissing {
 			return "", fmt.Errorf("private service %s has resolver VIP but no upstream DNS servers; refusing to recreate", target)
 		}
+		// Resolved before the service is removed, so a host that cannot answer leaves it running.
+		sources, err := d.resolvePrivateVolumes(ctx, s, liveMounts)
+		if err != nil {
+			return "", err
+		}
 		if err := d.RemoveService(ctx, target); err != nil {
 			return "", err
 		}
 		if err := d.waitDrained(ctx, target, s); err != nil {
 			return "", err
 		}
-		argv := d.buildCreateArgv(s, target, certSecrets, wantedDNS, liveMounts)
+		argv := d.buildCreateArgv(s, target, certSecrets, wantedDNS, sources)
 		res, err := d.docker(ctx, argv...)
 		if err != nil {
 			return "", err
@@ -338,20 +347,18 @@ func (d *Driver) inspectMounts(ctx context.Context, service string) map[string]s
 	return out
 }
 
-// privateVolumeSource names the docker volume a private volume mounts. The
-// Java deployer named it "<ApplicationName>-<name>" and every live service
-// carries that name, so a create uses it. On a recreate the volume the live
-// service already mounts at the target is kept as is, so the data is not
-// dropped for a new, empty volume (this also adopts a "qits_..." named one).
-func privateVolumeSource(s ServiceSpec, v spec.VolumeSpec, liveMounts map[string]string) string {
-	// A bind's source is an absolute path, never a volume to adopt.
-	if live := liveMounts[v.Target]; live != "" && !strings.HasPrefix(live, "/") {
-		return live
+// privateVolumeSource names the docker volume a private volume mounts: the one
+// resolvePrivateVolumes chose for its target, else "<ApplicationName>-<name>".
+func privateVolumeSource(s ServiceSpec, v spec.VolumeSpec, sources map[string]string) string {
+	if src := sources[v.Target]; src != "" {
+		return src
 	}
-	return s.ApplicationName + "-" + v.Name
+	return ownPrivateVolume(s.ApplicationName, v)
 }
 
-func (d *Driver) buildCreateArgv(s ServiceSpec, target string, secrets certSecretPair, dns []string, liveMounts map[string]string) []string {
+// buildCreateArgv renders `docker service create`. privateSources maps a private
+// volume's target to the volume it mounts (resolvePrivateVolumes).
+func (d *Driver) buildCreateArgv(s ServiceSpec, target string, secrets certSecretPair, dns []string, privateSources map[string]string) []string {
 	args := []string{"service", "create", "--detach", "--name", target}
 	replicas := s.Replicas
 	if replicas <= 0 {
@@ -427,7 +434,7 @@ func (d *Driver) buildCreateArgv(s ServiceSpec, target string, secrets certSecre
 		seenTarget[v.Target] = true
 		src := v.Name
 		if v.Scope == spec.VolumePrivate {
-			src = privateVolumeSource(s, v, liveMounts)
+			src = privateVolumeSource(s, v, privateSources)
 		}
 		m := fmt.Sprintf("type=volume,source=%s,target=%s", src, v.Target)
 		if v.ReadOnly {
