@@ -80,7 +80,7 @@ func (d *Driver) Apply(ctx context.Context, s ServiceSpec) (ApplyOutcome, error)
 		if wantsDNS && upstreamMissing {
 			return "", fmt.Errorf("private service %s has resolver VIP but no upstream DNS servers; refusing to create", target)
 		}
-		argv := d.buildCreateArgv(s, target, certSecrets, wantedDNS)
+		argv := d.buildCreateArgv(s, target, certSecrets, wantedDNS, nil)
 		res, err := d.docker(ctx, argv...)
 		if err != nil {
 			return "", err
@@ -135,7 +135,7 @@ func (d *Driver) Apply(ctx context.Context, s ServiceSpec) (ApplyOutcome, error)
 		if err := d.waitDrained(ctx, target, s); err != nil {
 			return "", err
 		}
-		argv := d.buildCreateArgv(s, target, certSecrets, wantedDNS)
+		argv := d.buildCreateArgv(s, target, certSecrets, wantedDNS, liveMounts)
 		res, err := d.docker(ctx, argv...)
 		if err != nil {
 			return "", err
@@ -338,7 +338,20 @@ func (d *Driver) inspectMounts(ctx context.Context, service string) map[string]s
 	return out
 }
 
-func (d *Driver) buildCreateArgv(s ServiceSpec, target string, secrets certSecretPair, dns []string) []string {
+// privateVolumeSource names the docker volume a private volume mounts. The
+// Java deployer named it "<ApplicationName>-<name>" and every live service
+// carries that name, so a create uses it. On a recreate the volume the live
+// service already mounts at the target is kept as is, so the data is not
+// dropped for a new, empty volume (this also adopts a "qits_..." named one).
+func privateVolumeSource(s ServiceSpec, v spec.VolumeSpec, liveMounts map[string]string) string {
+	// A bind's source is an absolute path, never a volume to adopt.
+	if live := liveMounts[v.Target]; live != "" && !strings.HasPrefix(live, "/") {
+		return live
+	}
+	return s.ApplicationName + "-" + v.Name
+}
+
+func (d *Driver) buildCreateArgv(s ServiceSpec, target string, secrets certSecretPair, dns []string, liveMounts map[string]string) []string {
 	args := []string{"service", "create", "--detach", "--name", target}
 	replicas := s.Replicas
 	if replicas <= 0 {
@@ -414,7 +427,7 @@ func (d *Driver) buildCreateArgv(s ServiceSpec, target string, secrets certSecre
 		seenTarget[v.Target] = true
 		src := v.Name
 		if v.Scope == spec.VolumePrivate {
-			src = fmt.Sprintf("qits_%s_%s_%s", strings.ReplaceAll(s.EnvironmentName, "-", "_"), strings.ReplaceAll(s.ApplicationName, "-", "_"), v.Name)
+			src = privateVolumeSource(s, v, liveMounts)
 		}
 		m := fmt.Sprintf("type=volume,source=%s,target=%s", src, v.Target)
 		if v.ReadOnly {

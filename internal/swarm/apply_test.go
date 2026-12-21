@@ -75,7 +75,7 @@ func absentService(r *scriptRunner, name string) *scriptRunner {
 }
 
 func createArgv(d *Driver, s ServiceSpec) []string {
-	return d.buildCreateArgv(s, s.ServiceName, certSecretPair{}, nil)
+	return d.buildCreateArgv(s, s.ServiceName, certSecretPair{}, nil, nil)
 }
 
 func updateArgv(d *Driver, s ServiceSpec, liveEnv map[string]string) []string {
@@ -236,7 +236,7 @@ func TestADeclaredVolumeIsMountedByTheCreateAndReadOnlySurvives(t *testing.T) {
 	}
 	got := valuesOf(createArgv(d, s), "--mount")
 	want := []string{
-		"type=volume,source=qits_dev_two_qits_oci_postgresql_data,target=/var/lib/postgresql/data",
+		"type=volume,source=qits-oci-postgresql-data,target=/var/lib/postgresql/data",
 		"type=volume,source=qits-docs,target=/docs,readonly",
 		"type=bind,source=/srv/conf,target=/conf,readonly",
 	}
@@ -424,7 +424,7 @@ func TestATlsServiceIsLabelledAndHandedItsCertificateAsSecretsNeverAsKeyMaterial
 	s := tlsSpec()
 	s.Access.CertificateReload = spec.CertReloadMemory
 	s.CertificateSerial = "0A:1B"
-	argv := d.buildCreateArgv(s, s.ServiceName, certSecretPair{CertSecret: "qits-tls-a1b-crt", KeySecret: "qits-tls-a1b-key"}, nil)
+	argv := d.buildCreateArgv(s, s.ServiceName, certSecretPair{CertSecret: "qits-tls-a1b-crt", KeySecret: "qits-tls-a1b-key"}, nil, nil)
 	if !slices.Equal(valuesOf(argv, "--secret"), []string{
 		"source=qits-tls-a1b-crt,target=qits-tls.crt,uid=0,gid=0,mode=0440",
 		"source=qits-tls-a1b-key,target=qits-tls.key,uid=0,gid=0,mode=0440",
@@ -1223,5 +1223,58 @@ func TestUnreadableSecretsAndMountsAreNoLiveState(t *testing.T) {
 	}
 	if got := d.inspectMounts(context.Background(), "x"); len(got) != 2 || got["/data"] != "vol" || got["/bind"] != "" {
 		t.Fatalf("mounts %v", got)
+	}
+}
+
+// recreatedPrivateVolume applies a private-volume spec over a live service that
+// is not on the placement network (so it is recreated) and returns the mounts
+// of the service create call.
+func recreatedPrivateVolume(t *testing.T, liveMounts string) []string {
+	t.Helper()
+	s := baseSpec()
+	s.ServiceName = "dev-qits-oci-postgresql-private"
+	s.ApplicationName = "qits-oci-postgresql-private"
+	s.PlacementNetwork = "qits-net"
+	s.Volumes = []spec.VolumeSpec{{Scope: spec.VolumePrivate, Name: "data", Target: "/var/lib/postgresql"}}
+	r := liveService(newScript(), "dev-qits-oci-postgresql-private", "", "", liveMounts, "qits-other")
+	d := newTestDriver(t, r)
+	if _, err := d.Apply(context.Background(), s); err != nil {
+		t.Fatal(err)
+	}
+	if r.count("service rm") != 1 || r.count("service create") != 1 {
+		t.Fatalf("calls %v", r.joined())
+	}
+	return valuesOf(r.only(t, "service create"), "--mount")
+}
+
+func TestARecreateKeepsTheVolumeTheLiveServiceMounts(t *testing.T) {
+	got := recreatedPrivateVolume(t, "qits-oci-postgresql-private-data|/var/lib/postgresql\n")
+	want := []string{"type=volume,source=qits-oci-postgresql-private-data,target=/var/lib/postgresql"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("mounts %v, want %v", got, want)
+	}
+}
+
+func TestARecreateAdoptsALiveVolumeWithTheOldQitsPrefixedName(t *testing.T) {
+	got := recreatedPrivateVolume(t, "qits_dev_qits_oci_postgresql_private_data|/var/lib/postgresql\n")
+	want := []string{"type=volume,source=qits_dev_qits_oci_postgresql_private_data,target=/var/lib/postgresql"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("mounts %v, want %v", got, want)
+	}
+}
+
+func TestARecreateOfAPrivateVolumeWithNoLiveMountFallsBackToTheApplicationName(t *testing.T) {
+	got := recreatedPrivateVolume(t, "other|/other\n")
+	want := []string{"type=volume,source=qits-oci-postgresql-private-data,target=/var/lib/postgresql"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("mounts %v, want %v", got, want)
+	}
+}
+
+func TestARecreateNeverTakesALiveBindForTheVolume(t *testing.T) {
+	got := recreatedPrivateVolume(t, "/srv/pg|/var/lib/postgresql\n")
+	want := []string{"type=volume,source=qits-oci-postgresql-private-data,target=/var/lib/postgresql"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("mounts %v, want %v", got, want)
 	}
 }
