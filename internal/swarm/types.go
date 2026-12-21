@@ -56,6 +56,8 @@ type ConvergeResult struct {
 type Poll struct {
 	State string
 	Gone  string
+	// Unanswered: Gone is only docker's failure to answer, so whether the service exists is unknown.
+	Unanswered bool
 }
 
 // Healthy reports whether observed indicates a healthy running service.

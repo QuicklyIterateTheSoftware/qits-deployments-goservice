@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -124,12 +125,9 @@ func (e *Engine) Scale(ctx context.Context, applicationID string, replicas *int,
 	if err != nil {
 		return OperationResponse{}, err
 	}
-	newest, err := e.requireDeployed(ctx, applicationID, appName, envID, "nothing has ever been deployed for %s, so there is nothing to run")
+	newest, err := e.requireRunnable(ctx, applicationID, appName, envID)
 	if err != nil {
 		return OperationResponse{}, err
-	}
-	if newest.ContainerName == nil || strings.TrimSpace(*newest.ContainerName) == "" {
-		return OperationResponse{}, domain.Conflict(fmt.Sprintf("the newest deployment of %s never reached the orchestrator, so no service carries this application yet", applicationID))
 	}
 	svcName := *newest.ContainerName
 	if strings.TrimSpace(actor) == "" {
@@ -183,12 +181,9 @@ func (e *Engine) Restart(ctx context.Context, applicationID, actor string) (Oper
 	if err != nil {
 		return OperationResponse{}, err
 	}
-	newest, err := e.requireDeployed(ctx, applicationID, appName, envID, "nothing has ever been deployed for %s, so there is nothing to run")
+	newest, err := e.requireRunnable(ctx, applicationID, appName, envID)
 	if err != nil {
 		return OperationResponse{}, err
-	}
-	if newest.ContainerName == nil || strings.TrimSpace(*newest.ContainerName) == "" {
-		return OperationResponse{}, domain.Conflict(fmt.Sprintf("the newest deployment of %s never reached the orchestrator, so no service carries this application yet", applicationID))
 	}
 	svcName := *newest.ContainerName
 	if strings.TrimSpace(actor) == "" {
@@ -275,7 +270,9 @@ func (e *Engine) Redeploy(ctx context.Context, applicationID string) (RedeployRe
 	ver := deref(active.Version)
 	newDepID := ids.New().String()
 	e.Enqueue(func(wctx context.Context) {
-		e.redeployOne(wctx, newDepID, appName, tier, reqRow, ver, nil)
+		e.redeployOne(wctx, redeployJob{
+			depID: newDepID, appName: appName, tier: tier, reqRow: reqRow, version: ver, causationID: nil, replaces: active.ID,
+		})
 	})
 	return RedeployResponse{
 		ApplicationID:         applicationID,
@@ -384,7 +381,9 @@ func (e *Engine) Rollback(ctx context.Context, applicationID string, req *Rollba
 	eventID := ids.New().String()
 	newDepID := ids.New().String()
 	e.Enqueue(func(wctx context.Context) {
-		e.redeployOne(wctx, newDepID, appName, tier, reqRow, targetVer, &eventID)
+		e.redeployOne(wctx, redeployJob{
+			depID: newDepID, appName: appName, tier: tier, reqRow: reqRow, version: targetVer, causationID: &eventID, replaces: active.ID,
+		})
 	})
 	if e.Announcer != nil {
 		_ = e.Announcer.ApplicationRollbackRequested(ctx, domain.ApplicationRollbackRequestedEvent{
@@ -440,13 +439,19 @@ func (e *Engine) Retire(ctx context.Context, applicationID, actor string) (Retir
 			return RetireResponse{}, domain.Conflict(fmt.Sprintf("%s is this deployer's own service (%s): retiring it would remove the service this door answers on, with the rest of the retirement still to run", applicationID, svcName))
 		}
 	}
+	// Read here, where a docker that does not answer can still refuse: the retirement announces the
+	// access and removes the service. A service that is gone already is announced as public.
+	access, ok := e.liveServiceAccess(ctx, svcName)
+	if !ok && !e.Driver.ServiceGone(ctx, svcName) {
+		return RetireResponse{}, domain.BadGateway(fmt.Sprintf("docker could not say how %s is reached, so nothing was retired: try again", svcName))
+	}
 	if strings.TrimSpace(actor) == "" {
 		actor = "an operator"
 	}
 	prevStatus := newest.Status
 	depID := newest.ID
 	e.Enqueue(func(wctx context.Context) {
-		e.executeRetire(wctx, appName, tier, svcName, depID, actor)
+		e.executeRetire(wctx, appName, tier, svcName, depID, actor, access)
 	})
 	return RetireResponse{
 		ApplicationID:   applicationID,
@@ -458,15 +463,16 @@ func (e *Engine) Retire(ctx context.Context, applicationID, actor string) (Retir
 	}, nil
 }
 
-func (e *Engine) executeRetire(ctx context.Context, appName string, tier store.PdEnvironment, svcName, newestDepID, actor string) {
+func (e *Engine) executeRetire(ctx context.Context, appName string, tier store.PdEnvironment, svcName, newestDepID, actor string, access liveAccess) {
 	now := time.Now().UTC()
 	q := store.New(e.Pool)
 	deps, _ := q.ListDeploymentsForPlaceDesc(ctx, store.ListDeploymentsForPlaceDescParams{
 		ApplicationName: appName, EnvironmentID: &tier.ID,
 	})
 	stamp := fmt.Sprintf("[decommissioned by %s at %s: this application is retired — nothing deploys under this name any more, and the rows below are what it did while it existed]", actor, now.Format(time.RFC3339))
+	deployed := deployedRows(deps)
 	for i, d := range deps {
-		if (i == 0 && d.Status != "DECOMMISSIONED") || d.Status == "SPEC_UNREADABLE" {
+		if (i == 0 && d.Status != "DECOMMISSIONED") || d.Status == "SPEC_UNREADABLE" || deployed[d.ID] {
 			detail := replaceLeadingStamp(deref(d.Detail), stamp)
 			_ = q.UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
 				ID: d.ID, Status: "DECOMMISSIONED", Detail: &detail, FinishedAt: &now,
@@ -475,18 +481,17 @@ func (e *Engine) executeRetire(ctx context.Context, appName string, tier store.P
 	}
 	if e.Announcer != nil {
 		envID, envName := tier.ID, tier.Name
-		exposure, ingressPtr, pubPtr := e.liveServiceAccess(ctx, svcName)
 		_ = e.Announcer.DeploymentActive(ctx, domain.DeploymentActiveEvent{
 			ApplicationName: appName,
 			DeploymentID:    newestDepID,
 			Endpoints:       []domain.DeploymentEndpointEvent{},
 			EnvironmentID:   &envID,
 			EnvironmentName: &envName,
-			Exposure:        exposure,
+			Exposure:        access.exposure,
 			FinishedAt:      now,
-			Ingress:         ingressPtr,
+			Ingress:         access.ingress,
 			Navigation:      []domain.NavigationEntryEvent{},
-			PublicName:      pubPtr,
+			PublicName:      access.publicName,
 		})
 	}
 	if e.Driver != nil {
@@ -556,6 +561,13 @@ func (e *Engine) Decommission(ctx context.Context, applicationID string, askedRe
 		}
 		if newest.Status == "QUEUED" || newest.Status == "STARTING" {
 			return DecommissionResponse{}, domain.Conflict(fmt.Sprintf("the newest deployment of %s is %s, so the deploy worker still has work for this application: retire it once that deployment has settled", applicationID, newest.Status))
+		}
+		// A failed or refused deployment on top does not stop what an older row still runs.
+		deployed := deployedRows(deps)
+		for _, d := range deps {
+			if deployed[d.ID] {
+				return DecommissionResponse{}, domain.Conflict(fmt.Sprintf("the newest deployment of %s is %s, but its deployment %s is %s, so this application is still deployed: retire it, which removes its service, before purging the name", applicationID, newest.Status, d.ID, d.Status))
+			}
 		}
 		idCopy, stCopy := newest.ID, newest.Status
 		currentDepID, prevStatus = &idCopy, &stCopy
@@ -668,6 +680,49 @@ func (e *Engine) requireDeployed(ctx context.Context, applicationID, appName str
 	return deps[0], nil
 }
 
+// requireRunnable is the place's newest deployment that has a service. A deployment refused before it
+// reached the orchestrator, such as a redeploy whose file could not be read, changed nothing of it.
+func (e *Engine) requireRunnable(ctx context.Context, applicationID, appName string, envID *string) (store.PdDeployment, error) {
+	deps, err := store.New(e.Pool).ListDeploymentsForPlaceDesc(ctx, store.ListDeploymentsForPlaceDescParams{
+		ApplicationName: appName, EnvironmentID: envID,
+	})
+	if err != nil {
+		return store.PdDeployment{}, err
+	}
+	if len(deps) == 0 {
+		return store.PdDeployment{}, domain.NotFound(fmt.Sprintf("nothing has ever been deployed for %s, so there is nothing to run", applicationID))
+	}
+	for _, d := range deps {
+		if strings.TrimSpace(deref(d.ContainerName)) != "" {
+			return d, nil
+		}
+	}
+	return store.PdDeployment{}, domain.Conflict(fmt.Sprintf("%s never reached the orchestrator, so no service carries this application yet", applicationID))
+}
+
+// deployedRows are the ids of the rows that say the place is still deployed, of its rows newest
+// first: every ACTIVE one, and a SCALED_TO_ZERO one unless a newer deployment took its place. A
+// deployment over a stopped one leaves that row as it is, so an older one is only history.
+func deployedRows(deps []store.PdDeployment) map[string]bool {
+	out := map[string]bool{}
+	replaced := false
+	for _, d := range deps {
+		switch d.Status {
+		case "ACTIVE":
+			out[d.ID] = true
+			replaced = true
+		case "SCALED_TO_ZERO":
+			if !replaced {
+				out[d.ID] = true
+			}
+			replaced = true
+		case "GONE", "DECOMMISSIONED":
+			replaced = true
+		}
+	}
+	return out
+}
+
 func (e *Engine) resolveActiveForAction(ctx context.Context, applicationID, appName, envID, verb, noun string) (store.PdEnvironment, store.PdDeployment, store.PdDeploymentRequest, error) {
 	q := store.New(e.Pool)
 	tier, err := q.GetEnvironmentByID(ctx, envID)
@@ -719,45 +774,121 @@ func (e *Engine) resolveActiveForAction(ctx context.Context, applicationID, appN
 	return tier, *active, reqRow, nil
 }
 
-func (e *Engine) redeployOne(ctx context.Context, depID, appName string, tier store.PdEnvironment, reqRow store.PdDeploymentRequest, version string, causationID *string) {
+// redeployJob is one redeploy or rollback on the worker.
+type redeployJob struct {
+	depID, appName, version string
+	tier                    store.PdEnvironment
+	reqRow                  store.PdDeploymentRequest
+	causationID             *string
+	replaces                string // the deployment that was ACTIVE when it was asked for
+
+	firstAt, triedAt time.Time // set once its row is held QUEUED for an unreadable spec
+}
+
+func (e *Engine) redeployOne(ctx context.Context, job redeployJob) {
 	parsed := spec.Defaults()
 	commitSha := ""
-	unreadable := ""
+	unreadable, retryable := "", false
 	if e.GitHost != nil {
-		s, sha, found, err := e.releasedSpec(ctx, reqRow, version)
+		s, sha, found, err := e.releasedSpec(ctx, job.reqRow, job.version)
+		var be *peers.BlobError
 		switch {
 		case err != nil:
-			unreadable = err.Error()
+			unreadable, retryable = err.Error(), errors.As(err, &be) && be.Retryable
 		case !found:
-			unreadable = "the release has no " + specPathOf(deref(reqRow.Variant))
+			unreadable = "the release has no " + specPathOf(deref(job.reqRow.Variant))
 		default:
 			parsed, commitSha = s, sha
 		}
 	}
+	q := store.New(e.Pool)
 	now := time.Now().UTC()
 	port := int32(parsed.UpstreamPort)
 	if port <= 0 {
 		port = domain.DefaultUpstreamPort
 	}
-	_, err := store.New(e.Pool).InsertDeployment(ctx, store.InsertDeploymentParams{
-		ID: depID, ApplicationName: appName, EnvironmentID: &tier.ID,
-		CommitSha: strPtrOrNil(commitSha), Status: "QUEUED", CreatedAt: now,
-		CausationID: causationID, Routes: strPtrOrNil(strings.Join(parsed.Routes, ",")),
-		UpstreamPort: &port, BrowserHost: strPtrOrNil(browserHostOf(appName, parsed)),
-		ApiDocs: strPtrOrNil(parsed.ApiDocs), Version: &version,
-	})
+	held := !job.firstAt.IsZero()
+	var err error
+	if held {
+		err = q.SetDeploymentSpec(ctx, store.SetDeploymentSpecParams{
+			ID: job.depID, CommitSha: strPtrOrNil(commitSha), Routes: strPtrOrNil(strings.Join(parsed.Routes, ",")),
+			UpstreamPort: &port, BrowserHost: strPtrOrNil(browserHostOf(job.appName, parsed)), ApiDocs: strPtrOrNil(parsed.ApiDocs),
+		})
+	} else {
+		_, err = q.InsertDeployment(ctx, store.InsertDeploymentParams{
+			ID: job.depID, ApplicationName: job.appName, EnvironmentID: &job.tier.ID,
+			CommitSha: strPtrOrNil(commitSha), Status: "QUEUED", CreatedAt: now,
+			CausationID: job.causationID, Routes: strPtrOrNil(strings.Join(parsed.Routes, ",")),
+			UpstreamPort: &port, BrowserHost: strPtrOrNil(browserHostOf(job.appName, parsed)),
+			ApiDocs: strPtrOrNil(parsed.ApiDocs), Version: &job.version,
+		})
+	}
 	if err != nil {
-		e.log().Error("failed inserting redeploy row", "application", appName, "error", err)
+		e.log().Error("failed recording a redeploy", "application", job.appName, "error", err)
+		if held {
+			e.holdRedeploy(job) // its row is there, so it is tried again rather than left QUEUED
+		}
+		return
+	}
+	// A git host that does not answer is asked again on the observation's cadence, off the worker.
+	if retryable && (!held || time.Since(job.firstAt) < RedeployRetryDeadline) {
+		if !held {
+			job.firstAt = now
+		}
+		detail := "[waiting: the deployments.yml of " + job.appName + "@" + job.version + " could not be read yet: " + unreadable + "]"
+		_ = q.UpdateDeploymentDetailOnly(ctx, store.UpdateDeploymentDetailOnlyParams{ID: job.depID, Detail: &detail})
+		e.holdRedeploy(job)
 		return
 	}
 	// The defaults in place of a file that could not be read would take the live service's TLS,
 	// routes, volumes and resources away.
 	if unreadable != "" {
-		e.refuseRedeploy(ctx, depID, appName, tier, version, deref(reqRow.Variant), causationID,
-			"[not redeployed: the deployments.yml of "+appName+"@"+version+" could not be read: "+unreadable+"; nothing was changed]")
+		e.refuseRedeploy(ctx, job.depID, job.appName, job.tier, job.version, deref(job.reqRow.Variant), job.causationID,
+			"[not redeployed: the deployments.yml of "+job.appName+"@"+job.version+" could not be read: "+unreadable+"; nothing was changed]")
 		return
 	}
-	e.executeDeployment(ctx, depID, appName, tier, parsed, version, commitSha, deref(reqRow.Variant))
+	e.executeDeployment(ctx, job.depID, job.appName, job.tier, parsed, job.version, commitSha, deref(job.reqRow.Variant))
+}
+
+func (e *Engine) holdRedeploy(job redeployJob) {
+	job.triedAt = time.Now()
+	e.retryMu.Lock()
+	e.heldRedeploys[job.depID] = job
+	e.retryMu.Unlock()
+}
+
+// RetryRedeploys tries the held redeploys again, the one tried longest ago first, within the tick's
+// budget. One whose place has moved on since is dropped: it would put an older version back, or
+// start what a person stopped.
+func (e *Engine) RetryRedeploys(ctx context.Context) {
+	e.retryMu.Lock()
+	jobs := slices.Collect(maps.Values(e.heldRedeploys))
+	e.retryMu.Unlock()
+	slices.SortFunc(jobs, func(a, b redeployJob) int { return a.triedAt.Compare(b.triedAt) })
+
+	started := time.Now()
+	q := store.New(e.Pool)
+	for _, job := range jobs {
+		if ctx.Err() != nil || time.Since(started) > redeployRetryBudget {
+			return
+		}
+		replaced, err := q.GetDeploymentByID(ctx, job.replaces)
+		if err != nil {
+			continue
+		}
+		e.retryMu.Lock()
+		delete(e.heldRedeploys, job.depID)
+		e.retryMu.Unlock()
+		if replaced.Status != "ACTIVE" {
+			now := time.Now().UTC()
+			detail := "[not redeployed: deployment " + replaced.ID + ", which it was to replace, is " + replaced.Status + " by now; nothing was changed]"
+			_ = q.UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
+				ID: job.depID, Status: "SUPERSEDED", Detail: &detail, FinishedAt: &now,
+			})
+			continue
+		}
+		e.redeployOne(ctx, job)
+	}
 }
 
 func (e *Engine) refuseRedeploy(ctx context.Context, depID, appName string, tier store.PdEnvironment, version, variant string, causationID *string, detail string) {

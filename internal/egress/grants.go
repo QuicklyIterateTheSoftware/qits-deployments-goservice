@@ -86,7 +86,18 @@ type Service struct {
 type owedSecret struct {
 	keys      map[string]bool
 	lastWrite time.Time
+	// queued counts the redeploys asked for since lastWrite, and nextQueue is when another may be:
+	// one that failed is repeated, but not on every tick.
+	queued    int
+	nextQueue time.Time
 }
+
+// secretRetryAfter is the wait after the first redeploy for a secret; each further one doubles it,
+// up to secretRetryMax. It is longer than a redeploy waits for the git host.
+const (
+	secretRetryAfter = 15 * time.Minute
+	secretRetryMax   = 8 * time.Hour
+)
 
 func (s *Service) log() *slog.Logger {
 	if s.Log != nil {
@@ -512,9 +523,12 @@ func (s *Service) NotifySettingChanged(appName, envName, key string) {
 	}
 	entry.keys[key] = true
 	entry.lastWrite = time.Now().UTC().Truncate(time.Microsecond)
+	entry.queued, entry.nextQueue = 0, time.Time{}
 	s.owedSecrets[envName] = entry
 }
 
+// settleSecretRedeploys redeploys qits-egress for its changed secrets. A change is settled only by a
+// deployment made after it that is ACTIVE: a queued redeploy may still be refused or fail.
 func (s *Service) settleSecretRedeploys(ctx context.Context) {
 	if s.QueueRedeploy == nil {
 		return
@@ -551,23 +565,18 @@ func (s *Service) settleSecretRedeploys(ctx context.Context) {
 		}
 		absorbed, busy := false, false
 		for _, d := range deps {
-			if !d.CreatedAt.Before(entry.lastWrite) {
-				if d.Status == "QUEUED" || d.Status == "STARTING" || d.Status == "ACTIVE" {
-					absorbed = true
-					break
-				}
-			} else {
-				if d.Status == "QUEUED" || d.Status == "STARTING" {
-					busy = true
-				}
-				break
+			switch d.Status {
+			case "ACTIVE":
+				absorbed = absorbed || !d.CreatedAt.Before(entry.lastWrite)
+			case "QUEUED", "STARTING":
+				busy = true
 			}
 		}
 		if absorbed {
 			s.clearOwedSecret(envName)
 			continue
 		}
-		if busy {
+		if busy || now.Before(entry.nextQueue) {
 			continue
 		}
 		if err := s.QueueRedeploy(ctx, "qits-egress-goservice", envName, "The egress secret change"); err != nil {
@@ -579,8 +588,16 @@ func (s *Service) settleSecretRedeploys(ctx context.Context) {
 				s.log().Warn("the redeploy of qits-egress for a changed secret could not be queued; the next tick tries again", "environment", envName, "error", err)
 				continue
 			}
+			s.clearOwedSecret(envName)
+			continue
 		}
-		s.clearOwedSecret(envName)
+		s.mu.Lock()
+		if cur, ok := s.owedSecrets[envName]; ok && cur.lastWrite.Equal(entry.lastWrite) {
+			cur.nextQueue = now.Add(min(secretRetryAfter<<min(cur.queued, 10), secretRetryMax))
+			cur.queued++
+			s.owedSecrets[envName] = cur
+		}
+		s.mu.Unlock()
 	}
 }
 

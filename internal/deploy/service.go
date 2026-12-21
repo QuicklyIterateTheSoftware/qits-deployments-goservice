@@ -42,6 +42,12 @@ const (
 	ProjectCompletedLimit = 10
 	MaxOwedAttempts       = 5
 	SpecRetryDeadline     = 60 * time.Minute
+	// RedeployRetryDeadline bounds how long a redeploy waits for a git host that does not answer.
+	// It is short: the row is QUEUED meanwhile, which holds other levers of the place back.
+	RedeployRetryDeadline = 10 * time.Minute
+	// redeployRetryBudget bounds the time one tick spends on held redeploys, so that a git host
+	// that times out does not keep the worker from other deployments.
+	redeployRetryBudget = 15 * time.Second
 )
 
 var (
@@ -170,6 +176,8 @@ type Engine struct {
 
 	retryMu     sync.Mutex
 	specRetries map[string]*specRetry
+	// heldRedeploys are the redeploys whose spec could not be read yet, by deployment id.
+	heldRedeploys map[string]redeployJob
 
 	// owedRetirements are the rename retirements a failed step left, keyed by tier and
 	// predecessor; RetryRetirements finishes them on the observation's cadence.
@@ -182,6 +190,7 @@ func NewEngine(e *Engine) *Engine {
 	e.instanceID = ids.New().String()
 	e.workCh = make(chan func(context.Context), 256)
 	e.specRetries = map[string]*specRetry{}
+	e.heldRedeploys = map[string]redeployJob{}
 	if e.ImageRepository == "" {
 		e.ImageRepository = "qits"
 	}
@@ -252,6 +261,7 @@ func (e *Engine) Run(ctx context.Context) {
 						e.Enqueue(func(wctx context.Context) {
 							defer e.obsPending.Store(false)
 							e.RetrySpecReads(wctx)
+							e.RetryRedeploys(wctx)
 							e.Observer.ObserveOnce(wctx)
 							e.RetryRetirements(wctx)
 							if e.Egress != nil {
@@ -1288,36 +1298,47 @@ func (e *Engine) OwedReleaseSweep(ctx context.Context) {
 	}
 }
 
-// AnnounceAdopted emits DeploymentActive from a deployment row's stored routing snapshot.
-func (e *Engine) liveServiceAccess(ctx context.Context, containerName string) (exposure string, ingress *string, publicName *bool) {
-	exposure = string(spec.ExposurePublic)
+// liveAccess is who may reach a live service, as its labels say.
+type liveAccess struct {
+	exposure   string
+	ingress    *string
+	publicName *bool
+}
+
+// liveServiceAccess reads a service's access off its labels; a service without them is public. False
+// when the services could not be listed or this one is not among them: its access is then unknown,
+// and announcing a guess would point its name at the wrong address until its next deployment.
+func (e *Engine) liveServiceAccess(ctx context.Context, containerName string) (liveAccess, bool) {
+	access := liveAccess{exposure: string(spec.ExposurePublic)}
 	if e.Driver == nil || strings.TrimSpace(containerName) == "" {
-		return exposure, nil, nil
+		return access, true
 	}
 	services, ok := e.Driver.LabelledServices(ctx)
 	if !ok {
-		return exposure, nil, nil
+		return access, false
 	}
 	for _, ls := range services {
 		if ls.Service != containerName && ls.Service != "qits_"+containerName {
 			continue
 		}
 		if exp := strings.TrimSpace(ls.Label(domain.LabelExposure)); exp != "" {
-			exposure = exp
+			access.exposure = exp
 		}
 		if ig := strings.TrimSpace(ls.Label(domain.LabelIngress)); ig != "" {
-			ingress = &ig
+			access.ingress = &ig
 		}
 		if strings.EqualFold(strings.TrimSpace(ls.Label(domain.LabelPublicName)), "true") {
 			t := true
-			publicName = &t
+			access.publicName = &t
 		}
-		break
+		return access, true
 	}
-	return exposure, ingress, publicName
+	return access, false
 }
 
-func (e *Engine) AnnounceAdopted(ctx context.Context, row store.PdDeployment, at time.Time) {
+// AnnounceAdopted emits DeploymentActive from a deployment row's stored routing snapshot and the
+// access read off its live service.
+func (e *Engine) AnnounceAdopted(ctx context.Context, row store.PdDeployment, access liveAccess, at time.Time) {
 	if e.Announcer == nil || row.UpstreamPort == nil || row.ContainerName == nil {
 		return
 	}
@@ -1346,7 +1367,6 @@ func (e *Engine) AnnounceAdopted(ctx context.Context, row store.PdDeployment, at
 			})
 		}
 	}
-	exposure, ingressPtr, pubPtr := e.liveServiceAccess(ctx, *row.ContainerName)
 	_ = e.Announcer.DeploymentActive(causedBy(ctx, row.CausationID), domain.DeploymentActiveEvent{
 		ApiDocsPath:     row.ApiDocs,
 		ApplicationName: row.ApplicationName,
@@ -1357,11 +1377,11 @@ func (e *Engine) AnnounceAdopted(ctx context.Context, row store.PdDeployment, at
 		Endpoints:       endpoints,
 		EnvironmentID:   row.EnvironmentID,
 		EnvironmentName: envName,
-		Exposure:        exposure,
+		Exposure:        access.exposure,
 		FinishedAt:      at,
-		Ingress:         ingressPtr,
+		Ingress:         access.ingress,
 		Navigation:      nav,
-		PublicName:      pubPtr,
+		PublicName:      access.publicName,
 		RunID:           row.RunID,
 		Version:         row.Version,
 	})

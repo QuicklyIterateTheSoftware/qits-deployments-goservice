@@ -377,11 +377,22 @@ func TestAnotherEnvironmentStillOnTlsOwnKeepsTheSet(t *testing.T) {
 	if len(f.drops) != 0 {
 		t.Fatalf("the set is per application, and still in use: %v", f.drops)
 	}
-	// Unlisted services do not keep it: the drop is asked for.
-	m.Driver = driverWith(&fakeRunner{failLs: true})
-	m.Release(context.Background(), "repo-own-other", "dev-repo-own-other")
-	if len(f.drops) != 1 {
+}
+
+// Whether another environment still uses the set is unknown then, and a deleted one is gone.
+func TestServicesThatCannotBeListedKeepTheSetAndTheDropIsOwed(t *testing.T) {
+	ctx := context.Background()
+	f := &fakeCertificates{}
+	r := &fakeRunner{failLs: true}
+	m := &Manager{Client: certificatesPeer(t, f), Driver: driverWith(r)}
+	m.Release(ctx, "x", "dev-x")
+	if len(f.drops) != 0 {
 		t.Fatalf("drops %v", f.drops)
+	}
+	r.failLs = false
+	m.AfterDeploy(ctx, "x", "dev-x", false)
+	if !reflect.DeepEqual(f.drops, []string{"x"}) {
+		t.Fatalf("the next deployment pays the drop: %v", f.drops)
 	}
 }
 

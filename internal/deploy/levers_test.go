@@ -315,7 +315,7 @@ func TestARedeployWhoseFileCannotBeReadChangesNothing(t *testing.T) {
 		serve func(h *harness)
 		want  string
 	}{
-		"the git host refuses": {func(h *harness) { h.git.answer("1.0.0", specPath, 500, "down") }, "500"},
+		"the git host refuses": {func(h *harness) { h.git.answer("1.0.0", specPath, 400, "bad") }, "400"},
 		"the file is gone":     {func(h *harness) { h.git.forget("1.0.0", specPath) }, "has no " + specPath},
 		"the file is refused":  {func(h *harness) { h.spec("1.0.0", "nonsense: 1\n") }, "unknown key"},
 	} {
@@ -346,7 +346,7 @@ func TestARedeployWhoseFileCannotBeReadChangesNothing(t *testing.T) {
 func TestRedeployOneRecordsAnInsertFailureAndStops(t *testing.T) {
 	h := newHarness(t)
 	existing := h.seedDeployment(depSeed{app: "qits-x", status: "ACTIVE", version: "1"})
-	h.e.redeployOne(h.ctx, existing.ID, "qits-x", h.env, store.PdDeploymentRequest{RepoID: sp("r")}, "1", nil)
+	h.e.redeployOne(h.ctx, redeployJob{depID: existing.ID, appName: "qits-x", tier: h.env, reqRow: store.PdDeploymentRequest{RepoID: sp("r")}, version: "1"})
 	if len(h.deployments("qits-x")) != 1 || len(h.docker.calls) != 0 {
 		t.Fatal("a duplicate id inserts and runs nothing")
 	}
@@ -773,5 +773,219 @@ func TestParseApplicationID(t *testing.T) {
 		if _, _, err := parseApplicationID(bad, true); err == nil {
 			t.Fatalf("%q accepted", bad)
 		}
+	}
+}
+
+// ---------------------------------------------------------------- a redeploy the git host holds up
+
+func TestARedeployIsRetriedUntilTheGitHostAnswers(t *testing.T) {
+	h := newHarness(t)
+	active := h.served("qits-x", "1.0.0")
+	h.git.answer("1.0.0", specPath, http.StatusServiceUnavailable, "")
+	res, err := h.e.Redeploy(h.ctx, h.appID("qits-x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.drain()
+	h.e.RetryRedeploys(h.ctx)
+	row := h.deployment(res.DeploymentID)
+	if row.Status != "QUEUED" || !strings.Contains(deref(row.Detail), "could not be read yet") || len(h.events.all()) != 0 {
+		t.Fatalf("row %s %s", row.Status, deref(row.Detail))
+	}
+	// The worker is free: another application deploys meanwhile.
+	h.spec("2.0.0", "routes: /y\n")
+	h.announce(rel{app: "qits-y", version: "2.0.0"})
+	if h.deployments("qits-y")[0].Status != "ACTIVE" {
+		t.Fatal("another deployment waits for the held one")
+	}
+	h.spec("1.0.0", "routes: /x\nupstream_port: 9000\n")
+	h.e.RetryRedeploys(h.ctx)
+	row = h.deployment(res.DeploymentID)
+	if row.Status != "ACTIVE" || deref(row.Routes) != "/x" || *row.UpstreamPort != 9000 || deref(row.CommitSha) != "sha-1.0.0" || row.Detail != nil {
+		t.Fatalf("row %+v", row)
+	}
+	if h.deployment(active.ID).Status != "DECOMMISSIONED" || len(h.deployments("qits-x")) != 2 {
+		t.Fatal("one deployment, in the place of the one before")
+	}
+	hits := h.git.hitCount("1.0.0", specPath)
+	h.e.RetryRedeploys(h.ctx)
+	if h.git.hitCount("1.0.0", specPath) != hits {
+		t.Fatal("a settled redeploy is not tried again")
+	}
+}
+
+func TestAHeldRedeployIsRefusedAtTheDeadline(t *testing.T) {
+	h := newHarness(t)
+	active := h.served("qits-x", "1.0.0")
+	h.git.answer("1.0.0", specPath, http.StatusServiceUnavailable, "")
+	res, err := h.e.Redeploy(h.ctx, h.appID("qits-x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.drain()
+	job := h.e.heldRedeploys[res.DeploymentID]
+	job.firstAt = time.Now().Add(-2 * RedeployRetryDeadline)
+	h.e.heldRedeploys[res.DeploymentID] = job
+	h.e.RetryRedeploys(h.ctx)
+	row := h.deployment(res.DeploymentID)
+	if row.Status != "FAILED" || !strings.Contains(deref(row.Detail), "nothing was changed") || len(h.e.heldRedeploys) != 0 {
+		t.Fatalf("row %s %s", row.Status, deref(row.Detail))
+	}
+	if h.deployment(active.ID).Status != "ACTIVE" || len(h.events.named("DeploymentFailed")) != 1 {
+		t.Fatalf("events %v", h.events.names())
+	}
+}
+
+func TestAHeldRedeployNeverUndoesWhatHappenedMeanwhile(t *testing.T) {
+	for name, meanwhile := range map[string]func(h *harness){
+		"a newer release": func(h *harness) {
+			h.spec("1.0.1", "routes: /x\n")
+			h.announce(rel{app: "qits-x", version: "1.0.1", repo: "repo-qits-x"})
+		},
+		"a stop": func(h *harness) {
+			if _, err := h.e.Scale(h.ctx, h.appID("qits-x"), ip(0), "alice"); err != nil {
+				h.t.Fatal(err)
+			}
+			h.drain()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			h.served("qits-x", "1.0.0")
+			h.docker.put("dev-qits-x", &fakeSvc{Tasks: "Running", Replicas: 1})
+			h.git.answer("1.0.0", specPath, http.StatusServiceUnavailable, "")
+			res, err := h.e.Redeploy(h.ctx, h.appID("qits-x"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.drain()
+			meanwhile(h)
+			h.spec("1.0.0", "routes: /x\n")
+			h.docker.resetCalls()
+			h.e.RetryRedeploys(h.ctx)
+			if row := h.deployment(res.DeploymentID); row.Status != "SUPERSEDED" || !strings.Contains(deref(row.Detail), "nothing was changed") {
+				t.Fatalf("row %s %s", row.Status, deref(row.Detail))
+			}
+			if len(h.docker.calls) != 0 {
+				t.Fatalf("docker was asked %v", h.docker.calls)
+			}
+		})
+	}
+}
+
+func TestAnEgressSecretSurvivesAGitHostThatIsDown(t *testing.T) {
+	h := newHarness(t)
+	const app = "qits-egress-goservice"
+	d := h.seedDeployment(depSeed{app: app, status: "ACTIVE", version: "1.0.0", container: "dev-" + app, created: time.Now().UTC().Add(-time.Hour)})
+	h.seedRequest(reqSeed{app: app, version: "1.0.0", repo: "repo-egress", settled: true, depID: d.ID})
+	h.e.Egress.QueueRedeploy, h.e.Egress.SecretDebounce = h.e.QueueRedeployLive, time.Nanosecond
+	h.git.answer("1.0.0", specPath, http.StatusServiceUnavailable, "")
+	h.e.Egress.NotifySettingChanged(app, "dev", "QITS_EGRESS_SECRET_X")
+	tick := func() {
+		h.e.RetryRedeploys(h.ctx)
+		h.e.Egress.Reconcile(h.ctx)
+		h.drain()
+	}
+	tick()
+	tick()
+	h.spec("1.0.0", "routes: /egress\n")
+	tick()
+	tick()
+	rows := h.deployments(app)
+	if len(rows) != 2 || rows[0].Status != "ACTIVE" || rows[1].Status != "DECOMMISSIONED" {
+		t.Fatalf("one redeploy with the new secret: %+v", rows)
+	}
+}
+
+// ---------------------------------------------------------------- a refused deployment on top
+
+// refusedOnTop seeds a live deployment under a newer one that never got a container.
+func (h *harness) refusedOnTop(app, liveStatus string) (live, refused store.PdDeployment) {
+	h.t.Helper()
+	live = h.seedDeployment(depSeed{app: app, status: liveStatus, version: "1", container: "dev-" + app})
+	refused = h.seedDeployment(depSeed{app: app, status: "FAILED", version: "1", detail: "[not redeployed]"})
+	h.docker.put("dev-"+app, &fakeSvc{Tasks: "Running", Replicas: 1, Labels: map[string]string{domain.LabelExposure: "private"}})
+	return live, refused
+}
+
+func TestRestartAndScaleReachTheServiceUnderARefusedRedeploy(t *testing.T) {
+	h := newHarness(t)
+	live, refused := h.refusedOnTop("qits-x", "ACTIVE")
+	res, err := h.e.Restart(h.ctx, h.appID("qits-x"), "alice")
+	if err != nil || res.DeploymentID != live.ID || res.ServiceName != "dev-qits-x" {
+		t.Fatalf("%v %+v", err, res)
+	}
+	if res, err = h.e.Scale(h.ctx, h.appID("qits-x"), ip(0), "alice"); err != nil || res.DeploymentID != live.ID {
+		t.Fatalf("%v %+v", err, res)
+	}
+	h.drain()
+	if h.docker.svc("dev-qits-x").Replicas != 0 || h.deployment(live.ID).Status != "SCALED_TO_ZERO" || h.deployment(refused.ID).Status != "FAILED" {
+		t.Fatalf("rows %+v", h.deployments("qits-x"))
+	}
+}
+
+func TestADecommissionIsRefusedWhileAnOlderRowIsStillDeployed(t *testing.T) {
+	for _, status := range []string{"ACTIVE", "SCALED_TO_ZERO"} {
+		h := newHarness(t)
+		live, refused := h.refusedOnTop("qits-x", status)
+		_, err := h.e.Decommission(h.ctx, h.appID("qits-x"), nil, "a")
+		if statusOf(t, err) != http.StatusConflict {
+			t.Fatal(err)
+		}
+		mustContain(t, err.Error(), live.ID+" is "+status)
+		if len(h.artifact.recorded()) != 0 || h.deployment(refused.ID).Status != "FAILED" {
+			t.Fatal("a refusal purges and changes nothing")
+		}
+	}
+}
+
+// A deployment over a stopped one leaves its SCALED_TO_ZERO row, which must not bar the name forever.
+func TestAStoppedOrRetiredApplicationIsStillDecommissioned(t *testing.T) {
+	for name, newer := range map[string]string{"stopped": "GONE", "retired": "DECOMMISSIONED"} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			h.artifact.handle(jsonReply(200, map[string]any{"removed": []any{}}))
+			h.seedDeployment(depSeed{app: "qits-x", status: "SCALED_TO_ZERO", version: "1", container: "dev-qits-x"})
+			h.seedDeployment(depSeed{app: "qits-x", status: newer, version: "2", container: "dev-qits-x"})
+			h.seedDeployment(depSeed{app: "qits-x", status: "FAILED", version: "3"})
+			if _, err := h.e.Decommission(h.ctx, h.appID("qits-x"), nil, "a"); err != nil {
+				t.Fatal(err)
+			}
+			if len(h.artifact.recorded()) != 1 {
+				t.Fatal("the artifacts are purged")
+			}
+		})
+	}
+}
+
+func TestARetirementSettlesTheLiveRowUnderARefusedRedeploy(t *testing.T) {
+	for _, status := range []string{"ACTIVE", "SCALED_TO_ZERO"} {
+		h := newHarness(t)
+		h.artifact.handle(jsonReply(200, map[string]any{"removed": []any{}}))
+		live, refused := h.refusedOnTop("qits-x", status)
+		if _, err := h.e.Retire(h.ctx, h.appID("qits-x"), "alice"); err != nil {
+			t.Fatal(err)
+		}
+		h.drain()
+		if a, b := h.deployment(live.ID).Status, h.deployment(refused.ID).Status; a != "DECOMMISSIONED" || b != "DECOMMISSIONED" || h.docker.svc("dev-qits-x") != nil {
+			t.Fatalf("live row %s, refused row %s", a, b)
+		}
+		if _, err := h.e.Decommission(h.ctx, h.appID("qits-x"), nil, "a"); err != nil {
+			t.Fatalf("a retired application is decommissioned: %v", err)
+		}
+	}
+}
+
+func TestARetirementNeedsDockerToAnswer(t *testing.T) {
+	h := newHarness(t)
+	live, _ := h.refusedOnTop("qits-x", "ACTIVE")
+	h.dockerFails(func([]string) bool { return true })
+	_, err := h.e.Retire(h.ctx, h.appID("qits-x"), "a")
+	if statusOf(t, err) != http.StatusBadGateway {
+		t.Fatal(err)
+	}
+	h.drain()
+	if h.deployment(live.ID).Status != "ACTIVE" || len(h.events.all()) != 0 {
+		t.Fatal("nothing is retired and nothing is announced")
 	}
 }

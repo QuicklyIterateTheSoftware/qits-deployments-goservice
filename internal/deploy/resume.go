@@ -143,6 +143,18 @@ func (e *Engine) settleAdopted(ctx context.Context, a adoptedRow, conv swarm.Con
 	}
 	now := time.Now().UTC()
 	if conv.Status == swarm.ConvergeHealthy {
+		// Read before the row changes, as the observation does. A row that cannot be announced yet
+		// is left the way sweepInFlight leaves one whose service cannot be read: the observation
+		// recovers and announces it, also after another restart.
+		access, ok := e.liveServiceAccess(ctx, service)
+		if !ok {
+			detail := interruptedDetail + "\n[" + service + " runs this deployment, but its access could not be read: the observation settles and announces it]"
+			e.log().Warn("an adopted deployment could not be announced yet; the observation does it", "application", r.ApplicationName, "service", service)
+			_ = store.New(e.Pool).UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
+				ID: r.ID, Status: "FAILED", Detail: &detail, FinishedAt: &now, Interrupted: true,
+			})
+			return
+		}
 		detail := fmt.Sprintf("[adopted at startup: %s is running this deployment]", service)
 		if err := domain.InTx(ctx, e.Pool, func(tx pgx.Tx) error {
 			tq := store.New(tx)
@@ -158,7 +170,11 @@ func (e *Engine) settleAdopted(ctx context.Context, a adoptedRow, conv swarm.Con
 			e.log().Error("could not record an adopted deployment as ACTIVE", "application", r.ApplicationName, "error", err)
 			return
 		}
-		e.AnnounceAdopted(ctx, r, now)
+		e.AnnounceAdopted(ctx, r, access, now)
+		// Accepted (qits-4310): Certs.AfterDeploy does not run here. Whether the replaced service
+		// held its own certificate was known only to the process that applied the update, so an
+		// adoption that leaves tls: own leaves the own set behind. It costs renewals and grants
+		// nothing.
 		if e.Egress != nil {
 			e.Egress.Reconcile(ctx)
 		}

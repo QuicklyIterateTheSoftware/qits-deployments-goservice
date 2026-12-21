@@ -1381,6 +1381,7 @@ FROM pd_deployment
 WHERE id IN (
     SELECT DISTINCT ON (application_name, environment_id) id
     FROM pd_deployment
+    WHERE container_name IS NOT NULL OR status = 'DECOMMISSIONED'
     ORDER BY application_name, environment_id, seq DESC
 ) OR id IN (
     SELECT DISTINCT ON (application_name, environment_id) id
@@ -1702,6 +1703,37 @@ type SetDeploymentRequestHoldIssueParams struct {
 
 func (q *Queries) SetDeploymentRequestHoldIssue(ctx context.Context, arg SetDeploymentRequestHoldIssueParams) error {
 	_, err := q.db.Exec(ctx, setDeploymentRequestHoldIssue, arg.ID, arg.HoldIssue)
+	return err
+}
+
+const setDeploymentSpec = `-- name: SetDeploymentSpec :exec
+UPDATE pd_deployment
+SET commit_sha = $2,
+    routes = $3,
+    upstream_port = $4,
+    browser_host = $5,
+    api_docs = $6
+WHERE id = $1
+`
+
+type SetDeploymentSpecParams struct {
+	ID           string
+	CommitSha    *string
+	Routes       *string
+	UpstreamPort *int32
+	BrowserHost  *string
+	ApiDocs      *string
+}
+
+func (q *Queries) SetDeploymentSpec(ctx context.Context, arg SetDeploymentSpecParams) error {
+	_, err := q.db.Exec(ctx, setDeploymentSpec,
+		arg.ID,
+		arg.CommitSha,
+		arg.Routes,
+		arg.UpstreamPort,
+		arg.BrowserHost,
+		arg.ApiDocs,
+	)
 	return err
 }
 

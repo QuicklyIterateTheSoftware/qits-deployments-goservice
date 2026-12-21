@@ -309,8 +309,19 @@ func TestAServiceSwarmDoesNotHaveIsGone(t *testing.T) {
 		t.Fatalf("got %+v", p)
 	}
 	d = newTestDriver(t, newScript().on("service ps", runErr("docker gone")))
-	if p := d.Observe(context.Background(), "x"); p.Gone != "docker gone" {
+	if p := d.Observe(context.Background(), "x"); p.Gone != "docker gone" || !p.Unanswered {
 		t.Fatalf("a runner error names itself: %+v", p)
+	}
+	// Only swarm's own word on both names says that a service does not exist.
+	missing, down := fail("no such service: x"), fail("Cannot connect to the Docker daemon")
+	for _, c := range []struct {
+		bare, stack scriptResult
+		unanswered  bool
+	}{{missing, missing, false}, {down, down, true}, {missing, down, true}, {down, missing, true}} {
+		d := newTestDriver(t, newScript().on("service ps x", c.bare).on("service ps qits_x", c.stack))
+		if p := d.Observe(context.Background(), "x"); p.Gone == "" || p.Unanswered != c.unanswered {
+			t.Errorf("%+v: %+v", c, p)
+		}
 	}
 }
 

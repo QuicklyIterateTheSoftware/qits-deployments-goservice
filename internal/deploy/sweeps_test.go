@@ -286,11 +286,15 @@ func TestSweepInFlightWithoutADriverFailsEverything(t *testing.T) {
 }
 
 func TestAnnounceAdopted(t *testing.T) {
+	announce := func(h *harness, row store.PdDeployment) {
+		access, _ := h.e.liveServiceAccess(h.ctx, deref(row.ContainerName))
+		h.e.AnnounceAdopted(h.ctx, row, access, time.Now())
+	}
 	t.Run("an application that declares no routes announces its empty snapshot", func(t *testing.T) {
 		h := newHarness(t)
 		row := h.seedDeployment(depSeed{app: "qits-x", status: "ACTIVE", version: "1", container: "qits_dev-qits-x"})
 		h.docker.put("qits_dev-qits-x", &fakeSvc{Labels: map[string]string{domain.LabelExposure: "isolated"}})
-		h.e.AnnounceAdopted(h.ctx, row, time.Now())
+		announce(h, row)
 		p := h.events.named("DeploymentActive")[0].Payload
 		if len(p["endpoints"].([]any)) != 0 || len(p["navigation"].([]any)) != 0 || p["exposure"] != "isolated" {
 			t.Fatalf("payload %v", p)
@@ -299,39 +303,40 @@ func TestAnnounceAdopted(t *testing.T) {
 	t.Run("a row without its routing snapshot announces nothing", func(t *testing.T) {
 		h := newHarness(t)
 		row := h.seedDeployment(depSeed{app: "qits-x", status: "ACTIVE", version: "1", container: "dev-qits-x", noPort: true})
-		h.e.AnnounceAdopted(h.ctx, row, time.Now())
+		announce(h, row)
 		if len(h.events.all()) != 0 {
 			t.Fatal("nothing rather than an empty snapshot")
 		}
 	})
-	t.Run("unreadable labels fall back to public and no environment name for an unknown tier", func(t *testing.T) {
+	t.Run("a service without labels is public, and an unknown tier has no environment name", func(t *testing.T) {
 		h := newHarness(t)
 		row := h.seedDeployment(depSeed{app: "qits-x", status: "ACTIVE", version: "1", container: "dev-qits-x", routes: "/x, ,/y"})
 		row.EnvironmentID = sp("unknown-tier")
-		h.docker.setScript(func(args []string) (r swarmRes, ok bool) {
-			if len(args) > 1 && args[0] == "service" && args[1] == "ls" {
-				return failRes("daemon down"), true
-			}
-			return r, false
-		})
-		h.e.AnnounceAdopted(h.ctx, row, time.Now())
+		h.docker.put("dev-qits-x", &fakeSvc{})
+		announce(h, row)
 		p := h.events.named("DeploymentActive")[0].Payload
 		if p["exposure"] != "public" || p["environmentName"] != nil || len(p["endpoints"].([]any)) != 2 {
 			t.Fatalf("payload %v", p)
+		}
+	})
+	t.Run("the access of a service that is not listed is unknown", func(t *testing.T) {
+		h := newHarness(t)
+		if _, ok := h.e.liveServiceAccess(h.ctx, "dev-qits-x"); ok {
+			t.Fatal()
 		}
 	})
 	t.Run("without an announcer nothing is said", func(t *testing.T) {
 		h := newHarness(t)
 		h.e.Announcer = nil
 		row := h.seedDeployment(depSeed{app: "qits-x", status: "ACTIVE", version: "1", container: "dev-qits-x"})
-		h.e.AnnounceAdopted(h.ctx, row, time.Now())
+		announce(h, row)
 		if len(h.events.all()) != 0 {
 			t.Fatal()
 		}
 	})
 	t.Run("live access without a driver or container is public", func(t *testing.T) {
 		h := newHarness(t)
-		if exp, ig, pub := h.e.liveServiceAccess(h.ctx, " "); exp != "public" || ig != nil || pub != nil {
+		if a, ok := h.e.liveServiceAccess(h.ctx, " "); !ok || a != (liveAccess{exposure: "public"}) {
 			t.Fatal()
 		}
 	})
@@ -702,5 +707,30 @@ func TestHandleSoftwareReleaseIgnoresIncompleteAndStaleReleases(t *testing.T) {
 	_ = h.pool.QueryRow(h.ctx, "SELECT count(*) FROM pd_owed_release").Scan(&n)
 	if n != 0 || len(h.e.workCh) != 0 {
 		t.Fatalf("nothing owed or queued, got %d owed", n)
+	}
+}
+
+// qits-4310: the announcement of an adopted deployment is neither guessed nor lost.
+func TestAnAdoptedDeploymentWhoseAccessCannotBeReadIsAnnouncedByTheObservation(t *testing.T) {
+	h := newHarness(t)
+	pred := h.seedDeployment(depSeed{app: "qits-x", status: "ACTIVE", version: "1.0.0", container: "dev-qits-x"})
+	row := h.seedDeployment(depSeed{app: "qits-x", status: "STARTING", version: "1.0.1", container: "dev-qits-x"})
+	h.docker.put("dev-qits-x", &fakeSvc{Image: "registry.qits.wohlben.eu/qits/qits-x:1.0.1", DeploymentID: row.ID, UpdateState: "completed",
+		Tasks: "Running", Replicas: 1, Labels: map[string]string{domain.LabelExposure: "private"}})
+	h.dockerFails(labelsOf)
+	h.e.SweepInFlight(h.ctx)
+	if len(h.events.all()) != 0 || h.deployment(pred.ID).Status != "ACTIVE" {
+		t.Fatalf("events %v", h.events.all())
+	}
+	got := h.deployment(row.ID)
+	if got.Status != "FAILED" || !got.Interrupted || !strings.Contains(deref(got.Detail), "access could not be read") {
+		t.Fatalf("row %s %s", got.Status, deref(got.Detail))
+	}
+	h.docker.setScript(nil)
+	h.e.Observer.ObserveOnce(h.ctx)
+	active := h.events.named("DeploymentActive")
+	if h.deployment(row.ID).Status != "ACTIVE" || h.deployment(pred.ID).Status != "DECOMMISSIONED" ||
+		len(active) != 1 || active[0].Payload["exposure"] != "private" {
+		t.Fatalf("row %s, events %v", h.deployment(row.ID).Status, active)
 	}
 }

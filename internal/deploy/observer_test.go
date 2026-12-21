@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-integrations-golib/ids"
 )
 
@@ -289,5 +290,89 @@ func TestIsDeadObservation(t *testing.T) {
 		if got := isDeadObservation(in[0], in[1]); got != want {
 			t.Errorf("isDeadObservation(%q, %q) = %v", in[0], in[1], got)
 		}
+	}
+}
+
+// dockerFails answers every docker call for which match is true with a daemon that is not there.
+func (h *harness) dockerFails(match func(args []string) bool) {
+	h.docker.setScript(func(args []string) (swarmRes, bool) {
+		return failRes("Cannot connect to the Docker daemon at unix:///var/run/docker.sock"), match(args)
+	})
+}
+
+func labelsOf(args []string) bool {
+	return len(args) > 3 && args[1] == "inspect" && strings.Contains(args[3], "{{.Spec.Name}}")
+}
+
+// qits-4310: qits-dns keeps the newest event, so a private service announced as public is
+// unreachable until its next deployment.
+func TestARecoveryNeverGuessesTheExposure(t *testing.T) {
+	unreadable := map[string]func(args []string) bool{
+		"the listing":       func(args []string) bool { return len(args) > 1 && args[0] == "service" && args[1] == "ls" },
+		"the labels":        labelsOf,
+		"the running image": func(args []string) bool { return len(args) > 3 && strings.Contains(args[3], "ContainerSpec.Image") },
+	}
+	for _, status := range []string{"GONE", "SCALED_TO_ZERO", "FAILED"} {
+		for what, match := range unreadable {
+			t.Run(status+" without "+what, func(t *testing.T) {
+				h := newHarness(t)
+				row := h.seedDeployment(depSeed{app: "qits-obs", status: status, version: "1.0.0", container: "dev-qits-obs"})
+				h.docker.put("dev-qits-obs", &fakeSvc{Image: obsImage + "1.0.0", DeploymentID: row.ID, Tasks: "Running",
+					Labels: map[string]string{domain.LabelExposure: "private"}})
+				h.dockerFails(match)
+				h.e.Observer.ObserveOnce(h.ctx)
+				if got := h.deployment(row.ID).Status; got != status || len(h.events.all()) != 0 {
+					t.Fatalf("row %s, events %v", got, h.events.all())
+				}
+				h.docker.setScript(nil)
+				h.e.Observer.ObserveOnce(h.ctx)
+				active := h.events.named("DeploymentActive")
+				if h.deployment(row.ID).Status != "ACTIVE" || len(active) != 1 || active[0].Payload["exposure"] != "private" {
+					t.Fatalf("row %s, events %v", h.deployment(row.ID).Status, active)
+				}
+			})
+		}
+	}
+}
+
+func TestAListedServiceWithoutLabelsIsAnnouncedPublic(t *testing.T) {
+	h := newHarness(t)
+	h.seedDeployment(depSeed{app: "qits-obs", status: "GONE", version: "1.0.0", container: "dev-qits-obs"})
+	h.docker.put("dev-qits-obs", &fakeSvc{Image: obsImage + "1.0.0", Tasks: "Running"})
+	h.e.Observer.ObserveOnce(h.ctx)
+	if active := h.events.named("DeploymentActive"); len(active) != 1 || active[0].Payload["exposure"] != "public" {
+		t.Fatalf("events %v", active)
+	}
+}
+
+func TestADockerThatDoesNotAnswerMarksNothingGone(t *testing.T) {
+	h := newHarness(t)
+	active := h.seedDeployment(depSeed{app: "qits-obs", status: "ACTIVE", version: "1", container: "dev-qits-obs"})
+	h.dockerFails(func([]string) bool { return true })
+	for i := 0; i < strikesToDemote+1; i++ {
+		h.e.Observer.ObserveOnce(h.ctx)
+	}
+	if got := h.deployment(active.ID).Status; got != "ACTIVE" {
+		t.Fatalf("row %s", got)
+	}
+}
+
+// A redeploy refused before it had a container is the place's newest row.
+func TestARefusedRedeployDoesNotHideTheRowBelowIt(t *testing.T) {
+	h := newHarness(t)
+	stopped := h.seedDeployment(depSeed{app: "qits-obs", status: "SCALED_TO_ZERO", version: "1.0.0", container: "dev-qits-obs"})
+	h.seedDeployment(depSeed{app: "qits-obs", status: "FAILED", version: "1.0.0"})
+	h.docker.put("dev-qits-obs", &fakeSvc{Image: obsImage + "1.0.0", Tasks: "Running"})
+	h.e.Observer.ObserveOnce(h.ctx)
+	if got := h.deployment(stopped.ID).Status; got != "ACTIVE" {
+		t.Fatalf("row %s", got)
+	}
+	// A retired place stays retired, whatever its older rows say.
+	old := h.seedDeployment(depSeed{app: "qits-old", status: "GONE", version: "1.0.0", container: "dev-qits-old"})
+	h.seedDeployment(depSeed{app: "qits-old", status: "DECOMMISSIONED", version: "1.0.0"})
+	h.docker.put("dev-qits-old", &fakeSvc{Image: obsImage + "1.0.0", Tasks: "Running"})
+	h.e.Observer.ObserveOnce(h.ctx)
+	if got := h.deployment(old.ID).Status; got != "GONE" {
+		t.Fatalf("row %s", got)
 	}
 }

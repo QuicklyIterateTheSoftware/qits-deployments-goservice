@@ -33,7 +33,7 @@ type Manager struct {
 	Log             *slog.Logger
 
 	mu sync.Mutex
-	// owedDrops are the applications whose own certificate could not be deleted: the next
+	// owedDrops are the applications whose own certificate is still to be deleted: the next
 	// successful deployment of each tries again. Memory only. A set a restart forgets costs
 	// qits-certificates renewals and grants nothing.
 	owedDrops map[string]bool
@@ -163,12 +163,28 @@ func (m *Manager) settleDrop(appName string) {
 	m.mu.Unlock()
 }
 
-// Release deletes an app's own certificate unless another live service of appName still uses tls: own.
+// owe remembers a drop for the next successful deployment of appName.
+func (m *Manager) owe(appName string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.owedDrops == nil {
+		m.owedDrops = map[string]bool{}
+	}
+	m.owedDrops[appName] = true
+}
+
+// Release deletes an app's own certificate unless another live service of appName still uses
+// tls: own. While the services cannot be listed that is unknown, so the drop is only owed.
 func (m *Manager) Release(ctx context.Context, appName, exceptService string) {
 	if m.Client == nil {
 		return
 	}
-	live, _ := m.liveServices(ctx)
+	live, listed := m.liveServices(ctx)
+	if !listed {
+		m.owe(appName)
+		m.log().Warn("the live services could not be listed, so the own certificate is kept; the next deployment of the application tries again", "application", appName)
+		return
+	}
 	for _, s := range live {
 		if s.Service != exceptService && s.Label(domain.LabelAppName) == appName && s.Label(domain.LabelTLS) == string(spec.TLSOwn) {
 			m.settleDrop(appName)
@@ -176,12 +192,7 @@ func (m *Manager) Release(ctx context.Context, appName, exceptService string) {
 		}
 	}
 	if err := m.Client.DeleteOwn(ctx, appName); err != nil {
-		m.mu.Lock()
-		if m.owedDrops == nil {
-			m.owedDrops = map[string]bool{}
-		}
-		m.owedDrops[appName] = true
-		m.mu.Unlock()
+		m.owe(appName)
 		m.log().Warn("failed deleting own certificate; the next deployment of the application tries again", "application", appName, "error", err)
 		return
 	}

@@ -937,6 +937,13 @@ func TestADeploymentAfterTheWriteAbsorbsIt(t *testing.T) {
 	r.s.NotifySettingChanged(egressApp, r.tier, "QITS_EGRESS_SECRET_X")
 	insertDeployment(t, r.s.Pool, egressApp, &r.envID, vp("2"), "QUEUED", time.Now().UTC().Add(time.Second))
 	r.settle()
+	if len(*r.calls) != 0 || len(r.s.owedSecrets) != 1 {
+		t.Fatalf("a deployment that may still fail settles nothing: queued %+v owed %v", *r.calls, r.s.owedSecrets)
+	}
+	if _, err := r.s.Pool.Exec(context.Background(), "UPDATE pd_deployment SET status = 'ACTIVE' WHERE status = 'QUEUED'"); err != nil {
+		t.Fatal(err)
+	}
+	r.settle()
 	if len(*r.calls) != 0 || len(r.s.owedSecrets) != 0 {
 		t.Fatalf("queued %+v owed %v", *r.calls, r.s.owedSecrets)
 	}
@@ -1014,8 +1021,27 @@ func TestAFailedQueueIsOwedAndRetriedOnTheNextTick(t *testing.T) {
 	}
 	r.s.QueueRedeploy = queue
 	r.settle()
-	if len(*r.calls) != 1 || len(r.s.owedSecrets) != 0 {
-		t.Fatalf("queued %+v owed %v", *r.calls, r.s.owedSecrets)
+	if len(*r.calls) != 1 || len(r.s.owedSecrets) != 1 {
+		t.Fatalf("queued, and owed until it is live: %+v owed %v", *r.calls, r.s.owedSecrets)
+	}
+}
+
+func TestARedeployThatFailedLeavesTheSecretOwedAndIsRepeatedLater(t *testing.T) {
+	r := newRedeployRig(t, time.Millisecond)
+	insertDeployment(t, r.s.Pool, egressApp, &r.envID, vp("1"), "ACTIVE", time.Now().UTC().Add(-time.Minute))
+	r.s.NotifySettingChanged(egressApp, r.tier, "QITS_EGRESS_SECRET_X")
+	r.settle()
+	insertDeployment(t, r.s.Pool, egressApp, &r.envID, vp("1"), "FAILED", time.Now().UTC().Add(time.Second))
+	r.settle()
+	owed := r.s.owedSecrets[r.tier]
+	if len(*r.calls) != 1 || len(r.s.owedSecrets) != 1 || time.Until(owed.nextQueue) < 14*time.Minute {
+		t.Fatalf("owed, and not repeated on every tick: queued %+v owed %+v", *r.calls, owed)
+	}
+	owed.nextQueue = time.Now().Add(-time.Second)
+	r.s.owedSecrets[r.tier] = owed
+	r.settle()
+	if len(*r.calls) != 2 || time.Until(r.s.owedSecrets[r.tier].nextQueue) < 29*time.Minute {
+		t.Fatalf("queued %+v owed %+v", *r.calls, r.s.owedSecrets)
 	}
 }
 

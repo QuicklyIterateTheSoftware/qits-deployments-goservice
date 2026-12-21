@@ -248,11 +248,21 @@ func TestLatestObservableKeepsTheNewestOfEachPlace(t *testing.T) {
 	seedDeployment(t, q, "c-active", "c", ptr("e"), "ACTIVE")
 	seedDeployment(t, q, "c-gone", "c", ptr("e"), "GONE")
 	seedDeployment(t, q, "c-failed", "c", ptr("e"), "FAILED")
+	// One refused before it had a container hides nothing; a retirement does.
+	seedDeployment(t, q, "d-gone", "d", ptr("e"), "GONE")
+	seedDeployment(t, q, "d-refused", "d", ptr("e"), "FAILED")
+	seedDeployment(t, q, "f-gone", "f", ptr("e"), "GONE")
+	seedDeployment(t, q, "f-retired", "f", ptr("e"), "DECOMMISSIONED")
+	for _, id := range []string{"c-gone", "c-failed", "d-gone", "f-gone"} {
+		if err := q.UpdateDeploymentContainerName(ctx, UpdateDeploymentContainerNameParams{ID: id, ContainerName: ptr("svc")}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	latest, err := q.ListLatestObservableDeployments(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sameIDs(t, "latest per place", depIDs(latest), []string{"a-new", "b-env", "b-null", "c-failed", "c-active"})
+	sameIDs(t, "latest per place", depIDs(latest), []string{"a-new", "b-env", "b-null", "c-failed", "c-active", "d-gone", "f-retired"})
 }
 
 func seedRequest(t *testing.T, q *Queries, p InsertDeploymentRequestParams) PdDeploymentRequest {

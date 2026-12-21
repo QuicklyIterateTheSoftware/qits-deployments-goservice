@@ -27,7 +27,8 @@ type Observer struct {
 }
 
 // ObserveOnce executes one observation pass across each place's newest deployment row and its newest
-// ACTIVE one: after a failed update or a restore the serving version is the older row.
+// ACTIVE one: after a failed update or a restore the serving version is the older row. A row that
+// never got a container, such as a refused redeploy's, does not hide the one below it.
 func (o *Observer) ObserveOnce(ctx context.Context) {
 	if o.Engine == nil || o.Engine.Driver == nil {
 		return
@@ -55,6 +56,9 @@ func (o *Observer) ObserveOnce(ctx context.Context) {
 		seen[r.ID] = true
 		cname := *r.ContainerName
 		observed := o.Engine.Driver.Observe(ctx, cname)
+		if observed.Unanswered {
+			continue // docker's failure says nothing of the service: no strike, and none forgotten
+		}
 		at := time.Now().UTC()
 
 		switch r.Status {
@@ -62,6 +66,23 @@ func (o *Observer) ObserveOnce(ctx context.Context) {
 			if observed.Healthy() {
 				if r.Status == "FAILED" && !o.serves(ctx, r, cname) {
 					continue
+				}
+				// Read first: once the row is ACTIVE no later pass announces it, so a row whose
+				// service cannot be read now stays as it is for the next one.
+				var access liveAccess
+				announce := r.UpstreamPort != nil && r.Version != nil
+				if announce {
+					info, ok := o.Engine.Driver.RunningImage(ctx, cname)
+					if !ok {
+						continue
+					}
+					announce = info.DeploymentID == r.ID || imageCarriesTag(info.Image, *r.Version)
+				}
+				if announce {
+					var ok bool
+					if access, ok = o.Engine.liveServiceAccess(ctx, cname); !ok {
+						continue
+					}
 				}
 				flipped := false
 				err := domain.InTx(ctx, o.Engine.Pool, func(tx pgx.Tx) error {
@@ -90,14 +111,8 @@ func (o *Observer) ObserveOnce(ctx context.Context) {
 				if err == nil {
 					recovered[domain.ApplicationKeyOf(r.EnvironmentID, r.ApplicationName)] = true
 				}
-				if err == nil && flipped {
-					if cur, gErr := q.GetDeploymentByID(ctx, r.ID); gErr == nil {
-						if cur.UpstreamPort != nil && cur.Version != nil {
-							if info, ok := o.Engine.Driver.RunningImage(ctx, cname); ok && ((info.DeploymentID != "" && info.DeploymentID == cur.ID) || imageCarriesTag(info.Image, *cur.Version)) {
-								o.Engine.AnnounceAdopted(ctx, cur, at)
-							}
-						}
-					}
+				if err == nil && flipped && announce {
+					o.Engine.AnnounceAdopted(ctx, r, access, at)
 				}
 			}
 

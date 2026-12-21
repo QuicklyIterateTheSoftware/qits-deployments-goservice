@@ -81,6 +81,7 @@ FROM pd_deployment
 WHERE id IN (
     SELECT DISTINCT ON (application_name, environment_id) id
     FROM pd_deployment
+    WHERE container_name IS NOT NULL OR status = 'DECOMMISSIONED'
     ORDER BY application_name, environment_id, seq DESC
 ) OR id IN (
     SELECT DISTINCT ON (application_name, environment_id) id
@@ -110,6 +111,15 @@ WHERE id = $1;
 -- name: UpdateDeploymentContainerName :exec
 UPDATE pd_deployment
 SET container_name = $2
+WHERE id = $1;
+
+-- name: SetDeploymentSpec :exec
+UPDATE pd_deployment
+SET commit_sha = $2,
+    routes = $3,
+    upstream_port = $4,
+    browser_host = $5,
+    api_docs = $6
 WHERE id = $1;
 
 -- name: UpdateDeploymentRetiredSettings :exec

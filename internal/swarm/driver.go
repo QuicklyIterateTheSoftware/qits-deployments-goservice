@@ -313,7 +313,7 @@ func (d *Driver) Observe(ctx context.Context, name string) Poll {
 			if err != nil {
 				detail = err.Error()
 			}
-			return Poll{Gone: detail}
+			return Poll{Gone: detail, Unanswered: !noSuchService(res, err) || !noSuchService(res2, err2)}
 		}
 		res = res2
 	}
@@ -376,11 +376,16 @@ func (d *Driver) ServiceExists(ctx context.Context, name string) bool {
 func (d *Driver) ServiceGone(ctx context.Context, name string) bool {
 	for _, n := range []string{name, "qits_" + name} {
 		res, err := d.docker(ctx, "service", "inspect", "--format", "{{.ID}}", n)
-		if err != nil || res.ExitCode == 0 || !strings.Contains(strings.ToLower(res.Combined()), "no such service") {
+		if !noSuchService(res, err) {
 			return false
 		}
 	}
 	return true
+}
+
+// noSuchService reports whether docker answered that it has no such service.
+func noSuchService(res CmdResult, err error) bool {
+	return err == nil && res.ExitCode != 0 && strings.Contains(strings.ToLower(res.Combined()), "no such service")
 }
 
 // RevertTo asks swarm to put back the spec a service had before its last update, when that spec is
