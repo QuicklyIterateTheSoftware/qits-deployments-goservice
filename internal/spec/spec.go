@@ -75,6 +75,7 @@ var (
 	capPattern         = regexp.MustCompile(`^[A-Z][A-Z_]*$`)
 	memoryPattern      = regexp.MustCompile(`^([1-9][0-9]{0,15})([bkmgBKMG]?)$`)
 	ipv4Pattern        = regexp.MustCompile(`^\d{1,3}(\.\d{1,3}){3}$`)
+	// One whole number per unit, units descending and each at most once.
 	stopGracePattern   = regexp.MustCompile(`^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?(?:(\d+)ms)?$`)
 
 	allowedSharedVolumes = map[string]bool{
@@ -147,6 +148,22 @@ type PublishSpec struct {
 // PortKey returns "<published>/<protocol>".
 func (p PublishSpec) PortKey() string {
 	return p.Published + "/" + p.Protocol
+}
+
+// BindsAllInterfaces reports whether the publish names no address, or the one that means all.
+func (p PublishSpec) BindsAllInterfaces() bool {
+	return p.IP == "" || p.IP == "0.0.0.0"
+}
+
+// CheckPublishes refuses a publish that names an address. Swarm's publish has no ip field in either
+// mode, so the port would be open on every interface instead (Java bindsAllInterfaces).
+func CheckPublishes(publishes []PublishSpec) error {
+	for _, p := range publishes {
+		if !p.BindsAllInterfaces() {
+			return fmt.Errorf("swarm cannot publish %s on %s: a service publish has no ip field, so this port would be on every interface", p.Published, p.IP)
+		}
+	}
+	return nil
 }
 
 // NavigationEntry is one parsed entry of `navigation-entries:` or retired `navigation:`.
@@ -307,7 +324,7 @@ func parseInternal(raw, source string, variantFile bool) (Spec, error) {
 			hasHealthPath = true
 
 		case "health_cmd":
-			if val == "" || len(val) > 512 || hasControlChar(val) {
+			if strings.TrimSpace(val) == "" || len(val) > 512 || hasControlChar(val) {
 				return Spec{}, fmt.Errorf("%s:%d: invalid health_cmd", source, lineNo)
 			}
 			s.HealthCmd = val
@@ -734,10 +751,9 @@ func parseInternal(raw, source string, variantFile bool) (Spec, error) {
 	if s.CertificateReload != CertReloadUnset && s.TLS == TLSNone {
 		return Spec{}, fmt.Errorf("%s: certificate_reload requires tls", source)
 	}
-	if s.TLS == TLSOwn {
-		if s.Application == "qits-certificates" || s.Application == "qits-certificates-goservice" ||
-			s.RenamedFrom == "qits-certificates" || s.RenamedFrom == "qits-certificates-goservice" {
-			return Spec{}, fmt.Errorf("%s: tls: own cannot be declared by the certificates service itself", source)
+	for _, app := range []string{s.Application, s.RenamedFrom} {
+		if err := CheckTLS(s, app, "", source); err != nil {
+			return Spec{}, err
 		}
 	}
 	if s.Exposure == ExposureIsolated {
@@ -770,6 +786,20 @@ func parseInternal(raw, source string, variantFile bool) (Spec, error) {
 	}
 
 	return s, nil
+}
+
+// certificatesApplications are the names qits-certificates deploys as, or did.
+var certificatesApplications = map[string]bool{"qits-certificates": true, "qits-certificates-goservice": true}
+
+// CheckTLS refuses tls: own for qits-certificates, by the application name the deployer resolved:
+// a file may name none of its own, so the parser alone cannot always tell (Java checkTls,
+// qits-3417). certificatesApp is the configured name of the application that serves certificates.
+func CheckTLS(s Spec, application, certificatesApp, source string) error {
+	if s.TLS != TLSOwn || application == "" ||
+		!certificatesApplications[application] && application != strings.TrimSpace(certificatesApp) {
+		return nil
+	}
+	return fmt.Errorf("%s: tls: own cannot be declared by the certificates service itself (%s): it must stay on tls: wildcard, which it serves itself before any certificate exists", source, application)
 }
 
 // checkReaderBound refuses a reader-bound shared volume for an application
@@ -1166,14 +1196,13 @@ func parseStopGracePeriod(val, source string, lineNo int) (time.Duration, error)
 	if val == "" {
 		return 0, fmt.Errorf("%s:%d: stop_grace_period cannot be empty", source, lineNo)
 	}
-	// Handle Go duration grammar with h/m/s/ms and reject ambiguity.
+	if !stopGracePattern.MatchString(val) {
+		return 0, fmt.Errorf("%s:%d: stop_grace_period must be a duration in docker's spelling, whole numbers of h, m, s, ms only, in that order (90s, 10m, 9m30s), got `%s`", source, lineNo, val)
+	}
+	// What the pattern accepts, time.ParseDuration reads the same way; it still refuses overflow.
 	d, err := time.ParseDuration(val)
 	if err != nil || d <= 0 || d > MaxStopGracePeriod {
 		return 0, fmt.Errorf("%s:%d: stop_grace_period must be > 0 and <= 1h, got `%s`", source, lineNo, val)
-	}
-	// Check digits are only h/m/s/ms (no us/ns)
-	if strings.Contains(val, "us") || strings.Contains(val, "µs") || strings.Contains(val, "ns") {
-		return 0, fmt.Errorf("%s:%d: stop_grace_period supports h, m, s, ms only: `%s`", source, lineNo, val)
 	}
 	return d, nil
 }

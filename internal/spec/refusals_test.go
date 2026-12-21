@@ -109,6 +109,7 @@ func TestScalarKeysRefuseWhatTheyCannotRead(t *testing.T) {
 		r("health_path: /q/health/ready?x=1\n", "health path"),
 		r("health_path:\n", "health path"),
 		r("health_cmd:\n", "invalid health_cmd"),
+		r("health_cmd: \"   \"\n", "invalid health_cmd"),
 		r("health_cmd: "+strings.Repeat("x", 513)+"\n", "invalid health_cmd"),
 		r("health_cmd: a\x07b\n", "invalid health_cmd"),
 		r("health_path: /q/health/ready\nhealth_cmd: pg_isready\n", "health_path and health_cmd are mutually exclusive"),
@@ -138,13 +139,15 @@ func TestReplicasMemoryAndStopGraceRefusals(t *testing.T) {
 		cases = append(cases, r("memory: "+v+"\n", "must be at least 6m"))
 	}
 	cases = append(cases, r("memory: 9999999999999999g\n", "overflows int64"))
-	for _, v := range []string{"ten minutes", "10", "10M", "-30s", "10 m", "1d", "0s", "0m0s", "61m", "99999999999s"} {
+	for _, v := range []string{"0s", "0m0s", "61m", "1h1ms", "99999999999s"} {
 		cases = append(cases, r("stop_grace_period: "+v+"\n", ":1:", "stop_grace_period must be > 0 and <= 1h"))
+	}
+	// One whole number per unit, in descending order (Java aStopGraceThatIsNotAPositiveDurationIsAnError).
+	for _, v := range []string{"ten minutes", "10", "10M", "-30s", "10 m", "1d", "1us", "5ns", "1.5m", "30s9m", "1m1m", "+5s", "\"   \""} {
+		cases = append(cases, r("stop_grace_period: "+v+"\n", ":1:", "h, m, s, ms only"))
 	}
 	cases = append(cases,
 		r("stop_grace_period:\n", "stop_grace_period cannot be empty"),
-		r("stop_grace_period: 1us\n", "h, m, s, ms only"),
-		r("stop_grace_period: 5ns\n", "h, m, s, ms only"),
 		r("replicas: 2\npublishes: 8080:8080\n", "replicas > 1 cannot be combined with publishes"),
 		r("publishes: 8080:8080\nreplicas: 3\n", "publishes"),
 		r("replicas: 2\npublish_mode: host\n", "publish_mode: host"),
@@ -422,12 +425,29 @@ func TestAccessKeyRefusals(t *testing.T) {
 	})
 }
 
-// Java refuses these stop_grace_period spellings with a strict `[h][m][s][ms]` grammar; the Go
-// parser hands them to time.ParseDuration, which reads a fraction, any unit order and a repeated
-// unit. Kept out of the suite (rule 4) and reported: see the report's bug list.
-//
-//	"stop_grace_period: 1.5m"  -> Go accepts 90s
-//	"stop_grace_period: 30s9m" -> Go accepts 9m30s
-//	"stop_grace_period: 1m1m"  -> Go accepts 2m
-//
-// Java also refuses a quoted blank health_cmd (`health_cmd: "   "`), which Go accepts as "   ".
+func TestCheckTLSRefusesOwnForTheConfiguredCertificatesApplication(t *testing.T) {
+	own := mustParse(t, "tls: own\n")
+	if err := CheckTLS(own, "qits-certs-next", " qits-certs-next ", "deployments.yml of qits-certs-next"); err == nil || !strings.Contains(err.Error(), "(qits-certs-next)") {
+		t.Fatalf("the configured name: %v", err)
+	}
+	if err := CheckTLS(own, "qits-certificates-goservice", "", "x"); err == nil {
+		t.Fatal("a known name, whatever is configured")
+	}
+	// Anyone else, and the wildcard for qits-certificates, passes.
+	if err := CheckTLS(own, "qits-public", "qits-certificates-goservice", "x"); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckTLS(mustParse(t, "tls: wildcard\n"), "qits-certificates-goservice", "qits-certificates-goservice", "x"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAPublishThatDemandsAnIPIsRefusedRatherThanWidened(t *testing.T) {
+	if err := CheckPublishes(mustParse(t, "publishes: 8080:8080, 0.0.0.0:8081:8080\n").Publishes); err != nil {
+		t.Fatal(err)
+	}
+	err := CheckPublishes(mustParse(t, "publish_mode: ingress\npublishes: 443:8443, 127.0.0.1:9000:9000\n").Publishes)
+	if err == nil || !strings.Contains(err.Error(), "cannot publish 9000 on 127.0.0.1") {
+		t.Fatalf("got %v", err)
+	}
+}

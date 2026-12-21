@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -50,6 +51,7 @@ func ParseProject(raw, source, projectSlug string) ([]Route, error) {
 
 type rawRoute struct {
 	lineNo     int
+	keyCol     int // the column of its first key; its other keys line up under it
 	fields     map[string]string
 	methods    []string
 	hasMethods bool
@@ -62,7 +64,7 @@ func parseEgress(raw, source string, isProject bool, projectSlug string) ([]Rout
 	seenRoutes := false
 	inRoutes := false
 	inMethods := false
-	methodsKeyCol := -1
+	itemCol := -1 // the column of the first route's dash; every other lines up with it
 
 	var rawRoutes []*rawRoute
 	var cur *rawRoute
@@ -132,7 +134,7 @@ func parseEgress(raw, source string, isProject bool, projectSlug string) ([]Rout
 			return nil, fmt.Errorf("%s:%d: unexpected indented line outside `routes:`", source, lineNo)
 		}
 
-		if inMethods && cur != nil && indent > methodsKeyCol && strings.HasPrefix(trimmed, "- ") {
+		if inMethods && cur != nil && indent > cur.keyCol && strings.HasPrefix(trimmed, "- ") {
 			m := unquoteYAML(strings.TrimSpace(strings.TrimPrefix(trimmed, "- ")))
 			cur.methods = append(cur.methods, m)
 			continue
@@ -140,29 +142,36 @@ func parseEgress(raw, source string, isProject bool, projectSlug string) ([]Rout
 		inMethods = false
 
 		if strings.HasPrefix(trimmed, "- ") || trimmed == "-" {
-			cur = &rawRoute{lineNo: lineNo, fields: map[string]string{}}
+			if itemCol < 0 {
+				itemCol = indent
+			}
+			if indent != itemCol {
+				return nil, fmt.Errorf("%s:%d: a route entry must line up with the first one", source, lineNo)
+			}
+			rest := strings.TrimSpace(trimmed[1:])
+			if rest == "" {
+				return nil, fmt.Errorf("%s:%d: a route entry starts with its first key: `- name: ...`", source, lineNo)
+			}
+			cur = &rawRoute{lineNo: lineNo, keyCol: indent + strings.Index(trimmed, rest), fields: map[string]string{}}
 			rawRoutes = append(rawRoutes, cur)
-			rest := strings.TrimSpace(strings.TrimPrefix(trimmed, "-"))
-			if rest != "" {
-				if err := addRouteKV(cur, rest, indent+2, source, lineNo, &inMethods, &methodsKeyCol); err != nil {
-					return nil, err
-				}
+			if err := addRouteKV(cur, rest, source, lineNo, &inMethods); err != nil {
+				return nil, err
 			}
 			continue
 		}
 		if cur == nil {
 			return nil, fmt.Errorf("%s:%d: expected `- ` list item under `routes:`", source, lineNo)
 		}
-		if err := addRouteKV(cur, trimmed, indent, source, lineNo, &inMethods, &methodsKeyCol); err != nil {
+		if indent != cur.keyCol {
+			return nil, fmt.Errorf("%s:%d: unexpected indentation: a route's keys line up under its first key", source, lineNo)
+		}
+		if err := addRouteKV(cur, trimmed, source, lineNo, &inMethods); err != nil {
 			return nil, err
 		}
 	}
 
 	if !seenVersion {
 		return nil, fmt.Errorf("%s: missing required `version: 1`", source)
-	}
-	if !seenRoutes {
-		return nil, fmt.Errorf("%s: missing required `routes:`", source)
 	}
 
 	seenRouteNames := map[string]bool{}
@@ -198,7 +207,7 @@ func parseEgress(raw, source string, isProject bool, projectSlug string) ([]Rout
 			}
 		} else {
 			u, err := url.Parse(target)
-			if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+			if err != nil || u.Scheme != "https" || u.Hostname() == "" || !validPort(u.Port()) || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 				return nil, fmt.Errorf("%s:%d: target %q must be https://<host>[:port][/path] with no userinfo/query/fragment", source, rr.lineNo, target)
 			}
 			if !hasSecret || !hasInject {
@@ -266,7 +275,7 @@ func parseEgress(raw, source string, isProject bool, projectSlug string) ([]Rout
 	return out, nil
 }
 
-func addRouteKV(cur *rawRoute, text string, keyCol int, source string, lineNo int, inMethods *bool, methodsKeyCol *int) error {
+func addRouteKV(cur *rawRoute, text, source string, lineNo int, inMethods *bool) error {
 	k, v, ok := strings.Cut(text, ":")
 	if !ok {
 		return fmt.Errorf("%s:%d: expected key: value in route", source, lineNo)
@@ -286,7 +295,6 @@ func addRouteKV(cur *rawRoute, text string, keyCol int, source string, lineNo in
 		cur.hasMethods = true
 		if v == "" {
 			*inMethods = true
-			*methodsKeyCol = keyCol
 			return nil
 		}
 		if strings.HasPrefix(v, "[") && strings.HasSuffix(v, "]") {
@@ -303,6 +311,15 @@ func addRouteKV(cur *rawRoute, text string, keyCol int, source string, lineNo in
 		return fmt.Errorf("%s:%d: unknown route key %q", source, lineNo, k)
 	}
 	return nil
+}
+
+// validPort reports whether a target's port, "" for none, is one a connection can name.
+func validPort(p string) bool {
+	if p == "" {
+		return true
+	}
+	n, err := strconv.Atoi(p)
+	return err == nil && n >= 1 && n <= 65535
 }
 
 func validateInject(v string) error {

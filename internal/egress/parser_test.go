@@ -111,7 +111,15 @@ func TestAcceptedShapes(t *testing.T) {
 		if len(routes) != 2 || routes[0].Name != "b" || routes[1].Name != "a" {
 			t.Fatalf("got %+v", routes)
 		}
-		if got := mustParse(t, "version: 1\r\nroutes: []\r\n"); len(got) != 0 {
+		for _, none := range []string{"version: 1\r\nroutes: []\r\n", "version: 1\n"} {
+			if got := mustParse(t, none); len(got) != 0 {
+				t.Fatalf("%q: got %+v", none, got)
+			}
+		}
+	})
+	t.Run("keys line up under the first key wherever it stands", func(t *testing.T) {
+		got := mustParse(t, "version: 1\nroutes:\n -   name: a\n     target: platform:a\n     methods:\n       - GET\n -   name: b\n     target: platform:b\n     methods: [GET]\n")
+		if len(got) != 2 || got[1].Name != "b" || !reflect.DeepEqual(got[0].Methods, []string{"GET"}) {
 			t.Fatalf("got %+v", got)
 		}
 	})
@@ -169,9 +177,11 @@ func TestRefusals(t *testing.T) {
 		{"routes is a list", "version: 1\nroutes: hetzner\n", "`routes` must be a block list"},
 		{"item outside routes", "version: 1\n  - name: x\n", "outside `routes:`"},
 		{"tab in indentation", "version: 1\nroutes:\n\t- name: x\n", "a tab in the indentation"},
-		{"misaligned second item", "version: 1\nroutes:\n  - name: a\n    target: platform:a\n    methods: [GET]\n    - name: b\n", ""},
-		{"over-indented key", "version: 1\nroutes:\n  - name: a\n      target: platform:a\n", ""},
-		{"bare dash", "version: 1\nroutes:\n  -\n", ""},
+		{"misaligned second item", "version: 1\nroutes:\n  - name: a\n    target: platform:a\n    methods: [GET]\n    - name: b\n", "must line up"},
+		{"over-indented key", "version: 1\nroutes:\n  - name: a\n      target: platform:a\n    methods: [GET]\n", "unexpected indentation"},
+		{"under-indented key", "version: 1\nroutes:\n  - name: a\n   target: platform:a\n    methods: [GET]\n", "unexpected indentation"},
+		{"less indented second item", "version: 1\nroutes:\n  - name: a\n    target: platform:a\n    methods: [GET]\n - name: b\n   target: platform:b\n   methods: [GET]\n", "must line up"},
+		{"bare dash", "version: 1\nroutes:\n  -\n    name: a\n    target: platform:a\n    methods: [GET]\n", "starts with its first key"},
 		{"anchor", "version: &v 1\n", ""},
 		{"anchor line", "version: 1\nroutes:\n  &x\n", "unsupported YAML construct"},
 		{"flow mapping", "version: 1\nroutes:\n  {a: b}\n", "unsupported YAML construct"},
@@ -196,7 +206,7 @@ func TestRefusedValuesFollowTheirPatterns(t *testing.T) {
 			t.Errorf("name %q: %s", bad, msg)
 		}
 	}
-	for _, bad := range []string{"ftp://x.example", "api.hetzner.cloud", "https://", "https://user@x.example", "https://x.example/?q=1", "https://x.example/#frag", "https://%zz"} {
+	for _, bad := range []string{"ftp://x.example", "api.hetzner.cloud", "https://", "https://user@x.example", "https://x.example/?q=1", "https://x.example/#frag", "https://%zz", "https://x.example:99999", "https://x.example:0", "https://:443"} {
 		msg := refusal(t, oneRoute("target: "+bad, "secret: S", "inject: bearer", "methods: [GET]"))
 		if !strings.Contains(msg, "must be https://") {
 			t.Errorf("target %q: %s", bad, msg)

@@ -47,6 +47,10 @@ func (d *Driver) apply(ctx context.Context, s ServiceSpec) (ApplyOutcome, error)
 		}
 	}
 
+	if err := spec.CheckPublishes(s.Publishes); err != nil {
+		return "", err
+	}
+
 	// Ensure certificate secrets if TLS is active and certificate binding provided.
 	certSecrets, err := d.ensureCertificateSecrets(ctx, s)
 	if err != nil {
