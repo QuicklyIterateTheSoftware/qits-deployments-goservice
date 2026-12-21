@@ -381,3 +381,20 @@ SELECT application_name, setting_key
 FROM pd_setting
 WHERE environment_name = $1 AND secret = false AND value = $2
 ORDER BY application_name ASC, setting_key ASC;
+
+-- name: LatestBindingRequestOf :one
+-- The newest request of an application that names its repository and whose
+-- deployment is live (qits-3259): the repository the application is bound to.
+SELECT r.repo_id, r.project_id, r.repo_name, r.created_at
+FROM pd_deployment_request r
+JOIN pd_deployment d ON d.id = r.deployment_id
+WHERE r.application_name = $1
+  AND r.repo_name IS NOT NULL
+  AND d.status IN ('ACTIVE', 'SUPERSEDED', 'SCALED_TO_ZERO')
+ORDER BY r.seq DESC
+LIMIT 1;
+
+-- name: CountDecommissionsSince :one
+SELECT count(*)
+FROM pd_decommission
+WHERE application_name = $1 AND decommissioned_at > $2;
