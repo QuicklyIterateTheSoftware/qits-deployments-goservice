@@ -769,7 +769,33 @@ func parseInternal(raw, source string, variantFile bool) (Spec, error) {
 		}
 	}
 
+	if !variantFile {
+		for _, v := range s.Volumes {
+			if v.Scope != VolumeShared {
+				continue
+			}
+			if err := checkReaderBound(source, v.Name, ownedSharedVolumes[v.Name], s.Application); err != nil {
+				return Spec{}, err
+			}
+		}
+	}
+
 	return s, nil
+}
+
+// checkReaderBound refuses a reader-bound shared volume for an application
+// that is neither its owner nor one of its listed readers. An empty
+// application is refused too: the file does not name one allowed to read it.
+func checkReaderBound(source, volume, owner, application string) error {
+	readers, restricted := readerBoundSharedVolumes[volume]
+	if !restricted || application == owner && owner != "" || readers[application] {
+		return nil
+	}
+	who := application
+	if who == "" {
+		who = "an application that does not declare itself"
+	}
+	return fmt.Errorf("%s: shared volume `%s` cannot be mounted by %s", source, volume, who)
 }
 
 // CheckVariant enforces variant-file constraints against mainApp.
@@ -793,10 +819,9 @@ func CheckVariant(s Spec, variant, mainApp, source string) error {
 		if owner, owned := ownedSharedVolumes[v.Name]; owned && !v.ReadOnly && owner != mainApp {
 			return fmt.Errorf("%s: shared volume `%s` is owned by %s and must be :ro", source, v.Name, owner)
 		}
-		if readers, restricted := readerBoundSharedVolumes[v.Name]; restricted {
-			owner := ownedSharedVolumes[v.Name]
-			if owner != mainApp && !readers[s.Application] {
-				return fmt.Errorf("%s: shared volume `%s` cannot be mounted by %s", source, v.Name, s.Application)
+		if ownedSharedVolumes[v.Name] != mainApp {
+			if err := checkReaderBound(source, v.Name, "", s.Application); err != nil {
+				return err
 			}
 		}
 	}

@@ -230,6 +230,7 @@ func TestVolumesAreRead(t *testing.T) {
 	// The gateway mounts the edge's wireguard volume read-only.
 	v := mustParse(t, "application: qits-gateway\nvolumes: private:state:/state, shared:qits-edge-private-wireguard:/import/edge-wireguard:ro\n").Volumes[1]
 	deepEq(t, v, VolumeSpec{Scope: VolumeShared, Name: "qits-edge-private-wireguard", Target: "/import/edge-wireguard", ReadOnly: true})
+	mustParse(t, "application: qits-edge\nvolumes: shared:qits-edge-private-wireguard:/k:ro\n")
 	mustParse(t, "application: qits-mirror\nvolumes: shared:qits-edge-letsencrypt:/c:ro\n")
 	if len(mustParse(t, "available_on_env: true\n").Volumes) != 0 {
 		t.Error("no volumes")

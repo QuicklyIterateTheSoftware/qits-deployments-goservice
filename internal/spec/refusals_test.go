@@ -278,6 +278,14 @@ func TestVolumeAndBindRefusals(t *testing.T) {
 	})
 }
 
+func TestTheEdgeWireguardKeyIsReaderBound(t *testing.T) {
+	checkRefusals(t, []refusal{
+		r("application: qits-mirror\nvolumes: shared:qits-edge-private-wireguard:/k:ro\n", "cannot be mounted by qits-mirror"),
+		r("volumes: shared:qits-edge-private-wireguard:/k:ro\n", "cannot be mounted"),
+		r("volumes: shared:qits-edge-private-wireguard:/k:ro\napplication: qits-mirror\n", "cannot be mounted by qits-mirror"),
+	})
+}
+
 func TestPublishAndAliasRefusals(t *testing.T) {
 	checkRefusals(t, []refusal{
 		r("publishes: 8080:${QITS_PORT}\n", "unexpected `$`"),
