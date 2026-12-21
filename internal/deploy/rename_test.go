@@ -727,3 +727,107 @@ func TestARenameRefusedBeforeItWentLiveStillTakesTheSettingsOnceFixed(t *testing
 		t.Fatalf("claim %+v", c)
 	}
 }
+
+// redeployOnTop asks for a redeploy of the live predecessor whose file the git host answers with
+// status: a refused one (FAILED) or a held one (QUEUED). Neither ever gets a container.
+func (h *renameHarness) redeployOnTop(gitStatus int, want string) store.PdDeployment {
+	h.t.Helper()
+	h.git.answer(oldVer, specPath, gitStatus, "")
+	res, err := h.e.Redeploy(h.ctx, h.appID(oldApp))
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	h.drain()
+	row := h.deployment(res.DeploymentID)
+	if row.Status != want || row.ContainerName != nil || h.deployments(oldApp)[0].ID != row.ID {
+		h.t.Fatalf("redeploy %+v", row)
+	}
+	return row
+}
+
+func TestARenameSeesTheLivePredecessorUnderARedeployThatNeverRan(t *testing.T) {
+	for name, c := range map[string]struct {
+		gitStatus int
+		row       string
+	}{
+		"refused": {http.StatusBadRequest, "FAILED"},
+		"held":    {http.StatusServiceUnavailable, "QUEUED"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newRenameHarness(t)
+			res := "resources: postgresql:db:qits_rn_top_db, idp:client\n"
+			live := h.deployPredecessor(res)
+			h.put(oldApp, "GREETING", "hello", false)
+			h.redeployOnTop(c.gitStatus, c.row)
+			h.idp.failDeletes(http.StatusServiceUnavailable)
+			h.docker.resetCalls()
+
+			if d := h.deploySuccessor(newVer, res+"publishes: 8080:8080\n"); d.Status != "ACTIVE" {
+				t.Fatalf("successor %+v", d)
+			}
+			// The cutover: the live predecessor is stopped first, and hands over what it holds.
+			create, remove := h.at(createOf(newSvc)), h.at(isCall("service", "rm", oldSvc))
+			if remove < 0 || create < remove {
+				t.Fatalf("order remove %d create %d", remove, create)
+			}
+			if db := h.claim(newApp, "db"); db == nil || deref(db.DatabaseName) != "qits_rn_top_db" || h.claim(oldApp, "db") != nil {
+				t.Fatalf("claim %+v", db)
+			}
+			if len(h.settingsOf(newApp)) != 1 || len(h.settingsOf(oldApp)) != 0 {
+				t.Fatal("the settings move")
+			}
+			// The retirement settles every row, so nothing puts the predecessor back.
+			for _, d := range h.deployments(oldApp) {
+				if d.Status != "DECOMMISSIONED" {
+					t.Fatalf("row %s is %s, live was %s", d.ID, d.Status, live.ID)
+				}
+			}
+			h.git.file(oldVer, specPath, res, "sha-"+oldVer)
+			h.e.RetryRedeploys(h.ctx)
+			if h.docker.svc(oldSvc) != nil || h.deployment(live.ID).Status != "DECOMMISSIONED" {
+				t.Fatal("a held redeploy does not bring a retired predecessor back")
+			}
+
+			// The step that failed is still owed, whatever row is on top, and after a restart too.
+			if h.claim(oldApp, "idp") == nil {
+				t.Fatal("the refused step keeps its row")
+			}
+			h.idp.failDeletes(http.StatusNoContent)
+			h.e.owedRetirements = nil
+			if d := h.deploySuccessor("2.0.1", res); d.Status != "ACTIVE" {
+				t.Fatalf("successor %+v", d)
+			}
+			if h.claim(oldApp, "idp") != nil {
+				t.Fatal("the next deployment finishes the retirement")
+			}
+		})
+	}
+}
+
+// The failed version got a container, and swarm put the ACTIVE one back: that one still serves.
+func TestARenameSeesTheLivePredecessorUnderARolledBackUpdate(t *testing.T) {
+	h := newRenameHarness(t)
+	live := h.deployPredecessor(idpOnly)
+	h.seedDeployment(depSeed{app: oldApp, status: "ROLLED_BACK", version: "1.0.1", container: oldSvc})
+	h.put(oldApp, "GREETING", "hello", false)
+	if d := h.deploySuccessor(newVer, idpOnly); d.Status != "ACTIVE" {
+		t.Fatalf("successor %+v", d)
+	}
+	if h.deployment(live.ID).Status != "DECOMMISSIONED" || h.docker.svc(oldSvc) != nil || len(h.settingsOf(newApp)) != 1 {
+		t.Fatalf("rows %+v", h.deployments(oldApp))
+	}
+}
+
+func TestAPredecessorThatNeverRanIsIgnored(t *testing.T) {
+	for _, status := range []string{"FAILED", "QUEUED"} {
+		h := newRenameHarness(t)
+		row := h.seedDeployment(depSeed{app: oldApp, status: status, version: oldVer})
+		h.put(oldApp, "GREETING", "hello", false)
+		if d := h.deploySuccessor(newVer, idpOnly); d.Status != "ACTIVE" {
+			t.Fatalf("successor %+v", d)
+		}
+		if h.deployment(row.ID).Status != status || len(h.settingsOf(newApp)) != 0 || len(h.settingsOf(oldApp)) != 1 {
+			t.Fatal("nothing is taken over and nothing is retired")
+		}
+	}
+}
