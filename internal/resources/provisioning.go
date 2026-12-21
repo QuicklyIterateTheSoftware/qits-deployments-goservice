@@ -133,13 +133,13 @@ type PgAdmin interface {
 
 // Provisioner manages pd_resource rows and provisions Postgres + IdP clients without unintended rotation.
 type Provisioner struct {
-	Pool            *db.Pool
-	Pg              PgAdmin
-	Idp             *peers.IdpServiceClient
-	PlatformDomain  string
-	OwnClientID     string
-	AdminPassword   string
-	Log             *slog.Logger
+	Pool           *db.Pool
+	Pg             PgAdmin
+	Idp            *peers.IdpServiceClient
+	PlatformDomain string
+	OwnClientID    string
+	AdminPassword  string
+	Log            *slog.Logger
 }
 
 func (p *Provisioner) log() *slog.Logger {
@@ -387,7 +387,7 @@ func (p *Provisioner) ensurePostgres(
 		if err != nil {
 			return err
 		}
-		return q.UpdateResourceProvisioned(ctx, store.UpdateResourceProvisionedParams{
+		if err := q.UpdateResourceProvisioned(ctx, store.UpdateResourceProvisionedParams{
 			ID:                existing.ID,
 			ResourceType:      TypePostgres,
 			DatabaseName:      &r.Database,
@@ -395,7 +395,20 @@ func (p *Provisioner) ensurePostgres(
 			Password:          inEffect,
 			ClientID:          nil,
 			LastProvisionedAt: &now,
-		})
+		}); err != nil {
+			return err
+		}
+		// A deploy before the drop date keeps the database (qits-4313).
+		cleared, err := q.ClearResourceDrop(ctx, existing.ID)
+		if err != nil {
+			return err
+		}
+		if cleared > 0 {
+			p.log().Info("deploy cancels the drop of a retired application's database",
+				"application", appName, "environment", envName, "server", existing.Server,
+				"database", r.Database, "resourceId", existing.ID)
+		}
+		return nil
 	})
 	if err != nil {
 		return swarm.ResourceBinding{}, err

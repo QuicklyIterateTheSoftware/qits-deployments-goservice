@@ -484,6 +484,10 @@ func (e *Engine) executeRetire(ctx context.Context, appName string, tier store.P
 	if e.Certs != nil {
 		e.Certs.Release(ctx, appName, svcName)
 	}
+	// The databases stay for now; the retired-database sweep drops them at this date.
+	if e.DBMoves != nil {
+		_ = e.DBMoves.MarkRetired(ctx, appName, tier.Name)
+	}
 }
 
 // Decommission implements POST /deployments/api/applications/{applicationId}/decommission (synchronous 200).

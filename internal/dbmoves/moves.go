@@ -45,34 +45,34 @@ const (
 
 // MoveDTO matches Java's PdDatabaseMoveDto (all 28 fields) byte-for-byte.
 type MoveDTO struct {
-	ID              string            `json:"id"`
-	BatchID         string            `json:"batchId"`
-	ApplicationName string            `json:"applicationName"`
-	EnvironmentName string            `json:"environmentName"`
-	ResourceName    string            `json:"resourceName"`
-	SourceServer    string            `json:"sourceServer"`
-	SourceDatabase  string            `json:"sourceDatabase"`
-	TargetServer    string            `json:"targetServer"`
-	TargetDatabase  string            `json:"targetDatabase"`
-	SpecServer      *string           `json:"specServer"`
-	SpecDatabase    *string           `json:"specDatabase"`
-	KeptDatabase    *string           `json:"keptDatabase"`
-	Origin          string            `json:"origin"`
-	RequestedBy     *string           `json:"requestedBy"`
-	State           string            `json:"state"`
-	SourceCounts    map[string]int64  `json:"sourceCounts"`
-	TargetCounts    map[string]int64  `json:"targetCounts"`
-	SourceRows      *int64            `json:"sourceRows"`
-	TargetRows      *int64            `json:"targetRows"`
-	SourceBytes     *int64            `json:"sourceBytes"`
-	TargetFreeBytes *int64            `json:"targetFreeBytes"`
-	VolumeFreeBytes *int64            `json:"volumeFreeBytes"`
-	Detail          *string           `json:"detail"`
-	CreatedAt       time.Time         `json:"createdAt"`
-	StartedAt       *time.Time        `json:"startedAt"`
-	FinishedAt      *time.Time        `json:"finishedAt"`
-	DropAfter       *time.Time        `json:"dropAfter"`
-	DroppedAt       *time.Time        `json:"droppedAt"`
+	ID              string           `json:"id"`
+	BatchID         string           `json:"batchId"`
+	ApplicationName string           `json:"applicationName"`
+	EnvironmentName string           `json:"environmentName"`
+	ResourceName    string           `json:"resourceName"`
+	SourceServer    string           `json:"sourceServer"`
+	SourceDatabase  string           `json:"sourceDatabase"`
+	TargetServer    string           `json:"targetServer"`
+	TargetDatabase  string           `json:"targetDatabase"`
+	SpecServer      *string          `json:"specServer"`
+	SpecDatabase    *string          `json:"specDatabase"`
+	KeptDatabase    *string          `json:"keptDatabase"`
+	Origin          string           `json:"origin"`
+	RequestedBy     *string          `json:"requestedBy"`
+	State           string           `json:"state"`
+	SourceCounts    map[string]int64 `json:"sourceCounts"`
+	TargetCounts    map[string]int64 `json:"targetCounts"`
+	SourceRows      *int64           `json:"sourceRows"`
+	TargetRows      *int64           `json:"targetRows"`
+	SourceBytes     *int64           `json:"sourceBytes"`
+	TargetFreeBytes *int64           `json:"targetFreeBytes"`
+	VolumeFreeBytes *int64           `json:"volumeFreeBytes"`
+	Detail          *string          `json:"detail"`
+	CreatedAt       time.Time        `json:"createdAt"`
+	StartedAt       *time.Time       `json:"startedAt"`
+	FinishedAt      *time.Time       `json:"finishedAt"`
+	DropAfter       *time.Time       `json:"dropAfter"`
+	DroppedAt       *time.Time       `json:"droppedAt"`
 }
 
 // MoveRequest is POST /deployments/api/database-moves.
@@ -169,6 +169,13 @@ type Service struct {
 	EnqueueMove    func(fn func(context.Context))
 	RedeployLive   func(ctx context.Context, app, envID string) error
 	Log            *slog.Logger
+
+	// DropHold names databases the retired-database sweep never drops (qits-4313).
+	DropHold []string
+	// DropDelay is how long a retired application's database is kept; zero means DefaultDropDelay.
+	DropDelay time.Duration
+	// ServerSQL runs admin SQL on a database server; nil means a one-shot psql container.
+	ServerSQL ServerSQL
 
 	abortMu   sync.Mutex
 	held      map[string]string // app|env|resource -> moveId
@@ -657,6 +664,13 @@ func (s *Service) settleUnconsumed(ctx context.Context, moveID, app, version str
 }
 
 func (s *Service) runScript(ctx context.Context, server, pgHost, image, purpose, moveID, script string) error {
+	_, err := s.runScriptOutput(ctx, server, pgHost, image, purpose, moveID, script, false)
+	return err
+}
+
+// runScriptOutput runs script in a one-shot container on the server's network. With
+// wantOutput it returns the container's standard output once the script succeeds.
+func (s *Service) runScriptOutput(ctx context.Context, server, pgHost, image, purpose, moveID, script string, wantOutput bool) (string, error) {
 	var b [6]byte
 	_, _ = rand.Read(b[:])
 	cname := fmt.Sprintf("qits-dbmove-%s-%s", purpose, hex.EncodeToString(b[:]))
@@ -675,10 +689,10 @@ func (s *Service) runScript(ctx context.Context, server, pgHost, image, purpose,
 	}
 	res, err := s.Driver.Runner.Run(ctx, env, "", s.Driver.Cfg.Binary, args...)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if res.ExitCode != 0 {
-		return fmt.Errorf("docker run failed: %s", strings.ReplaceAll(res.Combined(), s.AdminPassword, "***"))
+		return "", fmt.Errorf("docker run failed: %s", strings.ReplaceAll(res.Combined(), s.AdminPassword, "***"))
 	}
 	defer func() {
 		rmCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -687,13 +701,23 @@ func (s *Service) runScript(ctx context.Context, server, pgHost, image, purpose,
 	}()
 	wRes, err := s.Driver.Runner.Run(ctx, s.Driver.Cfg.Credentials.ChildEnv(), "", s.Driver.Cfg.Binary, "wait", cname)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if wRes.ExitCode != 0 || strings.TrimSpace(wRes.Stdout) != "0" {
 		lRes, _ := s.Driver.Runner.Run(ctx, s.Driver.Cfg.Credentials.ChildEnv(), "", s.Driver.Cfg.Binary, "logs", "--tail", "500", cname)
-		return fmt.Errorf("dbmove container exited %s: %s", strings.TrimSpace(wRes.Stdout), strings.ReplaceAll(lRes.Combined(), s.AdminPassword, "***"))
+		return "", fmt.Errorf("dbmove container exited %s: %s", strings.TrimSpace(wRes.Stdout), strings.ReplaceAll(lRes.Combined(), s.AdminPassword, "***"))
 	}
-	return nil
+	if !wantOutput {
+		return "", nil
+	}
+	oRes, err := s.Driver.Runner.Run(ctx, s.Driver.Cfg.Credentials.ChildEnv(), "", s.Driver.Cfg.Binary, "logs", cname)
+	if err != nil {
+		return "", err
+	}
+	if oRes.ExitCode != 0 {
+		return "", fmt.Errorf("reading the output of %s failed: %s", cname, strings.ReplaceAll(oRes.Combined(), s.AdminPassword, "***"))
+	}
+	return oRes.Stdout, nil
 }
 
 // CheckMoveSpace computes whether a batch of copying moves fits within free disk space + reserve.

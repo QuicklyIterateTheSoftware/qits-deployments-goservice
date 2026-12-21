@@ -11,26 +11,30 @@ import (
 
 // Config holds every runtime setting of qits-deployments-goservice.
 type Config struct {
-	Addr               string
-	TLSAddr            string
-	Ingress            Ingress
-	DBRetryDeadline    time.Duration
-	Domain             string
-	Environment        string
-	GithostURL         string
-	EgressURL          string
-	ProjectsURL        string
-	ReleaseURL         string
-	CertificatesURL    string
-	ArtifactsURL       string
-	ObserveInterval    time.Duration
-	OwedSweepInterval  time.Duration
-	HoldSweepInterval  time.Duration
-	ContainerRuntime   string
-	RegistryAuth       bool
-	ImageRepository    string
-	PostgresAdminUser  string
-	PostgresAdminPass  string
+	Addr              string
+	TLSAddr           string
+	Ingress           Ingress
+	DBRetryDeadline   time.Duration
+	Domain            string
+	Environment       string
+	GithostURL        string
+	EgressURL         string
+	ProjectsURL       string
+	ReleaseURL        string
+	CertificatesURL   string
+	ArtifactsURL      string
+	ObserveInterval   time.Duration
+	OwedSweepInterval time.Duration
+	HoldSweepInterval time.Duration
+	ContainerRuntime  string
+	RegistryAuth      bool
+	ImageRepository   string
+	PostgresAdminUser string
+	PostgresAdminPass string
+	// DatabaseDropHold names databases the retired-database sweep never drops.
+	DatabaseDropHold []string
+	// DatabaseDropSweepInterval is how often the retired-database sweep runs.
+	DatabaseDropSweepInterval time.Duration
 }
 
 // Ingress controls direct TLS, credential normalization, and CORS when the deployer hands over a
@@ -68,32 +72,45 @@ func Load() (Config, error) {
 	}
 
 	cfg := Config{
-		Addr:        envOrDefault("QITS_HTTP_ADDR", ":8080"),
-		TLSAddr:     envOrDefault("QITS_HTTPS_ADDR", ":443"),
+		Addr:    envOrDefault("QITS_HTTP_ADDR", ":8080"),
+		TLSAddr: envOrDefault("QITS_HTTPS_ADDR", ":443"),
 		Ingress: Ingress{
 			TLS:  boolEnv("QITS_INGRESS_TLS_ENABLED", true),
 			Gate: boolEnv("QITS_INGRESS_AUTH_ENABLED", true),
 			CORS: boolEnv("QITS_INGRESS_CORS_ENABLED", true),
 		},
-		DBRetryDeadline:   dbRetry,
-		Domain:            domain,
-		Environment:       envName,
-		GithostURL:        strings.TrimRight(githostURL, "/"),
-		EgressURL:         strings.TrimRight(egressURL, "/"),
-		ProjectsURL:       strings.TrimRight(projectsURL, "/"),
-		ReleaseURL:        strings.TrimRight(releaseURL, "/"),
-		CertificatesURL:   strings.TrimRight(certsURL, "/"),
-		ArtifactsURL:      strings.TrimRight(artifactsURL, "/"),
-		ObserveInterval:   secondsEnv("QITS_DEPLOYMENTS_OBSERVE_INTERVAL_SECONDS", "QITS_PLATFORM_DEPLOYMENTS_OBSERVE_INTERVAL_SECONDS", 30),
-		OwedSweepInterval: secondsEnv("QITS_DEPLOYMENTS_OWED_RELEASE_SWEEP_SECONDS", "QITS_PLATFORM_DEPLOYMENTS_OWED_RELEASE_SWEEP_SECONDS", 60),
-		HoldSweepInterval: secondsEnv("QITS_DEPLOYMENTS_HOLD_ISSUE_SWEEP_SECONDS", "QITS_PLATFORM_DEPLOYMENTS_HOLD_ISSUE_SWEEP_SECONDS", 300),
-		ContainerRuntime:  envPairDefault("QITS_DEPLOYMENTS_CONTAINER_RUNTIME", "QITS_PLATFORM_DEPLOYMENTS_CONTAINER_RUNTIME", "docker"),
-		RegistryAuth:      boolEnvPair("QITS_DEPLOYMENTS_REGISTRY_AUTH", "QITS_PLATFORM_DEPLOYMENTS_REGISTRY_AUTH", false),
-		ImageRepository:   envOrDefault("QITS_ARTIFACTS_IMAGE_REPOSITORY", "qits"),
-		PostgresAdminUser: envPairDefault("QITS_DEPLOYMENTS_POSTGRES_ADMIN_USERNAME", "QITS_PLATFORM_DEPLOYMENTS_POSTGRES_ADMIN_USERNAME", "postgres"),
-		PostgresAdminPass: envPairDefault("QITS_DEPLOYMENTS_POSTGRES_ADMIN_PASSWORD", "QITS_PLATFORM_DEPLOYMENTS_POSTGRES_ADMIN_PASSWORD", ""),
+		DBRetryDeadline:           dbRetry,
+		Domain:                    domain,
+		Environment:               envName,
+		GithostURL:                strings.TrimRight(githostURL, "/"),
+		EgressURL:                 strings.TrimRight(egressURL, "/"),
+		ProjectsURL:               strings.TrimRight(projectsURL, "/"),
+		ReleaseURL:                strings.TrimRight(releaseURL, "/"),
+		CertificatesURL:           strings.TrimRight(certsURL, "/"),
+		ArtifactsURL:              strings.TrimRight(artifactsURL, "/"),
+		ObserveInterval:           secondsEnv("QITS_DEPLOYMENTS_OBSERVE_INTERVAL_SECONDS", "QITS_PLATFORM_DEPLOYMENTS_OBSERVE_INTERVAL_SECONDS", 30),
+		OwedSweepInterval:         secondsEnv("QITS_DEPLOYMENTS_OWED_RELEASE_SWEEP_SECONDS", "QITS_PLATFORM_DEPLOYMENTS_OWED_RELEASE_SWEEP_SECONDS", 60),
+		HoldSweepInterval:         secondsEnv("QITS_DEPLOYMENTS_HOLD_ISSUE_SWEEP_SECONDS", "QITS_PLATFORM_DEPLOYMENTS_HOLD_ISSUE_SWEEP_SECONDS", 300),
+		ContainerRuntime:          envPairDefault("QITS_DEPLOYMENTS_CONTAINER_RUNTIME", "QITS_PLATFORM_DEPLOYMENTS_CONTAINER_RUNTIME", "docker"),
+		RegistryAuth:              boolEnvPair("QITS_DEPLOYMENTS_REGISTRY_AUTH", "QITS_PLATFORM_DEPLOYMENTS_REGISTRY_AUTH", false),
+		ImageRepository:           envOrDefault("QITS_ARTIFACTS_IMAGE_REPOSITORY", "qits"),
+		PostgresAdminUser:         envPairDefault("QITS_DEPLOYMENTS_POSTGRES_ADMIN_USERNAME", "QITS_PLATFORM_DEPLOYMENTS_POSTGRES_ADMIN_USERNAME", "postgres"),
+		PostgresAdminPass:         envPairDefault("QITS_DEPLOYMENTS_POSTGRES_ADMIN_PASSWORD", "QITS_PLATFORM_DEPLOYMENTS_POSTGRES_ADMIN_PASSWORD", ""),
+		DatabaseDropHold:          listEnv("QITS_DEPLOYMENTS_DATABASE_DROP_HOLD"),
+		DatabaseDropSweepInterval: secondsEnv("QITS_DEPLOYMENTS_DATABASE_DROP_SWEEP_SECONDS", "QITS_PLATFORM_DEPLOYMENTS_DATABASE_DROP_SWEEP_SECONDS", 3600),
 	}
 	return cfg, nil
+}
+
+// listEnv reads a comma-separated list: spaces trimmed, empty entries dropped.
+func listEnv(key string) []string {
+	var out []string
+	for _, v := range strings.Split(os.Getenv(key), ",") {
+		if v = strings.TrimSpace(v); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 func envOrDefault(key, def string) string {

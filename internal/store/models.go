@@ -198,6 +198,13 @@ type PdResource struct {
 	Server            string
 }
 
+type PdResourceDrop struct {
+	ResourceID string
+	DropAfter  time.Time
+	MarkedAt   time.Time
+	Reason     string
+}
+
 type PdService struct {
 	ID             string
 	Name           string

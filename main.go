@@ -196,6 +196,7 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 		AdminUser: cfg.PostgresAdminUser, AdminPassword: cfg.PostgresAdminPass,
 		FlatNetwork: swarmCfg.FlatNetwork, PrivateNetwork: swarmCfg.PrivateNetwork,
 		Stream: true, Log: log,
+		DropHold: cfg.DatabaseDropHold,
 	}
 	egressSvc := &egress.Service{
 		Pool: pool, GitHost: githostClient, Projects: projectsClient, Egress: egressClient, Log: log,
@@ -218,7 +219,8 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 		Certs: certMgr, Announcer: announcer, GitHost: githostClient, Artifacts: artifactsClient,
 		Projects: projectsClient, Release: releaseClient, PlatformDomain: cfg.Domain,
 		ImageRepository: cfg.ImageRepository, ObserveEvery: cfg.ObserveInterval,
-		OwedSweepEvery: cfg.OwedSweepInterval, HoldSweepEvery: cfg.HoldSweepInterval, Log: log,
+		OwedSweepEvery: cfg.OwedSweepInterval, HoldSweepEvery: cfg.HoldSweepInterval,
+		DropSweepEvery: cfg.DatabaseDropSweepInterval, Log: log,
 	})
 
 	// Wire cross-service rollout callbacks.

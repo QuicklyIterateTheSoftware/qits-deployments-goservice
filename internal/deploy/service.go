@@ -147,7 +147,9 @@ type Engine struct {
 	ObserveEvery    time.Duration
 	OwedSweepEvery  time.Duration
 	HoldSweepEvery  time.Duration
-	Log             *slog.Logger
+	// DropSweepEvery is how often the retired-database sweep runs; zero runs it only at boot.
+	DropSweepEvery time.Duration
+	Log            *slog.Logger
 
 	Tips       *ReleaseTips
 	Observer   *Observer
@@ -212,6 +214,9 @@ func (e *Engine) Run(ctx context.Context) {
 		if e.Egress != nil {
 			e.Egress.Reconcile(wctx)
 		}
+		if e.DBMoves != nil {
+			e.DBMoves.SweepRetiredDatabases(wctx)
+		}
 	})
 
 	// Observation ticker.
@@ -259,6 +264,22 @@ func (e *Engine) Run(ctx context.Context) {
 					return
 				case <-t.C:
 					e.Enqueue(func(wctx context.Context) { e.OwedReleaseSweep(wctx) })
+				}
+			}
+		}()
+	}
+
+	// Retired-database sweep ticker.
+	if e.DropSweepEvery > 0 && e.DBMoves != nil {
+		go func() {
+			t := time.NewTicker(e.DropSweepEvery)
+			defer t.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+					e.Enqueue(func(wctx context.Context) { e.DBMoves.SweepRetiredDatabases(wctx) })
 				}
 			}
 		}()
