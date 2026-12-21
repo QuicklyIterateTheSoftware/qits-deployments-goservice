@@ -32,9 +32,9 @@ const (
 
 // ClaimTableDTO matches Java's PublicClaimTableDto byte-for-byte.
 type ClaimTableDTO struct {
-	Version int64          `json:"version"`
-	Claims  []GrantedClaim `json:"claims"`
-	Refused []RefusedClaim `json:"refused"`
+	Version int64           `json:"version"`
+	Claims  []GrantedClaim  `json:"claims"`
+	Refused []RefusedClaim  `json:"refused"`
 }
 
 // GrantedClaim matches PublicClaimTableDto.Claim (cookies omitted when empty via omitempty!).

@@ -23,13 +23,13 @@ const DedupeWindow = 30 * time.Minute
 
 // Manager fetches certificates for deployments and triggers rolling redeploys on certificate events.
 type Manager struct {
-	Pool            *db.Pool
-	Client          *peers.CertificatesClient
-	Driver          *swarm.Driver
-	PlatformDomain  string
-	CertificatesApp string // default "qits-certificates-goservice"
-	QueueRedeploy   func(ctx context.Context, app, envName, why string) error
-	Log             *slog.Logger
+	Pool             *db.Pool
+	Client           *peers.CertificatesClient
+	Driver           *swarm.Driver
+	PlatformDomain   string
+	CertificatesApp  string // default "qits-certificates-goservice"
+	QueueRedeploy    func(ctx context.Context, app, envName, why string) error
+	Log              *slog.Logger
 
 	mu        sync.Mutex
 	owedDrops map[string]bool

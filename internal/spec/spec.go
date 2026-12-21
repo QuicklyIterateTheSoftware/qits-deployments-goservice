@@ -78,11 +78,11 @@ var (
 	stopGracePattern   = regexp.MustCompile(`^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?(?:(\d+)ms)?$`)
 
 	allowedSharedVolumes = map[string]bool{
-		"qits_shared_dot_claude":      true,
-		"qits_shared_m2":              true,
-		"qits_shared_pnpm":            true,
-		"qits-edge-letsencrypt":       true,
-		"qits-edge-private-wireguard": true,
+		"qits_shared_dot_claude":       true,
+		"qits_shared_m2":               true,
+		"qits_shared_pnpm":             true,
+		"qits-edge-letsencrypt":        true,
+		"qits-edge-private-wireguard":  true,
 	}
 	ownedSharedVolumes = map[string]string{
 		"qits-edge-letsencrypt":       "qits-edge",
@@ -95,9 +95,9 @@ var (
 		"NET_ADMIN": true,
 	}
 	allowedSysctls = map[string]bool{
-		"net.ipv4.ip_forward=0":          true,
-		"net.ipv4.conf.all.forwarding=0": true,
-		"net.ipv6.conf.all.forwarding=0": true,
+		"net.ipv4.ip_forward=0":             true,
+		"net.ipv4.conf.all.forwarding=0":    true,
+		"net.ipv6.conf.all.forwarding=0":    true,
 	}
 	allowedNavSlots = map[string]bool{
 		"services.details":  true,
@@ -159,45 +159,45 @@ type NavigationEntry struct {
 
 // Spec holds every parsed field of a `.config/qits/deployments[.variant].yml`.
 type Spec struct {
-	Declared               bool
-	Application            string
-	RenamedFrom            string
-	DeployBranches         []string
-	AvailableOnEnv         bool
-	HealthPath             string
-	HealthCmd              string
-	Resources              []ResourceSpec
-	Volumes                []VolumeSpec
-	Binds                  []BindSpec
-	Publishes              []PublishSpec
-	Aliases                []string
-	UpdateOrder            UpdateOrder
-	PublishMode            PublishMode
-	PublishModeExplicit    bool
-	Exposure               Exposure
-	CapAdd                 []string
-	Sysctls                []string
-	Image                  string
-	Variants               []string
-	StopGracePeriod        time.Duration
-	Replicas               int
-	Memory                 string
-	ImageDefaults          map[string]string
-	ImageDefaultOrder      []string
-	InheritSettings        []string
-	Routes                 []string
-	UpstreamPort           int
-	Host                   string
-	BrowserHostDeclared    bool
-	Navigation             []NavigationEntry
-	ApiDocs                string
-	Ingress                Ingress
-	TLS                    TLSMode
-	PublicName             bool
-	DNSResolver            bool
-	CertificateReload      CertificateReload
-	TakesOverPublishesFrom string
-	TakesHostFrom          string
+	Declared                bool
+	Application             string
+	RenamedFrom             string
+	DeployBranches          []string
+	AvailableOnEnv          bool
+	HealthPath              string
+	HealthCmd               string
+	Resources               []ResourceSpec
+	Volumes                 []VolumeSpec
+	Binds                   []BindSpec
+	Publishes               []PublishSpec
+	Aliases                 []string
+	UpdateOrder             UpdateOrder
+	PublishMode             PublishMode
+	PublishModeExplicit     bool
+	Exposure                Exposure
+	CapAdd                  []string
+	Sysctls                 []string
+	Image                   string
+	Variants                []string
+	StopGracePeriod         time.Duration
+	Replicas                int
+	Memory                  string
+	ImageDefaults           map[string]string
+	ImageDefaultOrder       []string
+	InheritSettings         []string
+	Routes                  []string
+	UpstreamPort            int
+	Host                    string
+	BrowserHostDeclared     bool
+	Navigation              []NavigationEntry
+	ApiDocs                 string
+	Ingress                 Ingress
+	TLS                     TLSMode
+	PublicName              bool
+	DNSResolver             bool
+	CertificateReload       CertificateReload
+	TakesOverPublishesFrom  string
+	TakesHostFrom           string
 }
 
 // Defaults returns the undeclared default spec.

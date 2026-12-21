@@ -26,9 +26,9 @@ type PreviewDriver interface {
 
 // Service manages pd_setting rows and settings previews.
 type Service struct {
-	Pool           *db.Pool
-	Driver         PreviewDriver
-	OnEgressSecret func(app, env, key string)
+	Pool             *db.Pool
+	Driver           PreviewDriver
+	OnEgressSecret   func(app, env, key string)
 }
 
 // SettingDTO matches Java's PdSettingDto byte-for-byte.
