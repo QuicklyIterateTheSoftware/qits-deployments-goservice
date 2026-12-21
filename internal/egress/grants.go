@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 	"qits.wohlben.eu/qits-integrations-golib/db"
@@ -569,7 +571,14 @@ func (s *Service) settleSecretRedeploys(ctx context.Context) {
 			continue
 		}
 		if err := s.QueueRedeploy(ctx, "qits-egress-goservice", envName, "The egress secret change"); err != nil {
-			s.log().Debug("egress secret redeploy skipped or failed", "environment", envName, "error", err)
+			// Nothing serves here that could be redeployed: the next deployment reads the settings.
+			var refused *domain.HTTPError
+			if errors.As(err, &refused) && (refused.Status == http.StatusConflict || refused.Status == http.StatusNotFound) {
+				s.log().Debug("no live qits-egress to redeploy for a changed secret", "environment", envName, "error", err)
+			} else {
+				s.log().Warn("the redeploy of qits-egress for a changed secret could not be queued; the next tick tries again", "environment", envName, "error", err)
+				continue
+			}
 		}
 		s.clearOwedSecret(envName)
 	}

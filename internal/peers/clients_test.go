@@ -380,11 +380,16 @@ func TestGetReleaseRequestWorkItemOfTheSourceBranch(t *testing.T) {
 			t.Fatalf("%v: work item %q, want %q (%v)", sources, held.WorkItem, want, err)
 		}
 	}
-	// A prefix with no id names no work item.
-	host := newStub(t, reply(http.StatusOK, releaseBody("ticket/")))
-	c := &ReleaseClient{BaseURL: host.URL(), Tokens: goodTokens}
-	if held, _, _ := c.GetReleaseRequest(context.Background(), wrapper, "x"); held.WorkItem != "" {
-		t.Fatalf("ticket/ names %q", held.WorkItem)
+	// A prefix with no id, or with more than an id, names no work item, and the search goes on.
+	for want, sources := range map[string][]string{
+		"":        {"ticket/", "ticket/qits-12/wip"},
+		"qits-40": {"ticket/", "ticket/qits-12/wip", "epic/qits-40"},
+	} {
+		host := newStub(t, reply(http.StatusOK, releaseBody(sources...)))
+		c := &ReleaseClient{BaseURL: host.URL(), Tokens: goodTokens}
+		if held, _, _ := c.GetReleaseRequest(context.Background(), wrapper, "x"); held.WorkItem != want {
+			t.Fatalf("%v: work item %q, want %q", sources, held.WorkItem, want)
+		}
 	}
 }
 

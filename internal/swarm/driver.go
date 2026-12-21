@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -176,6 +177,7 @@ func (d *Driver) Pull(ctx context.Context, imageRef string) PullResult {
 // ClassifyPullFailure maps docker pull error output to PullStatus matching SwarmDeploymentDriver.
 func ClassifyPullFailure(output string) PullResult {
 	lower := strings.ToLower(output)
+	detail := pullError(output)
 	authMarkers := []string{
 		"pull access denied",
 		"docker login",
@@ -186,7 +188,7 @@ func ClassifyPullFailure(output string) PullResult {
 	}
 	for _, m := range authMarkers {
 		if strings.Contains(lower, m) {
-			return PullResult{Status: PullAuthRefused, Detail: output}
+			return PullResult{Status: PullAuthRefused, Detail: detail}
 		}
 	}
 	localStoreMarkers := []string{
@@ -197,7 +199,7 @@ func ClassifyPullFailure(output string) PullResult {
 	}
 	for _, m := range localStoreMarkers {
 		if strings.Contains(lower, m) {
-			return PullResult{Status: PullError, Detail: output}
+			return PullResult{Status: PullError, Detail: detail}
 		}
 	}
 	missingMarkers := []string{
@@ -208,10 +210,43 @@ func ClassifyPullFailure(output string) PullResult {
 	}
 	for _, m := range missingMarkers {
 		if strings.Contains(lower, m) {
-			return PullResult{Status: PullImageMissing, Detail: output}
+			return PullResult{Status: PullImageMissing, Detail: detail}
 		}
 	}
-	return PullResult{Status: PullError, Detail: output}
+	return PullResult{Status: PullError, Detail: detail}
+}
+
+// pullProgress is a line of docker pull's progress: a layer's state, or the summary at the end.
+var pullProgress = regexp.MustCompile(`^(?:\S+: (?:Pulling from .*|Pulling fs layer|Waiting|Downloading.*|Verifying Checksum` +
+	`|Download complete|Extracting.*|Pull complete|Already exists|Retrying in .*)|Digest: .*|Status: .*)$`)
+
+// pullError is what a failed docker pull printed, error first: a row's detail is read by its first
+// line, and "<tag>: Pulling from qits/<app>" says nothing (qits-3261). The lines that are not
+// progress, else the last line, then the whole output for the record.
+func pullError(output string) string {
+	whole := strings.TrimSpace(output)
+	if whole == "" {
+		return "docker pull failed and printed nothing"
+	}
+	var failures []string
+	last := ""
+	for _, line := range strings.FieldsFunc(whole, func(r rune) bool { return r == '\n' || r == '\r' }) {
+		if line = strings.TrimSpace(line); line == "" {
+			continue
+		}
+		last = line
+		if !pullProgress.MatchString(line) {
+			failures = append(failures, line)
+		}
+	}
+	if len(failures) == 0 {
+		failures = []string{last}
+	}
+	first := strings.Join(failures, "\n")
+	if first == whole {
+		return first
+	}
+	return first + "\n--- docker pull output ---\n" + whole
 }
 
 // LocalDigest returns the local RepoDigest matching imageRef's repository, or "" if unavailable.

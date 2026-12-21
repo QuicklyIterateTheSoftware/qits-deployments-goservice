@@ -168,6 +168,29 @@ func TestALocalStoreFailureIsAnErrorEvenWhenItSaysNotFound(t *testing.T) {
 	}
 }
 
+func TestAFailedPullReportsTheErrorLineNotTheFirstProgressLine(t *testing.T) {
+	failure := "failed to register layer: failed to cleanup \"extract-123\": snapshot extract-123 does not exist: not found"
+	d := newTestDriver(t, newScript().on("pull", fail("2026.1208.1: Pulling from qits/qits-ci\n"+
+		"a1b2c3: Pulling fs layer\na1b2c3: Downloading  1.2MB/3.4MB\na1b2c3: Download complete\na1b2c3: Extracting  3.4MB/3.4MB\n"+failure+"\n")))
+	got := d.Pull(context.Background(), image)
+	first, _, _ := strings.Cut(got.Detail, "\n")
+	if got.Status != PullError || first != failure || !strings.Contains(got.Detail, "Pulling from qits/qits-ci") {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestAPullThatPrintedOnlyProgressNamesItsLastLine(t *testing.T) {
+	for out, want := range map[string]string{
+		"v: Pulling from qits/x\nb: Waiting\n": "b: Waiting\n--- docker pull output ---\nv: Pulling from qits/x\nb: Waiting",
+		"":                                     "docker pull failed and printed nothing",
+		"Error response from daemon: boom\n":   "Error response from daemon: boom",
+	} {
+		if got := pullError(out); got != want {
+			t.Errorf("%q: got %q, want %q", out, got, want)
+		}
+	}
+}
+
 // --- LocalDigest ----------------------------------------------------------------------------------
 
 func TestTheLocalDigestOfTheImagesOwnRepositoryPinsIt(t *testing.T) {

@@ -37,6 +37,12 @@ func (c CredentialFile) Write(clientID, clientSecret, domain string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create docker config dir %s: %w", dir, err)
 	}
+	// MkdirAll leaves an existing directory's mode alone.
+	if info, err := os.Stat(dir); err == nil && info.Mode().Perm()&0o077 != 0 {
+		if err := os.Chmod(dir, 0o700); err != nil {
+			return fmt.Errorf("narrow docker config dir %s: %w", dir, err)
+		}
+	}
 	registryHost := "registry.qits." + domain
 	encoded := base64.StdEncoding.EncodeToString([]byte(clientID + ":" + clientSecret))
 	payload := map[string]any{

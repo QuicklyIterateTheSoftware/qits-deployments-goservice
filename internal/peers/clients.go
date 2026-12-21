@@ -471,12 +471,7 @@ func (c *ReleaseClient) GetReleaseRequest(ctx context.Context, repoID, qualified
 	}
 	workItem := ""
 	for _, src := range payload.Request.Sources {
-		if strings.HasPrefix(src.Name, "ticket/") {
-			workItem = strings.TrimPrefix(src.Name, "ticket/")
-			break
-		}
-		if strings.HasPrefix(src.Name, "epic/") {
-			workItem = strings.TrimPrefix(src.Name, "epic/")
+		if workItem = workItemOf(src.Name); workItem != "" {
 			break
 		}
 	}
@@ -485,6 +480,19 @@ func (c *ReleaseClient) GetReleaseRequest(ctx context.Context, repoID, qualified
 		Reason:   payload.Request.DeployHoldReason,
 		WorkItem: workItem,
 	}, true, nil
+}
+
+// workItemOf is the qualified id a source branch names (ticket/qits-12 is qits-12), or "" for a
+// branch that names no work item, such as main, ticket/ or ticket/qits-12/wip.
+func workItemOf(branch string) string {
+	for _, prefix := range []string{"ticket/", "epic/"} {
+		if id, ok := strings.CutPrefix(branch, prefix); ok {
+			if id = strings.TrimSpace(id); !strings.Contains(id, "/") {
+				return id
+			}
+		}
+	}
+	return ""
 }
 
 func mintBearer(ctx context.Context, tokens TokenSource) (string, error) {

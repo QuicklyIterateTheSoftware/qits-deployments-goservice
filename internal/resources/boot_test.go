@@ -18,8 +18,8 @@ func bootEnv(t *testing.T, env string, vars map[string]string) {
 	t.Helper()
 	t.Setenv("QITS_APPLICATION", deployer)
 	t.Setenv("QITS_ENVIRONMENT", env)
-	for _, k := range []string{"DB", "EVENTSTREAM"} {
-		for _, s := range []string{"URL", "USERNAME", "PASSWORD"} {
+	for _, k := range []string{"DB", "EVENTSTREAM", "IDP"} {
+		for _, s := range []string{"URL", "USERNAME", "PASSWORD", "CLIENT_ID", "CLIENT_SECRET"} {
 			t.Setenv("QITS_RESOURCE_"+k+"_"+s, "")
 		}
 	}
@@ -178,5 +178,55 @@ func TestABootWithoutTheEnvironmentVariableResolvesTheDesignatedTier(t *testing.
 	}
 	if _, err := f.pool.Exec(ctx, "DELETE FROM pd_resource WHERE environment_name IS NULL"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func idpVars(clientID, secret string) map[string]string {
+	return map[string]string{"QITS_RESOURCE_IDP_URL": "https://idp.qits.wohlben.eu/idp", "QITS_RESOURCE_IDP_CLIENT_ID": clientID, "QITS_RESOURCE_IDP_CLIENT_SECRET": secret}
+}
+
+func TestABootWithTheFullIdpTripleRecordsTheRow(t *testing.T) {
+	f := newFixture(t)
+	bootEnv(t, f.env, idpVars("boot-g-idp-client", "an-idp-secret"))
+	f.prov.BootRegister(context.Background())
+	r := row(t, f.pool, deployer, &f.env, "idp")
+	if r == nil || r.ResourceType != TypeIdpClient || r.ClientID == nil || *r.ClientID != "boot-g-idp-client" || r.Password != "an-idp-secret" ||
+		r.DatabaseName != nil || r.RoleName != nil || r.LastProvisionedAt != nil {
+		t.Fatalf("row %+v", r)
+	}
+	// A second boot rewrites the one row.
+	bootEnv(t, f.env, idpVars("boot-g-idp-client", "a-new-secret"))
+	f.prov.BootRegister(context.Background())
+	if again := row(t, f.pool, deployer, &f.env, "idp"); again.ID != r.ID || again.Password != "a-new-secret" {
+		t.Fatalf("again %+v", again)
+	}
+}
+
+func TestABootWithOnlyAPartialIdpTripleRecordsNothing(t *testing.T) {
+	f := newFixture(t)
+	vars := dbVars("jdbc:postgresql://h:5432/qits_deployments_k", "qits_deployments_k", "pw")
+	vars["QITS_RESOURCE_IDP_CLIENT_ID"] = "boot-j-partial-client"
+	bootEnv(t, f.env, vars)
+	f.prov.BootRegister(context.Background())
+	if row(t, f.pool, deployer, &f.env, "idp") != nil {
+		t.Fatal("a partial triple records nothing rather than a half-true row")
+	}
+	if row(t, f.pool, deployer, &f.env, "db") == nil {
+		t.Fatal("the database row does not depend on it")
+	}
+}
+
+func TestABootNeverClaimsAnotherApplicationsIdpClient(t *testing.T) {
+	f := newFixture(t)
+	bootEnv(t, f.env, idpVars("boot-h-idp-client", "javas-secret"))
+	t.Setenv("QITS_APPLICATION", "qits-deployments")
+	f.prov.BootRegister(context.Background())
+	bootEnv(t, f.env, idpVars("boot-h-idp-client", "handed-secret"))
+	f.prov.BootRegister(context.Background())
+	if row(t, f.pool, deployer, &f.env, "idp") != nil {
+		t.Fatal("two rows for one client refuse both applications' deployments")
+	}
+	if r := row(t, f.pool, "qits-deployments", &f.env, "idp"); r == nil || r.Password != "javas-secret" {
+		t.Fatalf("row %+v", r)
 	}
 }

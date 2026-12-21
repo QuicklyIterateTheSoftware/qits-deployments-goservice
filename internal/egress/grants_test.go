@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 )
@@ -1000,15 +1001,33 @@ func TestSettleWithoutAQueueOrWithTheDefaultDebounceQueuesNothing(t *testing.T) 
 	}
 }
 
-func TestAQueueErrorIsLoggedAtDebug(t *testing.T) {
+func TestAFailedQueueIsOwedAndRetriedOnTheNextTick(t *testing.T) {
 	r := newRedeployRig(t, time.Millisecond)
 	logs := &logBuffer{}
 	r.s.Log = logs.logger()
+	queue := r.s.QueueRedeploy
 	r.s.QueueRedeploy = func(context.Context, string, string, string) error { return errors.New("worker is shutting down") }
 	r.s.NotifySettingChanged(egressApp, r.tier, "QITS_EGRESS_SECRET_X")
 	r.settle()
-	if !strings.Contains(logs.String(), "worker is shutting down") {
-		t.Fatalf("logs %s", logs)
+	if len(r.s.owedSecrets) != 1 || !strings.Contains(logs.String(), "worker is shutting down") {
+		t.Fatalf("the redeploy is owed and said so: %v %s", r.s.owedSecrets, logs)
+	}
+	r.s.QueueRedeploy = queue
+	r.settle()
+	if len(*r.calls) != 1 || len(r.s.owedSecrets) != 0 {
+		t.Fatalf("queued %+v owed %v", *r.calls, r.s.owedSecrets)
+	}
+}
+
+func TestASecretOfATierWhereEgressWasNeverDeployedOwesNothing(t *testing.T) {
+	r := newRedeployRig(t, time.Millisecond)
+	for _, refusal := range []error{domain.Conflict("no ACTIVE deployment to redeploy"), domain.NotFound("nothing has ever been deployed")} {
+		r.s.QueueRedeploy = func(context.Context, string, string, string) error { return refusal }
+		r.s.NotifySettingChanged(egressApp, r.tier, "QITS_EGRESS_SECRET_X")
+		r.settle()
+		if len(r.s.owedSecrets) != 0 {
+			t.Fatalf("%v: owed %v; its first deployment reads the settings", refusal, r.s.owedSecrets)
+		}
 	}
 }
 

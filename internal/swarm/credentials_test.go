@@ -44,8 +44,11 @@ func TestTheDirectoryIs0700AndTheFile0600AndNoTemporaryFileIsLeft(t *testing.T) 
 	}
 }
 
-func TestAnOldFileIsReplaced(t *testing.T) {
+func TestAWiderDirectoryIsNarrowedAndAnOldFileReplaced(t *testing.T) {
 	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{"auths":{}}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -56,6 +59,9 @@ func TestAnOldFileIsReplaced(t *testing.T) {
 	fi, _ := os.Stat(filepath.Join(dir, "config.json"))
 	if !strings.Contains(string(raw), "registry.qits.wohlben.eu") || fi.Mode().Perm() != 0o600 {
 		t.Fatalf("got %s %v", raw, fi.Mode().Perm())
+	}
+	if di, _ := os.Stat(dir); di.Mode().Perm() != 0o700 {
+		t.Fatalf("dir %v", di.Mode().Perm())
 	}
 }
 

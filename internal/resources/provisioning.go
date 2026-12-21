@@ -904,6 +904,49 @@ func (p *Provisioner) BootRegister(ctx context.Context) {
 			})
 		})
 	}
+
+	p.bootRegisterIdp(ctx, app, envPtr)
+}
+
+// bootRegisterIdp records the idp client this process was handed, so its own next deployment finds
+// the stored secret. Without the row that deployment is refused: it would have to rotate the
+// client it is running on. A client another application's row holds is left alone, because a second
+// row for it would refuse that application's deployments.
+func (p *Provisioner) bootRegisterIdp(ctx context.Context, app string, env *string) {
+	clientID := strings.TrimSpace(os.Getenv("QITS_RESOURCE_IDP_CLIENT_ID"))
+	secret := strings.TrimSpace(os.Getenv("QITS_RESOURCE_IDP_CLIENT_SECRET"))
+	if strings.TrimSpace(os.Getenv("QITS_RESOURCE_IDP_URL")) == "" || clientID == "" || secret == "" {
+		return
+	}
+	err := domain.InTx(ctx, p.Pool, func(tx pgx.Tx) error {
+		q := store.New(tx)
+		holders, err := q.ListResourcesByClientID(ctx, &clientID)
+		if err != nil {
+			return err
+		}
+		for _, h := range holders {
+			if h.ApplicationName != app {
+				return fmt.Errorf("the idp client %s is recorded for %s", clientID, h.ApplicationName)
+			}
+		}
+		existing, err := q.GetResourceOne(ctx, store.GetResourceOneParams{ApplicationName: app, EnvironmentName: env, ResourceName: "idp"})
+		if errors.Is(err, pgx.ErrNoRows) {
+			_, err = q.InsertResource(ctx, store.InsertResourceParams{
+				ID: ids.New().String(), ApplicationName: app, EnvironmentName: env, ResourceName: "idp",
+				ResourceType: TypeIdpClient, Password: secret, CreatedAt: time.Now().UTC(), ClientID: &clientID, Server: ServerPrivate,
+			})
+			return err
+		}
+		if err != nil {
+			return err
+		}
+		return q.UpdateResourceBoot(ctx, store.UpdateResourceBootParams{
+			ID: existing.ID, ResourceType: TypeIdpClient, Password: secret, ClientID: &clientID,
+		})
+	})
+	if err != nil {
+		p.log().Warn("could not record this deployer's own idp client", "application", app, "clientId", clientID, "error", err)
+	}
 }
 
 func idpBinding(idpURL, clientID, secret string) swarm.ResourceBinding {
