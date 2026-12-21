@@ -542,13 +542,13 @@ func (p *Provisioner) ensureMonitor(ctx context.Context, appName, envName string
 }
 
 func (p *Provisioner) ensureIdpClient(ctx context.Context, appName, envName string, r Resolved) (swarm.ResourceBinding, error) {
-	if !strings.Contains(p.PlatformDomain, ".") {
-		return swarm.ResourceBinding{}, fmt.Errorf("QITS_DOMAIN must be configured to provision idp:client")
+	idpURL, err := domain.IdpURL(p.PlatformDomain)
+	if err != nil {
+		return swarm.ResourceBinding{}, fmt.Errorf("cannot provision idp:client for %s: %w", appName, err)
 	}
-	idpURL := "https://idp.qits." + p.PlatformDomain + "/idp"
 
 	var storedSecret *string
-	err := domain.InTx(ctx, p.Pool, func(tx pgx.Tx) error {
+	err = domain.InTx(ctx, p.Pool, func(tx pgx.Tx) error {
 		q := store.New(tx)
 		byCID, err := q.ListResourcesByClientID(ctx, &r.ClientID)
 		if err != nil {
@@ -797,7 +797,11 @@ func (p *Provisioner) RecordedBindings(ctx context.Context, appName, envName str
 			if row.ClientID == nil {
 				continue
 			}
-			out = append(out, idpBinding("https://idp.qits."+p.PlatformDomain+"/idp", *row.ClientID, row.Password))
+			idpURL, err := domain.IdpURL(p.PlatformDomain)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, idpBinding(idpURL, *row.ClientID, row.Password))
 		}
 	}
 	return out, nil

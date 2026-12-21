@@ -56,7 +56,12 @@ func (e *Engine) StagedEnvironment(ctx context.Context, app, env, serviceName, v
 			}
 		case "idp-client":
 			if r.ClientID != nil {
-				idpURL := "https://idp.qits." + e.PlatformDomain + "/idp"
+				// A preview shows what a deploy would hand over; without a dotted domain a deploy
+				// refuses, so there is no idp address to show.
+				idpURL, err := domain.IdpURL(e.PlatformDomain)
+				if err != nil {
+					continue
+				}
 				bindings = append(bindings, swarm.ResourceBinding{
 					Name: r.ResourceName,
 					Values: map[string]string{

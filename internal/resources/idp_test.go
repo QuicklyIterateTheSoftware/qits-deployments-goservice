@@ -507,3 +507,15 @@ func TestRetireWithoutAnIdpStillDropsTheRowAndSurfacesFailures(t *testing.T) {
 		t.Fatal("expected a database error")
 	}
 }
+
+// Ported from IdpUrlTest (qits-4310 item 8): an idp client is never handed `https://idp.qits./idp`;
+// a blank or dot-less QITS_DOMAIN refuses, naming it, and creates nothing at the idp.
+func TestABlankOrDotlessDomainRefusesAnIdpClientNamingQitsDomain(t *testing.T) {
+	for _, stated := range []string{"", "   ", "localhost"} {
+		f := newIdpFixture(t)
+		f.prov.PlatformDomain = stated
+		_, err := f.provision("idp-no-domain")
+		mustContain(t, err, "QITS_DOMAIN")
+		assertList(t, "creates", f.idp.creates)
+	}
+}

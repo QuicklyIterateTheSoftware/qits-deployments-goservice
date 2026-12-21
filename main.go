@@ -217,7 +217,7 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 		Resources: resProv, DBDrops: dbDropsSvc, Egress: egressSvc, PublicClaims: publicSvc,
 		Certs: certMgr, Announcer: announcer, GitHost: githostClient, Artifacts: artifactsClient,
 		Projects: projectsClient, Release: releaseClient, PlatformDomain: cfg.Domain,
-		ImageRepository: cfg.ImageRepository, ObserveEvery: cfg.ObserveInterval,
+		ImageRepository: cfg.ImageRepository, PullRetryDelays: cfg.PullRetryDelays, ObserveEvery: cfg.ObserveInterval,
 		OwedSweepEvery: cfg.OwedSweepInterval, HoldSweepEvery: cfg.HoldSweepInterval,
 		DropSweepEvery: cfg.DatabaseDropSweepInterval, Log: log,
 	})
@@ -276,6 +276,8 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 		Egress:       egressSvc,
 		PublicClaims: publicSvc,
 		Driver:       driver,
+		ReadPatience: api.ReadPatience{Deadline: cfg.DBRetryDeadline},
+		Log:          log,
 	}
 	nativeAPI, _ := apiHandlers.RouteSet()
 

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -160,6 +161,113 @@ func TestAVersionWhoseDeploymentFailedDeploysWhenItIsReleasedAgain(t *testing.T)
 	deps := h.deployments("qits-demo")
 	if len(deps) != 2 || deps[0].Status != "ACTIVE" || deps[1].Status != "IMAGE_MISSING" {
 		t.Fatalf("rows %+v", deps)
+	}
+}
+
+// snapshotRace is the transient daemon error qits-3261 saw fail deployments for good.
+const snapshotRace = `failed to cleanup "extract-1": snapshot extract-1 does not exist`
+
+// failPulls scripts the first n pulls to answer out (n < 0: every pull).
+func failPulls(h *harness, n int, out string) {
+	failed := 0
+	h.docker.setScript(func(args []string) (swarm.CmdResult, bool) {
+		if args[0] == "pull" && (n < 0 || failed < n) {
+			failed++
+			return failRes(out), true
+		}
+		return swarm.CmdResult{}, false
+	})
+}
+
+// Ported from PdDeploymentFlowTest (qits-4310 item 9a, Java pullWithRetries).
+func TestAPullThatFailsTwiceAndThenSucceedsDeploys(t *testing.T) {
+	h := newHarness(t)
+	h.e.PullRetryDelays = []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond}
+	h.spec("1.0.0", "routes: /demo\n")
+	failPulls(h, 2, snapshotRace)
+	h.announce(rel{app: "qits-demo", version: "1.0.0"})
+
+	d := h.deployments("qits-demo")[0]
+	if d.Status != "ACTIVE" {
+		t.Fatalf("status %s (%s)", d.Status, deref(d.Detail))
+	}
+	if got := len(h.docker.callsLike("pull")); got != 3 {
+		t.Fatalf("two failed pulls and the one that worked, got %d", got)
+	}
+	if got := len(h.docker.callsLike("service", "create")); got != 1 {
+		t.Fatalf("applied %d times", got)
+	}
+}
+
+func TestAPullThatAlwaysFailsFailsTheDeploymentAfterFourAttempts(t *testing.T) {
+	h := newHarness(t)
+	h.e.PullRetryDelays = []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond}
+	h.spec("1.0.0", "routes: /demo\n")
+	failPulls(h, -1, snapshotRace)
+	h.announce(rel{app: "qits-demo", version: "1.0.0"})
+
+	d := h.deployments("qits-demo")[0]
+	if d.Status != "FAILED" {
+		t.Fatalf("status %s (%s)", d.Status, deref(d.Detail))
+	}
+	// The error, not a progress line.
+	mustContain(t, deref(d.Detail), "[image pull failed: failed to cleanup")
+	if got := len(h.docker.callsLike("pull")); got != 4 {
+		t.Fatalf("one pull and three retries, got %d", got)
+	}
+	if got := len(h.docker.callsLike("service", "create")); got != 0 {
+		t.Fatalf("nothing applied after a failed pull, got %d creates", got)
+	}
+}
+
+func TestAMissingImageIsNotTriedAgain(t *testing.T) {
+	for name, out := range map[string]string{
+		"a missing image":      "manifest unknown: manifest unknown",
+		"a refused credential": "unauthorized: authentication required",
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			h.e.PullRetryDelays = []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond}
+			h.spec("1.0.0", "routes: /demo\n")
+			failPulls(h, -1, out)
+			h.announce(rel{app: "qits-demo", version: "1.0.0"})
+			if got := len(h.docker.callsLike("pull")); got != 1 {
+				t.Fatalf("an answer, not an outage: %d pulls", got)
+			}
+		})
+	}
+}
+
+// Ported from PdDeploymentNoDomainTest (qits-4310 item 8): a deploy without a dotted platform
+// domain refuses, naming QITS_DOMAIN, before anything docker-side or in the database server.
+func TestABlankOrDotlessDomainFailsTheDeployNamingQitsDomainRatherThanBuildAHostOnNothing(t *testing.T) {
+	for _, stated := range []string{"", "   ", "localhost"} {
+		t.Run("domain "+strconv.Quote(stated), func(t *testing.T) {
+			h := newHarness(t)
+			h.e.PlatformDomain = stated
+			h.spec("1.0.0", "routes: /demo\nresources: postgresql:db\n")
+			h.announce(rel{app: "qits-demo", version: "1.0.0"})
+
+			deps := h.deployments("qits-demo")
+			if len(deps) != 1 || deps[0].Status != "FAILED" {
+				t.Fatalf("rows %+v", deps)
+			}
+			detail := deref(deps[0].Detail)
+			mustContain(t, detail, "QITS_DOMAIN")
+			if strings.Contains(detail, "registry.qits./") {
+				t.Fatalf("never a reference built on nothing: %s", detail)
+			}
+			// No pull, no apply and no provisioning were ever attempted.
+			if got := h.docker.callsLike("pull"); len(got) != 0 {
+				t.Fatalf("pulled %v", got)
+			}
+			if got := h.docker.callsLike("service", "create"); len(got) != 0 {
+				t.Fatalf("applied %v", got)
+			}
+			if len(h.pg.calls) != 0 {
+				t.Fatalf("provisioned %v", h.pg.calls)
+			}
+		})
 	}
 }
 

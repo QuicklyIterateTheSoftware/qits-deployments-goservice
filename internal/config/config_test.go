@@ -21,6 +21,7 @@ func clearEnv(t *testing.T) {
 		"DB_RETRY_DEADLINE", "OBSERVE_INTERVAL_SECONDS", "OWED_RELEASE_SWEEP_SECONDS",
 		"HOLD_ISSUE_SWEEP_SECONDS", "CONTAINER_RUNTIME", "REGISTRY_AUTH",
 		"POSTGRES_ADMIN_USERNAME", "POSTGRES_ADMIN_PASSWORD", "DATABASE_DROP_HOLD", "DATABASE_DROP_SWEEP_SECONDS",
+		"PULL_RETRY_DELAYS",
 	} {
 		t.Setenv("QITS_DEPLOYMENTS_"+tail, "")
 		t.Setenv("QITS_PLATFORM_DEPLOYMENTS_"+tail, "")
@@ -208,5 +209,30 @@ func TestDatabaseDropSettings(t *testing.T) {
 	cfg = mustLoad(t)
 	if strings.Join(cfg.DatabaseDropHold, "|") != "qits_projects|qits_epics|qits_ci" || cfg.DatabaseDropSweepInterval != time.Minute {
 		t.Fatalf("set: hold %q, every %s", cfg.DatabaseDropHold, cfg.DatabaseDropSweepInterval)
+	}
+}
+
+func TestPullRetryDelaysDefaultToThreeWaitsInAboutAMinute(t *testing.T) {
+	clearEnv(t)
+	got := mustLoad(t).PullRetryDelays
+	want := []time.Duration{5 * time.Second, 15 * time.Second, 40 * time.Second}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] || got[2] != want[2] {
+		t.Fatalf("PullRetryDelays = %v, want %v", got, want)
+	}
+}
+
+func TestPullRetryDelaysAreReadFromEitherNameAndNoneTurnsThemOff(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("QITS_PLATFORM_DEPLOYMENTS_PULL_RETRY_DELAYS", "10ms, PT2S")
+	if got := mustLoad(t).PullRetryDelays; len(got) != 2 || got[0] != 10*time.Millisecond || got[1] != 2*time.Second {
+		t.Fatalf("legacy name: %v", got)
+	}
+	t.Setenv("QITS_DEPLOYMENTS_PULL_RETRY_DELAYS", "none")
+	if got := mustLoad(t).PullRetryDelays; len(got) != 0 {
+		t.Fatalf("none: %v", got)
+	}
+	t.Setenv("QITS_DEPLOYMENTS_PULL_RETRY_DELAYS", "5s,soon")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "soon") {
+		t.Fatalf("an unreadable delay refuses to start, naming it: %v", err)
 	}
 }

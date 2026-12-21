@@ -35,6 +35,9 @@ type Config struct {
 	DatabaseDropHold []string
 	// DatabaseDropSweepInterval is how often the retired-database sweep runs.
 	DatabaseDropSweepInterval time.Duration
+	// PullRetryDelays are the waits between the attempts of an image pull that failed with an
+	// error (Java qits.deployments.pull-retry-delays): 5s,15s,40s, four attempts in about a minute.
+	PullRetryDelays []time.Duration
 }
 
 // Ingress controls direct TLS, credential normalization, and CORS when the deployer hands over a
@@ -71,6 +74,12 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 
+	pullRetryDelays, err := durationListEnv("QITS_DEPLOYMENTS_PULL_RETRY_DELAYS", "QITS_PLATFORM_DEPLOYMENTS_PULL_RETRY_DELAYS",
+		[]time.Duration{5 * time.Second, 15 * time.Second, 40 * time.Second})
+	if err != nil {
+		return Config{}, err
+	}
+
 	cfg := Config{
 		Addr:    envOrDefault("QITS_HTTP_ADDR", ":8080"),
 		TLSAddr: envOrDefault("QITS_HTTPS_ADDR", ":443"),
@@ -97,6 +106,7 @@ func Load() (Config, error) {
 		PostgresAdminUser:         envPairDefault("QITS_DEPLOYMENTS_POSTGRES_ADMIN_USERNAME", "QITS_PLATFORM_DEPLOYMENTS_POSTGRES_ADMIN_USERNAME", "postgres"),
 		PostgresAdminPass:         envPairDefault("QITS_DEPLOYMENTS_POSTGRES_ADMIN_PASSWORD", "QITS_PLATFORM_DEPLOYMENTS_POSTGRES_ADMIN_PASSWORD", ""),
 		DatabaseDropHold:          listEnv("QITS_DEPLOYMENTS_DATABASE_DROP_HOLD"),
+		PullRetryDelays:           pullRetryDelays,
 		DatabaseDropSweepInterval: secondsEnv("QITS_DEPLOYMENTS_DATABASE_DROP_SWEEP_SECONDS", "QITS_PLATFORM_DEPLOYMENTS_DATABASE_DROP_SWEEP_SECONDS", 3600),
 	}
 	return cfg, nil
@@ -171,6 +181,31 @@ func secondsEnv(primary, legacy string, defSeconds int) time.Duration {
 		return time.Duration(defSeconds) * time.Second
 	}
 	return time.Duration(n) * time.Second
+}
+
+// durationListEnv reads a comma-separated list of durations (`5s,15s,40s`, ISO `PT5S` too). Unset
+// is def; an explicit empty list (`,`) or `none` means no retries.
+func durationListEnv(primary, legacy string, def []time.Duration) ([]time.Duration, error) {
+	raw := envPairDefault(primary, legacy, "")
+	if raw == "" {
+		return def, nil
+	}
+	if strings.EqualFold(raw, "none") {
+		return nil, nil
+	}
+	var out []time.Duration
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		d, err := time.ParseDuration(strings.ToLower(strings.TrimPrefix(strings.ToUpper(part), "PT")))
+		if err != nil || d < 0 {
+			return nil, fmt.Errorf("invalid duration %q in %s (%q)", part, primary, raw)
+		}
+		out = append(out, d)
+	}
+	return out, nil
 }
 
 func parseDurationEnv(primary, legacy string, def time.Duration) (time.Duration, error) {

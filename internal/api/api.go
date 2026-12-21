@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -60,6 +61,9 @@ type Handlers struct {
 	Egress       *egress.Service
 	PublicClaims *publicclaims.Service
 	Driver       *swarm.Driver
+	// ReadPatience bounds how long a GET route repeats a read that lost its database connection.
+	ReadPatience ReadPatience
+	Log          *slog.Logger
 }
 
 // RouteMux is the minimal interface implemented by *http.ServeMux and contracts.Mux.
@@ -85,6 +89,9 @@ func (h *Handlers) Register(mux RouteMux) map[string]bool {
 
 	reg := func(pattern string, roles []string, machineOnly bool, fn func(http.ResponseWriter, *http.Request) error) {
 		implemented[pattern] = true
+		if strings.HasPrefix(pattern, "GET ") {
+			fn = h.patient(fn)
+		}
 		var handler http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if err := h.checkRoles(r, roles, machineOnly); err != nil {
 				domain.WriteError(w, err)

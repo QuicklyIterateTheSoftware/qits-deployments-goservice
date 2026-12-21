@@ -148,6 +148,10 @@ type Engine struct {
 	Release         *peers.ReleaseClient
 	PlatformDomain  string
 	ImageRepository string
+	// PullRetryDelays are the waits between the attempts of an image pull that failed with an
+	// error (Java qits.deployments.pull-retry-delays, qits-3261): three waits, four attempts. A
+	// missing image and a refused credential are answers and are not retried. Nil pulls once.
+	PullRetryDelays []time.Duration
 	ObserveEvery    time.Duration
 	OwedSweepEvery  time.Duration
 	HoldSweepEvery  time.Duration
@@ -754,6 +758,15 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 		}
 	}
 
+	// Every platform address is https://<host>.qits.<domain>: without a dotted domain the deploy
+	// refuses, naming QITS_DOMAIN, before anything is provisioned or pulled (qits-4310), rather
+	// than pull from `registry.qits./…` or hand out `https://idp.qits./idp`.
+	registryHost, err := domain.RegistryHost(e.PlatformDomain)
+	if err != nil {
+		fail("FAILED", "["+err.Error()+"]")
+		return
+	}
+
 	// The rename cutover (qits-4310): everything that can refuse a rename is asked first, while
 	// nothing has been transferred, provisioned, pulled or stopped.
 	predecessor := renamedPredecessorOf(appName, s)
@@ -838,9 +851,9 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 	if imgName == "" {
 		imgName = appName
 	}
-	imageRef := fmt.Sprintf("registry.qits.%s/%s/%s:%s", e.PlatformDomain, e.ImageRepository, imgName, version)
+	imageRef := fmt.Sprintf("%s/%s/%s:%s", registryHost, e.ImageRepository, imgName, version)
 	if e.Driver != nil {
-		pr := e.Driver.Pull(ctx, imageRef)
+		pr := e.pullWithRetries(ctx, serviceName, imageRef)
 		switch pr.Status {
 		case swarm.PullImageMissing:
 			fail("IMAGE_MISSING", "["+pr.Detail+"]")
@@ -1959,3 +1972,31 @@ func deref(p *string) string {
 }
 
 var _ = slices.Sort[[]string]
+
+// pullWithRetries is Driver.Pull, again after each of PullRetryDelays while it answers
+// PullError (Java pullWithRetries, qits-3261). A daemon's transient error, a containerd snapshot
+// race or a registry being redeployed, failed a deployment for good, and nothing ran it again.
+// Only the pull is retried, on the deploy worker, before anything has stopped. A missing image
+// and a refused credential are answers and return at once. Each retry is one WARN with the error.
+func (e *Engine) pullWithRetries(ctx context.Context, serviceName, imageRef string) swarm.PullResult {
+	pr := e.Driver.Pull(ctx, imageRef)
+	for retry := 0; retry < len(e.PullRetryDelays) && pr.Status == swarm.PullError; retry++ {
+		delay := e.PullRetryDelays[retry]
+		e.log().Warn(fmt.Sprintf("The pull of %s for %s failed (attempt %d of %d), trying again in %gs: %s",
+			imageRef, serviceName, retry+1, len(e.PullRetryDelays)+1, delay.Seconds(), firstLineOf(pr.Detail)))
+		select {
+		case <-ctx.Done():
+			return pr
+		case <-time.After(delay):
+		}
+		pr = e.Driver.Pull(ctx, imageRef)
+	}
+	return pr
+}
+
+func firstLineOf(s string) string {
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		return s[:i]
+	}
+	return s
+}
