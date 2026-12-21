@@ -307,6 +307,9 @@ func TestProjectWrapperFailures(t *testing.T) {
 	if _, err := gitHost(host.URL()).ProjectWrapper(ctx, project); err == nil {
 		t.Fatal("malformed answer is a failure")
 	}
+	host.answer(reply(http.StatusOK, `{"entries":[]}`))
+	_, err = gitHost(host.URL()).ProjectWrapper(ctx, project)
+	requireErrContains(t, err, "without its wrapper")
 	if _, err := gitHost(deadURL(t)).ProjectWrapper(ctx, project); err == nil {
 		t.Fatal("unreachable githost is a failure")
 	}

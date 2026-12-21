@@ -92,6 +92,7 @@ type fakeGitHost struct {
 	wrappers  map[string][2]string
 	names     map[string]string
 	wrapFail  map[string]int
+	wrapRaw   string // answered as it is by the project-repositories door
 	reads     map[string]int
 	srv       *httptest.Server
 	nameCalls int
@@ -161,8 +162,12 @@ func (g *fakeGitHost) serve(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(code)
 			return
 		}
+		if g.wrapRaw != "" {
+			_, _ = io.WriteString(w, g.wrapRaw)
+			return
+		}
 		wr, ok := g.wrappers[pid]
-		payload := map[string]any{"entries": []any{}}
+		payload := map[string]any{"entries": []any{}, "wrapper": nil} // as qits-githost answers it
 		if ok {
 			payload["wrapper"] = map[string]any{"repositoryId": wr[0]}
 			payload["entries"] = []any{map[string]any{"repository": map[string]any{"id": wr[0], "name": wr[1]}}}
@@ -187,6 +192,7 @@ type fakeProjects struct {
 	mu       sync.Mutex
 	projects []peers.ProjectSummary
 	fail     int
+	raw      string // answered as it is, in place of the listing
 	srv      *httptest.Server
 }
 
@@ -197,6 +203,10 @@ func newFakeProjects(t *testing.T) *fakeProjects {
 		defer p.mu.Unlock()
 		if p.fail != 0 {
 			w.WriteHeader(p.fail)
+			return
+		}
+		if p.raw != "" {
+			_, _ = io.WriteString(w, p.raw)
 			return
 		}
 		entries := []any{}
@@ -213,6 +223,12 @@ func (p *fakeProjects) set(list ...peers.ProjectSummary) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.projects = list
+}
+
+func (p *fakeProjects) answerRaw(body string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.raw = body
 }
 
 func (p *fakeProjects) failWith(code int) {

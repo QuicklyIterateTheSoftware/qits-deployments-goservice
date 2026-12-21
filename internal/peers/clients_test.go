@@ -253,11 +253,15 @@ func TestListProjectsReadsTheEntries(t *testing.T) {
 
 func TestListProjectsAnswers(t *testing.T) {
 	ctx := context.Background()
-	// Divergence from Java: a listing without `entries` is an empty list, not a refusal.
-	host := newStub(t, reply(http.StatusOK, `{}`))
+	host := newStub(t, reply(http.StatusOK, `{"entries":[]}`))
 	c := &ProjectsClient{BaseURL: host.URL(), Tokens: goodTokens}
 	if got, err := c.ListProjects(ctx); err != nil || got == nil || len(got) != 0 {
-		t.Fatalf("no entries: %v %v", got, err)
+		t.Fatalf("an empty list: %v %v", got, err)
+	}
+	for _, body := range []string{`{}`, `{"entries":null}`, `null`} {
+		host.answer(reply(http.StatusOK, body))
+		_, err := c.ListProjects(ctx)
+		requireErrContains(t, err, "without its entries")
 	}
 	host.answer(reply(http.StatusBadGateway, ""))
 	_, err := c.ListProjects(ctx)

@@ -593,6 +593,53 @@ func TestAnOutageKeepsWhatWasGrantedAndAProjectNoLongerListedLosesIt(t *testing.
 	}
 }
 
+func TestAListingThatIsNotWholeChangesNoGrantAndAnEmptyOneRemovesThem(t *testing.T) {
+	ctx := context.Background()
+	r := newProjectRig(t)
+	r.projects.set(peers.ProjectSummary{ID: projectA, Slug: "qits"})
+	r.g.project(projectA, wrapperID, wrapper)
+	r.g.blob(mainBlob(projectA, wrapper), fakeBlob{body: projectGrantsYAML, sha: commit})
+	r.s.RefreshProjectsIfDue(ctx)
+	granted := r.current(t)
+	if len(granted.Routes) != 2 {
+		t.Fatalf("routes %d", len(granted.Routes))
+	}
+	kept := func(what, warning string) {
+		t.Helper()
+		logs := &logBuffer{}
+		r.s.Log = logs.logger()
+		r.s.RefreshProjectsIfDue(ctx)
+		if now := r.current(t); !reflect.DeepEqual(now, granted) {
+			t.Fatalf("%s changed the grants: %+v", what, now)
+		}
+		if !strings.Contains(logs.String(), "level=WARN") || !strings.Contains(logs.String(), warning) {
+			t.Fatalf("%s: logs %s", what, logs)
+		}
+	}
+	for what, body := range map[string]string{
+		"no entries field": `{}`,
+		"null entries":     `{"entries":null}`,
+		"a cut answer":     `{"entries":[{"project":{"id":"other","slug":"other"}}`,
+	} {
+		r.projects.answerRaw(body)
+		kept(what, "failed listing projects")
+	}
+	r.projects.answerRaw("")
+	r.projects.failWith(http.StatusBadGateway)
+	kept("an error", "failed listing projects")
+	r.projects.failWith(0)
+
+	r.g.wrapRaw = `{"entries":[]}`
+	kept("a repositories listing without its wrapper field", "failed reading project wrapper")
+	r.g.wrapRaw = ""
+
+	r.projects.answerRaw(`{"entries":[]}`)
+	r.s.RefreshProjectsIfDue(ctx)
+	if n := len(r.current(t).Routes); n != 0 {
+		t.Fatalf("an empty listing left %d routes", n)
+	}
+}
+
 func TestAFirstReadOutageOrAnUnreadableFileIsRefused(t *testing.T) {
 	ctx := context.Background()
 	r := newProjectRig(t)

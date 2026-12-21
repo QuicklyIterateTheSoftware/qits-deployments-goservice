@@ -296,7 +296,8 @@ type ProjectsClient struct {
 	HTTP    *http.Client
 }
 
-// ListProjects calls GET /projects/api/projects.
+// ListProjects calls GET /projects/api/projects, which answers every project at once. An answer
+// without its entries is an error, not an empty list: callers drop what is no longer listed.
 func (c *ProjectsClient) ListProjects(ctx context.Context) ([]ProjectSummary, error) {
 	client := c.HTTP
 	if client == nil {
@@ -330,6 +331,9 @@ func (c *ProjectsClient) ListProjects(ctx context.Context) ([]ProjectSummary, er
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
 		return nil, err
+	}
+	if payload.Entries == nil {
+		return nil, fmt.Errorf("qits-projects GET /projects answered without its entries")
 	}
 	out := make([]ProjectSummary, 0, len(payload.Entries))
 	for _, e := range payload.Entries {

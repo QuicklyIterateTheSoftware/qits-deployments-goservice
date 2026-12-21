@@ -130,7 +130,8 @@ type ProjectWrapperInfo struct {
 	WrapperName   string
 }
 
-// ProjectWrapper fetches GET /githost/api/projects/{projectId}/repositories.
+// ProjectWrapper fetches GET /githost/api/projects/{projectId}/repositories. A project without a
+// wrapper is answered "wrapper": null; an answer without the field is an error.
 func (c *GitHostClient) ProjectWrapper(ctx context.Context, projectID string) (ProjectWrapperInfo, error) {
 	tok, err := c.bearer(ctx)
 	if err != nil {
@@ -152,9 +153,7 @@ func (c *GitHostClient) ProjectWrapper(ctx context.Context, projectID string) (P
 		return ProjectWrapperInfo{}, fmt.Errorf("githost repositories answered %d", resp.StatusCode)
 	}
 	var payload struct {
-		Wrapper *struct {
-			RepositoryID string `json:"repositoryId"`
-		} `json:"wrapper"`
+		Wrapper json.RawMessage `json:"wrapper"`
 		Entries []struct {
 			Repository struct {
 				ID   string `json:"id"`
@@ -165,10 +164,19 @@ func (c *GitHostClient) ProjectWrapper(ctx context.Context, projectID string) (P
 	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
 		return ProjectWrapperInfo{}, err
 	}
-	if payload.Wrapper == nil || payload.Wrapper.RepositoryID == "" {
+	if payload.Wrapper == nil {
+		return ProjectWrapperInfo{}, fmt.Errorf("githost repositories answered without its wrapper")
+	}
+	var wrapper struct {
+		RepositoryID string `json:"repositoryId"`
+	}
+	if err := json.Unmarshal(payload.Wrapper, &wrapper); err != nil {
+		return ProjectWrapperInfo{}, err
+	}
+	if wrapper.RepositoryID == "" {
 		return ProjectWrapperInfo{}, nil
 	}
-	info := ProjectWrapperInfo{WrapperRepoID: payload.Wrapper.RepositoryID}
+	info := ProjectWrapperInfo{WrapperRepoID: wrapper.RepositoryID}
 	for _, e := range payload.Entries {
 		if e.Repository.ID == info.WrapperRepoID && e.Repository.Name != "" {
 			info.WrapperName = e.Repository.Name
