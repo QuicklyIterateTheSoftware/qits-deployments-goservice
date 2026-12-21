@@ -92,13 +92,6 @@ type owedSecret struct {
 	nextQueue time.Time
 }
 
-// secretRetryAfter is the wait after the first redeploy for a secret; each further one doubles it,
-// up to secretRetryMax. It is longer than a redeploy waits for the git host.
-const (
-	secretRetryAfter = 15 * time.Minute
-	secretRetryMax   = 8 * time.Hour
-)
-
 func (s *Service) log() *slog.Logger {
 	if s.Log != nil {
 		return s.Log
@@ -593,7 +586,7 @@ func (s *Service) settleSecretRedeploys(ctx context.Context) {
 		}
 		s.mu.Lock()
 		if cur, ok := s.owedSecrets[envName]; ok && cur.lastWrite.Equal(entry.lastWrite) {
-			cur.nextQueue = now.Add(min(secretRetryAfter<<min(cur.queued, 10), secretRetryMax))
+			cur.nextQueue = now.Add(domain.RedeployBackoff(domain.RefusedRedeployRetry, cur.queued))
 			cur.queued++
 			s.owedSecrets[envName] = cur
 		}

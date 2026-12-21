@@ -4,6 +4,7 @@ package certs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -37,7 +38,12 @@ type Manager struct {
 	// successful deployment of each tries again. Memory only. A set a restart forgets costs
 	// qits-certificates renewals and grants nothing.
 	owedDrops map[string]bool
-	dedupe    map[string]time.Time
+
+	// rolloutMu holds the rest. unplaced are the certificates whose services could not be listed yet.
+	rolloutMu sync.Mutex
+	unplaced  []certRollout
+	owed      map[string]owedRollout // by rolloutTarget.key
+	dedupe    map[string]time.Time   // when a redeploy was queued, by key and serial
 }
 
 func (m *Manager) certsApp() string {
@@ -297,10 +303,33 @@ func (m *Manager) OnExpiring(ctx context.Context, ev CertificateExpiringPayload)
 
 // rolloutTarget is one live service a certificate may be rolled out to.
 type rolloutTarget struct {
+	key    string // its environment and application
 	app    string
+	envID  string
+	env    string
+	set    string   // the certificate set it uses
 	serial string   // the certificate it holds, "" for none
 	hosts  []string // the names it serves
 	pinned bool     // it has a tls label: only a new task sees a new certificate
+}
+
+// certRollout is one certificate to be rolled out to the services of set that why names a reason for.
+type certRollout struct {
+	set, serial string
+	why         func(rolloutTarget) string
+	at          time.Time
+}
+
+// owedRollout is the redeploy one service is owed for a certificate. It is settled once the service
+// has no reason for it any more, a deployment made after the certificate is ACTIVE, or the redeploy
+// reached the service, whatever came of it there: a service is never put through the same failing
+// update again. Memory only, as the owed egress secrets are.
+type owedRollout struct {
+	certRollout
+	failed   int       // tries in a row that could not be queued
+	queued   int       // redeploys queued
+	queuedAt time.Time // the last of them
+	next     time.Time // no try before this
 }
 
 // rolloutTargets redeploys the live services of set for which whyFn gives a reason.
@@ -308,20 +337,133 @@ func (m *Manager) rolloutTargets(ctx context.Context, set, targetSerial string, 
 	if m.Driver == nil || m.QueueRedeploy == nil {
 		return
 	}
+	m.rolloutMu.Lock()
+	defer m.rolloutMu.Unlock()
+	m.unplaced = append(m.unplaced, certRollout{set: set, serial: swarm.CanonicalSerial(targetSerial), why: whyFn, at: storedNow()})
+	m.settleRollouts(ctx, false)
+}
+
+// RetryRollouts tries the redeploys still owed for a certificate again. It runs on the deploy
+// worker, so a redeploy queued before has its row by now unless it could not be recorded.
+func (m *Manager) RetryRollouts(ctx context.Context) {
+	if m.Driver == nil || m.QueueRedeploy == nil {
+		return
+	}
+	m.rolloutMu.Lock()
+	defer m.rolloutMu.Unlock()
+	if len(m.unplaced) > 0 || len(m.owed) > 0 {
+		m.settleRollouts(ctx, true)
+	}
+}
+
+// settleRollouts owes the new certificates to the services they concern and queues what is due.
+func (m *Manager) settleRollouts(ctx context.Context, onWorker bool) {
+	targets, err := m.targets(ctx)
+	if err != nil {
+		m.log().Warn("the services to roll a certificate out to could not be read; the next tick tries again", "error", err)
+		return
+	}
+	if m.owed == nil {
+		m.owed, m.dedupe = map[string]owedRollout{}, map[string]time.Time{}
+	}
+	for _, c := range m.unplaced {
+		for _, t := range targets {
+			if t.set != c.set || c.why(t) == "" || m.owed[t.key].serial == c.serial {
+				continue
+			}
+			if last, ok := m.dedupe[t.key+"|"+c.serial]; ok && time.Since(last) < DedupeWindow {
+				continue
+			}
+			m.owed[t.key] = owedRollout{certRollout: c}
+		}
+	}
+	m.unplaced = nil
+
+	left := map[string]owedRollout{}
+	for _, t := range targets {
+		o, ok := m.owed[t.key]
+		if !ok || o.set != t.set {
+			continue
+		}
+		delete(m.owed, t.key)
+		// Off the worker, a queued redeploy without a row may only be waiting for its turn.
+		if o.queued == 0 || onWorker {
+			o, ok = m.settleRollout(ctx, t, o)
+		}
+		if ok {
+			left[t.key] = o
+		}
+	}
+	// A service that is gone or takes no certificate any more is owed none: its next deployment
+	// fetches the current one.
+	m.owed = left
+}
+
+// settleRollout queues the redeploy t is owed if it is due, and reports whether it is still owed.
+func (m *Manager) settleRollout(ctx context.Context, t rolloutTarget, o owedRollout) (owedRollout, bool) {
+	why := o.why(t)
+	if why == "" {
+		return o, false
+	}
+	rows, err := store.New(m.Pool).ListDeploymentsForPlaceDesc(ctx, store.ListDeploymentsForPlaceDescParams{
+		ApplicationName: t.app, EnvironmentID: &t.envID,
+	})
+	if err != nil {
+		return o, true
+	}
+	busy, reached := false, ""
+	for _, d := range rows {
+		switch {
+		case d.Status == "QUEUED" || d.Status == "STARTING":
+			busy = true
+		case d.Status == "ACTIVE" && !d.CreatedAt.Before(o.at):
+			return o, false
+		case o.queued > 0 && !d.CreatedAt.Before(o.queuedAt) && d.ContainerName != nil && *d.ContainerName != "":
+			reached = d.ID
+		}
+	}
+	if busy {
+		return o, true // it decides what runs
+	}
+	if reached != "" {
+		m.log().Warn("the redeploy for a certificate did not succeed and is not repeated", "application", t.app, "environment", t.env, "deployment", reached, "why", why)
+		return o, false
+	}
+	now := storedNow()
+	if now.Before(o.next) {
+		return o, true
+	}
+	if err := m.QueueRedeploy(ctx, t.app, t.env, why); err != nil {
+		// The first retry is the next event or tick, the further ones are spaced out.
+		o.next = now
+		if o.failed > 0 {
+			o.next = now.Add(domain.RedeployBackoff(time.Minute, o.failed-1))
+		}
+		o.failed++
+		m.log().Warn("the redeploy for a certificate could not be queued; it stays owed", "application", t.app, "environment", t.env, "try", o.failed, "next", o.next, "error", err)
+		return o, true
+	}
+	m.dedupe[t.key+"|"+o.serial] = now
+	o.queuedAt, o.next = now, now.Add(domain.RedeployBackoff(domain.RefusedRedeployRetry, o.queued))
+	o.failed, o.queued = 0, o.queued+1
+	return o, true
+}
+
+// targets lists the live services that take a new certificate by a redeploy.
+func (m *Manager) targets(ctx context.Context) ([]rolloutTarget, error) {
 	svcs, ok := m.Driver.LabelledServices(ctx)
 	if !ok {
-		return
+		return nil, errors.New("the live services could not be listed")
 	}
 	envs, err := store.New(m.Pool).ListEnvironments(ctx)
 	if err != nil {
-		return
+		return nil, err
 	}
 	envByID := make(map[string]string, len(envs))
 	for _, e := range envs {
 		envByID[e.ID] = e.Name
 	}
-
-	now := time.Now()
+	var out []rolloutTarget
 	for _, svc := range svcs {
 		if svc.Label(domain.LabelCertificateReload) == string(spec.CertReloadMemory) {
 			continue
@@ -338,37 +480,21 @@ func (m *Manager) rolloutTargets(ctx context.Context, set, targetSerial string, 
 		if app == "" || envName == "" {
 			continue
 		}
-		svcSet := "wildcard"
+		set := "wildcard"
 		if tlsVal == string(spec.TLSOwn) {
-			svcSet = app
+			set = app
 		}
-		if svcSet != set {
-			continue
-		}
-		why := whyFn(rolloutTarget{
-			app: app, serial: svc.Label(domain.LabelCertificateSerial), pinned: pinned,
+		out = append(out, rolloutTarget{
+			key: envID + "|" + app, app: app, envID: envID, env: envName, set: set,
+			serial: svc.Label(domain.LabelCertificateSerial), pinned: pinned,
 			hosts: strings.Split(svc.Label(domain.LabelServedHosts), ","),
 		})
-		if why == "" {
-			continue
-		}
-		dedupeKey := envID + "|" + app + "|" + swarm.CanonicalSerial(targetSerial)
-		m.mu.Lock()
-		if m.dedupe == nil {
-			m.dedupe = map[string]time.Time{}
-		}
-		if last, exists := m.dedupe[dedupeKey]; exists && now.Sub(last) < DedupeWindow {
-			m.mu.Unlock()
-			continue
-		}
-		m.dedupe[dedupeKey] = now
-		m.mu.Unlock()
-
-		if err := m.QueueRedeploy(ctx, app, envName, why); err != nil {
-			m.log().Warn("certificate rollout redeploy failed", "application", app, "environment", envName, "error", err)
-		}
 	}
+	return out, nil
 }
+
+// storedNow is the time as the database keeps it, to compare with a row's.
+func storedNow() time.Time { return time.Now().UTC().Truncate(time.Microsecond) }
 
 // liveServices lists the live services; false means the runtime could not say. Without a driver
 // there are none.
