@@ -1,0 +1,697 @@
+package certs
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
+	"qits.wohlben.eu/qits-deployments-goservice/migrations"
+	"qits.wohlben.eu/qits-integrations-golib/db"
+	"qits.wohlben.eu/qits-integrations-golib/ids"
+	"qits.wohlben.eu/qits-integrations-golib/pgtest"
+)
+
+func TestMain(m *testing.M) { os.Exit(pgtest.Run(m)) }
+
+// --- fakes -------------------------------------------------------------------------------------
+
+// fakeRunner answers `docker service ls -q` and the label inspect with the scripted services.
+type fakeRunner struct {
+	mu       sync.Mutex
+	services []domain.LabelledService
+	failLs   bool
+	calls    [][]string
+}
+
+func (r *fakeRunner) Run(_ context.Context, _ []string, _ string, _ string, args ...string) (swarm.CmdResult, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls = append(r.calls, append([]string(nil), args...))
+	if len(args) >= 2 && args[0] == "service" && args[1] == "ls" {
+		if r.failLs {
+			return swarm.CmdResult{ExitCode: 1, Stderr: "cannot connect to the docker daemon"}, nil
+		}
+		var ids []string
+		for i := range r.services {
+			ids = append(ids, "id"+string(rune('a'+i)))
+		}
+		return swarm.CmdResult{Stdout: strings.Join(ids, "\n")}, nil
+	}
+	if len(args) >= 2 && args[0] == "service" && args[1] == "inspect" {
+		var b strings.Builder
+		for _, s := range r.services {
+			raw, _ := json.Marshal(s.Labels)
+			b.WriteString(s.Service + "\t" + string(raw) + "\n")
+		}
+		return swarm.CmdResult{Stdout: b.String()}, nil
+	}
+	return swarm.CmdResult{ExitCode: 1}, errors.New("unexpected docker call")
+}
+
+func driverWith(r *fakeRunner) *swarm.Driver { return swarm.NewDriver(swarm.Config{}, r) }
+
+type staticTokens struct{}
+
+func (staticTokens) Token(context.Context) (string, error) { return "t0k", nil }
+
+// fakeCertificates stands in for qits-certificates behind its public-certificate URL.
+type fakeCertificates struct {
+	mu            sync.Mutex
+	wildcard      *peers.PublicCert
+	wildcardCode  int // when wildcard is nil: 503 unless set
+	ownStatus     int
+	deleteStatus  int
+	fetches       int
+	registrations []string // app:names
+	drops         []string
+}
+
+func (f *fakeCertificates) handler(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if r.Header.Get("Authorization") != "Bearer t0k" {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	switch {
+	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/public-certificate"):
+		f.fetches++
+		if f.wildcard == nil {
+			code := f.wildcardCode
+			if code == 0 {
+				code = http.StatusServiceUnavailable
+			}
+			w.WriteHeader(code)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"serial": f.wildcard.Serial, "names": f.wildcard.Names, "chain": f.wildcard.Chain, "key": f.wildcard.Key})
+	case strings.Contains(r.URL.Path, "/own-certificates/"):
+		app := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
+		if r.Method == http.MethodDelete {
+			f.drops = append(f.drops, app)
+			if f.deleteStatus != 0 {
+				w.WriteHeader(f.deleteStatus)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		raw, _ := io.ReadAll(r.Body)
+		var body struct {
+			Names []string `json:"names"`
+		}
+		_ = json.Unmarshal(raw, &body)
+		f.registrations = append(f.registrations, app+":"+strings.Join(body.Names, ","))
+		if f.ownStatus != 0 {
+			w.WriteHeader(f.ownStatus)
+			_, _ = w.Write([]byte("refused"))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"serial": "9e0b77c1d2", "names": body.Names,
+			"certificate": "-----BEGIN CERTIFICATE-----\nown\n-----END CERTIFICATE-----\n",
+			"key":         "-----BEGIN PRIVATE KEY-----\nown key\n-----END PRIVATE KEY-----\n",
+		})
+	default:
+		w.WriteHeader(http.StatusNotFound)
+	}
+}
+
+func certificatesPeer(t *testing.T, f *fakeCertificates) *peers.CertificatesClient {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(f.handler))
+	t.Cleanup(srv.Close)
+	return &peers.CertificatesClient{PublicCertURL: srv.URL + "/certificates/api/public-certificate", Tokens: staticTokens{}, HTTP: srv.Client()}
+}
+
+var held = peers.PublicCert{
+	Serial: "4a1f",
+	Names:  []string{"*.qits.wohlben.eu"},
+	Chain:  "-----BEGIN CERTIFICATE-----\nwild\n-----END CERTIFICATE-----\n",
+	Key:    "-----BEGIN PRIVATE KEY-----\nwild key\n-----END PRIVATE KEY-----\n",
+}
+
+func holder(service, serial string) domain.LabelledService {
+	return domain.LabelledService{Service: service, Labels: map[string]string{domain.LabelCertificateSerial: serial}}
+}
+
+// --- PublicCertificatesTest: the served names ----------------------------------------------------
+
+func TestServedHosts(t *testing.T) {
+	m := &Manager{PlatformDomain: "wohlben.eu"}
+	cases := []struct {
+		project, env, host string
+		want               []string
+	}{
+		// A platform service serves one name.
+		{"qits", "dev", "registry", []string{"registry.qits.wohlben.eu"}},
+		{"qits", "dev", "landing", []string{"qits.wohlben.eu"}},
+		// Another project also serves the environment form.
+		{"acme", "dev", "ci", []string{"ci.acme.wohlben.eu", "ci.dev.acme.wohlben.eu"}},
+		{"acme", "dev", "landing", []string{"acme.wohlben.eu", "dev.acme.wohlben.eu"}},
+		// A blank project is the platform's own; another project without an environment serves one.
+		{" ", "dev", "ci", []string{"ci.qits.wohlben.eu"}},
+		{"acme", " ", "ci", []string{"ci.acme.wohlben.eu"}},
+		// No host label: nothing is served.
+		{"acme", "dev", " ", nil},
+	}
+	for _, c := range cases {
+		if got := m.ServedHosts(c.project, c.env, c.host); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("ServedHosts(%q, %q, %q) = %v, want %v", c.project, c.env, c.host, got, c.want)
+		}
+	}
+	if got := (&Manager{PlatformDomain: "  "}).ServedHosts("qits", "dev", "ci"); got != nil {
+		t.Errorf("no domain must serve nothing, got %v", got)
+	}
+}
+
+func TestCertsAppDefaultsToTheGoService(t *testing.T) {
+	if got := (&Manager{}).certsApp(); got != "qits-certificates-goservice" {
+		t.Fatalf("default certificates app %q", got)
+	}
+	if got := (&Manager{CertificatesApp: "qits-certificates"}).certsApp(); got != "qits-certificates" {
+		t.Fatalf("configured certificates app %q", got)
+	}
+	if (&Manager{}).log() == nil {
+		t.Fatal("log must fall back to the default logger")
+	}
+}
+
+// --- PdDirectAccessDeployTest: the certificate a deployment is handed -----------------------------
+
+func TestForDeployWithoutTLSAsksForNothing(t *testing.T) {
+	f := &fakeCertificates{wildcard: &held}
+	m := &Manager{Client: certificatesPeer(t, f)}
+	b, serial, err := m.ForDeploy(context.Background(), "qits-ci", "dev-qits-ci", spec.TLSNone, nil)
+	if err != nil || b != nil || serial != "" {
+		t.Fatalf("tls none: %v %q %v", b, serial, err)
+	}
+	if f.fetches != 0 {
+		t.Fatalf("nothing is fetched for a service without tls, fetched %d", f.fetches)
+	}
+}
+
+func TestForDeployWithoutAClientIsUnavailable(t *testing.T) {
+	_, _, err := (&Manager{}).ForDeploy(context.Background(), "qits-ci", "dev-qits-ci", spec.TLSWildcard, nil)
+	if err == nil || !strings.Contains(err.Error(), "certificate unavailable") {
+		t.Fatalf("expected certificate unavailable, got %v", err)
+	}
+}
+
+func TestATlsWildcardServiceIsHandedTheCertificateAndItsNames(t *testing.T) {
+	f := &fakeCertificates{wildcard: &held}
+	m := &Manager{Client: certificatesPeer(t, f)}
+	b, serial, err := m.ForDeploy(context.Background(), "qits-held", "dev-qits-held", spec.TLSWildcard, []string{"held.qits.wohlben.eu"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if serial != held.Serial || b.Name != domain.CertificateResource || b.Values["SERIAL"] != held.Serial {
+		t.Fatalf("binding %+v serial %q", b, serial)
+	}
+	if b.CertPEM != held.Chain || b.CertKey != held.Key {
+		t.Fatalf("the chain and key are handed as secrets: %+v", b)
+	}
+	if f.fetches != 1 {
+		t.Fatalf("fetches %d", f.fetches)
+	}
+}
+
+func TestAColdBootDeploysWithoutACertificate(t *testing.T) {
+	// qits-3261 case b: no service holds a certificate yet, so qits-certificates may not exist.
+	f := &fakeCertificates{}
+	m := &Manager{Client: certificatesPeer(t, f), Driver: driverWith(&fakeRunner{services: []domain.LabelledService{{Service: "dev-plain"}}})}
+	b, serial, err := m.ForDeploy(context.Background(), "qits-none", "dev-qits-none", spec.TLSWildcard, nil)
+	if err != nil || b != nil || serial != "" {
+		t.Fatalf("cold boot: %v %q %v", b, serial, err)
+	}
+	if f.fetches != 1 {
+		t.Fatalf("asked once, got %d", f.fetches)
+	}
+	// Without any driver nothing can hold a certificate either.
+	m.Driver = nil
+	if b, _, err := m.ForDeploy(context.Background(), "qits-none", "dev-qits-none", spec.TLSWildcard, nil); err != nil || b != nil {
+		t.Fatalf("no driver: %v %v", b, err)
+	}
+}
+
+func TestACertificateThatCannotBeFetchedFailsTheDeployment(t *testing.T) {
+	// qits-3261: no volume fallback. A certificate is handed out on this platform, so this is no cold boot.
+	f := &fakeCertificates{}
+	m := &Manager{Client: certificatesPeer(t, f), Driver: driverWith(&fakeRunner{services: []domain.LabelledService{holder("dev-other", "4a1f")}})}
+	_, _, err := m.ForDeploy(context.Background(), "qits-fails", "dev-qits-fails", spec.TLSWildcard, nil)
+	if err == nil || !strings.Contains(err.Error(), "certificate unavailable") || !strings.Contains(err.Error(), "no public certificate held yet") {
+		t.Fatalf("expected the refusal, got %v", err)
+	}
+	// A peer that answers with an error names that error.
+	f.wildcardCode = http.StatusForbidden
+	_, _, err = m.ForDeploy(context.Background(), "qits-fails", "dev-qits-fails", spec.TLSWildcard, nil)
+	if err == nil || !strings.Contains(err.Error(), "403") {
+		t.Fatalf("expected the peer's status in the refusal, got %v", err)
+	}
+}
+
+func TestQitsCertificatesKeepsTheCertificateItHoldsWhenItCannotAnswer(t *testing.T) {
+	// qits-3261 case a: qits-certificates is stop-first and is the source; its own deployment hands
+	// the serial its live service holds, whose secrets swarm still has.
+	f := &fakeCertificates{}
+	r := &fakeRunner{services: []domain.LabelledService{holder("dev-other", "77"), holder("dev-qits-certificates-goservice", held.Serial)}}
+	m := &Manager{Client: certificatesPeer(t, f), Driver: driverWith(r)}
+	b, serial, err := m.ForDeploy(context.Background(), "qits-certificates-goservice", "dev-qits-certificates-goservice", spec.TLSWildcard, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if serial != held.Serial || b.Values["SERIAL"] != held.Serial || b.CertPEM != "" || b.CertKey != "" {
+		t.Fatalf("expected the held serial without chain or key, got %+v %q", b, serial)
+	}
+}
+
+func TestQitsCertificatesHoldingNothingDeploysWithoutOne(t *testing.T) {
+	f := &fakeCertificates{}
+	cases := map[string]*swarm.Driver{
+		"another holds one":       driverWith(&fakeRunner{services: []domain.LabelledService{holder("dev-other", "77")}}),
+		"services cannot be read": driverWith(&fakeRunner{failLs: true}),
+		"no driver":               nil,
+	}
+	for name, d := range cases {
+		m := &Manager{Client: certificatesPeer(t, f), Driver: d}
+		b, serial, err := m.ForDeploy(context.Background(), "qits-certificates-goservice", "dev-qits-certificates-goservice", spec.TLSWildcard, nil)
+		if err != nil || b != nil || serial != "" {
+			t.Errorf("%s: %v %q %v", name, b, serial, err)
+		}
+	}
+}
+
+func TestATlsOwnServiceRegistersItsServedHostsAndIsHandedTheirPair(t *testing.T) {
+	f := &fakeCertificates{wildcard: &held}
+	m := &Manager{Client: certificatesPeer(t, f)}
+	b, serial, err := m.ForDeploy(context.Background(), "repo-own-held", "dev-repo-own-held", spec.TLSOwn, []string{"ownheld.qits.wohlben.eu"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(f.registrations, []string{"repo-own-held:ownheld.qits.wohlben.eu"}) {
+		t.Fatalf("registrations %v", f.registrations)
+	}
+	if f.fetches != 0 {
+		t.Fatal("the wildcard is never asked for")
+	}
+	if serial != "9e0b77c1d2" || b.Values["SERIAL"] != "9e0b77c1d2" || b.CertKey != "-----BEGIN PRIVATE KEY-----\nown key\n-----END PRIVATE KEY-----\n" || !strings.Contains(b.CertPEM, "own") {
+		t.Fatalf("binding %+v", b)
+	}
+	if len(f.drops) != 0 {
+		t.Fatalf("nothing dropped: %v", f.drops)
+	}
+}
+
+func TestATlsOwnRegistrationThatFailsFailsTheDeployment(t *testing.T) {
+	f := &fakeCertificates{wildcard: &held, ownStatus: http.StatusConflict}
+	m := &Manager{Client: certificatesPeer(t, f)}
+	_, _, err := m.ForDeploy(context.Background(), "repo-own-refused", "dev-repo-own-refused", spec.TLSOwn, []string{"x.qits.wohlben.eu"})
+	if err == nil || !strings.Contains(err.Error(), "certificate unavailable") || !strings.Contains(err.Error(), "409") {
+		t.Fatalf("expected the refusal, got %v", err)
+	}
+}
+
+func TestATlsOwnServiceWithoutAHostFailsWithoutAsking(t *testing.T) {
+	f := &fakeCertificates{wildcard: &held}
+	m := &Manager{Client: certificatesPeer(t, f)}
+	_, _, err := m.ForDeploy(context.Background(), "repo-own-nohost", "dev-repo-own-nohost", spec.TLSOwn, nil)
+	if err == nil || !strings.Contains(err.Error(), "at least one served host") {
+		t.Fatalf("expected the refusal, got %v", err)
+	}
+	if len(f.registrations) != 0 {
+		t.Fatalf("nothing registered: %v", f.registrations)
+	}
+	// qits-certificates itself cannot declare tls: own.
+	_, _, err = m.ForDeploy(context.Background(), "qits-certificates-goservice", "dev-x", spec.TLSOwn, []string{"c.qits.wohlben.eu"})
+	if err == nil || !strings.Contains(err.Error(), "cannot declare tls: own") {
+		t.Fatalf("expected the self refusal, got %v", err)
+	}
+}
+
+func ownService(service, app string) domain.LabelledService {
+	return domain.LabelledService{Service: service, Labels: map[string]string{domain.LabelAppName: app, domain.LabelTLS: string(spec.TLSOwn)}}
+}
+
+func TestSwitchingBackFromTlsOwnDropsTheSet(t *testing.T) {
+	f := &fakeCertificates{}
+	m := &Manager{Client: certificatesPeer(t, f), Driver: driverWith(&fakeRunner{services: []domain.LabelledService{ownService("dev-repo-own-back", "repo-own-back")}})}
+	// The service being redeployed is the one still labelled own: it does not keep the set.
+	m.Release(context.Background(), "repo-own-back", "dev-repo-own-back")
+	if !reflect.DeepEqual(f.drops, []string{"repo-own-back"}) {
+		t.Fatalf("drops %v", f.drops)
+	}
+}
+
+func TestAnotherEnvironmentStillOnTlsOwnKeepsTheSet(t *testing.T) {
+	f := &fakeCertificates{}
+	r := &fakeRunner{services: []domain.LabelledService{ownService("dev-repo-own-other", "repo-own-other"), ownService("prod-repo-own-other", "repo-own-other")}}
+	m := &Manager{Client: certificatesPeer(t, f), Driver: driverWith(r)}
+	m.Release(context.Background(), "repo-own-other", "dev-repo-own-other")
+	if len(f.drops) != 0 {
+		t.Fatalf("the set is per application, and still in use: %v", f.drops)
+	}
+	// Unlisted services do not keep it: the drop is asked for.
+	m.Driver = driverWith(&fakeRunner{failLs: true})
+	m.Release(context.Background(), "repo-own-other", "dev-repo-own-other")
+	if len(f.drops) != 1 {
+		t.Fatalf("drops %v", f.drops)
+	}
+}
+
+func TestAFailedDropIsOwedAndNeverFails(t *testing.T) {
+	f := &fakeCertificates{deleteStatus: http.StatusForbidden}
+	m := &Manager{Client: certificatesPeer(t, f)}
+	m.Release(context.Background(), "repo-own-owed", "")
+	if !reflect.DeepEqual(f.drops, []string{"repo-own-owed"}) {
+		t.Fatalf("asked, and it failed: %v", f.drops)
+	}
+	if !m.owedDrops["repo-own-owed"] {
+		t.Fatalf("the failed drop is remembered as owed: %v", m.owedDrops)
+	}
+	// Without a client there is nobody to ask.
+	(&Manager{}).Release(context.Background(), "repo-own-owed", "")
+}
+
+// --- PdCertificateRolloutTest -------------------------------------------------------------------
+
+type rollout struct {
+	m          *Manager
+	runner     *fakeRunner
+	envID      string
+	redeployed []string
+	whys       []string
+}
+
+func openPool(t *testing.T) *db.Pool {
+	t.Helper()
+	ctx := context.Background()
+	cfg, err := pgxpool.ParseConfig(pgtest.DSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.Open(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	if _, err := db.Migrate(ctx, pool, migrations.FS, db.MigrateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	return pool
+}
+
+func newRollout(t *testing.T) *rollout {
+	t.Helper()
+	pool := openPool(t)
+	envID := ids.New().String()
+	if _, err := store.New(pool).InsertEnvironment(context.Background(), store.InsertEnvironmentParams{
+		ID: envID, Name: "cert-rollout-" + envID[len(envID)-8:], Network: "qits-net", CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r := &rollout{runner: &fakeRunner{}, envID: envID}
+	r.m = &Manager{Pool: pool, Driver: driverWith(r.runner), QueueRedeploy: func(_ context.Context, app, envName, why string) error {
+		if !strings.HasPrefix(envName, "cert-rollout-") {
+			t.Errorf("redeployed into %q", envName)
+		}
+		r.redeployed = append(r.redeployed, app)
+		r.whys = append(r.whys, why)
+		return nil
+	}}
+	return r
+}
+
+// service mirrors the Java fixture: tls is "", "wildcard" or "own"; reload and serial may be empty.
+func (r *rollout) service(app, reload, serial, tls string) domain.LabelledService {
+	labels := map[string]string{domain.LabelAppName: app, domain.LabelEnvironment: r.envID}
+	if tls != "" {
+		labels[domain.LabelTLS] = tls
+	}
+	if reload != "" {
+		labels[domain.LabelCertificateReload] = reload
+	}
+	if serial != "" {
+		labels[domain.LabelCertificateSerial] = serial
+	}
+	return domain.LabelledService{Service: "dev-" + app, Labels: labels}
+}
+
+func (r *rollout) script(svcs ...domain.LabelledService) { r.runner.services = svcs }
+
+func issued(serial, set string) CertificateIssuedPayload {
+	return CertificateIssuedPayload{Kind: "public", Serial: serial, PreviousSerial: "aa", Names: []string{"*.qits.wohlben.eu"}, Set: set}
+}
+
+func assertRedeployed(t *testing.T, r *rollout, want ...string) {
+	t.Helper()
+	if want == nil {
+		want = []string{}
+	}
+	got := r.redeployed
+	if got == nil {
+		got = []string{}
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("redeployed %v, want %v", got, want)
+	}
+}
+
+func TestAServiceWithoutACertificateIsRedeployedForAnyNameItServes(t *testing.T) {
+	r := newRollout(t)
+	r.script(r.service("fresh", "restart", "", ""))
+	r.m.OnIssued(context.Background(), issued("bb", ""))
+	assertRedeployed(t, r, "fresh")
+	if r.whys[0] != "The certificate bb was issued" {
+		t.Fatalf("why %q", r.whys[0])
+	}
+}
+
+func TestAStagingCertificateRedeploysNothing(t *testing.T) {
+	r := newRollout(t)
+	r.script(r.service("fresh", "restart", "", ""))
+	ev := issued("bb", "")
+	ev.Staging = true
+	r.m.OnIssued(context.Background(), ev)
+	// Neither does another kind of certificate, nor an event without a serial.
+	other := issued("bb", "")
+	other.Kind = "internal"
+	r.m.OnIssued(context.Background(), other)
+	r.m.OnIssued(context.Background(), issued(" ", ""))
+	assertRedeployed(t, r)
+}
+
+func TestAnExpiringSerialRedeploysItsHoldersOnce(t *testing.T) {
+	r := newRollout(t)
+	r.script(
+		r.service("old", "restart", "00AA", ""),
+		r.service("current", "restart", "bb", ""),
+		r.service("memory", "", "aa", ""))
+	ev := CertificateExpiringPayload{Serial: "aa", CurrentSerial: "bb"}
+	r.m.OnExpiring(context.Background(), ev)
+	r.m.OnExpiring(context.Background(), ev)
+	// serials compare as hex; the second event is a dupe
+	assertRedeployed(t, r, "old")
+	if r.whys[0] != "The certificate aa expires; bb is current" {
+		t.Fatalf("why %q", r.whys[0])
+	}
+}
+
+func TestNoNewerSerialRedeploysNothing(t *testing.T) {
+	r := newRollout(t)
+	r.script(r.service("old", "restart", "aa", ""))
+	r.m.OnExpiring(context.Background(), CertificateExpiringPayload{Serial: "aa", CurrentSerial: "AA"})
+	r.m.OnExpiring(context.Background(), CertificateExpiringPayload{Serial: "aa", CurrentSerial: " "})
+	r.m.OnExpiring(context.Background(), CertificateExpiringPayload{Kind: "internal", Serial: "aa", CurrentSerial: "bb"})
+	assertRedeployed(t, r)
+}
+
+func TestEveryTlsServiceIsRedeployedOnANewSerial(t *testing.T) {
+	// Its secrets hold the generation it started with (qits-3261).
+	r := newRollout(t)
+	r.script(
+		r.service("held", "", "aa", "wildcard"),
+		r.service("current", "", "bb", "wildcard"),
+		r.service("plain", "", "", ""))
+	r.m.OnIssued(context.Background(), issued("bb", ""))
+	r.m.OnIssued(context.Background(), issued("bb", ""))
+	// once per serial, never the one that holds it
+	assertRedeployed(t, r, "held")
+	if r.whys[0] != "The certificate bb is new and held holds one generation" {
+		t.Fatalf("why %q", r.whys[0])
+	}
+}
+
+func TestATlsServiceDeployedWithoutACertificateGetsTheFirstOne(t *testing.T) {
+	r := newRollout(t)
+	r.script(r.service("cold", "", "", "wildcard"))
+	r.m.OnIssued(context.Background(), issued("aa", ""))
+	assertRedeployed(t, r, "cold")
+}
+
+func TestAMemoryServiceIsNotRedeployedOnANewSerial(t *testing.T) {
+	r := newRollout(t)
+	r.script(r.service("swaps", "memory", "aa", "wildcard"), r.service("unlabelled", "", "aa", "wildcard"))
+	r.m.OnIssued(context.Background(), issued("bb", ""))
+	assertRedeployed(t, r, "unlabelled")
+}
+
+func TestAMemoryServiceIsNotRedeployedForAnExpiringSerial(t *testing.T) {
+	r := newRollout(t)
+	r.script(r.service("swaps", "memory", "aa", "wildcard"), r.service("restarts", "restart", "aa", "wildcard"))
+	r.m.OnExpiring(context.Background(), CertificateExpiringPayload{Serial: "aa", CurrentSerial: "bb"})
+	assertRedeployed(t, r, "restarts")
+}
+
+func TestAnOwnSerialRedeploysOnlyItsApplication(t *testing.T) {
+	r := newRollout(t)
+	r.script(
+		r.service("qits-public", "", "aa", "own"),
+		r.service("qits-other", "", "aa", "own"),
+		r.service("wild", "", "aa", "wildcard"),
+		r.service("wild-restart", "restart", "aa", "wildcard"))
+	r.m.OnIssued(context.Background(), issued("cc", "qits-public"))
+	r.m.OnIssued(context.Background(), issued("cc", "qits-public"))
+	// its own set alone, once per serial
+	assertRedeployed(t, r, "qits-public")
+}
+
+func TestAWildcardSerialNeverTouchesAnOwnService(t *testing.T) {
+	r := newRollout(t)
+	r.script(
+		r.service("qits-public", "", "aa", "own"),
+		r.service("qits-public-restart", "restart", "aa", "own"),
+		r.service("wild", "", "aa", "wildcard"))
+	r.m.OnIssued(context.Background(), issued("bb", "wildcard"))
+	assertRedeployed(t, r, "wild")
+}
+
+func TestAnEventWithoutASetIsTheWildcards(t *testing.T) {
+	r := newRollout(t)
+	r.script(r.service("qits-public", "", "aa", "own"), r.service("wild", "", "aa", "wildcard"))
+	r.m.OnIssued(context.Background(), issued("bb", " "))
+	assertRedeployed(t, r, "wild")
+}
+
+func TestAnOwnServiceThatReloadsInMemoryIsNotRedeployed(t *testing.T) {
+	r := newRollout(t)
+	r.script(r.service("qits-public", "memory", "aa", "own"), r.service("qits-other", "memory", "aa", "wildcard"))
+	r.m.OnIssued(context.Background(), issued("cc", "qits-public"))
+	assertRedeployed(t, r)
+}
+
+func TestAnExpiringOwnSerialRedeploysOnlyItsHolders(t *testing.T) {
+	r := newRollout(t)
+	r.script(r.service("qits-public", "", "aa", "own"), r.service("wild", "restart", "aa", "wildcard"))
+	r.m.OnExpiring(context.Background(), CertificateExpiringPayload{Kind: "public", Serial: "aa", CurrentSerial: "bb", Set: "qits-public"})
+	assertRedeployed(t, r, "qits-public")
+	r.redeployed = nil
+	r.m.OnExpiring(context.Background(), CertificateExpiringPayload{Serial: "aa", CurrentSerial: "bb"})
+	// the wildcard's expiry reaches the wildcard alone
+	assertRedeployed(t, r, "wild")
+}
+
+func TestRolloutSkipsServicesItCannotPlace(t *testing.T) {
+	r := newRollout(t)
+	unknownEnv := r.service("elsewhere", "restart", "aa", "")
+	unknownEnv.Labels[domain.LabelEnvironment] = "no-such-environment"
+	noApp := r.service("", "restart", "aa", "")
+	r.script(unknownEnv, noApp)
+	r.m.OnIssued(context.Background(), issued("bb", ""))
+	assertRedeployed(t, r)
+}
+
+func TestAFailedRedeployIsLoggedAndTheRolloutGoesOn(t *testing.T) {
+	r := newRollout(t)
+	r.script(r.service("one", "restart", "aa", ""), r.service("two", "restart", "aa", ""))
+	var asked []string
+	r.m.QueueRedeploy = func(_ context.Context, app, _, _ string) error {
+		asked = append(asked, app)
+		return errors.New("queue unavailable")
+	}
+	r.m.OnIssued(context.Background(), issued("bb", ""))
+	if !reflect.DeepEqual(asked, []string{"one", "two"}) {
+		t.Fatalf("asked %v", asked)
+	}
+}
+
+func TestRolloutWithoutItsCollaboratorsDoesNothing(t *testing.T) {
+	r := newRollout(t)
+	r.script(r.service("one", "restart", "aa", ""))
+	queue := r.m.QueueRedeploy
+
+	r.m.QueueRedeploy = nil
+	r.m.OnIssued(context.Background(), issued("bb", ""))
+
+	r.m.QueueRedeploy = queue
+	driver := r.m.Driver
+	r.m.Driver = nil
+	r.m.OnIssued(context.Background(), issued("bb", ""))
+
+	// Services that cannot be listed redeploy nothing.
+	r.m.Driver = driverWith(&fakeRunner{failLs: true})
+	r.m.OnIssued(context.Background(), issued("bb", ""))
+
+	// Neither do environments that cannot be read.
+	r.m.Driver = driver
+	closed := openPool(t)
+	closed.Close()
+	r.m.Pool = closed
+	r.m.OnIssued(context.Background(), issued("bb", ""))
+	assertRedeployed(t, r)
+}
+
+func TestTheDedupeWindowExpires(t *testing.T) {
+	r := newRollout(t)
+	r.script(r.service("one", "restart", "aa", ""))
+	r.m.OnIssued(context.Background(), issued("bb", ""))
+	// Age the remembered rollout past the window: the same serial redeploys again.
+	for k := range r.m.dedupe {
+		r.m.dedupe[k] = time.Now().Add(-DedupeWindow - time.Minute)
+	}
+	r.m.OnIssued(context.Background(), issued("bb", ""))
+	assertRedeployed(t, r, "one", "one")
+}
+
+func TestHeldSerialAndAnyServiceHasCertificate(t *testing.T) {
+	ctx := context.Background()
+	m := &Manager{Driver: driverWith(&fakeRunner{services: []domain.LabelledService{{Service: "dev-a"}, holder("dev-b", " 0a ")}})}
+	if got := m.heldSerial(ctx, "dev-b"); got != " 0a " {
+		t.Fatalf("held serial %q", got)
+	}
+	if got := m.heldSerial(ctx, "dev-missing"); got != "" {
+		t.Fatalf("held serial of a missing service %q", got)
+	}
+	if !m.anyServiceHasCertificate(ctx) {
+		t.Fatal("dev-b holds one")
+	}
+	if (&Manager{Driver: driverWith(&fakeRunner{services: []domain.LabelledService{holder("dev-a", "  ")}})}).anyServiceHasCertificate(ctx) {
+		t.Fatal("a blank serial is no certificate")
+	}
+	if (&Manager{}).heldSerial(ctx, "dev-b") != "" {
+		t.Fatal("no driver holds nothing")
+	}
+}
+
+func TestCertBinding(t *testing.T) {
+	b := certBinding(peers.PublicCert{Serial: "01", Chain: "chain", Key: "key"})
+	want := swarm.ResourceBinding{Name: "certificate", Values: map[string]string{"SERIAL": "01"}, CertPEM: "chain", CertKey: "key"}
+	if !reflect.DeepEqual(b, want) {
+		t.Fatalf("binding %+v", b)
+	}
+}

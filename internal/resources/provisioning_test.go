@@ -51,6 +51,11 @@ func TestProvisioningNoPasswordRotationAndRenameTransfer(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Fixed names: start clean so the test also passes on a repeated run (-count>1).
+	if _, err := pool.Exec(ctx, `DELETE FROM pd_resource WHERE environment_name = 'dev' AND application_name IN ('qits-demo', 'qits-demo-goservice', 'qits-other', 'qits-deployments', 'qits-deployments-goservice')`); err != nil {
+		t.Fatal(err)
+	}
+
 	pg := &fakePgAdmin{}
 	prov := &Provisioner{
 		Pool:           pool,
