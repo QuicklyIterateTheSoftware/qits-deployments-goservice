@@ -501,10 +501,7 @@ func TestQitsPublicsOwnFileParses(t *testing.T) {
 	}
 }
 
-func TestTakesOverPublishesAndTakesHostFrom(t *testing.T) {
-	if got := mustParse(t, "publishes: 47812:47812/udp\ntakes_over_publishes_from: qits-edge-private\n").TakesOverPublishesFrom; got != "qits-edge-private" {
-		t.Errorf("takes_over_publishes_from = %q", got)
-	}
+func TestTakesHostFrom(t *testing.T) {
 	direct := "exposure: private\nroutes: /artifacts\ningress: direct\ntls: wildcard\n"
 	if got := mustParse(t, direct+"host: registry\ntakes_host_from: qits-artifacts\n").TakesHostFrom; got != "qits-artifacts" {
 		t.Errorf("takes_host_from = %q", got)

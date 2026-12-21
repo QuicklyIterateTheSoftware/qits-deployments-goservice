@@ -182,6 +182,8 @@ type Spec struct {
 	StopGracePeriod         time.Duration
 	Replicas                int
 	Memory                  string
+	// ImageDefaults is parsed and checked, so a file that still declares it stays readable, and is
+	// never applied: image_defaults is retired (qits-4310).
 	ImageDefaults           map[string]string
 	ImageDefaultOrder       []string
 	InheritSettings         []string
@@ -196,7 +198,6 @@ type Spec struct {
 	PublicName              bool
 	DNSResolver             bool
 	CertificateReload       CertificateReload
-	TakesOverPublishesFrom  string
 	TakesHostFrom           string
 }
 
@@ -683,11 +684,7 @@ func parseInternal(raw, source string, variantFile bool) (Spec, error) {
 			}
 
 		case "takes_over_publishes_from":
-			v, err := domain.RequireName(val, "takes_over_publishes_from")
-			if err != nil {
-				return Spec{}, fmt.Errorf("%s:%d: %w", source, lineNo, err)
-			}
-			s.TakesOverPublishesFrom = v
+			return Spec{}, fmt.Errorf("%s:%d: takes_over_publishes_from is retired (qits-4310): a deployment no longer takes a published port over from another application. Remove the line; to move a port, first release the application that holds it without that `publishes:` entry", source, lineNo)
 
 		case "takes_host_from":
 			v, err := domain.RequireName(val, "takes_host_from")
@@ -746,14 +743,6 @@ func parseInternal(raw, source string, variantFile bool) (Spec, error) {
 	if s.Exposure == ExposureIsolated {
 		if len(s.Routes) > 0 || len(s.Aliases) > 0 || len(s.Resources) > 0 || s.Ingress != IngressUnset || s.DNSResolver {
 			return Spec{}, fmt.Errorf("%s: exposure: isolated forbids routes, aliases, resources, ingress, and dns_resolver", source)
-		}
-	}
-	if s.TakesOverPublishesFrom != "" {
-		if len(s.Publishes) == 0 {
-			return Spec{}, fmt.Errorf("%s: takes_over_publishes_from requires publishes", source)
-		}
-		if s.Application != "" && s.TakesOverPublishesFrom == s.Application {
-			return Spec{}, fmt.Errorf("%s: takes_over_publishes_from cannot equal application", source)
 		}
 	}
 	if s.TakesHostFrom != "" {

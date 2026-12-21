@@ -6,8 +6,10 @@ package deploy
 // docker CLI and the fake githost.
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strconv"
@@ -359,6 +361,21 @@ func TestADeclaredImageNameIsPulledInsteadOfTheApplicationName(t *testing.T) {
 	h.announce(rel{app: "qits-demo", version: "1.0.0"})
 	if len(h.docker.callsLike("pull", "registry.qits.wohlben.eu/qits/qits-shared:1.0.0")) != 1 {
 		t.Fatalf("pulls %v", h.docker.callsLike("pull"))
+	}
+}
+
+func TestImageDefaultsIsIgnoredWithAWarning(t *testing.T) {
+	h := newHarness(t)
+	var logs bytes.Buffer
+	h.e.Log = slog.New(slog.NewTextHandler(&logs, nil))
+	h.spec("1.0.0", "routes: /demo\nimage_defaults: SOME_KEY=from-the-image\n")
+	h.announce(rel{app: "qits-demo", version: "1.0.0"})
+	if d := h.deployments("qits-demo")[0]; d.Status != "ACTIVE" {
+		t.Fatalf("row %s %s", d.Status, deref(d.Detail))
+	}
+	mustContain(t, logs.String(), "image_defaults is retired and ignored")
+	if create := h.docker.callsLike("service", "create")[0]; strings.Contains(strings.Join(create, " "), "SOME_KEY") {
+		t.Fatalf("applied: %v", create)
 	}
 }
 

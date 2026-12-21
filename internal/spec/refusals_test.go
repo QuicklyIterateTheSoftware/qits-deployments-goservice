@@ -407,10 +407,9 @@ func TestAccessKeyRefusals(t *testing.T) {
 		r("exposure: isolated\nresources: idp:client\n", "exposure: isolated forbids"),
 		r("exposure: isolated\ningress: direct\ntls: wildcard\n", "exposure: isolated forbids"),
 		r("exposure: isolated\ndns_resolver: true\n", "exposure: isolated forbids"),
-		// takes_over_publishes_from names another application and needs ports.
-		r("takes_over_publishes_from: qits-edge-private\n", "takes_over_publishes_from requires publishes"),
-		r("application: qits-gateway\npublishes: 1:1/udp\ntakes_over_publishes_from: qits-gateway\n", "takes_over_publishes_from cannot equal application"),
-		r("publishes: 1:1\ntakes_over_publishes_from: Bad_Name\n", ":2:", "takes_over_publishes_from"),
+		// takes_over_publishes_from is retired (qits-4310), whatever it names.
+		r("publishes: 47812:47812/udp\ntakes_over_publishes_from: qits-edge-private\n", ":2:", "takes_over_publishes_from is retired (qits-4310)", "Remove the line"),
+		r("takes_over_publishes_from: Bad_Name\n", ":1:", "takes_over_publishes_from is retired"),
 		// takes_host_from needs a host and direct ingress, and never the identity provider.
 		r(direct+"takes_host_from: qits-artifacts\n", "takes_host_from requires host, ingress: direct, and public_name: false"),
 		r("exposure: private\nroutes: /a\nhost: registry\ntakes_host_from: qits-artifacts\n", "takes_host_from requires host"),

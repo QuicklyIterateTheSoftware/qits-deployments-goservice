@@ -735,6 +735,10 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 		})
 	}
 
+	if len(s.ImageDefaults) > 0 {
+		e.log().Warn("image_defaults is retired and ignored (qits-4310): remove it from deployments.yml", "application", appName, "version", version)
+	}
+
 	serviceName := domain.WireAlias(tier.Name, appName)
 	// failWith settles the row with everything known of the failure and publishes eventDetail,
 	// which leaves the log tails out.

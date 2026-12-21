@@ -99,33 +99,32 @@ func (a AccessShape) ServesTLS() bool {
 
 // ServiceSpec is the complete desired state passed to Driver.Apply.
 type ServiceSpec struct {
-	ServiceName            string // wire alias, e.g. dev-qits-ci
-	EnvironmentID          string
-	EnvironmentName        string
-	ApplicationID          string // <envId>:<appName>
-	ApplicationName        string
-	Variant                string
-	DeploymentID           string
-	CommitSha              string
-	ImageRef               string
-	AvailableOnEnv         bool
-	Exposure               spec.Exposure
-	PlacementNetwork       string // qits-net or qits-private (empty for isolated)
-	Aliases                []string
-	HealthPath             string
-	HealthCmd              string
-	UpdateOrder            spec.UpdateOrder
-	PublishMode            spec.PublishMode
-	Replicas               int
-	StopGracePeriod        time.Duration
-	Memory                 string
-	CapAdd                 []string
-	Sysctls                []string
-	Volumes                []spec.VolumeSpec
-	Binds                  []spec.BindSpec
-	Publishes              []spec.PublishSpec
-	TakesOverPublishesFrom string
-	RenamedFrom            string
+	ServiceName      string // wire alias, e.g. dev-qits-ci
+	EnvironmentID    string
+	EnvironmentName  string
+	ApplicationID    string // <envId>:<appName>
+	ApplicationName  string
+	Variant          string
+	DeploymentID     string
+	CommitSha        string
+	ImageRef         string
+	AvailableOnEnv   bool
+	Exposure         spec.Exposure
+	PlacementNetwork string // qits-net or qits-private (empty for isolated)
+	Aliases          []string
+	HealthPath       string
+	HealthCmd        string
+	UpdateOrder      spec.UpdateOrder
+	PublishMode      spec.PublishMode
+	Replicas         int
+	StopGracePeriod  time.Duration
+	Memory           string
+	CapAdd           []string
+	Sysctls          []string
+	Volumes          []spec.VolumeSpec
+	Binds            []spec.BindSpec
+	Publishes        []spec.PublishSpec
+	RenamedFrom      string
 	// TakesOverPredecessor is set when the renamed_from predecessor is live in this tier: a
 	// successor that exists without the predecessor's wire alias is recreated once to gain it.
 	TakesOverPredecessor bool
