@@ -60,6 +60,24 @@ func (q *Queries) CountDecidedRequestsForAppVersion(ctx context.Context, arg Cou
 	return count, err
 }
 
+const countDecommissionsSince = `-- name: CountDecommissionsSince :one
+SELECT count(*)
+FROM pd_decommission
+WHERE application_name = $1 AND decommissioned_at > $2
+`
+
+type CountDecommissionsSinceParams struct {
+	ApplicationName  string
+	DecommissionedAt time.Time
+}
+
+func (q *Queries) CountDecommissionsSince(ctx context.Context, arg CountDecommissionsSinceParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countDecommissionsSince, arg.ApplicationName, arg.DecommissionedAt)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countRequestsForAppVersion = `-- name: CountRequestsForAppVersion :one
 SELECT count(*)
 FROM pd_deployment_request
@@ -654,6 +672,38 @@ func (q *Queries) InsertDeploymentRequest(ctx context.Context, arg InsertDeploym
 		&i.HoldIssueResolvedAt,
 		&i.RepoName,
 		&i.RefusalAnnouncedAt,
+	)
+	return i, err
+}
+
+const latestBindingRequestOf = `-- name: LatestBindingRequestOf :one
+SELECT r.repo_id, r.project_id, r.repo_name, r.created_at
+FROM pd_deployment_request r
+JOIN pd_deployment d ON d.id = r.deployment_id
+WHERE r.application_name = $1
+  AND r.repo_name IS NOT NULL
+  AND d.status IN ('ACTIVE', 'SUPERSEDED', 'SCALED_TO_ZERO')
+ORDER BY r.seq DESC
+LIMIT 1
+`
+
+type LatestBindingRequestOfRow struct {
+	RepoID    *string
+	ProjectID *string
+	RepoName  *string
+	CreatedAt time.Time
+}
+
+// The newest request of an application that names its repository and whose
+// deployment is live (qits-3259): the repository the application is bound to.
+func (q *Queries) LatestBindingRequestOf(ctx context.Context, applicationName string) (LatestBindingRequestOfRow, error) {
+	row := q.db.QueryRow(ctx, latestBindingRequestOf, applicationName)
+	var i LatestBindingRequestOfRow
+	err := row.Scan(
+		&i.RepoID,
+		&i.ProjectID,
+		&i.RepoName,
+		&i.CreatedAt,
 	)
 	return i, err
 }

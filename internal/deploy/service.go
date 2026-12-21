@@ -23,6 +23,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/egress"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/hostclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/projectslugs"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/reads"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/resources"
@@ -126,21 +127,24 @@ type specRetry struct {
 
 // Engine is the single-worker deployment orchestrator matching DeployService.java.
 type Engine struct {
-	Pool            *db.Pool
-	Driver          *swarm.Driver
-	Topology        *topology.Service
-	Settings        *settings.Service
-	HostClaims      *hostclaims.Checker
-	SplitCheck      *splitcheck.Checker
-	Resources       *resources.Provisioner
-	DBDrops         *dbdrops.Service
-	Egress          *egress.Service
-	PublicClaims    *publicclaims.Service
-	Certs           *certs.Manager
-	Announcer       *bus.Announcer
-	GitHost         *peers.GitHostClient
-	Artifacts       *peers.ArtifactsClient
-	Projects        *peers.ProjectsClient
+	Pool         *db.Pool
+	Driver       *swarm.Driver
+	Topology     *topology.Service
+	Settings     *settings.Service
+	HostClaims   *hostclaims.Checker
+	SplitCheck   *splitcheck.Checker
+	Resources    *resources.Provisioner
+	DBDrops      *dbdrops.Service
+	Egress       *egress.Service
+	PublicClaims *publicclaims.Service
+	Certs        *certs.Manager
+	Announcer    *bus.Announcer
+	GitHost      *peers.GitHostClient
+	Artifacts    *peers.ArtifactsClient
+	Projects     *peers.ProjectsClient
+	// ProjectSlugs turns a release's project, named by UUID or slug, into the
+	// UUID a request stores; built from Projects when nil.
+	ProjectSlugs    *projectslugs.Slugs
 	Release         *peers.ReleaseClient
 	PlatformDomain  string
 	ImageRepository string
@@ -170,6 +174,9 @@ func NewEngine(e *Engine) *Engine {
 	e.specRetries = map[string]*specRetry{}
 	if e.ImageRepository == "" {
 		e.ImageRepository = "qits"
+	}
+	if e.ProjectSlugs == nil && e.Projects != nil {
+		e.ProjectSlugs = &projectslugs.Slugs{Directory: e.Projects, Log: e.Log}
 	}
 	if e.Tips == nil {
 		e.Tips = &ReleaseTips{Pool: e.Pool}
@@ -488,27 +495,33 @@ func (e *Engine) processRelease(ctx context.Context, in ReleaseInput, heldRows [
 	for i, t := range tiers {
 		envIDs[i] = t.ID
 	}
-	if e.PublicClaims != nil {
-		if refusal := e.PublicClaims.CookieRefusal(ctx, appName, in.Version, envIDs); refusal != "" {
-			e.recordRefusedRequest(ctx, in, appName, refusal)
-			return
+	// The release's repository is the identity the file cannot choose
+	// (qits-3259). A variant is checked below, where its main application is known.
+	if err := e.checkRepositoryBinding(ctx, appName, "", parsed.Volumes, in.Repo, ".config/qits/deployments.yml of "+appName); err != nil {
+		e.refuseInTiers(ctx, in, appName, tiers, parsed, commitSha, "", "["+err.Error()+"]")
+	} else {
+		if e.PublicClaims != nil {
+			if refusal := e.PublicClaims.CookieRefusal(ctx, appName, in.Version, envIDs); refusal != "" {
+				e.recordRefusedRequest(ctx, in, appName, refusal)
+				return
+			}
 		}
-	}
 
-	// Register in service catalog and link to entry tiers.
-	if e.Topology != nil {
-		hp := resolveHealthPath(appName, parsed)
-		_, _, _ = e.Topology.UpsertService(ctx, appName, topology.UpsertServiceRequest{
-			AvailableOnEnv: parsed.AvailableOnEnv,
-			HealthPath:     &hp,
-			EnvironmentIDs: envIDs,
-		})
-	}
+		// Register in service catalog and link to entry tiers.
+		if e.Topology != nil {
+			hp := resolveHealthPath(appName, parsed)
+			_, _, _ = e.Topology.UpsertService(ctx, appName, topology.UpsertServiceRequest{
+				AvailableOnEnv: parsed.AvailableOnEnv,
+				HealthPath:     &hp,
+				EnvironmentIDs: envIDs,
+			})
+		}
 
-	for _, tier := range tiers {
-		depID, queued := e.queueForTier(ctx, in, appName, tier, parsed, commitSha, "")
-		if queued && depID != "" {
-			e.executeDeployment(ctx, depID, appName, tier, parsed, in.Version, commitSha, "")
+		for _, tier := range tiers {
+			depID, queued := e.queueForTier(ctx, in, appName, tier, parsed, commitSha, "")
+			if queued && depID != "" {
+				e.executeDeployment(ctx, depID, appName, tier, parsed, in.Version, commitSha, "")
+			}
 		}
 	}
 	// Process declared variants after main.
@@ -526,6 +539,10 @@ func (e *Engine) processRelease(ctx context.Context, in ReleaseInput, heldRows [
 			continue
 		}
 		vApp := hostclaims.ApplicationName(appName+"-"+variant, vSpec)
+		if err := e.checkRepositoryBinding(ctx, vApp, appName, vSpec.Volumes, in.Repo, vPath+" of "+appName+"@"+in.Version); err != nil {
+			e.refuseInTiers(ctx, in, vApp, tiers, vSpec, vBlob.CommitSha, variant, "[variant "+variant+" unusable: "+err.Error()+"]")
+			continue
+		}
 		if e.Egress != nil {
 			e.Egress.Record(ctx, in.Repo, vApp, in.Version, variant)
 		}
@@ -543,6 +560,7 @@ func (e *Engine) processRelease(ctx context.Context, in ReleaseInput, heldRows [
 
 func (e *Engine) queueForTier(ctx context.Context, in ReleaseInput, appName string, tier store.PdEnvironment, s spec.Spec, commitSha, variant string) (string, bool) {
 	now := time.Now().UTC()
+	storedProject := e.storedProjectID(ctx, in.Repo.ProjectID)
 	var depID string
 	queued := false
 
@@ -637,7 +655,7 @@ func (e *Engine) queueForTier(ctx context.Context, in ReleaseInput, appName stri
 			EnvironmentID:             &tier.ID,
 			PackageName:               in.PackageName,
 			RepoID:                    strPtrOrNil(in.Repo.RepoID),
-			ProjectID:                 strPtrOrNil(in.Repo.ProjectID),
+			ProjectID:                 strPtrOrNil(storedProject),
 			QualityGate:               gate,
 			GateDetail:                gateDetail,
 			DeploymentID:              depIDPtr,
@@ -1311,7 +1329,13 @@ func (e *Engine) ListRequests(ctx context.Context, envID, appName, projectID, re
 			Column2:       appName,
 		})
 	case projectID != "":
-		rows, err = q.ListDeploymentRequestsByProjects(ctx, []string{projectID})
+		// Rows stored under the slug (before qits-4310, or while qits-projects
+		// could not be read) list under the UUID too, and the other way round.
+		forms := []string{projectID}
+		if e.ProjectSlugs != nil {
+			forms = e.ProjectSlugs.FormsOf(ctx, projectID)
+		}
+		rows, err = q.ListDeploymentRequestsByProjects(ctx, forms)
 	case repoID != "" || version != "":
 		if repoID == "" || version == "" {
 			return nil, domain.BadRequest("repoId and version are asked together — a release is a (repository, version) pair")
@@ -1455,6 +1479,13 @@ func (e *Engine) ApproveRequest(ctx context.Context, id, actor string) (Deployme
 			}
 			commitSha = blob.CommitSha
 		}
+	}
+	// The repository binding again (qits-3259): it may have moved while the
+	// request was held. The volume rules were checked when it was released.
+	if conflict := e.bindingConflict(ctx, r.ApplicationName, peers.RepositoryRef{
+		RepoID: deref(r.RepoID), ProjectID: deref(r.ProjectID), RepoName: deref(r.RepoName),
+	}); conflict != "" {
+		return DeploymentRequestDetailResponse{}, domain.Conflict(fmt.Sprintf("The deployment request %s cannot be approved: %s of %s@%s: %s", id, ".config/qits/deployments.yml", r.ApplicationName, r.Version, conflict))
 	}
 
 	now := time.Now().UTC()
@@ -1666,7 +1697,7 @@ func (e *Engine) recordRefusedRequest(ctx context.Context, in ReleaseInput, appN
 	_, _ = store.New(e.Pool).InsertDeploymentRequest(ctx, store.InsertDeploymentRequestParams{
 		ID: ids.New().String(), CausationID: in.CausationID, ApplicationName: appName, Version: in.Version,
 		EnvironmentID: envID, PackageName: in.PackageName, RepoID: strPtrOrNil(in.Repo.RepoID),
-		ProjectID: strPtrOrNil(in.Repo.ProjectID), QualityGate: "UNMET", GateDetail: &reason,
+		ProjectID: strPtrOrNil(e.storedProjectID(ctx, in.Repo.ProjectID)), QualityGate: "UNMET", GateDetail: &reason,
 		CreatedAt: now, GateSettledAt: &now, Priority: in.Priority, DeployHold: in.DeployHold,
 		ReleaseRequestQualifiedID: in.ReleaseRequestQualifiedID, RepoName: strPtrOrNil(in.Repo.RepoName),
 		RefusalAnnouncedAt: &now,
@@ -1692,7 +1723,7 @@ func (e *Engine) refuseUndeclared(ctx context.Context, in ReleaseInput, heldRows
 	_, _ = store.New(e.Pool).InsertDeploymentRequest(ctx, store.InsertDeploymentRequestParams{
 		ID: ids.New().String(), CausationID: in.CausationID, ApplicationName: in.ApplicationName, Version: in.Version,
 		EnvironmentID: envID, PackageName: in.PackageName, RepoID: strPtrOrNil(in.Repo.RepoID),
-		ProjectID: strPtrOrNil(in.Repo.ProjectID), QualityGate: "UNMET", GateDetail: &reason,
+		ProjectID: strPtrOrNil(e.storedProjectID(ctx, in.Repo.ProjectID)), QualityGate: "UNMET", GateDetail: &reason,
 		CreatedAt: now, GateSettledAt: &now, Priority: in.Priority, DeployHold: in.DeployHold,
 		ReleaseRequestQualifiedID: in.ReleaseRequestQualifiedID, RepoName: strPtrOrNil(in.Repo.RepoName),
 	})

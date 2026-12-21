@@ -828,6 +828,84 @@ func CheckVariant(s Spec, variant, mainApp, source string) error {
 	return nil
 }
 
+// volumeApplicationRepositories pins the applications that may claim a guarded
+// shared volume to the one repository allowed to release them, as
+// `<project slug>/<repository name>` (Java VOLUME_APPLICATION_REPOSITORIES, qits-3259).
+var volumeApplicationRepositories = map[string]string{
+	"qits-edge":    "qits/qits-edge-service",
+	"qits-gateway": "qits/qits-gateway-service",
+}
+
+// CheckVolumeReaders refuses a reader-bound shared volume mounted by an
+// application that is neither one of its named readers nor a variant of its
+// owner (Java checkVolumeReaders, qits-3259). mainApp is the main application
+// when the file is a variant, else "". Only the deployer knows the effective
+// application name of a file that does not state it, so it calls this too.
+func CheckVolumeReaders(volumes []VolumeSpec, application, mainApp, source string) error {
+	for _, v := range volumes {
+		if v.Scope != VolumeShared {
+			continue
+		}
+		readers, restricted := readerBoundSharedVolumes[v.Name]
+		if !restricted || readers[application] {
+			continue
+		}
+		owner := ownedSharedVolumes[v.Name]
+		if mainApp != "" && mainApp == owner {
+			continue
+		}
+		names := make([]string, 0, len(readers))
+		for r := range readers {
+			names = append(names, r)
+		}
+		slices.Sort(names)
+		return fmt.Errorf("%s: `volumes` names `%s`, which only %s and variants of %s may mount — it holds a secret of %s, and %s is not one of them (qits-3259)",
+			source, v.Name, strings.Join(names, ", "), owner, owner, application)
+	}
+	return nil
+}
+
+// CheckVolumeRepository refuses a guarded shared volume mounted from the wrong
+// repository (Java checkVolumeRepository, qits-3259): a read-write mount of an
+// owned volume needs the owner's repository, and any mount of a reader-bound
+// one needs the repository of the owner (for the owner's variants) or of the
+// named reader. A read-only mount of an owned volume that binds no readers is
+// not checked. repository is `<project slug>/<repository name>`, or "" when
+// the release did not say, which is refused a guarded mount.
+func CheckVolumeRepository(volumes []VolumeSpec, application, mainApp, repository, source string) error {
+	for _, v := range volumes {
+		if v.Scope != VolumeShared {
+			continue
+		}
+		owner, owned := ownedSharedVolumes[v.Name]
+		if !owned {
+			continue
+		}
+		_, readerBound := readerBoundSharedVolumes[v.Name]
+		if v.ReadOnly && !readerBound {
+			continue
+		}
+		claimant := application
+		if !v.ReadOnly || owner == mainApp {
+			claimant = owner
+		}
+		wanted, pinned := volumeApplicationRepositories[claimant]
+		if pinned && wanted == repository {
+			continue
+		}
+		if !pinned {
+			wanted = "(none)"
+		}
+		came := repository
+		if came == "" {
+			came = "a repository it did not name"
+		}
+		return fmt.Errorf("%s: `volumes` names `%s` as %s, which only the repository %s may release — this release came from %s (qits-3259)",
+			source, v.Name, claimant, wanted, came)
+	}
+	return nil
+}
+
 // PublishesFor substitutes ${QITS_PORT} and checks post-substitution duplicates.
 func (s Spec) PublishesFor(qitsPort int) ([]PublishSpec, error) {
 	out := make([]PublishSpec, 0, len(s.Publishes))
