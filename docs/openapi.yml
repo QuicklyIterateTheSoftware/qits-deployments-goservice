@@ -978,6 +978,8 @@ paths:
     post:
       summary: Move every drifting private service to the current resolver list by
         a rolling update
+      description: Restarts every one of them at once, without waiting for any. One
+        whose update order is stop-first is down until its new task is healthy.
       operationId: alignResolvers
       responses:
         "202":

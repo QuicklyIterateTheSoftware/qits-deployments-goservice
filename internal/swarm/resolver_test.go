@@ -3,6 +3,7 @@ package swarm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -460,8 +461,8 @@ func TestAlignResolverWaitsForThisUpdatesVerdict(t *testing.T) {
 			if (err == nil) != (c.want == "") || (err != nil && !strings.Contains(err.Error(), c.want)) {
 				t.Fatalf("got %v", err)
 			}
-			if r.count("service update") != c.updates {
-				t.Fatalf("calls %v", r.joined())
+			if r.count("service update") != c.updates || errors.Is(err, ErrUpdateInProgress) != (c.updates == 0) {
+				t.Fatalf("got %v, calls %v", err, r.joined())
 			}
 		})
 	}

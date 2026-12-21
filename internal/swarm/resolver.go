@@ -2,6 +2,7 @@ package swarm
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/netip"
 	"slices"
@@ -267,6 +268,7 @@ func (d *Driver) ResolverDrift(ctx context.Context) (ResolverDriftDTO, bool) {
 }
 
 // AlignResolvers applies rolling DNS updates to all rolling-eligible drifted services (skipping self).
+// It waits for none of them, so they all restart at once, stop-first ones included.
 func (d *Driver) AlignResolvers(ctx context.Context) int {
 	drift, ok := d.ResolverDrift(ctx)
 	if !ok || len(drift.Wanted) == 0 {
@@ -311,6 +313,9 @@ func (d *Driver) moveResolvers(ctx context.Context, service string, plan Resolve
 	return nil
 }
 
+// ErrUpdateInProgress is AlignResolver's answer when it touched nothing because another update runs.
+var ErrUpdateInProgress = errors.New("another update is in progress")
+
 // AlignResolver moves one service to the wanted DNS servers and waits for swarm's verdict. The
 // servers are part of the task's spec, so swarm replaces every task, one at a time and in the
 // service's own update order, and puts the old spec back when a new task does not go healthy.
@@ -322,7 +327,7 @@ func (d *Driver) AlignResolver(ctx context.Context, item ResolverServiceItem, wa
 	issued := issuedUpdate{at: time.Now()}
 	issued.before, issued.beforeRead = d.updateStatus(ctx, item.Service)
 	if inProgress(issued.before) {
-		return fmt.Errorf("another update of %s is in progress", item.Service)
+		return fmt.Errorf("%s: %w", item.Service, ErrUpdateInProgress)
 	}
 	if err := d.moveResolvers(ctx, item.Service, plan); err != nil {
 		return err
@@ -362,6 +367,12 @@ func inProgress(st updateStatus) bool {
 	return st.State == "updating" || st.State == "rollback_started"
 }
 
+// MayBeUpdating reports whether an update of the service is under way or its status cannot be read.
+func (d *Driver) MayBeUpdating(ctx context.Context, service string) bool {
+	st, ok := d.updateStatus(ctx, service)
+	return !ok || inProgress(st)
+}
+
 // ResolverServes reports whether the resolver application's one service runs a healthy task and no
 // update of it is under way.
 func (d *Driver) ResolverServes(ctx context.Context, app string) bool {
@@ -373,8 +384,7 @@ func (d *Driver) ResolverServes(ctx context.Context, app string) bool {
 	if len(ids) != 1 {
 		return false
 	}
-	st, ok := d.updateStatus(ctx, ids[0])
-	return ok && !inProgress(st) && d.Observe(ctx, ids[0]).Healthy()
+	return !d.MayBeUpdating(ctx, ids[0]) && d.Observe(ctx, ids[0]).Healthy()
 }
 
 // HoldsOldResolver reports whether a service's DNS servers name an address of the private network
