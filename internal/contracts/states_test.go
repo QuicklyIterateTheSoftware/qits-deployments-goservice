@@ -55,6 +55,14 @@ func (m *mockSwarmRunner) Run(_ context.Context, _ []string, _ string, _ string,
 			return swarm.CmdResult{Stdout: "dns-svc-id\n"}, nil
 		}
 		return swarm.CmdResult{}, nil
+	case strings.HasPrefix(joined, "service inspect --format {{.ID}} "):
+		svc := args[len(args)-1]
+		for _, s := range m.labelled {
+			if s.Service == svc {
+				return swarm.CmdResult{Stdout: svc + "\n"}, nil
+			}
+		}
+		return swarm.CmdResult{ExitCode: 1, Stderr: "Error: no such service: " + svc + "\n"}, nil
 	case strings.Contains(joined, "ContainerSpec.Env"):
 		svc := args[len(args)-1]
 		if env, ok := m.liveEnv[svc]; ok {
@@ -338,6 +346,18 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 	case "an application running in an environment":
 		envID := seedEnv("dev", true)
 		seedActiveApp(envID, "dev", "contract-app", "contract-repo-id", "contract-app", "2026.1.1")
+		// It is running, so swarm lists its service: a retirement reads the access off its labels.
+		b.runner.labelled = []domain.LabelledService{
+			{
+				Service: "dev-contract-app",
+				Labels: map[string]string{
+					domain.LabelEnvironment: envID,
+					domain.LabelAppName:     "contract-app",
+					domain.LabelExposure:    string(spec.ExposurePublic),
+					domain.LabelHosts:       "contract-app",
+				},
+			},
+		}
 		return map[string]string{
 			"applicationId": envID + ":contract-app", "applicationName": "contract-app", "environmentId": envID,
 		}, false
