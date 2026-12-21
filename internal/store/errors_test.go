@@ -172,9 +172,22 @@ func TestEveryQueryFailsOnAClosedPool(t *testing.T) {
 		"UpdateDatabaseMoveState":      func() error { return q.UpdateDatabaseMoveState(ctx, UpdateDatabaseMoveStateParams{}) },
 		"UpdateResourceBoot":           func() error { return q.UpdateResourceBoot(ctx, UpdateResourceBootParams{}) },
 		"UpdateResourceProvisioned":    func() error { return q.UpdateResourceProvisioned(ctx, UpdateResourceProvisionedParams{}) },
+		// resource_drops
+		"ClearResourceDrop":          func() error { _, e := q.ClearResourceDrop(ctx, ""); return e },
+		"DeleteOrphanResourceDrops":  func() error { _, e := q.DeleteOrphanResourceDrops(ctx); return e },
+		"GetResourceDrop":            func() error { _, e := q.GetResourceDrop(ctx, ""); return e },
+		"ListDueResourceDrops":       func() error { _, e := q.ListDueResourceDrops(ctx, at(0)); return e },
+		"ListResourcesOnServer":      func() error { _, e := q.ListResourcesOnServer(ctx, ListResourcesOnServerParams{}); return e },
+		"ListUndroppedKeptDatabases": func() error { _, e := q.ListUndroppedKeptDatabases(ctx); return e },
+		"MarkResourcesForDrop":       func() error { _, e := q.MarkResourcesForDrop(ctx, MarkResourcesForDropParams{}); return e },
+		"MarkRetiredResourcesForDrop": func() error {
+			_, e := q.MarkRetiredResourcesForDrop(ctx, MarkRetiredResourcesForDropParams{})
+			return e
+		},
+		"UnmarkLiveResourceDrops": func() error { _, e := q.UnmarkLiveResourceDrops(ctx); return e },
 	}
-	if len(calls) != 113 {
-		t.Fatalf("expected one entry per generated method (113), have %d", len(calls))
+	if len(calls) != 122 {
+		t.Fatalf("expected one entry per generated method (122), have %d", len(calls))
 	}
 	for name, call := range calls {
 		if err := call(); err == nil {

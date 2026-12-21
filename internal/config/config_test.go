@@ -20,7 +20,7 @@ func clearEnv(t *testing.T) {
 		"GIT_HOST_URL", "EGRESS_URL", "PROJECTS_URL", "RELEASE_URL", "CERTIFICATES_URL", "ARTIFACTS_URL",
 		"DB_RETRY_DEADLINE", "OBSERVE_INTERVAL_SECONDS", "OWED_RELEASE_SWEEP_SECONDS",
 		"HOLD_ISSUE_SWEEP_SECONDS", "CONTAINER_RUNTIME", "REGISTRY_AUTH",
-		"POSTGRES_ADMIN_USERNAME", "POSTGRES_ADMIN_PASSWORD",
+		"POSTGRES_ADMIN_USERNAME", "POSTGRES_ADMIN_PASSWORD", "DATABASE_DROP_HOLD", "DATABASE_DROP_SWEEP_SECONDS",
 	} {
 		t.Setenv("QITS_DEPLOYMENTS_"+tail, "")
 		t.Setenv("QITS_PLATFORM_DEPLOYMENTS_"+tail, "")
@@ -194,5 +194,19 @@ func TestDBRetryDeadline(t *testing.T) {
 	_, err := Load()
 	if err == nil || !strings.Contains(err.Error(), "QITS_DEPLOYMENTS_DB_RETRY_DEADLINE") || !strings.Contains(err.Error(), `"soon"`) {
 		t.Fatalf("an unparsable deadline must stop Load, naming the variable: %v", err)
+	}
+}
+
+func TestDatabaseDropSettings(t *testing.T) {
+	clearEnv(t)
+	cfg := mustLoad(t)
+	if cfg.DatabaseDropHold != nil || cfg.DatabaseDropSweepInterval != time.Hour {
+		t.Fatalf("defaults: hold %q, every %s", cfg.DatabaseDropHold, cfg.DatabaseDropSweepInterval)
+	}
+	t.Setenv("QITS_DEPLOYMENTS_DATABASE_DROP_HOLD", " qits_projects, ,qits_epics ,, qits_ci")
+	t.Setenv("QITS_DEPLOYMENTS_DATABASE_DROP_SWEEP_SECONDS", "60")
+	cfg = mustLoad(t)
+	if strings.Join(cfg.DatabaseDropHold, "|") != "qits_projects|qits_epics|qits_ci" || cfg.DatabaseDropSweepInterval != time.Minute {
+		t.Fatalf("set: hold %q, every %s", cfg.DatabaseDropHold, cfg.DatabaseDropSweepInterval)
 	}
 }

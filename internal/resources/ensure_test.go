@@ -102,6 +102,28 @@ func TestARedeploymentSendsTheRecordedPasswordAndInjectsItBack(t *testing.T) {
 	}
 }
 
+// qits-4313: a deploy before the drop date of a retired application's database keeps it.
+func TestARedeploymentCancelsTheDropOfARetiredDatabase(t *testing.T) {
+	f := newFixture(t)
+	app, database := "prov-back-"+f.t, f.db("prov_back")
+	id := existing(t, f.pool, seed{App: app, Env: f.env, Name: "db", Database: database, Password: "pw"})
+	ctx := context.Background()
+	if _, err := f.pool.Exec(ctx, `INSERT INTO pd_resource_drop (resource_id, drop_after, marked_at, reason) VALUES ($1, now(), now(), 'retired')`, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.ensure(app, "", spec.ExposurePublic, one("db", database)); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := f.pool.QueryRow(ctx, `SELECT count(*) FROM pd_resource_drop WHERE resource_id = $1`, id).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("drop date cleared: %d %v", n, err)
+	}
+	// A second deploy finds no date and clears nothing.
+	if _, err := f.ensure(app, "", spec.ExposurePublic, one("db", database)); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestASelfHealKeepsTheRecordedPasswordAndAReconcileTakesTheFreshOne(t *testing.T) {
 	f := newFixture(t)
 	heal, database := "prov-heal-"+f.t, f.db("prov_heal")

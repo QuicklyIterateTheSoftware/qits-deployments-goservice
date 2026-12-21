@@ -308,6 +308,43 @@ func TestEngineRunSweepsAtStartupAndOnEveryTicker(t *testing.T) {
 	cancel()
 }
 
+// countingSQL counts the retired-database sweeps by their database listings.
+type countingSQL struct{ lists atomic.Int32 }
+
+func (c *countingSQL) Exec(context.Context, string, string, []string) error { return nil }
+func (c *countingSQL) Databases(context.Context, string, string) ([]string, error) {
+	c.lists.Add(1)
+	return nil, nil
+}
+
+// qits-4313: the retired-database sweep runs at boot and on its own timer.
+func TestTheRetiredDatabaseSweepRunsAtBootAndOnItsTimer(t *testing.T) {
+	for _, every := range []time.Duration{0, 3 * time.Millisecond} {
+		h := newHarness(t)
+		sql := &countingSQL{}
+		h.e.DBMoves.ServerSQL = sql
+		h.e.DropSweepEvery = every
+		ctx, cancel := context.WithCancel(h.ctx)
+		h.e.Run(ctx)
+		// One environment, two servers: each sweep lists two servers.
+		want := int32(2)
+		if every > 0 {
+			want = 6
+		}
+		waitFor(t, func() bool { return sql.lists.Load() >= want })
+		done := make(chan struct{})
+		h.e.Enqueue(func(context.Context) { close(done) })
+		<-done
+		cancel()
+		if every == 0 {
+			time.Sleep(20 * time.Millisecond)
+			if got := sql.lists.Load(); got != 2 {
+				t.Fatalf("without a timer the sweep runs once at boot: %d listings", got)
+			}
+		}
+	}
+}
+
 func TestTheRunLoopRunsOptionalSweepersOnlyWhenWired(t *testing.T) {
 	h := newHarness(t)
 	h.e.Resources, h.e.Egress, h.e.DBMoves, h.e.PublicClaims, h.e.SplitCheck = nil, nil, nil, nil, nil

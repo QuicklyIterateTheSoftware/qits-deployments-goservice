@@ -50,6 +50,9 @@ type fakeDocker struct {
 	runResult  swarm.CmdResult
 	runErr     error
 	waitOut    string
+	logsOut    string // output of a plain `logs <name>`
+	logsFails  bool
+	logsErr    error
 }
 
 func (d *fakeDocker) Run(_ context.Context, env []string, _ string, _ string, args ...string) (swarm.CmdResult, error) {
@@ -78,6 +81,15 @@ func (d *fakeDocker) Run(_ context.Context, env []string, _ string, _ string, ar
 		}
 		return swarm.CmdResult{Stdout: out}, nil
 	case "logs":
+		if len(args) == 2 {
+			if d.logsErr != nil {
+				return swarm.CmdResult{}, d.logsErr
+			}
+			if d.logsFails {
+				return swarm.CmdResult{ExitCode: 1, Stderr: "no such container admin-pw"}, nil
+			}
+			return swarm.CmdResult{Stdout: d.logsOut}, nil
+		}
 		return swarm.CmdResult{Stdout: "ERROR: database is being accessed by other users admin-pw"}, nil
 	case "rm":
 		return swarm.CmdResult{}, nil

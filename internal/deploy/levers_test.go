@@ -474,6 +474,13 @@ func TestAnActiveApplicationIsRetiredCompletely(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	dbName := "qits_x"
+	resID := ids.New().String()
+	if _, err := h.q.InsertResource(h.ctx, store.InsertResourceParams{ID: resID, ApplicationName: "qits-x", EnvironmentName: &h.env.Name, ResourceName: "db",
+		ResourceType: "postgresql", DatabaseName: &dbName, RoleName: &dbName, Password: "pw", CreatedAt: time.Now(), Server: "private"}); err != nil {
+		t.Fatal(err)
+	}
+
 	res, err := h.e.Retire(h.ctx, h.appID("qits-x"), "alice")
 	if err != nil {
 		t.Fatal(err)
@@ -507,6 +514,14 @@ func TestAnActiveApplicationIsRetiredCompletely(t *testing.T) {
 	}
 	if calls := h.certSrv.recorded(); len(calls) != 1 || calls[0].Method != http.MethodDelete {
 		t.Fatalf("own certificate released: %+v", calls)
+	}
+	// qits-4313: the database stays for now, with a drop date seven days out.
+	drop, err := h.q.GetResourceDrop(h.ctx, resID)
+	if err != nil || drop.Reason != "retired" || time.Until(drop.DropAfter) < 7*24*time.Hour-time.Minute {
+		t.Fatalf("drop date %+v %v", drop, err)
+	}
+	if _, err := h.q.GetResourceOne(h.ctx, store.GetResourceOneParams{ApplicationName: "qits-x", EnvironmentName: &h.env.Name, ResourceName: "db"}); err != nil {
+		t.Fatalf("the row stays until the date: %v", err)
 	}
 }
 
