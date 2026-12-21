@@ -6,6 +6,7 @@ package deploy
 // the deployer puts its last ACTIVE version back.
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/hostclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
@@ -85,22 +87,68 @@ func (e *Engine) declaredBy(ctx context.Context, row store.PdDeployment) (spec.S
 	if err != nil {
 		return spec.Spec{}, err
 	}
-	variant := deref(req.Variant)
-	path := ".config/qits/deployments.yml"
-	parse := spec.Parse
-	if variant != "" {
-		path, parse = ".config/qits/deployments."+variant+".yml", spec.ParseVariant
-	}
-	blob, err := e.GitHost.ReadBlob(ctx, peers.RepositoryRef{
-		RepoID: deref(req.RepoID), ProjectID: deref(req.ProjectID), RepoName: deref(req.RepoName),
-	}, "refs/tags/"+*row.Version, path)
+	s, _, found, err := e.releasedSpec(ctx, req, *row.Version)
 	if err != nil {
 		return spec.Spec{}, err
 	}
-	if !blob.Found {
-		return spec.Spec{}, errors.New("its release has no " + path)
+	if !found {
+		return spec.Spec{}, errors.New("its release has no " + specPathOf(deref(req.Variant)))
 	}
-	return parse(blob.Content, path+" of "+row.ApplicationName)
+	return s, nil
+}
+
+func specPathOf(variant string) string {
+	if variant != "" {
+		return ".config/qits/deployments." + variant + ".yml"
+	}
+	return ".config/qits/deployments.yml"
+}
+
+// releasedSpec is the deployments.yml, main or variant, that the release behind req declares at
+// version, and its commit. found is false when the release has none.
+func (e *Engine) releasedSpec(ctx context.Context, req store.PdDeploymentRequest, version string) (s spec.Spec, commitSha string, found bool, err error) {
+	repo := peers.RepositoryRef{RepoID: deref(req.RepoID), ProjectID: deref(req.ProjectID), RepoName: deref(req.RepoName)}
+	read := func(variant string) (spec.Spec, string, bool, error) {
+		path, parse := specPathOf(variant), spec.Parse
+		if variant != "" {
+			parse = spec.ParseVariant
+		}
+		blob, err := e.GitHost.ReadBlob(ctx, repo, "refs/tags/"+version, path)
+		if err != nil || !blob.Found {
+			return spec.Spec{}, "", false, err
+		}
+		s, err := parse(blob.Content, path+" of "+req.ApplicationName)
+		return s, blob.CommitSha, err == nil, err
+	}
+	variant := deref(req.Variant)
+	if s, commitSha, found, err = read(variant); err != nil || !found || variant == "" || s.Image != "" {
+		return s, commitSha, found, err
+	}
+	// A variant runs its main application's image, which the main file names.
+	main, _, declared, err := read("")
+	if err != nil {
+		return spec.Spec{}, "", false, err
+	}
+	if !declared {
+		return spec.Spec{}, "", false, errors.New("its release has no " + specPathOf("") + ", which names the image of its variants")
+	}
+	released := deref(req.RepoName)
+	if pkg := PackageAppName(deref(req.PackageName)); pkg != "" {
+		released = pkg
+	} else if rows, rErr := store.New(e.Pool).ListDeploymentRequestsByRepoVersion(ctx, store.ListDeploymentRequestsByRepoVersionParams{
+		RepoID: req.RepoID, Version: version,
+	}); rErr == nil && len(rows) > 0 {
+		released = rows[0].ApplicationName // the main application's own request
+	}
+	if s.Image = imageOfVariant(s, main, hostclaims.ApplicationName(released, main)); s.Image == "" {
+		return spec.Spec{}, "", false, errors.New("the main application of its variant " + variant + " is not on record, so the image is unknown")
+	}
+	return s, commitSha, true, nil
+}
+
+// imageOfVariant is the image a variant runs: its own image:, else the main application's.
+func imageOfVariant(variant, main spec.Spec, mainApp string) string {
+	return cmp.Or(variant.Image, main.Image, mainApp)
 }
 
 // rollBackResolver puts the place's last ACTIVE deployment back over the failed one's service and

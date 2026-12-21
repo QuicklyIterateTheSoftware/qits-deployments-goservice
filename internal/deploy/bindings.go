@@ -150,7 +150,7 @@ func (e *Engine) refuseInTiers(ctx context.Context, in ReleaseInput, appName str
 		}
 		if e.Announcer != nil {
 			envName, envID := tier.Name, tier.ID
-			_ = e.Announcer.DeploymentFailed(ctx, domain.DeploymentFailedEvent{
+			_ = e.Announcer.DeploymentFailed(causedBy(ctx, in.CausationID), domain.DeploymentFailedEvent{
 				ApplicationName: appName,
 				CommitSha:       strPtrOrNil(commitSha),
 				DeploymentID:    &depID,

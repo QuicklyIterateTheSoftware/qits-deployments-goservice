@@ -5,13 +5,16 @@ package deploy
 import (
 	"strings"
 	"testing"
+
+	"qits.wohlben.eu/qits-integrations-golib/ids"
 )
 
 const obsImage = "registry.qits.wohlben.eu/qits/qits-obs:"
 
 func TestAFailedLatestRowWhoseOwnContainerIsHealthyIsRecoveredAndAnnouncedOnce(t *testing.T) {
 	h := newHarness(t)
-	failed := h.seedDeployment(depSeed{app: "qits-obs", status: "FAILED", version: "1.0.0", container: "dev-qits-obs", detail: "[container exited]", routes: "/recovered"})
+	cause := ids.New().String()
+	failed := h.seedDeployment(depSeed{app: "qits-obs", status: "FAILED", version: "1.0.0", container: "dev-qits-obs", detail: "[container exited]", routes: "/recovered", causation: cause})
 	h.docker.put("dev-qits-obs", &fakeSvc{Image: obsImage + "1.0.0", Tasks: "Running 1 second ago"})
 
 	h.e.Observer.ObserveOnce(h.ctx)
@@ -27,6 +30,9 @@ func TestAFailedLatestRowWhoseOwnContainerIsHealthyIsRecoveredAndAnnouncedOnce(t
 	active := h.events.named("DeploymentActive")
 	if len(active) != 1 {
 		t.Fatalf("events %v", h.events.names())
+	}
+	if active[0].Parent != cause {
+		t.Fatalf("the build's trace edge is kept: parent %q", active[0].Parent)
 	}
 	p := active[0].Payload
 	if p["version"] != "1.0.0" || p["containerName"] != "dev-qits-obs" || p["environmentName"] != "dev" {
@@ -116,10 +122,8 @@ func TestARecoveredRowWhoseServiceCarriesItsDeploymentLabelIsAnnounced(t *testin
 	}
 }
 
-func TestAGoneOrStoppedRowWhoseContainerCameBackIsRecovered(t *testing.T) {
-	// The Java service also announced these recoveries (qits-4270); the Go port announces
-	// only FAILED -> ACTIVE (observer.go fromFailed), reported as a bug, so only the
-	// row transition is asserted here.
+func TestAGoneOrStoppedRowWhoseContainerCameBackIsRecoveredAndAnnouncedOnce(t *testing.T) {
+	// qits-4270: its first DeploymentActive may have been lost, and nothing else says it is live.
 	for _, status := range []string{"GONE", "SCALED_TO_ZERO"} {
 		t.Run(status, func(t *testing.T) {
 			h := newHarness(t)
@@ -130,7 +134,21 @@ func TestAGoneOrStoppedRowWhoseContainerCameBackIsRecovered(t *testing.T) {
 			if got.Status != "ACTIVE" || !strings.Contains(deref(got.Detail), "recovered by observation") {
 				t.Fatalf("row %+v", got)
 			}
+			h.e.Observer.ObserveOnce(h.ctx)
+			if n := len(h.events.named("DeploymentActive")); n != 1 {
+				t.Fatalf("announced %d times", n)
+			}
 		})
+	}
+}
+
+func TestAGoneRowWhoseServiceRunsAnotherImageIsNotAnnounced(t *testing.T) {
+	h := newHarness(t)
+	h.seedDeployment(depSeed{app: "qits-obs", status: "GONE", version: "1.0.0", container: "dev-qits-obs"})
+	h.docker.put("dev-qits-obs", &fakeSvc{Image: obsImage + "0.9.0", Tasks: "Running"})
+	h.e.Observer.ObserveOnce(h.ctx)
+	if len(h.events.named("DeploymentActive")) != 0 {
+		t.Fatal("another image is not this version live")
 	}
 }
 

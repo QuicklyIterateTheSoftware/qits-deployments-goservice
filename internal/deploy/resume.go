@@ -181,7 +181,7 @@ func (e *Engine) settleAdopted(ctx context.Context, a adoptedRow, conv swarm.Con
 		if req, err := store.New(e.Pool).FindDeploymentRequestByDeploymentID(ctx, &r.ID); err == nil {
 			variant = req.Variant
 		}
-		_ = e.Announcer.DeploymentFailed(ctx, domain.DeploymentFailedEvent{
+		_ = e.Announcer.DeploymentFailed(causedBy(ctx, r.CausationID), domain.DeploymentFailedEvent{
 			ApplicationName: r.ApplicationName, CommitSha: r.CommitSha, DeploymentID: &r.ID, Detail: &eventDetail,
 			EnvironmentID: r.EnvironmentID, EnvironmentName: strPtrOrNil(a.tier.Name), FinishedAt: now, RunID: r.RunID,
 			Status: status, Variant: variant, Version: deref(r.Version),

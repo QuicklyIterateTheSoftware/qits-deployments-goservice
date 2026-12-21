@@ -104,6 +104,8 @@ func TestAnApprovalQueuesTheDeploymentAndTheWorkerRunsIt(t *testing.T) {
 func TestAnApprovalWithoutAnActorIsAnOperatorsAndReadsAVariantFile(t *testing.T) {
 	h := newHarness(t)
 	h.git.file("1.0.0", ".config/qits/deployments.private.yml", "exposure: private\n", "sha-v")
+	h.spec("1.0.0", "routes: /edge\nvariants: private\n")
+	h.seedRequest(reqSeed{app: "qits-edge", version: "1.0.0", repo: "repo-edge", settled: true})
 	req := h.seedRequest(reqSeed{app: "qits-edge-private", version: "1.0.0", repo: "repo-edge", variant: "private", gate: "UNMET", hold: true})
 	res, err := h.e.ApproveRequest(h.ctx, req.ID, "  ")
 	if err != nil {
@@ -115,6 +117,10 @@ func TestAnApprovalWithoutAnActorIsAnOperatorsAndReadsAVariantFile(t *testing.T)
 	h.drain()
 	if d := h.deployment(res.Deployment.ID); d.Status != "ACTIVE" {
 		t.Fatalf("row %+v", d)
+	}
+	// Neither file names the application, so the main one's own request does.
+	if pulls := h.docker.callsLike("pull"); len(pulls) != 1 || !strings.HasSuffix(pulls[0][1], "/qits/qits-edge:1.0.0") {
+		t.Fatalf("pulls %v", pulls)
 	}
 }
 

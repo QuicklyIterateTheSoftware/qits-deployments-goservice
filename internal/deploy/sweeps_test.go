@@ -21,7 +21,8 @@ import (
 func TestAStartingRowWhoseServiceRunsItsDeploymentIsAdoptedAndItsPredecessorDecommissioned(t *testing.T) {
 	h := newHarness(t)
 	pred := h.seedDeployment(depSeed{app: "qits-deployments", status: "ACTIVE", version: "1.0.0", container: "dev-qits-deployments"})
-	row := h.seedDeployment(depSeed{app: "qits-deployments", status: "STARTING", version: "1.0.1", container: "dev-qits-deployments", routes: "/deployments", nav: "system.Deployments:2=ui"})
+	cause := ids.New().String()
+	row := h.seedDeployment(depSeed{app: "qits-deployments", status: "STARTING", version: "1.0.1", container: "dev-qits-deployments", routes: "/deployments", nav: "system.Deployments:2=ui", causation: cause})
 	h.docker.put("dev-qits-deployments", &fakeSvc{Image: "registry/x@sha256:1", DeploymentID: row.ID, Tasks: "Running",
 		Labels: map[string]string{domain.LabelExposure: "private", domain.LabelIngress: "direct", domain.LabelPublicName: "true"}})
 
@@ -37,6 +38,9 @@ func TestAStartingRowWhoseServiceRunsItsDeploymentIsAdoptedAndItsPredecessorDeco
 	active := h.events.named("DeploymentActive")
 	if len(active) != 1 {
 		t.Fatalf("events %v", h.events.names())
+	}
+	if active[0].Parent != cause {
+		t.Fatalf("parent %q, want the row's cause", active[0].Parent)
 	}
 	p := active[0].Payload
 	if p["exposure"] != "private" || p["ingress"] != "direct" || p["publicName"] != true || p["environmentName"] != "dev" {

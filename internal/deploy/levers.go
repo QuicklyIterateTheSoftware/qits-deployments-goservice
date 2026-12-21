@@ -392,6 +392,7 @@ func (e *Engine) Rollback(ctx context.Context, applicationID string, req *Rollba
 			DeploymentID:    active.ID,
 			EnvironmentID:   tier.ID,
 			EnvironmentName: tier.Name,
+			EventID:         eventID,
 			FromVersion:     fromVer,
 			ProjectID:       reqRow.ProjectID,
 			Reason:          reason,
@@ -721,18 +722,16 @@ func (e *Engine) resolveActiveForAction(ctx context.Context, applicationID, appN
 func (e *Engine) redeployOne(ctx context.Context, depID, appName string, tier store.PdEnvironment, reqRow store.PdDeploymentRequest, version string, causationID *string) {
 	parsed := spec.Defaults()
 	commitSha := ""
+	unreadable := ""
 	if e.GitHost != nil {
-		path := ".config/qits/deployments.yml"
-		if reqRow.Variant != nil && *reqRow.Variant != "" {
-			path = ".config/qits/deployments." + *reqRow.Variant + ".yml"
-		}
-		if blob, err := e.GitHost.ReadBlob(ctx, peers.RepositoryRef{
-			RepoID: deref(reqRow.RepoID), ProjectID: deref(reqRow.ProjectID), RepoName: deref(reqRow.RepoName),
-		}, "refs/tags/"+version, path); err == nil && blob.Found {
-			if p, pErr := spec.Parse(blob.Content, path); pErr == nil {
-				parsed = p
-				commitSha = blob.CommitSha
-			}
+		s, sha, found, err := e.releasedSpec(ctx, reqRow, version)
+		switch {
+		case err != nil:
+			unreadable = err.Error()
+		case !found:
+			unreadable = "the release has no " + specPathOf(deref(reqRow.Variant))
+		default:
+			parsed, commitSha = s, sha
 		}
 	}
 	now := time.Now().UTC()
@@ -751,7 +750,28 @@ func (e *Engine) redeployOne(ctx context.Context, depID, appName string, tier st
 		e.log().Error("failed inserting redeploy row", "application", appName, "error", err)
 		return
 	}
+	// The defaults in place of a file that could not be read would take the live service's TLS,
+	// routes, volumes and resources away.
+	if unreadable != "" {
+		e.refuseRedeploy(ctx, depID, appName, tier, version, deref(reqRow.Variant), causationID,
+			"[not redeployed: the deployments.yml of "+appName+"@"+version+" could not be read: "+unreadable+"; nothing was changed]")
+		return
+	}
 	e.executeDeployment(ctx, depID, appName, tier, parsed, version, commitSha, deref(reqRow.Variant))
+}
+
+func (e *Engine) refuseRedeploy(ctx context.Context, depID, appName string, tier store.PdEnvironment, version, variant string, causationID *string, detail string) {
+	now := time.Now().UTC()
+	e.log().Warn("refusing a redeploy", "application", appName, "version", version, "detail", detail)
+	_ = store.New(e.Pool).UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
+		ID: depID, Status: "FAILED", Detail: &detail, FinishedAt: &now,
+	})
+	if e.Announcer != nil {
+		_ = e.Announcer.DeploymentFailed(causedBy(ctx, causationID), domain.DeploymentFailedEvent{
+			ApplicationName: appName, DeploymentID: &depID, Detail: &detail, EnvironmentID: &tier.ID, EnvironmentName: &tier.Name,
+			FinishedAt: now, Status: "FAILED", Variant: strPtrOrNil(variant), Version: version,
+		})
+	}
 }
 
 // QueueRedeployLive queues a live redeploy of (app, envName) for rollout hooks (certs, egress, public-name).

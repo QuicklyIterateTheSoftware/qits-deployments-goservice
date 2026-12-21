@@ -17,7 +17,8 @@ import (
 const strikesToDemote = 2
 
 // Observer polls live Swarm services and reconciles ACTIVE / FAILED / GONE / SCALED_TO_ZERO rows,
-// including qits-4270 (emitting DeploymentActive on every FAILED -> ACTIVE observation recovery).
+// including qits-4270 (emitting DeploymentActive on every recovery by observation, whatever the row
+// was before: a GONE or SCALED_TO_ZERO row may never have been heard when it first went ACTIVE).
 type Observer struct {
 	Engine *Engine
 
@@ -62,7 +63,7 @@ func (o *Observer) ObserveOnce(ctx context.Context) {
 				if r.Status == "FAILED" && !o.serves(ctx, r, cname) {
 					continue
 				}
-				fromFailed := false
+				flipped := false
 				err := domain.InTx(ctx, o.Engine.Pool, func(tx pgx.Tx) error {
 					tq := store.New(tx)
 					cur, err := tq.GetDeploymentByID(ctx, r.ID)
@@ -72,7 +73,6 @@ func (o *Observer) ObserveOnce(ctx context.Context) {
 					if cur.Status != "FAILED" && cur.Status != "GONE" && cur.Status != "SCALED_TO_ZERO" {
 						return nil
 					}
-					fromFailed = (cur.Status == "FAILED")
 					_ = tq.DecommissionActiveDeploymentsForPlace(ctx, store.DecommissionActiveDeploymentsForPlaceParams{
 						ApplicationName: cur.ApplicationName, EnvironmentID: cur.EnvironmentID, FinishedAt: &at, ID: cur.ID,
 					})
@@ -82,6 +82,7 @@ func (o *Observer) ObserveOnce(ctx context.Context) {
 					if cur.Detail != nil && *cur.Detail != "" {
 						detail = stamp + "\n" + *cur.Detail
 					}
+					flipped = true
 					return tq.UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
 						ID: cur.ID, Status: "ACTIVE", Detail: &detail, FinishedAt: &at,
 					})
@@ -89,8 +90,7 @@ func (o *Observer) ObserveOnce(ctx context.Context) {
 				if err == nil {
 					recovered[domain.ApplicationKeyOf(r.EnvironmentID, r.ApplicationName)] = true
 				}
-				if err == nil && fromFailed {
-					// qits-4270: emit DeploymentActive on recovery from FAILED.
+				if err == nil && flipped {
 					if cur, gErr := q.GetDeploymentByID(ctx, r.ID); gErr == nil {
 						if cur.UpstreamPort != nil && cur.Version != nil {
 							if info, ok := o.Engine.Driver.RunningImage(ctx, cname); ok && ((info.DeploymentID != "" && info.DeploymentID == cur.ID) || imageCarriesTag(info.Image, *cur.Version)) {

@@ -618,6 +618,74 @@ func TestCertificates(t *testing.T) {
 		}
 		mustContain(t, deref(d.Detail), "certificate unavailable")
 	})
+	t.Run("services that cannot be listed are no cold boot", func(t *testing.T) {
+		h := newHarness(t)
+		h.certSrv.handle(jsonReply(503, map[string]string{}))
+		h.docker.put("dev-qits-demo", &fakeSvc{Tasks: "Running", Labels: map[string]string{domain.LabelCertificateSerial: "01", domain.LabelTLS: "wildcard"}})
+		h.docker.setScript(func(args []string) (swarm.CmdResult, bool) {
+			if args[0] == "service" && args[1] == "ls" {
+				return failRes("daemon busy"), true
+			}
+			return swarm.CmdResult{}, false
+		})
+		h.spec("1.0.0", "routes: /demo\ningress: direct\ntls: wildcard\n")
+		h.announce(rel{app: "qits-demo", version: "1.0.0"})
+		d := h.deployments("qits-demo")[0]
+		if d.Status != "FAILED" || len(h.docker.callsLike("service", "update")) != 0 {
+			t.Fatalf("the live service keeps its certificate: %s %v", d.Status, h.docker.callsLike("service"))
+		}
+		mustContain(t, deref(d.Detail), "could not be listed")
+	})
+	t.Run("switching back from tls own drops the set, and a failed drop is tried again", func(t *testing.T) {
+		h := newHarness(t)
+		deletes, status := 0, 500
+		h.certSrv.handle(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodDelete {
+				deletes++
+				w.WriteHeader(status)
+				return
+			}
+			jsonReply(200, cert)(w, r)
+		})
+		live := func(tls string) {
+			h.docker.put("dev-qits-demo", &fakeSvc{Tasks: "Running", Labels: map[string]string{domain.LabelTLS: tls, domain.LabelAppName: "qits-demo"}})
+		}
+		deploy := func(version string) {
+			h.spec(version, "routes: /demo\ningress: direct\ntls: wildcard\n")
+			h.announce(rel{app: "qits-demo", version: version})
+			if d := h.deployments("qits-demo")[0]; d.Status != "ACTIVE" {
+				t.Fatalf("a drop never fails a deployment: %s %s", d.Status, deref(d.Detail))
+			}
+		}
+		live("own")
+		deploy("1.0.0")
+		live("wildcard")
+		status = 204
+		deploy("1.0.1")
+		deploy("1.0.2")
+		if deletes != 2 {
+			t.Fatalf("asked, asked again while owed, then no more: %d", deletes)
+		}
+	})
+}
+
+func TestASpecThePlatformCannotHonourFailsBeforeAnythingIsPulled(t *testing.T) {
+	for _, c := range []struct{ app, spec, want string }{
+		{"qits-demo", "publishes: 127.0.0.1:9000:9000\n", "cannot publish 9000 on 127.0.0.1"},
+		// Its file names neither itself nor its predecessor, so only the deployer knows.
+		{"qits-certificates-goservice", "routes: /c\ntls: own\n", "tls: own cannot be declared by the certificates service"},
+		{"qits-certs-next", "routes: /c\ntls: own\n", "tls: own cannot be declared by the certificates service"},
+	} {
+		h := newHarness(t)
+		h.e.Certs.CertificatesApp = "qits-certs-next"
+		h.spec("1.0.0", c.spec)
+		h.announce(rel{app: c.app, version: "1.0.0"})
+		d := h.deployments(c.app)[0]
+		if d.Status != "FAILED" || len(h.docker.callsLike("pull")) != 0 {
+			t.Fatalf("%s: %s, pulls %v", c.app, d.Status, h.docker.callsLike("pull"))
+		}
+		mustContain(t, deref(d.Detail), c.want)
+	}
 }
 
 func TestTheSettingsOfThePlaceBecomeTheServicesEnvironment(t *testing.T) {
@@ -656,6 +724,14 @@ func TestTrustAnchorsAreHandedToTheService(t *testing.T) {
 	mustContain(t, strings.Join(argsAfter(create, "--env"), "\n"), domain.EnvTrustAnchors+"=")
 }
 
+func pulledImages(h *harness) []string {
+	var out []string
+	for _, argv := range h.docker.callsLike("pull") {
+		out = append(out, strings.TrimPrefix(argv[1], "registry.qits.wohlben.eu/qits/"))
+	}
+	return out
+}
+
 func TestVariants(t *testing.T) {
 	t.Run("a release with a variant deploys one image as two applications", func(t *testing.T) {
 		h := newHarness(t)
@@ -669,11 +745,8 @@ func TestVariants(t *testing.T) {
 		if len(v) != 1 || v[0].Status != "ACTIVE" || deref(v[0].CommitSha) != "sha-v" {
 			t.Fatalf("variant %+v", v)
 		}
-		// Java pulled the MAIN image for both applications; the Go port pulls the
-		// variant's own name (reported as a bug, see the qits-4297 report), so the
-		// image reference is deliberately not asserted here.
-		if len(h.docker.callsLike("pull")) != 2 {
-			t.Fatal("each application pulls once")
+		if got := pulledImages(h); !slices.Equal(got, []string{"qits-edge:1.0.0", "qits-edge:1.0.0"}) {
+			t.Fatalf("both run the main application's image: %v", got)
 		}
 		// A release's own requests leave out its variants; the main one names them.
 		reqs := h.requests("qits-edge")
@@ -683,6 +756,16 @@ func TestVariants(t *testing.T) {
 		vreqs := h.requests("qits-edge-private")
 		if len(vreqs) != 1 || deref(vreqs[0].Variant) != "private" || len(vreqs[0].Variants) != 0 {
 			t.Fatalf("variant request %+v", vreqs)
+		}
+	})
+	t.Run("a variant runs its own image, else the one the main file names", func(t *testing.T) {
+		h := newHarness(t)
+		h.spec("1.0.0", "routes: /edge\nimage: qits-edge-image\nvariants: private,other\n")
+		h.git.file("1.0.0", ".config/qits/deployments.private.yml", "exposure: private\n", "sha-v")
+		h.git.file("1.0.0", ".config/qits/deployments.other.yml", "exposure: private\nimage: qits-other-image\n", "sha-o")
+		h.announce(rel{app: "qits-edge", version: "1.0.0"})
+		if got := pulledImages(h); !slices.Equal(got, []string{"qits-edge-image:1.0.0", "qits-edge-image:1.0.0", "qits-other-image:1.0.0"}) {
+			t.Fatalf("pulled %v", got)
 		}
 	})
 	t.Run("a broken or missing variant file never stops the main deployment", func(t *testing.T) {
@@ -851,6 +934,12 @@ func TestEachDeploymentCarriesTheCauseThatProducedIt(t *testing.T) {
 	if len(d) != 1 || deref(d[0].CausationID) != eventID {
 		t.Fatalf("rows %+v", d)
 	}
+	for _, ev := range h.events.all() {
+		if ev.Parent != eventID {
+			t.Fatalf("every event of one deployment names the same cause: %s has %q", ev.Name, ev.Parent)
+		}
+	}
+	h.events.reset()
 	r, _ := h.q.GetDeploymentRequestByID(h.ctx, h.requests("qits-demo")[0].ID)
 	if deref(r.CausationID) != eventID {
 		t.Fatalf("request causation %v", r.CausationID)
@@ -860,6 +949,9 @@ func TestEachDeploymentCarriesTheCauseThatProducedIt(t *testing.T) {
 	h.announce(rel{app: "qits-demo", version: "1.0.1"})
 	if h.deployments("qits-demo")[0].CausationID != nil {
 		t.Fatal("manual deployment should be rootless")
+	}
+	if ev := h.events.named("DeploymentActive"); len(ev) != 1 || ev[0].Parent != "" {
+		t.Fatalf("rootless events %+v", ev)
 	}
 }
 

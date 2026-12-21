@@ -34,6 +34,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/topology"
 	"qits.wohlben.eu/qits-integrations-golib/db"
+	"qits.wohlben.eu/qits-integrations-golib/httpx"
 	"qits.wohlben.eu/qits-integrations-golib/ids"
 )
 
@@ -551,6 +552,7 @@ func (e *Engine) processRelease(ctx context.Context, in ReleaseInput, heldRows [
 			continue
 		}
 		vApp := hostclaims.ApplicationName(appName+"-"+variant, vSpec)
+		vSpec.Image = imageOfVariant(vSpec, parsed, appName)
 		if err := e.checkRepositoryBinding(ctx, vApp, appName, vSpec.Volumes, in.Repo, vPath+" of "+appName+"@"+in.Version); err != nil {
 			e.refuseInTiers(ctx, in, vApp, tiers, vSpec, vBlob.CommitSha, variant, "[variant "+variant+" unusable: "+err.Error()+"]")
 			continue
@@ -690,7 +692,7 @@ func (e *Engine) queueForTier(ctx context.Context, in ReleaseInput, appName stri
 	if queued && e.Announcer != nil {
 		envName := tier.Name
 		envID := tier.ID
-		_ = e.Announcer.DeploymentQueued(ctx, domain.DeploymentQueuedEvent{
+		_ = e.Announcer.DeploymentQueued(causedBy(ctx, in.CausationID), domain.DeploymentQueuedEvent{
 			ApplicationName: appName,
 			CommitSha:       strPtrOrNil(commitSha),
 			DeploymentID:    depID,
@@ -708,12 +710,21 @@ func (e *Engine) queueForTier(ctx context.Context, in ReleaseInput, appName stri
 	return depID, queued
 }
 
+// causedBy is ctx for the events of a row whose causation_id is cause, so each names the event that
+// caused it as its parent. A row without one is a rootless deployment. The deploy worker's own
+// context names no cause.
+func causedBy(ctx context.Context, cause *string) context.Context {
+	return httpx.WithCausation(ctx, deref(cause))
+}
+
 func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, tier store.PdEnvironment, s spec.Spec, version, commitSha, variant string) {
 	q := store.New(e.Pool)
 	row, err := q.GetDeploymentByID(ctx, depID)
 	if err != nil || row.Status != "QUEUED" {
 		return
 	}
+	// Every event of one deployment names the same cause, the row's.
+	evCtx := causedBy(ctx, row.CausationID)
 	now := time.Now().UTC()
 	if err := q.UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
 		ID: depID, Status: "STARTING",
@@ -723,7 +734,7 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 	if e.Announcer != nil {
 		envName := tier.Name
 		envID := tier.ID
-		_ = e.Announcer.DeploymentStarted(ctx, domain.DeploymentStartedEvent{
+		_ = e.Announcer.DeploymentStarted(evCtx, domain.DeploymentStartedEvent{
 			ApplicationName: appName,
 			CommitSha:       row.CommitSha,
 			DeploymentID:    depID,
@@ -750,7 +761,7 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 		if e.Announcer != nil {
 			envName := tier.Name
 			envID := tier.ID
-			_ = e.Announcer.DeploymentFailed(ctx, domain.DeploymentFailedEvent{
+			_ = e.Announcer.DeploymentFailed(evCtx, domain.DeploymentFailedEvent{
 				ApplicationName: appName,
 				CommitSha:       row.CommitSha,
 				DeploymentID:    &depID,
@@ -772,6 +783,19 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 	// than pull from `registry.qits./…` or hand out `https://idp.qits./idp`.
 	registryHost, err := domain.RegistryHost(e.PlatformDomain)
 	if err != nil {
+		fail("FAILED", "["+err.Error()+"]")
+		return
+	}
+
+	// What no image, certificate or runtime answer can make right, for a release, an approval and a
+	// redeploy alike.
+	if e.Certs != nil {
+		if err := spec.CheckTLS(s, appName, e.Certs.CertificatesApp, appName+"@"+version); err != nil {
+			fail("FAILED", "["+err.Error()+"]")
+			return
+		}
+	}
+	if err := spec.CheckPublishes(s.Publishes); err != nil {
 		fail("FAILED", "["+err.Error()+"]")
 		return
 	}
@@ -919,6 +943,9 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 		}
 		certSerial = serial
 	}
+	// Read before the update rewrites the label: a deployment that leaves tls: own drops its own
+	// certificate once it is live (qits-3417).
+	replacesOwn := e.Certs != nil && s.TLS != spec.TLSOwn && e.Certs.HoldsOwn(ctx, serviceName)
 
 	// 5. Settings & public claim table.
 	extraEnv, secretKeys := e.settingsFor(ctx, appName, tier.Name)
@@ -1045,7 +1072,7 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 		envName := tier.Name
 		envID := tier.ID
 		if s.RenamedFrom != "" {
-			_ = e.Announcer.DeploymentActive(ctx, domain.DeploymentActiveEvent{
+			_ = e.Announcer.DeploymentActive(evCtx, domain.DeploymentActiveEvent{
 				ApplicationName: s.RenamedFrom,
 				DeploymentID:    depID,
 				Endpoints:       []domain.DeploymentEndpointEvent{},
@@ -1056,7 +1083,10 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 				Navigation:      []domain.NavigationEntryEvent{},
 			})
 		}
-		e.announceActive(ctx, depID, appName, tier, s, version, commitSha, variant, serviceName, row.RunID, fin)
+		e.announceActive(evCtx, depID, appName, tier, s, version, commitSha, variant, serviceName, row.RunID, fin)
+	}
+	if e.Certs != nil && s.TLS != spec.TLSOwn {
+		e.Certs.AfterDeploy(ctx, appName, serviceName, replacesOwn)
 	}
 	// ...and then the predecessor itself, every step after the frames.
 	e.retireAfterCutover(ctx, tier, appName, predecessor, serviceName, rename)
@@ -1317,7 +1347,7 @@ func (e *Engine) AnnounceAdopted(ctx context.Context, row store.PdDeployment, at
 		}
 	}
 	exposure, ingressPtr, pubPtr := e.liveServiceAccess(ctx, *row.ContainerName)
-	_ = e.Announcer.DeploymentActive(ctx, domain.DeploymentActiveEvent{
+	_ = e.Announcer.DeploymentActive(causedBy(ctx, row.CausationID), domain.DeploymentActiveEvent{
 		ApiDocsPath:     row.ApiDocs,
 		ApplicationName: row.ApplicationName,
 		BrowserHost:     row.BrowserHost,
@@ -1490,27 +1520,12 @@ func (e *Engine) ApproveRequest(ctx context.Context, id, actor string) (Deployme
 	parsed := spec.Defaults()
 	commitSha := ""
 	if e.GitHost != nil {
-		path := ".config/qits/deployments.yml"
-		if r.Variant != nil && *r.Variant != "" {
-			path = ".config/qits/deployments." + *r.Variant + ".yml"
+		s, sha, found, err := e.releasedSpec(ctx, r, r.Version)
+		if err != nil {
+			return DeploymentRequestDetailResponse{}, domain.BadGateway(fmt.Sprintf("could not read the spec of %s@%s to deploy it: %v", r.ApplicationName, r.Version, err))
 		}
-		blob, bErr := e.GitHost.ReadBlob(ctx, peers.RepositoryRef{
-			RepoID: deref(r.RepoID), ProjectID: deref(r.ProjectID), RepoName: deref(r.RepoName),
-		}, "refs/tags/"+r.Version, path)
-		if bErr != nil {
-			return DeploymentRequestDetailResponse{}, domain.BadGateway(fmt.Sprintf("could not read the spec of %s@%s to deploy it: %v", r.ApplicationName, r.Version, bErr))
-		}
-		if blob.Found {
-			var pErr error
-			if r.Variant != nil && *r.Variant != "" {
-				parsed, pErr = spec.ParseVariant(blob.Content, path)
-			} else {
-				parsed, pErr = spec.Parse(blob.Content, path)
-			}
-			if pErr != nil {
-				return DeploymentRequestDetailResponse{}, domain.BadGateway(fmt.Sprintf("could not read the spec of %s@%s to deploy it: %v", r.ApplicationName, r.Version, pErr))
-			}
-			commitSha = blob.CommitSha
+		if found {
+			parsed, commitSha = s, sha
 		}
 	}
 	// The repository binding again (qits-3259): it may have moved while the
@@ -1569,7 +1584,7 @@ func (e *Engine) ApproveRequest(ctx context.Context, id, actor string) (Deployme
 
 	if e.Announcer != nil {
 		envID, envName := tier.ID, tier.Name
-		_ = e.Announcer.DeploymentQueued(ctx, domain.DeploymentQueuedEvent{
+		_ = e.Announcer.DeploymentQueued(causedBy(ctx, r.CausationID), domain.DeploymentQueuedEvent{
 			ApplicationName: r.ApplicationName,
 			CommitSha:       strPtrOrNil(commitSha),
 			DeploymentID:    depID,
@@ -1736,7 +1751,7 @@ func (e *Engine) recordRefusedRequest(ctx context.Context, in ReleaseInput, appN
 		RefusalAnnouncedAt: &now,
 	})
 	if e.Announcer != nil {
-		_ = e.Announcer.DeploymentFailed(ctx, domain.DeploymentFailedEvent{
+		_ = e.Announcer.DeploymentFailed(causedBy(ctx, in.CausationID), domain.DeploymentFailedEvent{
 			ApplicationName: appName, Detail: &reason, EnvironmentID: envID, EnvironmentName: envName,
 			FinishedAt: now, ProjectID: strPtrOrNil(in.Repo.ProjectID), RunID: in.RunID,
 			Status: "DECLARATION_REFUSED", Version: in.Version,

@@ -123,4 +123,8 @@ type ApplicationRollbackRequestedEvent struct {
 	RequestedAt     time.Time `json:"requestedAt"`
 	RequestedBy     *string   `json:"requestedBy,omitempty"`
 	ToVersion       string    `json:"toVersion"`
+
+	// EventID is the event's own id, which the rollback's deployment names as its cause. It is not
+	// part of the payload.
+	EventID string `json:"-"`
 }

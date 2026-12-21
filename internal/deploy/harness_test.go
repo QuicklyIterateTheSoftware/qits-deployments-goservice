@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path"
 	"strconv"
 	"strings"
 	"sync"
@@ -40,6 +41,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/migrations"
 	"qits.wohlben.eu/qits-eventstream-golib"
 	"qits.wohlben.eu/qits-integrations-golib/db"
+	"qits.wohlben.eu/qits-integrations-golib/httpx"
 	"qits.wohlben.eu/qits-integrations-golib/ids"
 	"qits.wohlben.eu/qits-integrations-golib/pgtest"
 )
@@ -579,6 +581,7 @@ type sentEvent struct {
 	Name    string
 	Payload map[string]any
 	Parent  string
+	ID      string
 }
 
 // eventsRecorder stands in for qits-events: it accepts every PUT and keeps the envelope.
@@ -597,7 +600,7 @@ func newEventsRecorder(t *testing.T) *eventsRecorder {
 			ParentID *string `json:"parentId"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&env)
-		ev := sentEvent{Name: env.Name, Payload: map[string]any{}}
+		ev := sentEvent{Name: env.Name, Payload: map[string]any{}, ID: path.Base(r.URL.Path)}
 		if env.Payload != nil {
 			_ = json.Unmarshal([]byte(*env.Payload), &ev.Payload)
 		}
@@ -723,6 +726,7 @@ func newHarness(t *testing.T) *harness {
 		Publisher:      "qits-deployments-test",
 		Logger:         discardLog,
 		PublishTimeout: 2 * time.Second,
+		Causation:      func(ctx context.Context) string { return httpx.From(ctx).CausationID }, // as main.go
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -859,6 +863,7 @@ type depSeed struct {
 	interrupted                             bool
 	noEnv                                   bool
 	created                                 time.Time // zero means now
+	causation                               string
 }
 
 // seedDeployment writes a pd_deployment row directly; rows get increasing seq.
@@ -886,6 +891,7 @@ func (h *harness) seedDeployment(s depSeed) store.PdDeployment {
 		CreatedAt: created, Routes: strPtrOrNil(s.routes), NavigationEntries: strPtrOrNil(s.nav),
 		BrowserHost: strPtrOrNil(s.browserHost), ApiDocs: strPtrOrNil(s.apiDocs), UpstreamPort: port,
 		CommitSha: strPtrOrNil(s.commit), RunID: strPtrOrNil(s.runID), Interrupted: s.interrupted,
+		CausationID: strPtrOrNil(s.causation),
 	})
 	if err != nil {
 		h.t.Fatal(err)

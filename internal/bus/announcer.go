@@ -19,10 +19,16 @@ func NewAnnouncer(bus *eventstream.Bus) *Announcer {
 }
 
 func (a *Announcer) publish(ctx context.Context, name string, payload any) error {
+	return a.publishAs(ctx, "", name, payload)
+}
+
+// publishAs publishes under the event id given, or under a new one when it is empty.
+func (a *Announcer) publishAs(ctx context.Context, id, name string, payload any) error {
 	if a == nil || a.Bus == nil {
 		return nil
 	}
 	_, err := a.Bus.Publish(ctx, eventstream.Event{
+		ID:      id,
 		Name:    name,
 		Payload: payload,
 	})
@@ -62,5 +68,5 @@ func (a *Announcer) DeploymentRequestDeclined(ctx context.Context, ev domain.Dep
 }
 
 func (a *Announcer) ApplicationRollbackRequested(ctx context.Context, ev domain.ApplicationRollbackRequestedEvent) error {
-	return a.publish(ctx, "ApplicationRollbackRequested", ev)
+	return a.publishAs(ctx, ev.EventID, "ApplicationRollbackRequested", ev)
 }

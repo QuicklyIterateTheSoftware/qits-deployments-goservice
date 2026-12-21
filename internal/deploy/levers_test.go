@@ -291,7 +291,8 @@ func TestARedeployDeploysTheServingVersionAgainAsADeploymentOfItsOwn(t *testing.
 
 func TestAVariantIsRedeployedAloneFromItsOwnFile(t *testing.T) {
 	h := newHarness(t)
-	h.git.file("1.0.0", ".config/qits/deployments.private.yml", "exposure: private\n", "sha-v")
+	h.git.file("1.0.0", ".config/qits/deployments.private.yml", "exposure: private\ninherit_settings: A\n", "sha-v")
+	h.spec("1.0.0", "application: qits-edge\nroutes: /edge\nvariants: private\n")
 	d := h.seedDeployment(depSeed{app: "qits-edge-private", status: "ACTIVE", version: "1.0.0", container: "dev-qits-edge-private"})
 	h.seedRequest(reqSeed{app: "qits-edge-private", version: "1.0.0", repo: "repo-edge", variant: "private", settled: true, depID: d.ID})
 	res, err := h.e.Redeploy(h.ctx, h.appID("qits-edge-private"))
@@ -302,8 +303,43 @@ func TestAVariantIsRedeployedAloneFromItsOwnFile(t *testing.T) {
 	if row := h.deployment(res.DeploymentID); row.Status != "ACTIVE" || deref(row.CommitSha) != "sha-v" {
 		t.Fatalf("row %+v", row)
 	}
-	if h.git.hitCount("1.0.0", specPath) != 0 {
-		t.Fatal("the main file is not read for a variant")
+	if pulls := h.docker.callsLike("pull"); len(pulls) != 1 || !strings.HasSuffix(pulls[0][1], "/qits/qits-edge:1.0.0") {
+		t.Fatalf("a variant runs its main application's image, and it alone is redeployed: %v", pulls)
+	}
+}
+
+// A redeploy never falls back on the defaults: they would take the live service's TLS, routes,
+// volumes and resources away.
+func TestARedeployWhoseFileCannotBeReadChangesNothing(t *testing.T) {
+	for name, c := range map[string]struct {
+		serve func(h *harness)
+		want  string
+	}{
+		"the git host refuses": {func(h *harness) { h.git.answer("1.0.0", specPath, 500, "down") }, "500"},
+		"the file is gone":     {func(h *harness) { h.git.forget("1.0.0", specPath) }, "has no " + specPath},
+		"the file is refused":  {func(h *harness) { h.spec("1.0.0", "nonsense: 1\n") }, "unknown key"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			active := h.seedDeployment(depSeed{app: "qits-x", status: "ACTIVE", version: "1.0.0", container: "dev-qits-x"})
+			h.seedRequest(reqSeed{app: "qits-x", version: "1.0.0", repo: "repo-x", settled: true, depID: active.ID})
+			c.serve(h)
+			res, err := h.e.Redeploy(h.ctx, h.appID("qits-x"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.drain()
+			row := h.deployment(res.DeploymentID)
+			if row.Status != "FAILED" || !strings.Contains(deref(row.Detail), "nothing was changed") || !strings.Contains(deref(row.Detail), c.want) {
+				t.Fatalf("row %s %s", row.Status, deref(row.Detail))
+			}
+			if h.deployment(active.ID).Status != "ACTIVE" || len(h.docker.callsLike("service", "update"))+len(h.docker.callsLike("service", "create")) != 0 {
+				t.Fatal("the serving deployment stays as it is")
+			}
+			if len(h.events.named("DeploymentFailed")) != 1 {
+				t.Fatalf("events %v", h.events.names())
+			}
+		})
 	}
 }
 
@@ -359,6 +395,9 @@ func TestRollback(t *testing.T) {
 			t.Fatalf("events %v", ev)
 		}
 		h.drain()
+		if active := h.events.named("DeploymentActive"); len(active) != 1 || active[0].Parent != ev[0].ID {
+			t.Fatalf("the rollback's deployment names the request %s as its cause: %+v", ev[0].ID, active)
+		}
 		rows := h.deployments("qits-x")
 		if rows[0].Status != "ACTIVE" || deref(rows[0].Version) != "1.0.0" || rows[0].CausationID == nil {
 			t.Fatalf("rows %+v", rows[0])
