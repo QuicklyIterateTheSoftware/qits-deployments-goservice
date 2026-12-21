@@ -205,6 +205,9 @@ paths:
         "409":
           description: "The deploy worker still has work for it, or it is this deployer's\
             \ own service"
+        "502":
+          description: Docker could not say how the service is reached; nothing was
+            retired
         "401":
           description: Not Authorized
         "403":
