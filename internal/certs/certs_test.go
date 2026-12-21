@@ -1,10 +1,12 @@
 package certs
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -447,6 +449,7 @@ func TestAFailedDropIsTriedAgainOnTheNextDeployment(t *testing.T) {
 // --- PdCertificateRolloutTest -------------------------------------------------------------------
 
 type rollout struct {
+	t          *testing.T
 	m          *Manager
 	runner     *fakeRunner
 	envID      string
@@ -481,7 +484,7 @@ func newRollout(t *testing.T) *rollout {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	r := &rollout{runner: &fakeRunner{}, envID: envID}
+	r := &rollout{t: t, runner: &fakeRunner{}, envID: envID}
 	r.m = &Manager{Pool: pool, Driver: driverWith(r.runner), QueueRedeploy: func(_ context.Context, app, envName, why string) error {
 		if !strings.HasPrefix(envName, "cert-rollout-") {
 			t.Errorf("redeployed into %q", envName)
@@ -717,6 +720,162 @@ func TestAFailedRedeployIsLoggedAndTheRolloutGoesOn(t *testing.T) {
 	}
 }
 
+// failing makes the queue refuse app until the returned func is called, and counts what is asked of it.
+func (r *rollout) failing(app string) (asked *int, mend func()) {
+	queue, down, n := r.m.QueueRedeploy, true, 0
+	r.m.QueueRedeploy = func(ctx context.Context, a, envName, why string) error {
+		if a == app {
+			n++
+			if down {
+				return errors.New("queue unavailable")
+			}
+		}
+		return queue(ctx, a, envName, why)
+	}
+	return &n, func() { down = false }
+}
+
+func TestARedeployThatCouldNotBeQueuedIsTriedAgainOnTheNextEvent(t *testing.T) {
+	ctx := context.Background()
+	r := newRollout(t)
+	r.script(r.service("one", "restart", "aa", "wildcard"), r.service("two", "restart", "aa", "wildcard"))
+	_, mend := r.failing("one")
+	r.m.OnIssued(ctx, issued("bb", ""))
+	assertRedeployed(t, r, "two") // one that fails never stops another
+	mend()
+	r.m.OnIssued(ctx, issued("bb", ""))
+	r.m.OnIssued(ctx, issued("bb", ""))
+	assertRedeployed(t, r, "two", "one")
+}
+
+// deployed records a deployment of app made now.
+func (r *rollout) deployed(app, status, container string) {
+	r.t.Helper()
+	p := store.InsertDeploymentParams{ID: ids.New().String(), ApplicationName: app, EnvironmentID: &r.envID, Status: status, CreatedAt: time.Now().UTC()}
+	if container != "" {
+		p.ContainerName = &container
+	}
+	if _, err := store.New(r.m.Pool).InsertDeployment(context.Background(), p); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// later lets the waits of every owed redeploy pass.
+func (r *rollout) later() {
+	for k, o := range r.m.owed {
+		o.next = time.Time{}
+		r.m.owed[k] = o
+	}
+}
+
+func TestARedeployThatCannotBeQueuedIsSpacedOutAndStopsNoOther(t *testing.T) {
+	ctx := context.Background()
+	r := newRollout(t)
+	var logs bytes.Buffer
+	r.m.Log = slog.New(slog.NewTextHandler(&logs, nil))
+	r.script(r.service("one", "restart", "aa", "wildcard"))
+	asked, mend := r.failing("one")
+	r.m.OnIssued(ctx, issued("bb", ""))
+	r.m.RetryRollouts(ctx) // the first retry is the next tick
+	if *asked != 2 {
+		t.Fatalf("asked %d times", *asked)
+	}
+	for range 3 {
+		r.m.RetryRollouts(ctx)
+		r.m.OnIssued(ctx, issued("bb", ""))
+	}
+	if *asked != 2 || strings.Count(logs.String(), "could not be queued") != 2 {
+		t.Fatalf("asked %d times, logs %s", *asked, logs.String())
+	}
+	r.script(r.service("one", "restart", "aa", "wildcard"), r.service("own", "", "aa", "own"))
+	r.m.OnIssued(ctx, issued("cc", "own"))
+	assertRedeployed(t, r, "own")
+	r.later()
+	r.m.OnIssued(ctx, issued("cc", "own")) // its row may still wait for the worker
+	assertRedeployed(t, r, "own")
+	r.deployed("own", "ACTIVE", "dev-own")
+	mend()
+	r.later()
+	r.m.RetryRollouts(ctx)
+	r.m.RetryRollouts(ctx)
+	assertRedeployed(t, r, "own", "one")
+}
+
+func TestAQueuedRedeployIsRepeatedOnlyWhenItNeverReachedTheService(t *testing.T) {
+	ctx := context.Background()
+	for name, c := range map[string]struct {
+		status, container string
+		again             bool
+	}{
+		"refused before it changed anything": {"FAILED", "", true},
+		"failed its health check":            {"FAILED", "dev-one", false},
+		"rolled back":                        {"ROLLED_BACK", "dev-one", false},
+		"active without the new serial":      {"ACTIVE", "dev-one", false},
+		"still waiting for the git host":     {"QUEUED", "", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRollout(t)
+			r.script(r.service("one", "restart", "aa", "wildcard"))
+			r.m.OnIssued(ctx, issued("bb", ""))
+			r.deployed("one", c.status, c.container)
+			r.m.RetryRollouts(ctx)
+			assertRedeployed(t, r, "one") // not before its wait
+			r.later()
+			r.m.RetryRollouts(ctx)
+			r.m.OnIssued(ctx, issued("bb", ""))
+			if c.again {
+				assertRedeployed(t, r, "one", "one")
+			} else {
+				assertRedeployed(t, r, "one")
+			}
+		})
+	}
+}
+
+func TestAnOwedRedeployIsDroppedOnceTheServiceHoldsTheCertificateOrIsGone(t *testing.T) {
+	ctx := context.Background()
+	r := newRollout(t)
+	for _, now := range [][]domain.LabelledService{{r.service("one", "restart", "bb", "wildcard")}, {}} {
+		r.script(r.service("one", "restart", "aa", "wildcard"))
+		asked, _ := r.failing("one")
+		r.m.OnIssued(ctx, issued("bb", ""))
+		r.script(now...)
+		r.later()
+		r.m.RetryRollouts(ctx)
+		if *asked != 1 || len(r.m.owed) != 0 {
+			t.Fatalf("asked %d, owed %v", *asked, r.m.owed)
+		}
+	}
+}
+
+func TestANewerCertificateReplacesTheOwedOne(t *testing.T) {
+	ctx := context.Background()
+	r := newRollout(t)
+	r.script(r.service("one", "restart", "aa", "wildcard"))
+	_, mend := r.failing("one")
+	r.m.OnIssued(ctx, issued("bb", ""))
+	mend()
+	r.m.OnIssued(ctx, issued("cc", ""))
+	r.m.RetryRollouts(ctx)
+	assertRedeployed(t, r, "one")
+	if !strings.Contains(r.whys[0], "cc") {
+		t.Fatalf("why %q", r.whys[0])
+	}
+}
+
+func TestACertificateIsNotForgottenWhileTheServicesCannotBeListed(t *testing.T) {
+	ctx := context.Background()
+	r := newRollout(t)
+	r.script(r.service("one", "restart", "aa", "wildcard"))
+	r.runner.failLs = true
+	r.m.OnIssued(ctx, issued("bb", ""))
+	assertRedeployed(t, r)
+	r.runner.failLs = false
+	r.m.RetryRollouts(ctx)
+	r.m.RetryRollouts(ctx)
+	assertRedeployed(t, r, "one")
+}
+
 func TestRolloutWithoutItsCollaboratorsDoesNothing(t *testing.T) {
 	r := newRollout(t)
 	r.script(r.service("one", "restart", "aa", "wildcard"))
@@ -747,6 +906,10 @@ func TestTheDedupeWindowExpires(t *testing.T) {
 	r := newRollout(t)
 	r.script(r.service("one", "restart", "aa", "wildcard"))
 	r.m.OnIssued(context.Background(), issued("bb", ""))
+	r.deployed("one", "ACTIVE", "dev-one")
+	r.m.RetryRollouts(context.Background())
+	r.m.OnIssued(context.Background(), issued("bb", ""))
+	assertRedeployed(t, r, "one")
 	// Age the remembered rollout past the window: the same serial redeploys again.
 	for k := range r.m.dedupe {
 		r.m.dedupe[k] = time.Now().Add(-DedupeWindow - time.Minute)

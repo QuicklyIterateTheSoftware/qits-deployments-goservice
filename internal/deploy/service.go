@@ -273,6 +273,9 @@ func (e *Engine) Run(ctx context.Context) {
 							if e.PublicClaims != nil {
 								e.PublicClaims.CheckRollout(wctx)
 							}
+							if e.Certs != nil {
+								e.Certs.RetryRollouts(wctx)
+							}
 							if e.SplitCheck != nil {
 								e.SplitCheck.Observe(wctx, time.Now().UTC())
 							}

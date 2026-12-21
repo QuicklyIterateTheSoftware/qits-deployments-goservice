@@ -5,13 +5,16 @@ package deploy
 // PdApplicationDecommissionPurgeTest.
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"qits.wohlben.eu/qits-deployments-goservice/internal/certs"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
@@ -870,6 +873,45 @@ func TestAHeldRedeployNeverUndoesWhatHappenedMeanwhile(t *testing.T) {
 				t.Fatalf("docker was asked %v", h.docker.calls)
 			}
 		})
+	}
+}
+
+// A git host that is down for longer than a redeploy waits fails its row; the certificate stays owed.
+func TestACertificateRolloutSurvivesAGitHostThatIsDown(t *testing.T) {
+	h := newHarness(t)
+	d := h.seedDeployment(depSeed{app: "qits-x", status: "ACTIVE", version: "1.0.0", container: "dev-qits-x", created: time.Now().UTC().Add(-time.Hour)})
+	h.seedRequest(reqSeed{app: "qits-x", version: "1.0.0", repo: "repo-x", settled: true, depID: d.ID})
+	h.docker.put("dev-qits-x", &fakeSvc{Tasks: "Running", Replicas: 1, Labels: map[string]string{
+		domain.LabelAppName: "qits-x", domain.LabelEnvironment: h.env.ID, domain.LabelTLS: "wildcard", domain.LabelCertificateSerial: "aa",
+	}})
+	h.certSrv.handle(jsonReply(200, map[string]any{"serial": "bb", "chain": "c", "key": "k"}))
+	asked := 0
+	h.e.Certs.QueueRedeploy = func(ctx context.Context, app, envName, why string) error {
+		if asked++; asked == 1 {
+			return errors.New("the database does not answer")
+		}
+		return h.e.QueueRedeployLive(ctx, app, envName, why)
+	}
+	h.git.answer("1.0.0", specPath, http.StatusServiceUnavailable, "")
+	tick := func() {
+		h.e.RetryRedeploys(h.ctx)
+		h.e.Certs.RetryRollouts(h.ctx)
+		h.drain()
+	}
+	h.e.Certs.OnIssued(h.ctx, certs.CertificateIssuedPayload{Serial: "bb"})
+	tick()
+	tick()
+	if rows := h.deployments("qits-x"); asked != 2 || len(rows) != 2 || rows[0].Status != "QUEUED" {
+		t.Fatalf("asked %d, rows %+v", asked, rows)
+	}
+	h.spec("1.0.0", "routes: /x\ningress: direct\ntls: wildcard\n")
+	tick()
+	tick()
+	if rows := h.deployments("qits-x"); asked != 2 || len(rows) != 2 || rows[0].Status != "ACTIVE" {
+		t.Fatalf("asked %d, rows %+v", asked, rows)
+	}
+	if got := h.docker.svc("dev-qits-x").Labels[domain.LabelCertificateSerial]; got != "bb" {
+		t.Fatalf("serial %q", got)
 	}
 }
 

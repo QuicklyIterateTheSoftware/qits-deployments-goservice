@@ -6,6 +6,7 @@ package deploy
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"qits.wohlben.eu/qits-deployments-goservice/internal/certs"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 )
@@ -302,6 +304,28 @@ func TestEngineRunSweepsAtStartupAndOnEveryTicker(t *testing.T) {
 		return a.Status == "FAILED" && b.Status == "FAILED" && c.Status == "GONE" && settled != nil && opened == 1
 	})
 	// Rendezvous with the worker before cancelling, so no operation is mid-flight on the pool.
+	done := make(chan struct{})
+	h.e.Enqueue(func(context.Context) { close(done) })
+	<-done
+	cancel()
+}
+
+func TestTheObservationRetriesAnOwedCertificateRollout(t *testing.T) {
+	h := newHarness(t)
+	h.docker.put("dev-qits-x", &fakeSvc{Tasks: "Running", Replicas: 1, Labels: map[string]string{
+		domain.LabelAppName: "qits-x", domain.LabelEnvironment: h.env.ID, domain.LabelTLS: "wildcard",
+	}})
+	var asked atomic.Int32
+	h.e.Certs.QueueRedeploy = func(context.Context, string, string, string) error {
+		asked.Add(1)
+		return errors.New("not now")
+	}
+	h.e.Certs.OnIssued(h.ctx, certs.CertificateIssuedPayload{Serial: "bb"})
+	h.e.ObserveEvery = 3 * time.Millisecond
+	ctx, cancel := context.WithCancel(h.ctx)
+	defer cancel()
+	h.e.Run(ctx)
+	waitFor(t, func() bool { return asked.Load() == 2 })
 	done := make(chan struct{})
 	h.e.Enqueue(func(context.Context) { close(done) })
 	<-done
