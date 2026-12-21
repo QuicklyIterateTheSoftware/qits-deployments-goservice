@@ -435,3 +435,46 @@ func TestARefusedAlignmentIsNotCounted(t *testing.T) {
 		t.Fatalf("aligned %d", n)
 	}
 }
+
+func TestAlignResolverWaitsForThisUpdatesVerdict(t *testing.T) {
+	item := ResolverServiceItem{Service: "dev-a", Live: []string{"10.231.0.8", "185.12.64.1"}}
+	wanted := []string{"10.231.0.12", "185.12.64.1"}
+	earlierDone := ok("completed|" + earlier + "|")
+	for name, c := range map[string]struct {
+		statuses []scriptResult // before the update, then as it is waited for
+		replicas string
+		update   scriptResult
+		want     string // "" is a success
+		updates  int
+	}{
+		"completed":               {[]scriptResult{earlierDone, earlierDone, ok("updating|" + later + "|"), ok("completed|" + later + "|")}, "1", ok(""), "", 1},
+		"rolled back":             {[]scriptResult{earlierDone, ok("rollback_started|" + later + "|"), ok("rollback_completed|" + later + "|task failed")}, "1", ok(""), "rollback_completed: task failed", 1},
+		"only the earlier status": {[]scriptResult{earlierDone}, "1", ok(""), "did not finish", 1},
+		"no tasks":                {[]scriptResult{earlierDone}, "0", ok(""), "", 1},
+		"refused":                 {[]scriptResult{earlierDone}, "1", fail("rpc error"), "rpc error", 1},
+		"another update runs":     {[]scriptResult{ok("updating|" + earlier + "|")}, "1", ok(""), "in progress", 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newScript().on(statusQuery, c.statuses...).on(replicasQuery, ok(c.replicas)).on("service update", c.update)
+			err := newTestDriver(t, r).AlignResolver(context.Background(), item, wanted, 20*time.Millisecond)
+			if (err == nil) != (c.want == "") || (err != nil && !strings.Contains(err.Error(), c.want)) {
+				t.Fatalf("got %v", err)
+			}
+			if r.count("service update") != c.updates {
+				t.Fatalf("calls %v", r.joined())
+			}
+		})
+	}
+}
+
+func TestOnlyAnAddressOfThePrivateNetworkIsAnOldResolver(t *testing.T) {
+	d := newTestDriver(t, newScript())
+	for live, want := range map[string]bool{
+		"10.231.0.8 185.12.64.1": true, "185.12.64.1 10.231.0.8": true,
+		"10.231.0.12 185.12.64.1": false, "185.12.64.1 2a01:4ff:ff00::add:1": false, "": false,
+	} {
+		if got := d.HoldsOldResolver(strings.Fields(live), "10.231.0.12"); got != want {
+			t.Errorf("%q: %v", live, got)
+		}
+	}
+}

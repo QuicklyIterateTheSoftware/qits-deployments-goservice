@@ -2,6 +2,7 @@ package swarm
 
 import (
 	"context"
+	"fmt"
 	"net/netip"
 	"slices"
 	"strings"
@@ -284,19 +285,110 @@ func (d *Driver) AlignResolvers(ctx context.Context) int {
 		if plan.Kind != ResolverMoveRolling {
 			continue
 		}
-		args := []string{"service", "update", "--detach"}
-		for _, rm := range plan.Removals {
-			args = append(args, "--dns-rm", rm)
-		}
-		for _, add := range plan.Additions {
-			args = append(args, "--dns-add", add)
-		}
-		args = append(args, item.Service)
-		if res, err := d.docker(ctx, args...); err == nil && res.ExitCode == 0 {
+		if d.moveResolvers(ctx, item.Service, plan) == nil {
 			aligned++
 		}
 	}
 	return aligned
+}
+
+// moveResolvers issues one rolling update that changes a service's DNS servers and nothing else.
+func (d *Driver) moveResolvers(ctx context.Context, service string, plan ResolverMovePlan) error {
+	args := []string{"service", "update", "--detach"}
+	for _, rm := range plan.Removals {
+		args = append(args, "--dns-rm", rm)
+	}
+	for _, add := range plan.Additions {
+		args = append(args, "--dns-add", add)
+	}
+	res, err := d.docker(ctx, append(args, service)...)
+	if err != nil {
+		return err
+	}
+	if res.ExitCode != 0 {
+		return fmt.Errorf("docker service update %s failed: %s", service, res.Combined())
+	}
+	return nil
+}
+
+// AlignResolver moves one service to the wanted DNS servers and waits for swarm's verdict. The
+// servers are part of the task's spec, so swarm replaces every task, one at a time and in the
+// service's own update order, and puts the old spec back when a new task does not go healthy.
+func (d *Driver) AlignResolver(ctx context.Context, item ResolverServiceItem, wanted []string, timeout time.Duration) error {
+	plan := PlanResolverMove(item.Live, wanted)
+	if plan.Kind != ResolverMoveRolling {
+		return fmt.Errorf("the resolvers of %s cannot be moved by a rolling update", item.Service)
+	}
+	issued := issuedUpdate{at: time.Now()}
+	issued.before, issued.beforeRead = d.updateStatus(ctx, item.Service)
+	if inProgress(issued.before) {
+		return fmt.Errorf("another update of %s is in progress", item.Service)
+	}
+	if err := d.moveResolvers(ctx, item.Service, plan); err != nil {
+		return err
+	}
+	if n, ok := d.DesiredReplicas(ctx, item.Service); ok && n == 0 {
+		return nil // no task to replace, and swarm writes no status
+	}
+	// Not AwaitConverged: until swarm reports this update it takes a healthy task for success, and
+	// here the task being replaced carries the same deployment.
+	deadline, extended := time.Now().Add(timeout), false
+	for {
+		st, ok := d.updateStatus(ctx, item.Service)
+		ours := ok && issued.covers(st)
+		if ours {
+			switch st.State {
+			case "completed":
+				return nil
+			case "rollback_completed", "rollback_paused", "paused":
+				return fmt.Errorf("the update of %s ended %s: %s", item.Service, st.State, st.Message)
+			}
+		}
+		if time.Now().After(deadline) {
+			if !ours || st.State != "rollback_started" || extended {
+				return fmt.Errorf("the update of %s did not finish within %s", item.Service, timeout)
+			}
+			extended, deadline = true, time.Now().Add(timeout)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(convergePollInterval):
+		}
+	}
+}
+
+func inProgress(st updateStatus) bool {
+	return st.State == "updating" || st.State == "rollback_started"
+}
+
+// ResolverServes reports whether the resolver application's one service runs a healthy task and no
+// update of it is under way.
+func (d *Driver) ResolverServes(ctx context.Context, app string) bool {
+	res, err := d.docker(ctx, "service", "ls", "-q", "--filter", "label="+domain.LabelAppName+"="+app)
+	if err != nil || res.ExitCode != 0 {
+		return false
+	}
+	ids := strings.Fields(res.Stdout)
+	if len(ids) != 1 {
+		return false
+	}
+	st, ok := d.updateStatus(ctx, ids[0])
+	return ok && !inProgress(st) && d.Observe(ctx, ids[0]).Healthy()
+}
+
+// HoldsOldResolver reports whether a service's DNS servers name an address of the private network
+// that is not the resolver's. Upstreams are never in that network, so it is an earlier address of
+// the resolver.
+func (d *Driver) HoldsOldResolver(live []string, vip string) bool {
+	private, err := netip.ParsePrefix(d.Cfg.PrivateNetworkSubnet)
+	if err != nil {
+		return false
+	}
+	return slices.ContainsFunc(live, func(s string) bool {
+		addr, err := netip.ParseAddr(s)
+		return err == nil && s != vip && private.Contains(addr)
+	})
 }
 
 func toSet(items []string) map[string]bool {

@@ -183,6 +183,9 @@ type Engine struct {
 	// predecessor; RetryRetirements finishes them on the observation's cadence.
 	retireMu        sync.Mutex
 	owedRetirements map[string]retirement
+
+	// alignment is touched by the worker alone.
+	alignment resolverAlignment
 }
 
 // NewEngine wires defaults and internal sub-components.
@@ -273,6 +276,8 @@ func (e *Engine) Run(ctx context.Context) {
 							if e.SplitCheck != nil {
 								e.SplitCheck.Observe(wctx, time.Now().UTC())
 							}
+							// Last: it may wait for one service's update.
+							e.AlignBehindResolver(wctx)
 						})
 					}
 				}
