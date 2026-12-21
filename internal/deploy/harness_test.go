@@ -11,6 +11,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -100,12 +101,17 @@ type fakeSvc struct {
 	DeploymentID string
 	UpdateState  string
 	UpdateMsg    string
+	StartedAt    string // UpdateStatus.StartedAt, as docker prints it
 	Tasks        string // `docker service ps` output; "" means no task lines
-	Replicas     int
-	Labels       map[string]string
-	Env          []string
-	Networks     []string
-	Aliases      []string // network aliases the create declared
+	// TaskDep is the deployment label on the running tasks. It follows DeploymentID only once an
+	// update completed: until then a start-first predecessor's task is the one that runs.
+	TaskDep  string
+	Previous *fakeSvc // the spec before the last update
+	Replicas int
+	Labels   map[string]string
+	Env      []string
+	Networks []string
+	Aliases  []string // network aliases the create declared
 }
 
 // fakeDocker is a scripted docker CLI. Services created or updated through it
@@ -116,6 +122,10 @@ type fakeDocker struct {
 	services map[string]*fakeSvc
 	digests  map[string]string // image ref -> RepoDigest line
 	self     string            // this deployer's own service name
+	// outcome is the UpdateStatus an update to image ends in; nil completes every update.
+	// "updating" and "" never reach a verdict.
+	outcome func(image string) (state, message string)
+	updates int // stamps StartedAt, one second apart
 	// script, when it returns true, answers a call before the defaults do.
 	script func(args []string) (swarm.CmdResult, bool)
 }
@@ -155,7 +165,16 @@ func (f *fakeDocker) answer(args []string) swarm.CmdResult {
 	switch args[0] {
 	case "pull":
 		return okRes
-	case "inspect": // SelfServiceName
+	case "inspect":
+		if argAfter(args, "--type") == "task" {
+			svc, ok := f.services[strings.TrimPrefix(last, "task-")]
+			if !ok {
+				return failRes("no such task: " + last)
+			}
+			state := strings.ToLower(strings.Split(svc.Tasks+" ", " ")[0])
+			return outRes(state + "|" + svc.TaskDep)
+		}
+		// SelfServiceName
 		if f.self != "" {
 			return outRes(f.self + "\n")
 		}
@@ -198,6 +217,12 @@ func (f *fakeDocker) answer(args []string) swarm.CmdResult {
 			}
 		}
 		svc.DeploymentID = svc.Labels[domain.LabelDeployment]
+		svc.TaskDep = svc.DeploymentID
+		if f.outcome != nil {
+			if state, _ := f.outcome(last); state == "updating" || state == "" {
+				svc.Tasks = "Starting 1 second ago"
+			}
+		}
 		f.services[name] = svc
 		return okRes
 	case "update":
@@ -205,6 +230,9 @@ func (f *fakeDocker) answer(args []string) swarm.CmdResult {
 		if !ok {
 			return failRes("service " + last + " not found")
 		}
+		before := *svc
+		before.Labels = maps.Clone(svc.Labels)
+		svc.Previous = &before
 		for i := 0; i < len(args)-1; i++ {
 			switch args[i] {
 			case "--image":
@@ -219,9 +247,15 @@ func (f *fakeDocker) answer(args []string) swarm.CmdResult {
 		if dep := svc.Labels[domain.LabelDeployment]; dep != "" {
 			svc.DeploymentID = dep
 		}
-		if svc.UpdateState == "" {
-			svc.UpdateState = "completed"
+		f.settle(svc, "completed")
+		return okRes
+	case "rollback":
+		svc, ok := f.services[last]
+		if !ok || svc.Previous == nil {
+			return failRes("does not have a previous spec")
 		}
+		f.revert(svc)
+		svc.UpdateState, svc.UpdateMsg, svc.StartedAt = "rollback_completed", "rollback completed", f.stamp()
 		return okRes
 	case "rm":
 		delete(f.services, last)
@@ -236,6 +270,12 @@ func (f *fakeDocker) answer(args []string) swarm.CmdResult {
 		svc, ok := f.services[args[2]]
 		if !ok {
 			return failRes("no such service: " + args[2])
+		}
+		if argAfter(args, "--format") == "{{.ID}}" {
+			if svc.Tasks == "" {
+				return okRes
+			}
+			return outRes("task-" + args[2])
 		}
 		return outRes(svc.Tasks)
 	case "inspect":
@@ -265,7 +305,12 @@ func (f *fakeDocker) answer(args []string) swarm.CmdResult {
 		case strings.Contains(format, "ContainerSpec.Image"):
 			return outRes(svc.Image + "|" + svc.UpdateState + "|" + svc.UpdateMsg + "|" + svc.DeploymentID)
 		case strings.HasPrefix(format, "{{if .UpdateStatus}}"):
-			return outRes(svc.UpdateState + "|" + svc.UpdateMsg)
+			return outRes(svc.UpdateState + "|" + svc.StartedAt + "|" + svc.UpdateMsg)
+		case strings.HasPrefix(format, "{{if .PreviousSpec}}"):
+			if svc.Previous == nil {
+				return okRes
+			}
+			return outRes(svc.Previous.DeploymentID)
 		case strings.Contains(format, "Replicated"):
 			return outRes(strconv.Itoa(svc.Replicas))
 		case strings.Contains(format, "ContainerSpec.Env"):
@@ -280,6 +325,35 @@ func (f *fakeDocker) answer(args []string) swarm.CmdResult {
 	return okRes
 }
 
+func (f *fakeDocker) stamp() string {
+	f.updates++
+	return time.Now().UTC().Add(time.Duration(f.updates) * time.Second).Format("2006-01-02 15:04:05.999999999 -0700 MST")
+}
+
+// settle writes the status swarm gives the update just made, and lets the tasks follow it.
+func (f *fakeDocker) settle(svc *fakeSvc, state string) {
+	msg := ""
+	if f.outcome != nil {
+		state, msg = f.outcome(svc.Image)
+	}
+	svc.UpdateState, svc.UpdateMsg, svc.StartedAt = state, msg, f.stamp()
+	switch state {
+	case "":
+		svc.StartedAt = ""
+	case "completed":
+		svc.TaskDep = svc.DeploymentID
+	case "rollback_completed":
+		f.revert(svc)
+		svc.UpdateState = state
+	}
+}
+
+// revert is swarm putting the previous spec back.
+func (f *fakeDocker) revert(svc *fakeSvc) {
+	p := svc.Previous
+	svc.Image, svc.DeploymentID, svc.Labels, svc.TaskDep, svc.Previous = p.Image, p.DeploymentID, p.Labels, p.DeploymentID, nil
+}
+
 func (f *fakeDocker) put(name string, svc *fakeSvc) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -288,6 +362,9 @@ func (f *fakeDocker) put(name string, svc *fakeSvc) {
 	}
 	if svc.Networks == nil {
 		svc.Networks = []string{"qits-net"}
+	}
+	if svc.TaskDep == "" {
+		svc.TaskDep = svc.DeploymentID
 	}
 	f.services[name] = svc
 }

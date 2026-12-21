@@ -11,6 +11,7 @@ import (
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
 )
 
 const strikesToDemote = 2
@@ -24,7 +25,8 @@ type Observer struct {
 	strikes map[string]int
 }
 
-// ObserveOnce executes one observation pass across the latest deployment row per (app, env).
+// ObserveOnce executes one observation pass across each place's newest deployment row and its newest
+// ACTIVE one: after a failed update or a restore the serving version is the older row.
 func (o *Observer) ObserveOnce(ctx context.Context) {
 	if o.Engine == nil || o.Engine.Driver == nil {
 		return
@@ -36,7 +38,11 @@ func (o *Observer) ObserveOnce(ctx context.Context) {
 	}
 
 	seen := map[string]bool{}
+	recovered := map[string]bool{} // places whose newest row was recovered in this pass
 	for _, r := range rows {
+		if recovered[domain.ApplicationKeyOf(r.EnvironmentID, r.ApplicationName)] {
+			continue // the recovery decommissioned this older ACTIVE row
+		}
 		if r.ContainerName == nil || strings.TrimSpace(*r.ContainerName) == "" {
 			continue
 		}
@@ -53,6 +59,9 @@ func (o *Observer) ObserveOnce(ctx context.Context) {
 		switch r.Status {
 		case "FAILED", "GONE", "SCALED_TO_ZERO":
 			if observed.Healthy() {
+				if r.Status == "FAILED" && !o.serves(ctx, r, cname) {
+					continue
+				}
 				fromFailed := false
 				err := domain.InTx(ctx, o.Engine.Pool, func(tx pgx.Tx) error {
 					tq := store.New(tx)
@@ -77,6 +86,9 @@ func (o *Observer) ObserveOnce(ctx context.Context) {
 						ID: cur.ID, Status: "ACTIVE", Detail: &detail, FinishedAt: &at,
 					})
 				})
+				if err == nil {
+					recovered[domain.ApplicationKeyOf(r.EnvironmentID, r.ApplicationName)] = true
+				}
 				if err == nil && fromFailed {
 					// qits-4270: emit DeploymentActive on recovery from FAILED.
 					if cur, gErr := q.GetDeploymentByID(ctx, r.ID); gErr == nil {
@@ -126,6 +138,25 @@ func (o *Observer) ObserveOnce(ctx context.Context) {
 		}
 	}
 	o.mu.Unlock()
+}
+
+// serves reports whether the healthy service under a FAILED row's name can be that row's. One whose
+// label names another deployment proves nothing about it, whatever became of that other row:
+// swarm or the deployer put it back, and recovering this row would record the failed version as
+// live and decommission the one that serves. A service whose image cannot be read is no proof
+// either; the next pass asks again. A service without the label is judged by its name, and one with
+// this row's label by its tasks, since a start-first predecessor may still be the one running.
+func (o *Observer) serves(ctx context.Context, row store.PdDeployment, service string) bool {
+	info, ok := o.Engine.Driver.RunningImage(ctx, service)
+	if !ok {
+		return false
+	}
+	if info.DeploymentID == "" {
+		return true
+	}
+	return info.DeploymentID == row.ID && o.Engine.Driver.ServesDeployment(ctx, swarm.ServiceSpec{
+		ServiceName: o.Engine.Driver.LiveName(ctx, service), DeploymentID: row.ID,
+	})
 }
 
 func (o *Observer) incStrike(id string) int {

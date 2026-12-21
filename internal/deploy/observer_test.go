@@ -55,6 +55,57 @@ func TestARecoveredRowWhoseServiceRunsAnotherImageIsNotAnnounced(t *testing.T) {
 	}
 }
 
+// Whatever became of the deployment the service runs, it is not the failed one.
+func TestAFailedRowWhoseServiceRunsAnotherDeploymentIsNeverRecovered(t *testing.T) {
+	for _, other := range []string{"ACTIVE", "DECOMMISSIONED", "GONE", "FAILED"} {
+		t.Run(other, func(t *testing.T) {
+			h := newHarness(t)
+			serving := h.seedDeployment(depSeed{app: "qits-obs", status: other, version: "1.0.0", container: "dev-qits-obs"})
+			failed := h.seedDeployment(depSeed{app: "qits-obs", status: "FAILED", version: "1.0.1", container: "dev-qits-obs"})
+			h.docker.put("dev-qits-obs", &fakeSvc{Image: obsImage + "1.0.0", DeploymentID: serving.ID, Tasks: "Running"})
+			h.e.Observer.ObserveOnce(h.ctx)
+			if a, b := h.deployment(serving.ID).Status, h.deployment(failed.ID).Status; a != other || b != "FAILED" {
+				t.Fatalf("serving row %s, failed row %s", a, b)
+			}
+		})
+	}
+}
+
+func TestAFailedRowIsLeftAloneWhileItsServiceCannotBeReadOrItsPredecessorStillRuns(t *testing.T) {
+	h := newHarness(t)
+	failed := h.seedDeployment(depSeed{app: "qits-obs", status: "FAILED", version: "1.0.1", container: "dev-qits-obs"})
+	h.docker.put("dev-qits-obs", &fakeSvc{Image: obsImage + "1.0.1", DeploymentID: failed.ID, TaskDep: "the-predecessor", Tasks: "Running"})
+	h.e.Observer.ObserveOnce(h.ctx)
+	if got := h.deployment(failed.ID).Status; got != "FAILED" {
+		t.Fatalf("the running task is the start-first predecessor's: %s", got)
+	}
+	h.docker.svc("dev-qits-obs").TaskDep = failed.ID
+	h.docker.setScript(func(args []string) (swarmRes, bool) {
+		return failRes("rpc error"), len(args) > 3 && args[1] == "inspect" && strings.Contains(args[3], "ContainerSpec.Image")
+	})
+	h.e.Observer.ObserveOnce(h.ctx)
+	if got := h.deployment(failed.ID).Status; got != "FAILED" {
+		t.Fatalf("an unreadable image is no proof: %s", got)
+	}
+	h.docker.setScript(nil)
+	h.e.Observer.ObserveOnce(h.ctx)
+	if got := h.deployment(failed.ID).Status; got != "ACTIVE" {
+		t.Fatalf("the next pass asks again: %s", got)
+	}
+}
+
+func TestTheActiveRowUnderANewerFailedOneIsStillWatched(t *testing.T) {
+	h := newHarness(t)
+	active := h.seedDeployment(depSeed{app: "qits-obs", status: "ACTIVE", version: "1.0.0", container: "dev-qits-obs"})
+	failed := h.seedDeployment(depSeed{app: "qits-obs", status: "FAILED", version: "1.0.1", container: "dev-qits-obs"})
+	for i := 0; i < strikesToDemote; i++ {
+		h.e.Observer.ObserveOnce(h.ctx) // no service at all
+	}
+	if a, f := h.deployment(active.ID).Status, h.deployment(failed.ID).Status; a != "GONE" || f != "FAILED" {
+		t.Fatalf("active row %s, failed row %s", a, f)
+	}
+}
+
 func TestARecoveredRowWhoseServiceCarriesItsDeploymentLabelIsAnnounced(t *testing.T) {
 	h := newHarness(t)
 	failed := h.seedDeployment(depSeed{app: "qits-obs", status: "FAILED", version: "1.0.0", container: "dev-qits-obs"})

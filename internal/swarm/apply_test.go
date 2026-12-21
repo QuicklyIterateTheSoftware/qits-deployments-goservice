@@ -20,7 +20,7 @@ const (
 	mountsQuery  = "service inspect --format {{range .Spec.TaskTemplate.ContainerSpec.Mounts}}{{.Source}}|{{.Target}}{{println}}{{end}} "
 	netsQuery    = "service inspect --format {{range .Spec.TaskTemplate.Networks}}{{.Target}}\n{{end}} "
 	idQuery      = "service inspect --format {{.ID}} "
-	statusQuery  = "service inspect --format {{if .UpdateStatus}}{{.UpdateStatus.State}}|{{.UpdateStatus.Message}}{{else}}|{{end}} "
+	statusQuery  = "service inspect --format " + updateStatusFormat + " "
 	drainQuery   = "ps --quiet --filter label=com.docker.swarm.service.name="
 )
 
@@ -570,7 +570,7 @@ func TestASecretThatCannotBeMadeRefusesTheDeployment(t *testing.T) {
 	r := newScript().on("secret inspect", fail("")).on("secret create", fail("rpc error: denied"))
 	d := newTestDriver(t, r)
 	_, err := d.Apply(context.Background(), tlsSpec())
-	if err == nil || !strings.Contains(err.Error(), "denied") || r.count("service") != 0 {
+	if err == nil || !strings.Contains(err.Error(), "denied") || r.count("service create")+r.count("service update")+r.count("service rm") != 0 {
 		t.Fatalf("got %v, calls %v", err, r.joined())
 	}
 	r = newScript().on("secret inspect", fail("")).on("secret create", ok(""), runErr("exec"))
@@ -1090,10 +1090,10 @@ func TestAnUnchangedSelfStatesNoNetworks(t *testing.T) {
 // --- AwaitConverged / waitDrained ----------------------------------------------------------------
 
 func TestACompletedUpdateIsAConvergedDeployment(t *testing.T) {
-	r := newScript().on(statusQuery, ok("updating|\n"), ok("completed|update completed\n")).
+	r := newScript().on(statusQuery, ok("updating||\n"), ok("completed||update completed\n")).
 		on("service ps", ok("Starting 1 second ago"), ok("Running 4 seconds ago"))
 	d := newTestDriver(t, r)
-	got := d.AwaitConverged(context.Background(), "dev-qits-gateway", time.Second)
+	got := d.AwaitConverged(context.Background(), ServiceSpec{ServiceName: "dev-qits-gateway"}, time.Second)
 	if got.Status != ConvergeHealthy {
 		t.Fatalf("got %+v: %v", got, r.joined())
 	}
@@ -1103,8 +1103,8 @@ func TestACompletedUpdateIsAConvergedDeployment(t *testing.T) {
 }
 
 func TestARollbackIsAFailedDeploymentWithSwarmsOwnMessageOnIt(t *testing.T) {
-	d := newTestDriver(t, newScript().on(statusQuery, ok("rollback_completed|update rolled back due to failure or early termination of task x\n")))
-	got := d.AwaitConverged(context.Background(), "dev-qits-gateway", time.Second)
+	d := newTestDriver(t, newScript().on(statusQuery, ok("rollback_completed||update rolled back due to failure or early termination of task x\n")))
+	got := d.AwaitConverged(context.Background(), ServiceSpec{ServiceName: "dev-qits-gateway"}, time.Second)
 	if got.Status != ConvergeRolledBack || got.Detail != "update rolled back due to failure or early termination of task x" {
 		t.Fatalf("got %+v", got)
 	}
@@ -1112,8 +1112,8 @@ func TestARollbackIsAFailedDeploymentWithSwarmsOwnMessageOnIt(t *testing.T) {
 
 func TestAPausedUpdateIsAFailureRatherThanSomethingToKeepWaitingOn(t *testing.T) {
 	for _, state := range []string{"paused", "rollback_paused"} {
-		d := newTestDriver(t, newScript().on(statusQuery, ok(state+"|update paused due to failure")))
-		got := d.AwaitConverged(context.Background(), "x", time.Second)
+		d := newTestDriver(t, newScript().on(statusQuery, ok(state+"||update paused due to failure")))
+		got := d.AwaitConverged(context.Background(), ServiceSpec{ServiceName: "x"}, time.Second)
 		if got.Status != ConvergeFailed || got.Detail != "update paused due to failure" {
 			t.Errorf("%s: got %+v", state, got)
 		}
@@ -1121,8 +1121,8 @@ func TestAPausedUpdateIsAFailureRatherThanSomethingToKeepWaitingOn(t *testing.T)
 }
 
 func TestAFreshlyCreatedServiceHasNoUpdateStatusAndIsJudgedByItsTask(t *testing.T) {
-	d := newTestDriver(t, newScript().on(statusQuery, ok("|\n")).on("service ps", ok("Running 1 second ago")))
-	if got := d.AwaitConverged(context.Background(), "x", time.Second); got.Status != ConvergeHealthy {
+	d := newTestDriver(t, newScript().on(statusQuery, ok("||\n")).on("service ps", ok("Running 1 second ago")))
+	if got := d.AwaitConverged(context.Background(), ServiceSpec{ServiceName: "x"}, time.Second); got.Status != ConvergeHealthy {
 		t.Fatalf("got %+v", got)
 	}
 }
@@ -1130,31 +1130,31 @@ func TestAFreshlyCreatedServiceHasNoUpdateStatusAndIsJudgedByItsTask(t *testing.
 func TestAServiceSwarmDoesNotHaveEndsTheWaitAtOnce(t *testing.T) {
 	r := newScript().on(statusQuery, fail("no such service")).on("service ps", fail("Error: no such service: x"))
 	d := newTestDriver(t, r)
-	got := d.AwaitConverged(context.Background(), "x", time.Hour)
+	got := d.AwaitConverged(context.Background(), ServiceSpec{ServiceName: "x"}, time.Hour)
 	if got.Status != ConvergeFailed || got.Detail != "service disappeared: Error: no such service: x" {
 		t.Fatalf("got %+v", got)
 	}
 }
 
 func TestAnUpdateThatNeverConvergesFailsAtTheDeadline(t *testing.T) {
-	d := newTestDriver(t, newScript().on(statusQuery, ok("updating|")))
-	got := d.AwaitConverged(context.Background(), "x", 5*time.Millisecond)
+	d := newTestDriver(t, newScript().on(statusQuery, ok("updating||")))
+	got := d.AwaitConverged(context.Background(), ServiceSpec{ServiceName: "x"}, 5*time.Millisecond)
 	if got.Status != ConvergeFailed || got.Detail != "service x did not converge within 5ms" {
 		t.Fatalf("got %+v", got)
 	}
 	// An unreadable status with a still-present service keeps waiting, too.
 	d = newTestDriver(t, newScript().on(statusQuery, fail("timeout")).on("service ps", ok("Starting")))
-	if got := d.AwaitConverged(context.Background(), "x", 5*time.Millisecond); got.Status != ConvergeFailed || !strings.Contains(got.Detail, "did not converge") {
+	if got := d.AwaitConverged(context.Background(), ServiceSpec{ServiceName: "x"}, 5*time.Millisecond); got.Status != ConvergeFailed || !strings.Contains(got.Detail, "did not converge") {
 		t.Fatalf("got %+v", got)
 	}
 }
 
 func TestTheWaitEndsWithItsContextAndDefaultsToTheHealthTimeout(t *testing.T) {
-	d := newTestDriver(t, newScript().on(statusQuery, ok("updating|")))
+	d := newTestDriver(t, newScript().on(statusQuery, ok("updating||")))
 	convergePollInterval = time.Hour
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	got := d.AwaitConverged(ctx, "x", 0)
+	got := d.AwaitConverged(ctx, ServiceSpec{ServiceName: "x"}, 0)
 	if got.Status != ConvergeFailed || got.Detail != context.Canceled.Error() {
 		t.Fatalf("got %+v", got)
 	}

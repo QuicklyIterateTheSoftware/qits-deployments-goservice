@@ -99,6 +99,9 @@ type Driver struct {
 	cachedUpstreams   []string
 	cachedForVIP      string
 	cachedUpstreamsAt time.Time
+
+	issuedMu sync.Mutex
+	issued   map[string]issuedUpdate
 }
 
 // NewDriver constructs a Driver with defaults applied.
@@ -331,6 +334,60 @@ func (d *Driver) RunningImage(ctx context.Context, name string) (RunningImageInf
 func (d *Driver) ServiceExists(ctx context.Context, name string) bool {
 	res, err := d.docker(ctx, "service", "inspect", "--format", "{{.ID}}", name)
 	return err == nil && res.ExitCode == 0 && strings.TrimSpace(res.Stdout) != ""
+}
+
+// ServiceGone reports whether swarm answered that it has no service name, nor its seed twin. An
+// error of any other kind is not that answer.
+func (d *Driver) ServiceGone(ctx context.Context, name string) bool {
+	for _, n := range []string{name, "qits_" + name} {
+		res, err := d.docker(ctx, "service", "inspect", "--format", "{{.ID}}", n)
+		if err != nil || res.ExitCode == 0 || !strings.Contains(strings.ToLower(res.Combined()), "no such service") {
+			return false
+		}
+	}
+	return true
+}
+
+// RevertTo asks swarm to put back the spec a service had before its last update, when that spec is
+// deployment id's. It is swarm's own copy, so it needs no other service. ResumeConverged waits for
+// it. False when swarm holds no such spec or refuses.
+func (d *Driver) RevertTo(ctx context.Context, name, id string) bool {
+	if !d.CanRevertTo(ctx, name, id) {
+		return false
+	}
+	res, err := d.docker(ctx, "service", "rollback", "--detach", name)
+	return err == nil && res.ExitCode == 0
+}
+
+// CanRevertTo reports whether the spec swarm keeps from before the last update is deployment id's.
+func (d *Driver) CanRevertTo(ctx context.Context, name, id string) bool {
+	res, err := d.docker(ctx, "service", "inspect", "--format",
+		"{{if .PreviousSpec}}{{index .PreviousSpec.Labels "+strconv.Quote(domain.LabelDeployment)+"}}{{end}}", name)
+	return err == nil && res.ExitCode == 0 && id != "" && strings.TrimSpace(res.Stdout) == id
+}
+
+// UpdateShape reads what decides how long an update of a live service may take. What cannot be
+// read is left at its zero value.
+func (d *Driver) UpdateShape(ctx context.Context, name string) (order spec.UpdateOrder, grace time.Duration, replicas int) {
+	res, err := d.docker(ctx, "service", "inspect", "--format",
+		"{{if .Spec.UpdateConfig}}{{.Spec.UpdateConfig.Order}}{{end}}|{{with .Spec.TaskTemplate.ContainerSpec.StopGracePeriod}}{{.}}{{end}}", name)
+	if err == nil && res.ExitCode == 0 {
+		o, g, _ := strings.Cut(strings.TrimSpace(res.Stdout), "|")
+		order = spec.UpdateOrder(o)
+		grace, _ = time.ParseDuration(g)
+	}
+	if n, ok := d.DesiredReplicas(ctx, name); ok {
+		replicas = n
+	}
+	return order, grace, replicas
+}
+
+// LiveName is the name swarm holds a service under: name, or its seed twin's when only that exists.
+func (d *Driver) LiveName(ctx context.Context, name string) string {
+	if !d.ServiceExists(ctx, name) && d.ServiceExists(ctx, "qits_"+name) {
+		return "qits_" + name
+	}
+	return name
 }
 
 // DesiredReplicas returns the replicated replica count of name, or (-1, false) if not found.
@@ -816,6 +873,11 @@ func formatNavigationLabel(entries []spec.NavigationEntry) string {
 		parts = append(parts, s)
 	}
 	return strings.Join(parts, ",")
+}
+
+// IsResolver reports whether appName is one of the resolver applications (qits-dns).
+func (d *Driver) IsResolver(appName string) bool {
+	return slices.Contains(d.Cfg.ResolverApplications, appName)
 }
 
 func isResolverApp(appName string, dnsResolver bool, list []string) bool {

@@ -243,11 +243,16 @@ func TestLatestObservableKeepsTheNewestOfEachPlace(t *testing.T) {
 	seedDeployment(t, q, "a-new", "a", ptr("e"), "ACTIVE")
 	seedDeployment(t, q, "b-null", "b", nil, "ACTIVE")
 	seedDeployment(t, q, "b-env", "b", ptr("e"), "ACTIVE")
+	// The version that serves again under a newer failed one is observed too.
+	seedDeployment(t, q, "c-older", "c", ptr("e"), "ACTIVE")
+	seedDeployment(t, q, "c-active", "c", ptr("e"), "ACTIVE")
+	seedDeployment(t, q, "c-gone", "c", ptr("e"), "GONE")
+	seedDeployment(t, q, "c-failed", "c", ptr("e"), "FAILED")
 	latest, err := q.ListLatestObservableDeployments(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sameIDs(t, "latest per place", depIDs(latest), []string{"a-new", "b-env", "b-null"})
+	sameIDs(t, "latest per place", depIDs(latest), []string{"a-new", "b-env", "b-null", "c-failed", "c-active"})
 }
 
 func seedRequest(t *testing.T, q *Queries, p InsertDeploymentRequestParams) PdDeploymentRequest {

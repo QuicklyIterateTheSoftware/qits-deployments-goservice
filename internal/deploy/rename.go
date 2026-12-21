@@ -140,8 +140,8 @@ func (e *Engine) stopPredecessor(ctx context.Context, appName, serviceName strin
 // (a transferred database keeps its role and password). What the row cannot say is taken from
 // the successor's spec, which is the same repository one release later. A successor this
 // deployment created is removed first: it holds the ports and the old address. It returns the
-// sentence the successor's row is failed with.
-func (e *Engine) restorePredecessor(ctx context.Context, tier store.PdEnvironment, s spec.Spec, r *renameCutover, successorBindings []swarm.ResourceBinding, successorService, failure string) string {
+// sentence that precedes the failure's own detail on the successor's row.
+func (e *Engine) restorePredecessor(ctx context.Context, tier store.PdEnvironment, s spec.Spec, r *renameCutover, successorBindings []swarm.ResourceBinding, successorService string) string {
 	pred := r.predecessor
 	rowDesc := r.row.ID + " (" + r.version() + ")"
 	if r.firstDeploy {
@@ -156,11 +156,11 @@ func (e *Engine) restorePredecessor(ctx context.Context, tier store.PdEnvironmen
 	if _, err := e.Driver.Apply(ctx, restored); err != nil {
 		e.log().Error(fmt.Sprintf("Rename cutover %s -> %s failed and %s could NOT be restored: %v", pred, s.Application, pred, err))
 		return "the successor did not go live after its predecessor " + pred + " was stopped for it, and restoring " + pred +
-			" from its last ACTIVE deployment " + rowDesc + " was refused — " + pred + " is NOT serving: " + err.Error() + "\n" + failure
+			" from its last ACTIVE deployment " + rowDesc + " was refused — " + pred + " is NOT serving: " + err.Error()
 	}
 	e.log().Warn(fmt.Sprintf("Rename cutover %s failed; %s is restored from %s", pred, pred, rowDesc))
 	return "the successor did not go live after its predecessor " + pred + " was stopped for it, so " + pred +
-		" was restored from its last ACTIVE deployment " + rowDesc + " and serves under its own name again; the rename is not cut over\n" + failure
+		" was restored from its last ACTIVE deployment " + rowDesc + " and serves under its own name again; the rename is not cut over"
 }
 
 // predecessorSpec is the predecessor's service as its last ACTIVE row ran it.
@@ -186,25 +186,14 @@ func (e *Engine) predecessorSpec(ctx context.Context, tier store.PdEnvironment, 
 		}
 	}
 	extraEnv := map[string]string{}
+	var secretKeys []string
 	if rows, err := store.New(e.Pool).ListSettings(ctx, store.ListSettingsParams{Column1: pred, Column2: tier.Name}); err == nil {
 		for _, sr := range rows {
 			extraEnv[sr.SettingKey] = sr.Value
+			if sr.Secret {
+				secretKeys = append(secretKeys, sr.SettingKey)
+			}
 		}
-	}
-	routing := swarm.RouteLabels{ApiDocs: deref(r.row.ApiDocs)}
-	if h := deref(r.row.BrowserHost); h != "" {
-		routing.Hosts = []string{h}
-	}
-	for _, rt := range strings.Split(deref(r.row.Routes), ",") {
-		if rt = strings.TrimSpace(rt); rt != "" {
-			routing.Routes = append(routing.Routes, rt)
-		}
-	}
-	if r.row.UpstreamPort != nil {
-		routing.UpstreamPort = int(*r.row.UpstreamPort)
-	}
-	if nav := deref(r.row.NavigationEntries); nav != "" {
-		routing.Navigation = spec.ParseNavigationEntries(nav)
 	}
 	access := swarm.AccessShape{
 		Ingress:           s.Ingress,
@@ -243,10 +232,11 @@ func (e *Engine) predecessorSpec(ctx context.Context, tier store.PdEnvironment, 
 		PrivateVolumeSources: swarm.PredecessorVolumeSources(pred, s.Volumes),
 		Binds:                s.Binds,
 		Publishes:            s.Publishes,
-		Routing:              routing,
+		Routing:              routingOfRow(r.row),
 		Access:               access,
 		Resources:            bindings,
 		ExtraEnv:             extraEnv,
+		SecretEnvKeys:        secretKeys,
 	}
 }
 

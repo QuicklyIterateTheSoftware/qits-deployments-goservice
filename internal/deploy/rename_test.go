@@ -205,7 +205,7 @@ func (h *renameHarness) creates(svc string) [][]string {
 func (h *renameHarness) failConvergence(svc string, also func(args []string) (swarm.CmdResult, bool)) {
 	h.docker.setScript(func(args []string) (swarm.CmdResult, bool) {
 		if awaitOf(svc)(args) {
-			return outRes("paused|the task never went healthy"), true
+			return outRes("paused||the task never went healthy"), true
 		}
 		if also != nil {
 			return also(args)

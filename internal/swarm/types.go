@@ -46,7 +46,10 @@ const (
 // ConvergeResult is the outcome of AwaitConverged.
 type ConvergeResult struct {
 	Status ConvergeStatus
+	// Detail is everything known of a failure, log tails included. It is stored on the row.
 	Detail string
+	// Event is the part of Detail that is published: the sentence and the failed task list.
+	Event string
 }
 
 // Poll is a single runtime observation of a service's tasks (HealthGate).
@@ -133,11 +136,15 @@ type ServiceSpec struct {
 	Access               AccessShape
 	Resources            []ResourceBinding
 	ExtraEnv             map[string]string // from settings + inherited settings
+	SecretEnvKeys        []string          // the ExtraEnv keys whose setting is flagged secret
 	PublicClaimTableJSON string
 	PublicClaimDigest    string
 	TrustAnchorsPEM      string
 	TrustAnchorsDigest   string
 	CertificateSerial    string
+	// Undoes is the failed release this spec restores a service from. An update keeps a memory
+	// limit or a mount nobody states any more, so what only the failed release declared is removed.
+	Undoes *ServiceSpec
 }
 
 // RunningImageInfo is returned by Driver.RunningImage for startup self-deploy adoption.

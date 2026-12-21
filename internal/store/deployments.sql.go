@@ -1373,12 +1373,21 @@ func (q *Queries) ListInFlightDeployments(ctx context.Context) ([]PdDeployment, 
 }
 
 const listLatestObservableDeployments = `-- name: ListLatestObservableDeployments :many
-SELECT DISTINCT ON (application_name, environment_id)
-       id, application_name, environment_id, commit_sha, run_id, status,
+SELECT id, application_name, environment_id, commit_sha, run_id, status,
        container_name, detail, created_at, finished_at, seq, causation_id,
        routes, upstream_port, navigation_label, navigation_position,
        browser_host, navigation_entries, api_docs, version, interrupted, retired_settings
 FROM pd_deployment
+WHERE id IN (
+    SELECT DISTINCT ON (application_name, environment_id) id
+    FROM pd_deployment
+    ORDER BY application_name, environment_id, seq DESC
+) OR id IN (
+    SELECT DISTINCT ON (application_name, environment_id) id
+    FROM pd_deployment
+    WHERE status = 'ACTIVE'
+    ORDER BY application_name, environment_id, seq DESC
+)
 ORDER BY application_name, environment_id, seq DESC
 `
 

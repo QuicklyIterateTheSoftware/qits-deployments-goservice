@@ -222,7 +222,7 @@ func (e *Engine) Run(ctx context.Context) {
 
 	// Startup sweeps.
 	e.Enqueue(func(wctx context.Context) {
-		e.SweepInFlight(wctx)
+		adopted := e.sweepInFlight(wctx)
 		e.SweepHeldSpecReads(wctx)
 		if e.Resources != nil {
 			e.Resources.BootRegister(wctx)
@@ -233,6 +233,8 @@ func (e *Engine) Run(ctx context.Context) {
 		if e.DBDrops != nil {
 			e.DBDrops.SweepRetiredDatabases(wctx)
 		}
+		// Last, since it waits like the interrupted deployment did.
+		e.resumeAdopted(wctx, adopted)
 	})
 
 	// Observation ticker.
@@ -734,7 +736,9 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 	}
 
 	serviceName := domain.WireAlias(tier.Name, appName)
-	fail := func(status, detail string) {
+	// failWith settles the row with everything known of the failure and publishes eventDetail,
+	// which leaves the log tails out.
+	failWith := func(status, detail, eventDetail string) {
 		fin := time.Now().UTC()
 		_ = q.UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
 			ID: depID, Status: status, Detail: &detail, FinishedAt: &fin,
@@ -746,7 +750,7 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 				ApplicationName: appName,
 				CommitSha:       row.CommitSha,
 				DeploymentID:    &depID,
-				Detail:          &detail,
+				Detail:          &eventDetail,
 				EnvironmentID:   &envID,
 				EnvironmentName: &envName,
 				FinishedAt:      fin,
@@ -757,6 +761,7 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 			})
 		}
 	}
+	fail := func(status, detail string) { failWith(status, detail, detail) }
 
 	// Every platform address is https://<host>.qits.<domain>: without a dotted domain the deploy
 	// refuses, naming QITS_DOMAIN, before anything is provisioned or pulled (qits-4310), rather
@@ -912,17 +917,7 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 	}
 
 	// 5. Settings & public claim table.
-	extraEnv := map[string]string{}
-	if e.Settings != nil {
-		if rows, err := q.ListSettings(ctx, store.ListSettingsParams{
-			Column1: appName,
-			Column2: tier.Name,
-		}); err == nil {
-			for _, sr := range rows {
-				extraEnv[sr.SettingKey] = sr.Value
-			}
-		}
-	}
+	extraEnv, secretKeys := e.settingsFor(ctx, appName, tier.Name)
 	var pubTableJSON, pubDigest string
 	if s.PublicName && e.PublicClaims != nil {
 		if tbl, err := e.PublicClaims.Current(ctx); err == nil {
@@ -933,85 +928,39 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 		}
 	}
 
-	placement := ""
-	switch s.Exposure {
-	case spec.ExposurePrivate:
-		placement = "qits-private"
-	case spec.ExposureIsolated:
-		placement = ""
-	default:
-		placement = "qits-net"
-	}
+	trustAnchorsPEM, trustAnchorsDigest := trustAnchors()
 
-	trustAnchorsPEM := strings.TrimSpace(os.Getenv(domain.EnvTrustAnchors))
-	var trustAnchorsDigest string
-	if trustAnchorsPEM != "" {
-		trustAnchorsDigest = publicclaims.TrustAnchorsDigest(trustAnchorsPEM)
+	svcSpec := declaredSpec(appName, serviceName, tier, s)
+	svcSpec.Variant = variant
+	svcSpec.DeploymentID = depID
+	svcSpec.CommitSha = commitSha
+	svcSpec.ImageRef = imageRef
+	svcSpec.TakesOverPredecessor = rename != nil && rename.live
+	svcSpec.PrivateVolumeSources = volumeSources
+	svcSpec.Routing = swarm.RouteLabels{
+		Hosts:        hosts,
+		Routes:       s.Routes,
+		UpstreamPort: s.UpstreamPort,
+		ApiDocs:      s.ApiDocs,
+		Navigation:   s.Navigation,
 	}
-
-	aliases := append([]string{serviceName}, s.AliasesFor(tier.Name)...)
-	svcSpec := swarm.ServiceSpec{
-		ServiceName:            serviceName,
-		EnvironmentID:          tier.ID,
-		EnvironmentName:        tier.Name,
-		ApplicationID:          domain.ApplicationKeyOf(&tier.ID, appName),
-		ApplicationName:        appName,
-		Variant:                variant,
-		DeploymentID:           depID,
-		CommitSha:              commitSha,
-		ImageRef:               imageRef,
-		AvailableOnEnv:         s.AvailableOnEnv,
-		Exposure:               s.Exposure,
-		PlacementNetwork:       placement,
-		Aliases:                aliases,
-		HealthPath:             resolveHealthPath(appName, s),
-		HealthCmd:              s.HealthCmd,
-		UpdateOrder:            s.UpdateOrder,
-		PublishMode:            s.PublishMode,
-		Replicas:               s.Replicas,
-		StopGracePeriod:        s.StopGracePeriod,
-		Memory:                 s.Memory,
-		CapAdd:                 s.CapAdd,
-		Sysctls:                s.Sysctls,
-		Volumes:                s.Volumes,
-		Binds:                  s.Binds,
-		Publishes:              s.Publishes,
-		TakesOverPublishesFrom: s.TakesOverPublishesFrom,
-		RenamedFrom:            s.RenamedFrom,
-		TakesOverPredecessor:   rename != nil && rename.live,
-		PrivateVolumeSources:   volumeSources,
-		Routing: swarm.RouteLabels{
-			Hosts:        hosts,
-			Routes:       s.Routes,
-			UpstreamPort: s.UpstreamPort,
-			ApiDocs:      s.ApiDocs,
-			Navigation:   s.Navigation,
-		},
-		Access: swarm.AccessShape{
-			Ingress:           s.Ingress,
-			TLS:               s.TLS,
-			PublicName:        s.PublicName,
-			DNSResolver:       s.DNSResolver,
-			CertificateReload: s.CertificateReload,
-			TakesHostFrom:     s.TakesHostFrom,
-			ServedHosts:       servedHosts,
-		},
-		Resources:            resBindings,
-		ExtraEnv:             extraEnv,
-		TrustAnchorsPEM:      trustAnchorsPEM,
-		TrustAnchorsDigest:   trustAnchorsDigest,
-		PublicClaimTableJSON: pubTableJSON,
-		PublicClaimDigest:    pubDigest,
-		CertificateSerial:    certSerial,
-	}
+	svcSpec.Access.ServedHosts = servedHosts
+	svcSpec.Resources = resBindings
+	svcSpec.ExtraEnv = extraEnv
+	svcSpec.SecretEnvKeys = secretKeys
+	svcSpec.TrustAnchorsPEM = trustAnchorsPEM
+	svcSpec.TrustAnchorsDigest = trustAnchorsDigest
+	svcSpec.PublicClaimTableJSON = pubTableJSON
+	svcSpec.PublicClaimDigest = pubDigest
+	svcSpec.CertificateSerial = certSerial
 
 	_ = q.UpdateDeploymentContainerName(ctx, store.UpdateDeploymentContainerNameParams{
 		ID: depID, ContainerName: &serviceName,
 	})
 
 	if e.Driver != nil {
-		if placement != "" {
-			_ = e.Driver.EnsureNetwork(ctx, topology.NetworkInfo{Name: placement, EnvironmentID: tier.ID})
+		if svcSpec.PlacementNetwork != "" {
+			_ = e.Driver.EnsureNetwork(ctx, topology.NetworkInfo{Name: svcSpec.PlacementNetwork, EnvironmentID: tier.ID})
 		}
 		// A live predecessor the successor cannot start beside is stopped first: the successor is
 		// stop-first, publishes a host port, or mounts the predecessor's private volume.
@@ -1020,43 +969,54 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 		if stopOld {
 			e.stopPredecessor(ctx, appName, serviceName, tier, s, rename, pinnedVolumes)
 		}
+		timeout := e.convergeTimeout(s)
+		// What a failed resolver is put back to is read now, while names still resolve.
+		var restore resolverRestore
+		if e.Driver.IsResolver(appName) {
+			restore = e.planResolverRestore(ctx, tier, appName, depID, &s)
+		}
+		// settle fails the row; a restore's sentence precedes the failure's own detail.
+		settle := func(status, restored string, conv swarm.ConvergeResult) {
+			if restored != "" {
+				restored += "\n"
+			}
+			failWith(status, restored+failureText(conv.Detail), restored+failureText(conv.Event))
+		}
 		outcome, err := e.Driver.Apply(ctx, svcSpec)
 		if err != nil {
-			detail := "[apply failed: " + err.Error() + "]"
-			if stopOld {
-				detail = e.restorePredecessor(ctx, tier, s, rename, resBindings, serviceName, detail)
+			refused := "apply failed: " + err.Error()
+			conv := swarm.ConvergeResult{Detail: refused, Event: refused}
+			restored := ""
+			switch {
+			case stopOld:
+				restored = e.restorePredecessor(ctx, tier, s, rename, resBindings, serviceName)
+			case ctx.Err() == nil && e.Driver.IsResolver(appName) && e.Driver.ServiceGone(ctx, serviceName):
+				// A recreate that removed the resolver and could not create it again.
+				restored = e.rollBackResolver(ctx, tier, svcSpec, restore, version)
 			}
-			fail("FAILED", detail)
+			settle("FAILED", restored, conv)
 			return
 		}
 		if outcome == swarm.ApplyHandedOff {
 			// Self-deployment: leave row STARTING for successor's SweepInFlight!
 			return
 		}
-		timeout := e.Driver.Cfg.HealthTimeout
-		if s.UpdateOrder == spec.UpdateOrderStopFirst {
-			grace := s.StopGracePeriod
-			if grace <= 0 {
-				grace = spec.DefaultStopGracePeriod
-			}
-			extra := 2 * grace
-			if grace+30*time.Second > extra {
-				extra = grace + 30*time.Second
-			}
-			timeout += extra
-		}
-		conv := e.Driver.AwaitConverged(ctx, serviceName, timeout)
+		conv := e.Driver.AwaitConverged(ctx, svcSpec, timeout)
 		if conv.Status != swarm.ConvergeHealthy {
 			if stopOld {
 				// The predecessor was stopped for this successor, so nothing serves the place.
-				fail("FAILED", e.restorePredecessor(ctx, tier, s, rename, resBindings, serviceName, "["+conv.Detail+"]"))
+				settle("FAILED", e.restorePredecessor(ctx, tier, s, rename, resBindings, serviceName), conv)
 				return
 			}
-			st := "FAILED"
 			if conv.Status == swarm.ConvergeRolledBack {
-				st = "ROLLED_BACK"
+				settle("ROLLED_BACK", "", conv)
+				return
 			}
-			fail(st, "["+conv.Detail+"]")
+			restored := ""
+			if ctx.Err() == nil && e.Driver.IsResolver(appName) {
+				restored = e.rollBackResolver(ctx, tier, svcSpec, restore, version)
+			}
+			settle("FAILED", restored, conv)
 			return
 		}
 	}
@@ -1099,6 +1059,33 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 	if e.Egress != nil {
 		e.Egress.Reconcile(ctx)
 	}
+}
+
+// settingsFor is a place's settings as environment variables, and the keys flagged secret.
+func (e *Engine) settingsFor(ctx context.Context, appName, envName string) (env map[string]string, secretKeys []string) {
+	env = map[string]string{}
+	if e.Settings == nil {
+		return env, nil
+	}
+	rows, err := store.New(e.Pool).ListSettings(ctx, store.ListSettingsParams{Column1: appName, Column2: envName})
+	if err != nil {
+		return env, nil
+	}
+	for _, sr := range rows {
+		env[sr.SettingKey] = sr.Value
+		if sr.Secret {
+			secretKeys = append(secretKeys, sr.SettingKey)
+		}
+	}
+	return env, secretKeys
+}
+
+// trustAnchors is this deployer's own trust anchors, which every service is handed, and their digest.
+func trustAnchors() (pem, digest string) {
+	if pem = strings.TrimSpace(os.Getenv(domain.EnvTrustAnchors)); pem != "" {
+		digest = publicclaims.TrustAnchorsDigest(pem)
+	}
+	return pem, digest
 }
 
 func (e *Engine) announceActive(ctx context.Context, depID, appName string, tier store.PdEnvironment, s spec.Spec, version, commitSha, variant, serviceName string, runID *string, fin time.Time) {
@@ -1148,63 +1135,6 @@ func (e *Engine) announceActive(ctx context.Context, depID, appName string, tier
 		Variant:         strPtrOrNil(variant),
 		Version:         strPtrOrNil(version),
 	})
-}
-
-// SweepInFlight adopts or settles QUEUED/STARTING deployments after a deployer restart.
-func (e *Engine) SweepInFlight(ctx context.Context) {
-	q := store.New(e.Pool)
-	rows, err := q.ListInFlightDeployments(ctx)
-	if err != nil {
-		return
-	}
-	now := time.Now().UTC()
-	for _, r := range rows {
-		if r.Status != "STARTING" || r.ContainerName == nil || *r.ContainerName == "" || e.Driver == nil {
-			detail := "[interrupted by a qits-deployments restart]"
-			_ = q.UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
-				ID: r.ID, Status: "FAILED", Detail: &detail, FinishedAt: &now, Interrupted: true,
-			})
-			continue
-		}
-		info, ok := e.Driver.RunningImage(ctx, *r.ContainerName)
-		if !ok {
-			detail := "[interrupted by a qits-deployments restart]"
-			_ = q.UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
-				ID: r.ID, Status: "FAILED", Detail: &detail, FinishedAt: &now, Interrupted: true,
-			})
-			continue
-		}
-		ver := ""
-		if r.Version != nil {
-			ver = *r.Version
-		}
-		if (info.DeploymentID != "" && info.DeploymentID == r.ID) || (ver != "" && imageCarriesTag(info.Image, ver)) {
-			detail := fmt.Sprintf("[adopted at startup: %s is running this deployment]", *r.ContainerName)
-			_ = domain.InTx(ctx, e.Pool, func(tx pgx.Tx) error {
-				tq := store.New(tx)
-				_ = tq.DecommissionActiveDeploymentsForPlace(ctx, store.DecommissionActiveDeploymentsForPlaceParams{
-					ApplicationName: r.ApplicationName, EnvironmentID: r.EnvironmentID, FinishedAt: &now, ID: r.ID,
-				})
-				return tq.UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
-					ID: r.ID, Status: "ACTIVE", Detail: &detail, FinishedAt: &now,
-				})
-			})
-			e.AnnounceAdopted(ctx, r, now)
-			continue
-		}
-		runningTag := tagOfImage(info.Image)
-		if runningTag != "" && ver != "" && IsNewerVersion(runningTag, ver) {
-			detail := fmt.Sprintf("[superseded: %s is already running %s]", *r.ContainerName, runningTag)
-			_ = q.UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
-				ID: r.ID, Status: "SUPERSEDED", Detail: &detail, FinishedAt: &now, Interrupted: false,
-			})
-			continue
-		}
-		detail := "[interrupted by a qits-deployments restart]"
-		_ = q.UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
-			ID: r.ID, Status: "FAILED", Detail: &detail, FinishedAt: &now, Interrupted: true,
-		})
-	}
 }
 
 // SweepHeldSpecReads settles orphaned SPEC_UNREADABLE rows at startup.

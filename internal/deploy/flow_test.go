@@ -295,11 +295,12 @@ func TestConvergenceOutcomes(t *testing.T) {
 		h.spec("1.0.0", "routes: /demo\n")
 		h.spec("1.0.1", "routes: /demo\n")
 		h.announce(rel{app: "qits-demo", version: "1.0.0"})
-		h.docker.svc("dev-qits-demo").UpdateState = "rollback_completed"
-		h.docker.svc("dev-qits-demo").UpdateMsg = "rollback completed: task failed health check"
+		h.docker.outcome = func(string) (string, string) {
+			return "rollback_completed", "rollback completed: task failed health check"
+		}
 		h.announce(rel{app: "qits-demo", version: "1.0.1"})
 		deps := h.deployments("qits-demo")
-		if deps[0].Status != "ROLLED_BACK" || deref(deps[0].Detail) != "[rollback completed: task failed health check]" {
+		if deps[0].Status != "ROLLED_BACK" || !strings.HasPrefix(deref(deps[0].Detail), "[rollback completed: task failed health check]\n--- all tasks:\n") {
 			t.Fatalf("rows %+v", deps[0])
 		}
 		if deps[1].Status != "ACTIVE" {
@@ -887,4 +888,34 @@ func TestDeploymentRowToDTOSplitsRetiredSettings(t *testing.T) {
 	}
 	raw, _ := json.Marshal(dto)
 	mustContain(t, string(raw), `"status":"ACTIVE"`)
+}
+
+// A second update of a service finds the first one's terminal status until swarm has taken the
+// new one in, while the start-first predecessor still answers as healthy.
+func TestAnUpdateIsNotLiveOnThePreviousUpdatesStatus(t *testing.T) {
+	for name, old := range map[string]string{"completed": "completed", "rolled back": "rollback_completed", "none": ""} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			for _, v := range []string{"1.0.0", "1.0.1"} {
+				h.spec(v, "routes: /demo\n")
+			}
+			h.ship("qits-demo", "1.0.0")
+			svc := h.docker.svc("dev-qits-demo")
+			svc.UpdateState, svc.StartedAt = old, "2026-12-21 10:00:00.123456789 +0000 UTC"
+			// The update is accepted and its status stays the old one.
+			h.docker.outcome = func(string) (string, string) { return "", "" }
+			h.docker.setScript(func(args []string) (swarmRes, bool) {
+				if len(args) > 3 && strings.HasPrefix(args[3], "{{if .UpdateStatus}}") {
+					return outRes(old + "|2026-12-21 10:00:00.123456789 +0000 UTC|"), true
+				}
+				return swarmRes{}, false
+			})
+			h.ship("qits-demo", "1.0.1")
+			rows := h.deployments("qits-demo")
+			if rows[0].Status != "FAILED" || rows[1].Status != "ACTIVE" {
+				t.Fatalf("new row %s: %s; old row %s", rows[0].Status, deref(rows[0].Detail), rows[1].Status)
+			}
+			mustContain(t, deref(rows[0].Detail), "did not converge")
+		})
+	}
 }

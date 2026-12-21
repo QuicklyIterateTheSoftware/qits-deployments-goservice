@@ -25,8 +25,18 @@ var (
 )
 
 // Apply creates, updates, or recreates a Docker Swarm service to match s.
-// Returns ApplyHandedOff when updating this process's own Swarm service.
+// Returns ApplyHandedOff when updating this process's own Swarm service. An error's text is kept
+// on the deployment row and published, so it carries none of the service's secrets.
 func (d *Driver) Apply(ctx context.Context, s ServiceSpec) (ApplyOutcome, error) {
+	outcome, err := d.apply(ctx, s)
+	if err != nil {
+		d.forgetIssued(s.ServiceName)
+		err = d.redactedError(ctx, s, err)
+	}
+	return outcome, err
+}
+
+func (d *Driver) apply(ctx context.Context, s ServiceSpec) (ApplyOutcome, error) {
 	own := d.SelfServiceName(ctx)
 	isSelf := own != "" && (own == s.ServiceName || own == "qits_"+s.ServiceName)
 	target := s.ServiceName
@@ -100,6 +110,7 @@ func (d *Driver) Apply(ctx context.Context, s ServiceSpec) (ApplyOutcome, error)
 		if res.ExitCode != 0 {
 			return "", fmt.Errorf("docker service create %s failed: %s", target, res.Combined())
 		}
+		d.rememberIssued(target, issuedUpdate{noPredecessor: true, created: true})
 		return ApplyApplied, nil
 	}
 
@@ -164,10 +175,16 @@ func (d *Driver) Apply(ctx context.Context, s ServiceSpec) (ApplyOutcome, error)
 		if res.ExitCode != 0 {
 			return "", fmt.Errorf("docker service create (recreate) %s failed: %s", target, res.Combined())
 		}
+		d.rememberIssued(target, issuedUpdate{noPredecessor: true, created: true})
 		return ApplyApplied, nil
 	}
 
 	argv := d.buildUpdateArgv(s, target, liveEnv, liveSecrets, liveMounts, liveNets, certSecrets, dnsPlan)
+	issued := issuedUpdate{at: time.Now()}
+	issued.before, issued.beforeRead = d.updateStatus(ctx, target)
+	if replicas, ok := d.DesiredReplicas(ctx, target); ok && replicas == 0 {
+		issued.noPredecessor = true
+	}
 	res, err := d.docker(ctx, argv...)
 	if err != nil {
 		return "", err
@@ -175,61 +192,8 @@ func (d *Driver) Apply(ctx context.Context, s ServiceSpec) (ApplyOutcome, error)
 	if res.ExitCode != 0 {
 		return "", fmt.Errorf("docker service update %s failed: %s", target, res.Combined())
 	}
+	d.rememberIssued(target, issued)
 	return ApplyApplied, nil
-}
-
-// AwaitConverged polls docker service inspect UpdateStatus and HealthGate until the deployment
-// converges, rolls back, fails, or times out.
-func (d *Driver) AwaitConverged(ctx context.Context, name string, timeout time.Duration) ConvergeResult {
-	if timeout <= 0 {
-		timeout = d.Cfg.HealthTimeout
-	}
-	deadline := time.Now().Add(timeout)
-	ticker := time.NewTicker(convergePollInterval)
-	defer ticker.Stop()
-
-	for {
-		if state, msg, ok := d.updateStatus(ctx, name); ok {
-			switch state {
-			case "completed":
-				if p := d.Observe(ctx, name); p.Healthy() {
-					return ConvergeResult{Status: ConvergeHealthy}
-				}
-			case "rollback_completed":
-				return ConvergeResult{Status: ConvergeRolledBack, Detail: msg}
-			case "paused", "rollback_paused":
-				return ConvergeResult{Status: ConvergeFailed, Detail: msg}
-			case "":
-				// Freshly created service has no UpdateStatus: check HealthGate directly.
-				if p := d.Observe(ctx, name); p.Healthy() {
-					return ConvergeResult{Status: ConvergeHealthy}
-				}
-			}
-		} else {
-			if p := d.Observe(ctx, name); p.Gone != "" {
-				return ConvergeResult{Status: ConvergeFailed, Detail: "service disappeared: " + p.Gone}
-			}
-		}
-
-		if time.Now().After(deadline) {
-			return ConvergeResult{Status: ConvergeFailed, Detail: fmt.Sprintf("service %s did not converge within %s", name, timeout)}
-		}
-		select {
-		case <-ctx.Done():
-			return ConvergeResult{Status: ConvergeFailed, Detail: ctx.Err().Error()}
-		case <-ticker.C:
-		}
-	}
-}
-
-func (d *Driver) updateStatus(ctx context.Context, service string) (state, message string, ok bool) {
-	res, err := d.docker(ctx, "service", "inspect", "--format",
-		"{{if .UpdateStatus}}{{.UpdateStatus.State}}|{{.UpdateStatus.Message}}{{else}}|{{end}}", service)
-	if err != nil || res.ExitCode != 0 {
-		return "", "", false
-	}
-	s, m, _ := strings.Cut(strings.TrimSpace(res.Stdout), "|")
-	return s, m, true
 }
 
 func (d *Driver) waitDrained(ctx context.Context, service string, s ServiceSpec) error {
@@ -572,6 +536,11 @@ func (d *Driver) buildUpdateCommon(s ServiceSpec, target string, isSelf bool, li
 	args = append(args, "--init")
 	if s.Memory != "" {
 		args = append(args, "--limit-memory", s.Memory)
+	} else if s.Undoes != nil && s.Undoes.Memory != "" {
+		args = append(args, "--limit-memory", "0")
+	}
+	for _, target := range undoneMounts(s, liveMounts) {
+		args = append(args, "--mount-rm", target)
 	}
 	for _, capName := range s.CapAdd {
 		args = append(args, "--cap-add", capName)
@@ -633,6 +602,36 @@ func (d *Driver) buildUpdateCommon(s ServiceSpec, target string, isSelf bool, li
 
 	args = append(args, target)
 	return args
+}
+
+// undoneMounts are the live mounts only the failed release declared: an update adds mounts and
+// never removes one by itself, so a restore names them.
+func undoneMounts(s ServiceSpec, liveMounts map[string]string) []string {
+	if s.Undoes == nil {
+		return nil
+	}
+	declared := map[string]bool{}
+	for _, t := range mountTargets(s) {
+		declared[t] = true
+	}
+	var out []string
+	for _, t := range mountTargets(*s.Undoes) {
+		if _, live := liveMounts[t]; live && !declared[t] && !slices.Contains(out, t) {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func mountTargets(s ServiceSpec) []string {
+	var out []string
+	for _, v := range s.Volumes {
+		out = append(out, v.Target)
+	}
+	for _, b := range s.Binds {
+		out = append(out, b.Target)
+	}
+	return out
 }
 
 func (d *Driver) healthAndUpdateArgs(s ServiceSpec, hasCert bool) []string {
