@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -23,15 +24,18 @@ const DedupeWindow = 30 * time.Minute
 
 // Manager fetches certificates for deployments and triggers rolling redeploys on certificate events.
 type Manager struct {
-	Pool             *db.Pool
-	Client           *peers.CertificatesClient
-	Driver           *swarm.Driver
-	PlatformDomain   string
-	CertificatesApp  string // default "qits-certificates-goservice"
-	QueueRedeploy    func(ctx context.Context, app, envName, why string) error
-	Log              *slog.Logger
+	Pool            *db.Pool
+	Client          *peers.CertificatesClient
+	Driver          *swarm.Driver
+	PlatformDomain  string
+	CertificatesApp string // default "qits-certificates-goservice"
+	QueueRedeploy   func(ctx context.Context, app, envName, why string) error
+	Log             *slog.Logger
 
-	mu        sync.Mutex
+	mu sync.Mutex
+	// owedDrops are the applications whose own certificate could not be deleted: the next
+	// successful deployment of each tries again. Memory only. A set a restart forgets costs
+	// qits-certificates renewals and grants nothing.
 	owedDrops map[string]bool
 	dedupe    map[string]time.Time
 }
@@ -95,6 +99,8 @@ func (m *Manager) ForDeploy(ctx context.Context, appName, serviceName string, tl
 		if err != nil {
 			return nil, "", fmt.Errorf("[certificate unavailable: %v]", err)
 		}
+		// The set is wanted again, so a drop still owed is moot.
+		m.settleDrop(appName)
 		b := certBinding(cert)
 		return &b, cert.Serial, nil
 	}
@@ -105,22 +111,56 @@ func (m *Manager) ForDeploy(ctx context.Context, appName, serviceName string, tl
 		b := certBinding(cert)
 		return &b, cert.Serial, nil
 	}
+	reason := "no public certificate held yet"
+	if err != nil {
+		reason = err.Error()
+	}
+	// Going on without a certificate takes a live service's away, so it needs an answer that there
+	// is none to lose. Services that cannot be listed are no such answer, for qits-certificates
+	// either (Java deployed that one without a certificate).
+	live, listed := m.liveServices(ctx)
+	if !listed {
+		return nil, "", fmt.Errorf("[certificate unavailable: %s; the live services could not be listed, so whether one holds a certificate is unknown; nothing was changed, the running service keeps its certificate]", reason)
+	}
 	if appName == m.certsApp() {
-		if serial := m.heldSerial(ctx, serviceName); serial != "" {
+		if serial := heldSerial(live, serviceName); serial != "" {
 			return &swarm.ResourceBinding{Name: domain.CertificateResource, Values: map[string]string{"SERIAL": serial}}, serial, nil
 		}
 		return nil, "", nil
 	}
 	// Cold boot allowance: if NO live service holds a certificate serial yet, allow deploy without cert.
-	if !m.anyServiceHasCertificate(ctx) {
+	if !anyHasCertificate(live) {
 		m.log().Warn("wildcard certificate unavailable on cold boot; deploying without cert", "application", appName)
 		return nil, "", nil
 	}
-	reason := "no public certificate held yet"
-	if err != nil {
-		reason = err.Error()
-	}
 	return nil, "", fmt.Errorf("[certificate unavailable: %s]", reason)
+}
+
+// HoldsOwn reports whether the live service carries tls=own. False when it does not exist or the
+// services cannot be listed.
+func (m *Manager) HoldsOwn(ctx context.Context, service string) bool {
+	live, _ := m.liveServices(ctx)
+	return slices.ContainsFunc(live, func(s domain.LabelledService) bool {
+		return s.Service == service && s.Label(domain.LabelTLS) == string(spec.TLSOwn)
+	})
+}
+
+// AfterDeploy runs once a deployment of appName that is not tls: own is live: its own certificate
+// is dropped when the service it replaced carried tls=own (heldOwn, read before the update rewrote
+// the label), or when an earlier drop is still owed (qits-3417). It never fails the deployment.
+func (m *Manager) AfterDeploy(ctx context.Context, appName, service string, heldOwn bool) {
+	m.mu.Lock()
+	owed := m.owedDrops[appName]
+	m.mu.Unlock()
+	if heldOwn || owed {
+		m.Release(ctx, appName, service)
+	}
+}
+
+func (m *Manager) settleDrop(appName string) {
+	m.mu.Lock()
+	delete(m.owedDrops, appName)
+	m.mu.Unlock()
 }
 
 // Release deletes an app's own certificate unless another live service of appName still uses tls: own.
@@ -128,13 +168,11 @@ func (m *Manager) Release(ctx context.Context, appName, exceptService string) {
 	if m.Client == nil {
 		return
 	}
-	if m.Driver != nil {
-		if svcs, ok := m.Driver.LabelledServices(ctx); ok {
-			for _, s := range svcs {
-				if s.Service != exceptService && s.Label(domain.LabelAppName) == appName && s.Label(domain.LabelTLS) == string(spec.TLSOwn) {
-					return
-				}
-			}
+	live, _ := m.liveServices(ctx)
+	for _, s := range live {
+		if s.Service != exceptService && s.Label(domain.LabelAppName) == appName && s.Label(domain.LabelTLS) == string(spec.TLSOwn) {
+			m.settleDrop(appName)
+			return
 		}
 	}
 	if err := m.Client.DeleteOwn(ctx, appName); err != nil {
@@ -144,8 +182,10 @@ func (m *Manager) Release(ctx context.Context, appName, exceptService string) {
 		}
 		m.owedDrops[appName] = true
 		m.mu.Unlock()
-		m.log().Warn("failed deleting own certificate; will retry", "application", appName, "error", err)
+		m.log().Warn("failed deleting own certificate; the next deployment of the application tries again", "application", appName, "error", err)
+		return
 	}
+	m.settleDrop(appName)
 }
 
 // CertificateIssuedPayload is the bus payload of CertificateIssued.
@@ -168,7 +208,9 @@ type CertificateExpiringPayload struct {
 	Set           string `json:"set"`
 }
 
-// OnIssued handles CertificateIssued events (redeploying restart/pinned services).
+// OnIssued handles CertificateIssued events. A service with a tls label holds one generation and is
+// redeployed for every new serial of its set. One labelled only certificate-reload=restart is
+// redeployed when the certificate covers a name it serves that the one it holds does not.
 func (m *Manager) OnIssued(ctx context.Context, ev CertificateIssuedPayload) {
 	if ev.Kind != "" && ev.Kind != "public" {
 		return
@@ -180,14 +222,42 @@ func (m *Manager) OnIssued(ctx context.Context, ev CertificateIssuedPayload) {
 	if set == "" {
 		set = "wildcard"
 	}
-	m.rolloutTargets(ctx, set, ev.Serial, func(targetSerial, app string, pinned bool) string {
-		if swarm.CanonicalSerial(ev.Serial) == swarm.CanonicalSerial(targetSerial) {
+	// The names of the certificate this one replaces.
+	previous := slices.DeleteFunc(slices.Clone(ev.Names), func(n string) bool { return slices.Contains(ev.AddedNames, n) })
+	previous = append(previous, ev.RemovedNames...)
+	m.rolloutTargets(ctx, set, ev.Serial, func(t rolloutTarget) string {
+		if sameSerial(ev.Serial, t.serial) {
 			return ""
 		}
-		if pinned {
-			return fmt.Sprintf("The certificate %s is new and %s holds one generation", ev.Serial, app)
+		if t.pinned {
+			return fmt.Sprintf("The certificate %s is new and %s holds one generation", ev.Serial, t.app)
 		}
-		return fmt.Sprintf("The certificate %s was issued", ev.Serial)
+		// On another serial, or on none, the held names are not known: any covered name counts.
+		var heldNames []string
+		if sameSerial(ev.PreviousSerial, t.serial) {
+			heldNames = previous
+		}
+		for _, host := range t.hosts {
+			if covers(ev.Names, host) && !covers(heldNames, host) {
+				return fmt.Sprintf("The certificate %s covers %s", ev.Serial, host)
+			}
+		}
+		return ""
+	})
+}
+
+func sameSerial(a, b string) bool {
+	return strings.TrimSpace(a) != "" && swarm.CanonicalSerial(a) == swarm.CanonicalSerial(b)
+}
+
+// covers reports whether names cover host: an equal name, or a wildcard for the host's parent (one
+// label only, as TLS matches), whatever the case.
+func covers(names []string, host string) bool {
+	host = strings.ToLower(strings.TrimSpace(host))
+	_, parent, dotted := strings.Cut(host, ".")
+	return host != "" && slices.ContainsFunc(names, func(n string) bool {
+		n = strings.ToLower(strings.TrimSpace(n))
+		return n == host || dotted && n == "*."+parent
 	})
 }
 
@@ -206,15 +276,24 @@ func (m *Manager) OnExpiring(ctx context.Context, ev CertificateExpiringPayload)
 	if set == "" {
 		set = "wildcard"
 	}
-	m.rolloutTargets(ctx, set, ev.CurrentSerial, func(targetSerial, _ string, _ bool) string {
-		if swarm.CanonicalSerial(ev.Serial) != swarm.CanonicalSerial(targetSerial) {
+	m.rolloutTargets(ctx, set, ev.CurrentSerial, func(t rolloutTarget) string {
+		if !sameSerial(ev.Serial, t.serial) {
 			return ""
 		}
 		return fmt.Sprintf("The certificate %s expires; %s is current", ev.Serial, ev.CurrentSerial)
 	})
 }
 
-func (m *Manager) rolloutTargets(ctx context.Context, set, targetSerial string, whyFn func(heldSerial, app string, pinned bool) string) {
+// rolloutTarget is one live service a certificate may be rolled out to.
+type rolloutTarget struct {
+	app    string
+	serial string   // the certificate it holds, "" for none
+	hosts  []string // the names it serves
+	pinned bool     // it has a tls label: only a new task sees a new certificate
+}
+
+// rolloutTargets redeploys the live services of set for which whyFn gives a reason.
+func (m *Manager) rolloutTargets(ctx context.Context, set, targetSerial string, whyFn func(rolloutTarget) string) {
 	if m.Driver == nil || m.QueueRedeploy == nil {
 		return
 	}
@@ -255,7 +334,10 @@ func (m *Manager) rolloutTargets(ctx context.Context, set, targetSerial string, 
 		if svcSet != set {
 			continue
 		}
-		why := whyFn(svc.Label(domain.LabelCertificateSerial), app, pinned)
+		why := whyFn(rolloutTarget{
+			app: app, serial: svc.Label(domain.LabelCertificateSerial), pinned: pinned,
+			hosts: strings.Split(svc.Label(domain.LabelServedHosts), ","),
+		})
 		if why == "" {
 			continue
 		}
@@ -277,15 +359,17 @@ func (m *Manager) rolloutTargets(ctx context.Context, set, targetSerial string, 
 	}
 }
 
-func (m *Manager) heldSerial(ctx context.Context, serviceName string) string {
+// liveServices lists the live services; false means the runtime could not say. Without a driver
+// there are none.
+func (m *Manager) liveServices(ctx context.Context) ([]domain.LabelledService, bool) {
 	if m.Driver == nil {
-		return ""
+		return nil, true
 	}
-	svcs, ok := m.Driver.LabelledServices(ctx)
-	if !ok {
-		return ""
-	}
-	for _, s := range svcs {
+	return m.Driver.LabelledServices(ctx)
+}
+
+func heldSerial(live []domain.LabelledService, serviceName string) string {
+	for _, s := range live {
 		if s.Service == serviceName {
 			return s.Label(domain.LabelCertificateSerial)
 		}
@@ -293,20 +377,10 @@ func (m *Manager) heldSerial(ctx context.Context, serviceName string) string {
 	return ""
 }
 
-func (m *Manager) anyServiceHasCertificate(ctx context.Context) bool {
-	if m.Driver == nil {
-		return false
-	}
-	svcs, ok := m.Driver.LabelledServices(ctx)
-	if !ok {
-		return false
-	}
-	for _, s := range svcs {
-		if strings.TrimSpace(s.Label(domain.LabelCertificateSerial)) != "" {
-			return true
-		}
-	}
-	return false
+func anyHasCertificate(live []domain.LabelledService) bool {
+	return slices.ContainsFunc(live, func(s domain.LabelledService) bool {
+		return strings.TrimSpace(s.Label(domain.LabelCertificateSerial)) != ""
+	})
 }
 
 func certBinding(c peers.PublicCert) swarm.ResourceBinding {
