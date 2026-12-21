@@ -38,15 +38,34 @@ func renamedPredecessorOf(appName string, s spec.Spec) string {
 	return from
 }
 
-// renameCutover is a rename whose predecessor's newest row in this tier is ACTIVE (live) or
+// predecessorRow is the row that speaks for a renamed predecessor, of its rows newest first, and
+// whether that row says the place is still deployed. A refused, held or failed deployment on top
+// does not hide the one below it that still runs (deployedRows). Without one it is the newest row
+// that got a container, and the newest of all when none did. rows is not empty.
+func predecessorRow(rows []store.PdDeployment) (row store.PdDeployment, deployed bool) {
+	live := deployedRows(rows)
+	for _, r := range rows {
+		if live[r.ID] {
+			return r, true
+		}
+	}
+	for _, r := range rows {
+		if strings.TrimSpace(deref(r.ContainerName)) != "" {
+			return r, false
+		}
+	}
+	return rows[0], false
+}
+
+// renameCutover is a rename whose predecessor is still deployed in this tier: ACTIVE (live) or
 // SCALED_TO_ZERO (a shell). nil for every other deployment, which runs the path it always ran.
 type renameCutover struct {
 	predecessor string
-	// live: the predecessor's newest row is ACTIVE, so its service serves and the order of the
+	// live: the predecessor's row is ACTIVE, so its service serves and the order of the
 	// swap matters. A SCALED_TO_ZERO shell is an ordinary deployment followed by the retirement.
 	live bool
-	// row is the predecessor's newest row: the one the retirement settles and, when live, the
-	// last ACTIVE deployment a failed stop-first swap restores.
+	// row is the predecessor's deployed row (predecessorRow): the one the retirement settles and,
+	// when live, the last ACTIVE deployment a failed stop-first swap restores.
 	row store.PdDeployment
 	// service is the name the runtime holds the predecessor under.
 	service string
@@ -56,7 +75,7 @@ type renameCutover struct {
 
 func (r *renameCutover) version() string { return deref(r.row.Version) }
 
-// renameOf reads the predecessor's newest row in this tier, once, before anything moves.
+// renameOf reads the predecessor's deployed row in this tier, once, before anything moves.
 func (e *Engine) renameOf(ctx context.Context, depID, appName string, tier store.PdEnvironment, predecessor string) (*renameCutover, error) {
 	q := store.New(e.Pool)
 	rows, err := q.ListDeploymentsForPlaceDesc(ctx, store.ListDeploymentsForPlaceDescParams{
@@ -65,7 +84,11 @@ func (e *Engine) renameOf(ctx context.Context, depID, appName string, tier store
 	if err != nil {
 		return nil, err
 	}
-	if len(rows) == 0 || (rows[0].Status != "ACTIVE" && rows[0].Status != "SCALED_TO_ZERO") {
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	pred, deployed := predecessorRow(rows)
+	if !deployed {
 		return nil, nil
 	}
 	own, err := q.ListDeploymentsForPlaceDesc(ctx, store.ListDeploymentsForPlaceDescParams{
@@ -88,14 +111,14 @@ func (e *Engine) renameOf(ctx context.Context, depID, appName string, tier store
 			first = false
 		}
 	}
-	service := strings.TrimSpace(deref(rows[0].ContainerName))
+	service := strings.TrimSpace(deref(pred.ContainerName))
 	if service == "" {
 		service = domain.WireAlias(tier.Name, predecessor)
 	}
 	return &renameCutover{
 		predecessor: predecessor,
-		live:        rows[0].Status == "ACTIVE",
-		row:         rows[0],
+		live:        pred.Status == "ACTIVE",
+		row:         pred,
 		service:     service,
 		firstDeploy: first,
 	}, nil
@@ -254,7 +277,7 @@ func (r retirement) key() string { return r.tier.ID + " " + r.predecessor }
 // that fails never fails the successor: it is a WARN, and RetryRetirements runs the whole list
 // again on the next observation. A restart loses that intention, so the successor's next
 // deployment reads it back off the tables: it runs not only on a cutover but whenever the
-// predecessor's newest row is DECOMMISSIONED and something of it is still left.
+// predecessor's row is DECOMMISSIONED and something of it is still left.
 func (e *Engine) retireAfterCutover(ctx context.Context, tier store.PdEnvironment, appName, predecessor, successorService string, rename *renameCutover) {
 	if predecessor == "" {
 		return
@@ -287,9 +310,9 @@ func (e *Engine) RetryRetirements(ctx context.Context) {
 }
 
 // retirementOwed reports whether anything of a renamed predecessor is still left in this tier,
-// with reads only. A predecessor still deployed is owed; one whose newest row is DECOMMISSIONED
-// is owed while a SPEC_UNREADABLE row, its catalogue row, a setting or an idp client nobody
-// names is left. Anything else is not a rename's to retire.
+// with reads only. A predecessor still deployed is owed; one whose row (predecessorRow) is
+// DECOMMISSIONED is owed while a SPEC_UNREADABLE row, its catalogue row, a setting or an idp
+// client nobody names is left. Anything else is not a rename's to retire.
 func (e *Engine) retirementOwed(ctx context.Context, r retirement) bool {
 	q := store.New(e.Pool)
 	rows, err := q.ListDeploymentsForPlaceDesc(ctx, store.ListDeploymentsForPlaceDescParams{
@@ -298,11 +321,11 @@ func (e *Engine) retirementOwed(ctx context.Context, r retirement) bool {
 	if err != nil || len(rows) == 0 {
 		return false
 	}
-	switch rows[0].Status {
-	case "ACTIVE", "SCALED_TO_ZERO":
+	row, deployed := predecessorRow(rows)
+	if deployed {
 		return true
-	case "DECOMMISSIONED":
-	default:
+	}
+	if row.Status != "DECOMMISSIONED" {
 		return false
 	}
 	for _, row := range rows {
@@ -325,7 +348,8 @@ func (e *Engine) retirementOwed(ctx context.Context, r retirement) bool {
 }
 
 // retire runs the retirement's steps, in order, each idempotent; true when every one is done.
-//  1. the predecessor's newest row and every SPEC_UNREADABLE one become DECOMMISSIONED;
+//  1. the predecessor's newest row, the ones still deployed, the QUEUED ones and every
+//     SPEC_UNREADABLE one become DECOMMISSIONED;
 //  2. its service is removed, never when the name is the successor's own;
 //  3. its catalogue row goes;
 //  4. its settings in this tier go;
@@ -380,8 +404,9 @@ func (e *Engine) retire(ctx context.Context, r retirement) bool {
 }
 
 // settlePredecessorRows is step one, in one transaction. It answers the service name the runtime
-// holds the predecessor under, or "" when it never ran here. A row the worker still owns
-// (QUEUED/STARTING) is refused.
+// holds the predecessor under, or "" when it never ran here. A STARTING row is refused, since its
+// outcome is not known yet. A QUEUED one, such as a held redeploy, is settled: the worker runs
+// this, and it starts no deployment that is not QUEUED any more.
 func (e *Engine) settlePredecessorRows(ctx context.Context, r retirement) (string, error) {
 	service := ""
 	err := domain.InTx(ctx, e.Pool, func(tx pgx.Tx) error {
@@ -392,15 +417,16 @@ func (e *Engine) settlePredecessorRows(ctx context.Context, r retirement) (strin
 		if err != nil || len(rows) == 0 {
 			return err
 		}
-		newest := rows[0]
-		if newest.Status == "QUEUED" || newest.Status == "STARTING" {
-			return fmt.Errorf("the newest deployment of %s is %s", r.predecessor, newest.Status)
+		if rows[0].Status == "STARTING" {
+			return fmt.Errorf("the newest deployment of %s is STARTING", r.predecessor)
 		}
+		pred, _ := predecessorRow(rows)
+		deployed := deployedRows(rows)
 		now := time.Now().UTC()
 		stamp := fmt.Sprintf("[decommissioned by rename to %s at %s: %s is %s now — nothing deploys under this name any more, and the rows below are what it did while it existed]",
 			r.successor, now.Format(time.RFC3339Nano), r.predecessor, r.successor)
 		for i, row := range rows {
-			if !((i == 0 && row.Status != "DECOMMISSIONED") || row.Status == "SPEC_UNREADABLE") {
+			if !((i == 0 && row.Status != "DECOMMISSIONED") || row.Status == "SPEC_UNREADABLE" || row.Status == "QUEUED" || deployed[row.ID]) {
 				continue
 			}
 			detail := replaceLeadingStamp(deref(row.Detail), stamp)
@@ -414,7 +440,7 @@ func (e *Engine) settlePredecessorRows(ctx context.Context, r retirement) (strin
 				return err
 			}
 		}
-		service = strings.TrimSpace(deref(newest.ContainerName))
+		service = strings.TrimSpace(deref(pred.ContainerName))
 		if service == "" {
 			service = domain.WireAlias(r.tier.Name, r.predecessor)
 		}
