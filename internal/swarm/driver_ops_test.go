@@ -232,33 +232,101 @@ func TestTheLocalDigestReadsBareAndDigestedReferences(t *testing.T) {
 // --- SelfServiceName -------------------------------------------------------------------------------
 
 func TestSelfServiceNameReadsTheContainersSwarmServiceLabel(t *testing.T) {
-	r := newScript().on(selfInspect+"abc123", ok("qits_dev-qits-deployments\n"))
+	r := newScript().on(selfInspect+"abc123", fail("Cannot connect to the Docker daemon"), ok("qits_dev-qits-deployments\n"), fail("down again"))
 	d := newTestDriver(t, r)
-	if got := d.SelfServiceName(context.Background()); got != "" {
-		t.Fatalf("no hostname file means no self, got %q", got)
-	}
-	if len(r.calls) != 0 {
-		t.Fatal("no docker call without a hostname")
+	hostnamePath = filepath.Join(t.TempDir(), "no-hostname")
+	if got, err := d.SelfServiceName(context.Background()); err == nil || len(r.calls) != 0 {
+		t.Fatalf("no hostname file means that it cannot be told, got %q after %d calls", got, len(r.calls))
 	}
 
 	asSelf(t, "abc123")
-	if got := d.SelfServiceName(context.Background()); got != "qits_dev-qits-deployments" {
-		t.Fatalf("got %q", got)
+	if got, err := d.SelfServiceName(context.Background()); err == nil {
+		t.Fatalf("docker did not answer, got %q", got)
+	}
+	// Asked again after a failure, and never again after an answer.
+	for range 3 {
+		if got, err := d.SelfServiceName(context.Background()); err != nil || got != "qits_dev-qits-deployments" {
+			t.Fatalf("got %q %v", got, err)
+		}
+	}
+	if len(r.calls) != 2 {
+		t.Fatalf("calls %v", r.joined())
 	}
 }
 
-func TestSelfServiceNameIsEmptyWheneverItCannotBeKnown(t *testing.T) {
-	d := newTestDriver(t, newScript())
-	asSelf(t, "   ")
-	if got := d.SelfServiceName(context.Background()); got != "" {
-		t.Fatalf("blank hostname: %q", got)
-	}
-	for _, res := range []scriptResult{fail("no such object"), runErr("boom"), ok("<no value>\n"), ok("")} {
-		d := newTestDriver(t, newScript().on(selfInspect+"h1", res))
-		asSelf(t, "h1")
-		if got := d.SelfServiceName(context.Background()); got != "" {
-			t.Errorf("%+v: got %q", res, got)
+func TestTheSelfCheckTellsNotMineFromCannotTell(t *testing.T) {
+	const svc = "dev-qits-deployments"
+	for name, c := range map[string]struct {
+		host      string
+		res       scriptResult
+		mine, err bool
+	}{
+		"mine":                        {"h1", ok(svc), true, false},
+		"mine, under the seed's name": {"h1", ok("qits_" + svc), true, false},
+		"another service":             {"h1", ok("dev-qits-ci"), false, false},
+		"a container of no service":   {"h1", ok(""), false, false},
+		"the same in other words":     {"h1", ok("<no value>\n"), false, false},
+		"docker does not know it":     {"h1", fail("no such object"), false, true},
+		"docker does not run":         {"h1", runErr("boom"), false, true},
+		"no hostname":                 {"   ", ok(svc), false, true},
+	} {
+		d := newTestDriver(t, newScript().on(selfInspect, c.res))
+		asSelf(t, c.host)
+		if mine, err := d.IsSelf(context.Background(), svc); mine != c.mine || (err != nil) != c.err {
+			t.Errorf("%s: mine %v, error %v", name, mine, err)
 		}
+	}
+}
+
+// qits-4769: each of these stops or removes a service.
+func TestNothingIsStoppedWhileDockerDoesNotSayWhichServiceIsTheOwn(t *testing.T) {
+	const svc, envQuery = "dev-qits-deployments", "service inspect --format {{index .Spec.Labels \"" + domain.LabelEnvironment + "\"}} "
+	ctx := context.Background()
+	for name, stop := range map[string]func(d *Driver) error{
+		"remove":     func(d *Driver) error { return d.RemoveService(ctx, svc) },
+		"scale to 0": func(d *Driver) error { return d.Scale(ctx, svc, 0) },
+		"restart":    func(d *Driver) error { return d.Restart(ctx, svc) },
+		"teardown":   func(d *Driver) error { return d.RemoveEnvironmentContainers(ctx, "env-1") },
+		"apply": func(d *Driver) error {
+			_, err := d.Apply(ctx, ServiceSpec{ServiceName: svc, ApplicationName: "qits-deployments", ImageRef: image, PlacementNetwork: "qits-net"})
+			return err
+		},
+	} {
+		for _, c := range []struct {
+			name    string
+			own     scriptResult
+			stopped bool
+		}{
+			{"docker is silent", fail("Cannot connect to the Docker daemon"), false},
+			{"it is the own service", ok(svc), name == "apply"}, // the deployer updates itself
+			{"it is another service", ok("dev-qits-other"), true},
+		} {
+			t.Run(name+", "+c.name, func(t *testing.T) {
+				env := "env-1"
+				if c.name == "it is another service" {
+					env = "env-2"
+				}
+				r := newScript().on(selfInspect+"me", c.own).on(envQuery, ok(env)).on("service ls", ok("s1")).
+					on("service inspect --format {{.ID}} qits_", fail("no such service")).on("service inspect --format {{.ID}}", ok("s1"))
+				d := newTestDriver(t, r)
+				asSelf(t, "me")
+				err := stop(d)
+				if stopped := r.count("service rm")+r.count("service update") > 0; stopped != c.stopped || (err == nil) != c.stopped {
+					t.Fatalf("stopped %v, error %v, calls %v", stopped, err, r.joined())
+				}
+			})
+		}
+	}
+}
+
+// Nothing of a service that does not exist can be the own one, and a resolver that is missing after
+// a restart must come back.
+func TestAMissingServiceIsCreatedWhileTheOwnIsUnknown(t *testing.T) {
+	r := newScript().on(selfInspect+"me", fail("no such object")).on("service inspect --format {{.ID}}", fail("no such service"))
+	d := newTestDriver(t, r)
+	asSelf(t, "me")
+	if _, err := d.Apply(context.Background(), ServiceSpec{ServiceName: "dev-qits-dns", ApplicationName: "qits-dns", ImageRef: image}); err != nil || r.count("service create") != 1 {
+		t.Fatalf("%v, calls %v", err, r.joined())
 	}
 }
 
@@ -407,7 +475,7 @@ func TestTheDeployersOwnServiceCannotBeScaledToZeroAndNothingIsIssued(t *testing
 		d := newTestDriver(t, r)
 		asSelf(t, "me")
 		err := d.Scale(context.Background(), "dev-qits-deployments", 0)
-		if err == nil || !strings.Contains(err.Error(), "refusing to scale own service") {
+		if err == nil || !strings.Contains(err.Error(), "refusing to scale to 0 own service") {
 			t.Fatalf("got %v", err)
 		}
 		if r.count("service update") != 0 {

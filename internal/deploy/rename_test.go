@@ -573,10 +573,10 @@ func TestAPredecessorsIdpClientThatASettingStillNamesIsNotDeleted(t *testing.T) 
 
 func TestRenamingTheDeployerIsRefusedBeforeAnythingMoves(t *testing.T) {
 	h := newRenameHarness(t)
+	h.docker.self = newSvc
 	h.deployPredecessor(idpOnly)
 	h.put(oldApp, "GREETING", "hello", false)
 	h.docker.resetCalls()
-	h.docker.self = newSvc
 
 	d := h.deploySuccessor(newVer, idpOnly)
 	if d.Status != "FAILED" || deref(d.Detail) != selfRenameRefusal(newApp, oldApp) {

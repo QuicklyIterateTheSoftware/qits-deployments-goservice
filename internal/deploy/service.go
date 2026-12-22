@@ -819,16 +819,30 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 	predecessor := renamedPredecessorOf(appName, s)
 	var rename *renameCutover
 	if predecessor != "" {
-		// Renaming the deployer is refused: a cutover retires the predecessor's service, and this
-		// process cannot be the successor whose gate decides it.
-		if e.isOwnService(ctx, serviceName) {
-			fail("FAILED", selfRenameRefusal(appName, predecessor))
-			return
-		}
 		var err error
 		if rename, err = e.renameOf(ctx, depID, appName, tier, predecessor); err != nil {
 			fail("FAILED", "[could not read the predecessor "+predecessor+": "+err.Error()+"]")
 			return
+		}
+		// Renaming the deployer is refused, to it and from it: a cutover retires the predecessor's
+		// service, and this process cannot be the successor whose gate decides it.
+		predecessorService := domain.WireAlias(tier.Name, predecessor)
+		if rename != nil {
+			predecessorService = rename.service
+		}
+		for _, side := range []struct{ service, refusal string }{
+			{serviceName, selfRenameRefusal(appName, predecessor)},
+			{predecessorService, deployerRenamedRefusal(appName, predecessor)},
+		} {
+			own, err := e.isOwnService(ctx, side.service)
+			if err != nil {
+				fail("FAILED", "["+side.service+" may be this deployer's own service, which a rename would remove, so nothing was changed: "+err.Error()+"]")
+				return
+			}
+			if own {
+				fail("FAILED", side.refusal)
+				return
+			}
 		}
 	}
 

@@ -54,6 +54,9 @@ func (s *scriptRunner) on(prefix string, results ...scriptResult) *scriptRunner 
 func (s *scriptRunner) Run(_ context.Context, env []string, stdin string, _ string, args ...string) (CmdResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if strings.Join(args, " ") == selfInspect+noService {
+		return CmdResult{}, nil // see noSelf
+	}
 	s.calls = append(s.calls, recordedCall{args: slices.Clone(args), stdin: stdin})
 	s.env = append(s.env, env)
 	joined := strings.Join(args, " ")
@@ -138,10 +141,13 @@ func withSeams(t *testing.T) {
 	})
 }
 
-// noSelf points the hostname read at a file that does not exist: this process is no service.
+// noService is the hostname of a container that docker knows and that belongs to no service.
+const noService = "no-service"
+
+// noSelf makes this process that container. The script answers for it without recording the call.
 func noSelf(t *testing.T) {
 	t.Helper()
-	hostnamePath = filepath.Join(t.TempDir(), "no-hostname")
+	asSelf(t, noService)
 }
 
 // asSelf makes this process the container `host`, whose service the script must name.

@@ -418,6 +418,15 @@ func TestAlignMovesOnlyTheRollingServicesAndNeverThisDeployer(t *testing.T) {
 			t.Fatalf("%s: aligned %d", own, n)
 		}
 	}
+
+	// Nor does it while docker does not say which service this process runs as.
+	r = scriptPrivateServices(scriptPrivateEdge(newScript().on(selfInspect+"me", fail("no such object")), "10.231.0.12"))
+	d = newTestDriver(t, r)
+	writeResolvConf(t, d, "nameserver 185.12.64.1\n")
+	asSelf(t, "me")
+	if n := d.AlignResolvers(context.Background()); n != 0 || r.count("service update") != 0 {
+		t.Fatalf("aligned %d", n)
+	}
 }
 
 func TestAlignWithNoResolverMovesNothing(t *testing.T) {

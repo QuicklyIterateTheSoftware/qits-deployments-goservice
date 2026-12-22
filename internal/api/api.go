@@ -608,6 +608,9 @@ func (h *Handlers) Register(mux RouteMux) map[string]bool {
 			if !ok {
 				return domain.ServiceUnavailable("This runtime hands out no resolvers to align")
 			}
+			if _, err := h.Driver.SelfServiceName(r.Context()); err != nil {
+				return domain.BadGateway("One of the services may be this deployer's own, so none is aligned: " + err.Error() + "; try again")
+			}
 			if h.Deploy != nil {
 				h.Deploy.Enqueue(func(wctx context.Context) {
 					h.Driver.AlignResolvers(wctx)

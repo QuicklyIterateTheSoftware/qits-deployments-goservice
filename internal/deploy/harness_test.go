@@ -123,7 +123,7 @@ type fakeDocker struct {
 	calls    [][]string
 	services map[string]*fakeSvc
 	digests  map[string]string // image ref -> RepoDigest line
-	self     string            // this deployer's own service name
+	self     string            // this deployer's own service name; "" is a docker that does not say
 	// outcome is the UpdateStatus an update to image ends in; nil completes every update.
 	// "updating" and "" never reach a verdict.
 	outcome func(image string) (state, message string)
@@ -133,7 +133,7 @@ type fakeDocker struct {
 }
 
 func newFakeDocker() *fakeDocker {
-	return &fakeDocker{services: map[string]*fakeSvc{}, digests: map[string]string{}}
+	return &fakeDocker{services: map[string]*fakeSvc{}, digests: map[string]string{}, self: "dev-qits-deployments-goservice"}
 }
 
 func (f *fakeDocker) Run(_ context.Context, _ []string, _ string, _ string, args ...string) (swarm.CmdResult, error) {
@@ -789,6 +789,13 @@ func newHarness(t *testing.T) *harness {
 	})
 	h.env = h.seedEnv("dev", true)
 	return h
+}
+
+// runsAs goes on as a process of the service self, with a driver that has not asked docker yet.
+func (h *harness) runsAs(self string) {
+	h.docker.self = self
+	h.driver = swarm.NewDriver(h.driver.Cfg, h.docker)
+	h.e.Driver = h.driver
 }
 
 func (h *harness) seedEnv(name string, designated bool) store.PdEnvironment {

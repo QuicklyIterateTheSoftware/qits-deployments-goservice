@@ -150,6 +150,11 @@ func (e *Engine) Scale(ctx context.Context, applicationID string, replicas *int,
 		return OperationResponse{}, err
 	}
 	svcName := *newest.ContainerName
+	if *replicas == 0 {
+		if err := e.refuseOwnService(ctx, svcName, fmt.Sprintf("%s is this deployer's own service (%s): scaled to 0 it could not start itself or anything else again", applicationID, svcName)); err != nil {
+			return OperationResponse{}, err
+		}
+	}
 	if strings.TrimSpace(actor) == "" {
 		actor = "an operator"
 	}
@@ -207,6 +212,9 @@ func (e *Engine) Restart(ctx context.Context, applicationID, actor string) (Oper
 		return OperationResponse{}, err
 	}
 	svcName := *newest.ContainerName
+	if err := e.refuseOwnService(ctx, svcName, fmt.Sprintf("%s is this deployer's own service (%s): a restart would stop the process that has to carry it out and record it", applicationID, svcName)); err != nil {
+		return OperationResponse{}, err
+	}
 	if strings.TrimSpace(actor) == "" {
 		actor = "an operator"
 	}
@@ -463,10 +471,8 @@ func (e *Engine) Retire(ctx context.Context, applicationID, actor string) (Retir
 		return RetireResponse{}, err
 	}
 	svcName := domain.WireAlias(tier.Name, appName)
-	if e.Driver != nil {
-		if own := e.Driver.SelfServiceName(ctx); own != "" && (own == svcName || own == "qits_"+svcName) {
-			return RetireResponse{}, domain.Conflict(fmt.Sprintf("%s is this deployer's own service (%s): retiring it would remove the service this door answers on, with the rest of the retirement still to run", applicationID, svcName))
-		}
+	if err := e.refuseOwnService(ctx, svcName, fmt.Sprintf("%s is this deployer's own service (%s): retiring it would remove the service this door answers on, with the rest of the retirement still to run", applicationID, svcName)); err != nil {
+		return RetireResponse{}, err
 	}
 	// Read here, where a docker that does not answer can still refuse: the retirement announces the
 	// access and removes the service. A service that is gone already is announced as public.

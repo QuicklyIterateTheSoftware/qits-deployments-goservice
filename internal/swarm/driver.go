@@ -103,6 +103,10 @@ type Driver struct {
 
 	issuedMu sync.Mutex
 	issued   map[string]issuedUpdate
+
+	selfMu    sync.Mutex
+	selfKnown bool
+	self      string
 }
 
 // NewDriver constructs a Driver with defaults applied.
@@ -271,25 +275,66 @@ var (
 	networkRemoveRetryDelay = time.Second
 )
 
-// SelfServiceName returns this container's own Swarm service name via /etc/hostname + docker inspect.
-func (d *Driver) SelfServiceName(ctx context.Context) string {
+// SelfServiceName returns this container's own Swarm service name via /etc/hostname + docker inspect,
+// "" when docker says that it belongs to no service. An error means that it cannot be told. A
+// container never changes its service, so docker's first answer is kept.
+func (d *Driver) SelfServiceName(ctx context.Context) (string, error) {
+	d.selfMu.Lock()
+	known, own := d.selfKnown, d.self
+	d.selfMu.Unlock()
+	if known {
+		return own, nil
+	}
+	const unknown = "docker did not say which service this deployer runs as"
 	raw, err := os.ReadFile(hostnamePath)
 	if err != nil {
-		return ""
+		return "", fmt.Errorf("%s: %w", unknown, err)
 	}
 	host := strings.TrimSpace(string(raw))
 	if host == "" {
-		return ""
+		return "", errors.New(unknown + ": " + hostnamePath + " is empty")
 	}
 	res, err := d.docker(ctx, "inspect", "--format", `{{index .Config.Labels "com.docker.swarm.service.name"}}`, host)
-	if err != nil || res.ExitCode != 0 {
-		return ""
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", unknown, err)
 	}
-	own := strings.TrimSpace(res.Stdout)
-	if own == "" || own == "<no value>" {
-		return ""
+	if res.ExitCode != 0 {
+		return "", errors.New(unknown + ": " + res.Combined())
 	}
-	return own
+	if own = strings.TrimSpace(res.Stdout); own == "<no value>" {
+		own = ""
+	}
+	d.selfMu.Lock()
+	d.selfKnown, d.self = true, own
+	d.selfMu.Unlock()
+	return own, nil
+}
+
+// IsSelf reports whether name, or its seed twin, is the service this process runs as. An error
+// means that it cannot be told, which is not a no: nothing may stop or remove the service then.
+func (d *Driver) IsSelf(ctx context.Context, name string) (bool, error) {
+	own, err := d.SelfServiceName(ctx)
+	return err == nil && own != "" && (own == name || own == "qits_"+name), err
+}
+
+// OwnServiceIn names this process's own service when it belongs to the environment, else "". An
+// error means that it cannot be told.
+func (d *Driver) OwnServiceIn(ctx context.Context, environmentID string) (string, error) {
+	own, err := d.SelfServiceName(ctx)
+	if err != nil || own == "" {
+		return "", err
+	}
+	res, err := d.docker(ctx, "service", "inspect", "--format", "{{index .Spec.Labels "+strconv.Quote(domain.LabelEnvironment)+"}}", own)
+	if err != nil {
+		return "", fmt.Errorf("docker did not say which environment %s belongs to: %w", own, err)
+	}
+	if res.ExitCode != 0 {
+		return "", fmt.Errorf("docker did not say which environment %s belongs to: %s", own, res.Combined())
+	}
+	if strings.TrimSpace(res.Stdout) != environmentID {
+		return "", nil
+	}
+	return own, nil
 }
 
 // Observe implements HealthGate observation for a service (checking <name>, then qits_<name>).
@@ -432,11 +477,23 @@ func (d *Driver) DesiredReplicas(ctx context.Context, name string) (int, bool) {
 	return n, true
 }
 
+// refuseSelf refuses to do what stops a service to this process's own one, and to any while it
+// cannot be told which that is.
+func (d *Driver) refuseSelf(ctx context.Context, do, name string) error {
+	switch self, err := d.IsSelf(ctx, name); {
+	case err != nil:
+		return fmt.Errorf("refusing to %s %s, which may be this deployer's own: %w", do, name, err)
+	case self:
+		return fmt.Errorf("refusing to %s own service %s", do, name)
+	}
+	return nil
+}
+
 // Scale updates a service's replica count (refusing 0 on self).
 func (d *Driver) Scale(ctx context.Context, name string, replicas int) error {
 	if replicas == 0 {
-		if own := d.SelfServiceName(ctx); own != "" && (own == name || own == "qits_"+name) {
-			return fmt.Errorf("refusing to scale own service %s to 0", own)
+		if err := d.refuseSelf(ctx, "scale to 0", name); err != nil {
+			return err
 		}
 	}
 	res, err := d.docker(ctx, "service", "update", "--detach", "--replicas", strconv.Itoa(replicas), name)
@@ -449,8 +506,11 @@ func (d *Driver) Scale(ctx context.Context, name string, replicas int) error {
 	return nil
 }
 
-// Restart forces a rolling restart of name without changing its spec.
+// Restart forces a rolling restart of name without changing its spec (refusing self).
 func (d *Driver) Restart(ctx context.Context, name string) error {
+	if err := d.refuseSelf(ctx, "restart", name); err != nil {
+		return err
+	}
 	res, err := d.docker(ctx, "service", "update", "--detach", "--force", name)
 	if err != nil {
 		return err
@@ -463,8 +523,8 @@ func (d *Driver) Restart(ctx context.Context, name string) error {
 
 // RemoveService removes a Swarm service (refusing self).
 func (d *Driver) RemoveService(ctx context.Context, name string) error {
-	if own := d.SelfServiceName(ctx); own != "" && (own == name || own == "qits_"+name) {
-		return fmt.Errorf("refusing to remove own service %s", own)
+	if err := d.refuseSelf(ctx, "remove", name); err != nil {
+		return err
 	}
 	res, err := d.docker(ctx, "service", "rm", name)
 	if err != nil {
@@ -694,8 +754,13 @@ func (d *Driver) Networks(ctx context.Context) ([]topology.NetworkInfo, error) {
 	return out, nil
 }
 
-// RemoveEnvironmentContainers implements topology.Driver.
+// RemoveEnvironmentContainers implements topology.Driver (refusing an environment that holds self).
 func (d *Driver) RemoveEnvironmentContainers(ctx context.Context, environmentID string) error {
+	if own, err := d.OwnServiceIn(ctx, environmentID); err != nil {
+		return err
+	} else if own != "" {
+		return fmt.Errorf("refusing to remove the services of environment %s: own service %s is one of them", environmentID, own)
+	}
 	res, err := d.docker(ctx, "service", "ls", "-q", "--filter", "label="+domain.LabelEnvironment+"="+environmentID)
 	if err != nil {
 		return err

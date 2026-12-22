@@ -274,7 +274,11 @@ func (d *Driver) AlignResolvers(ctx context.Context) int {
 	if !ok || len(drift.Wanted) == 0 {
 		return 0
 	}
-	own := d.SelfServiceName(ctx)
+	own, err := d.SelfServiceName(ctx)
+	if err != nil {
+		d.log().Warn("no service is aligned to the resolver, since one of them may be the deployer's own", "error", err)
+		return 0
+	}
 	aligned := 0
 	for _, item := range drift.Services {
 		if item.Verdict != "rolling" {

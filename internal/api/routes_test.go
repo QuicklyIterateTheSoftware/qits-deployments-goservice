@@ -269,6 +269,13 @@ func TestTheResolverDoors(t *testing.T) {
 		t.Fatalf("align without an engine = %d", rec.Code)
 	}
 
+	// qits-4769: one of the services may be the deployer's own while docker does not say which is.
+	silent := newHarness(t, hh.pool, nil, true)
+	delete(silent.runner.answers, selfInspect)
+	if rec := call(t, silent.mux, "POST", "/deployments/api/resolver-drift/align", nil, nil); rec.Code != http.StatusBadGateway {
+		t.Fatalf("align while docker is silent = %d %s", rec.Code, rec.Body)
+	}
+
 	// A runtime that hands out no resolvers answers 503 on both.
 	delete(hh.runner.answers, "service ls")
 	for _, c := range []struct{ method, path string }{{"GET", "/deployments/api/resolver-drift"}, {"POST", "/deployments/api/resolver-drift/align"}} {

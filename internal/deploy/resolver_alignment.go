@@ -75,9 +75,9 @@ func (e *Engine) AlignBehindResolver(ctx context.Context) {
 	}
 
 	// Updating the deployer's own service would stop this process, so it has to know which it is.
-	own := e.Driver.SelfServiceName(ctx)
+	own, err := e.Driver.SelfServiceName(ctx)
 	if own == "" {
-		e.log().Warn("the deployer cannot tell its own service, so nothing is aligned to the resolver's new address", "address", vip)
+		e.log().Warn("the deployer cannot tell its own service, so nothing is aligned to the resolver's new address", "address", vip, "error", err)
 		return
 	}
 	var open []swarm.ResolverServiceItem

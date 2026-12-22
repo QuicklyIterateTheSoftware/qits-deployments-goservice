@@ -359,6 +359,29 @@ func TestTeardownRemovesContainersAndNetworkAndThenTheTier(t *testing.T) {
 	}
 }
 
+func TestAnEnvironmentThatHoldsOrMayHoldTheDeployerIsNotDeleted(t *testing.T) {
+	for _, c := range []struct {
+		own    string
+		err    error
+		status int
+	}{
+		{"dev-qits-deployments-goservice", nil, http.StatusConflict},
+		{"", errors.New("docker is silent"), http.StatusBadGateway},
+	} {
+		s, d, a := newService(t)
+		env := mustCreate(t, s, CreateEnvironmentRequest{Name: "env-own"})
+		before := len(d.snapshot())
+		d.own, d.ownErr = c.own, c.err
+		wantStatus(t, s.DeleteEnvironment(context.Background(), env.ID), c.status)
+		if len(d.snapshot()) != before || len(a.deleted) != 0 {
+			t.Fatalf("something was removed: %v", d.snapshot()[before:])
+		}
+		if _, err := s.GetEnvironment(context.Background(), env.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestTeardownFreesThePlatformContainersBeforeRemovingTheDerivedNetworks(t *testing.T) {
 	s, d, _ := newService(t)
 	ctx := context.Background()

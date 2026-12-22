@@ -239,7 +239,7 @@ func TestASelfUpdateEndsActiveOnSwarmsVerdictWithoutBlockingStartup(t *testing.T
 	h := newHarness(t)
 	h.driver.Cfg.HealthTimeout = time.Minute
 	previous, row := h.interrupted("qits-deployments", "routes: /deployments\nupdate_order: stop-first\n", "updating")
-	h.docker.self = "dev-qits-deployments"
+	h.runsAs("dev-qits-deployments")
 	h.docker.mu.Lock()
 	h.docker.services["dev-qits-deployments"].TaskDep = row.ID // stop-first: the only task is this process
 	h.docker.mu.Unlock()
@@ -269,7 +269,7 @@ func TestASelfUpdateEndsActiveOnSwarmsVerdictWithoutBlockingStartup(t *testing.T
 func TestASelfUpdateWithoutAVerdictInTimeIsActiveWhileItRuns(t *testing.T) {
 	h := newHarness(t)
 	_, row := h.interrupted("qits-deployments", "routes: /deployments\n", "updating")
-	h.docker.self = "dev-qits-deployments"
+	h.runsAs("dev-qits-deployments")
 	h.docker.svc("dev-qits-deployments").TaskDep = row.ID
 	h.e.SweepInFlight(h.ctx)
 	waitFor(t, func() bool { h.drain(); return h.deployment(row.ID).Status == "ACTIVE" })

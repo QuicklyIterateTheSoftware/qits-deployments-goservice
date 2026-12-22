@@ -37,10 +37,15 @@ func (d *Driver) Apply(ctx context.Context, s ServiceSpec) (ApplyOutcome, error)
 }
 
 func (d *Driver) apply(ctx context.Context, s ServiceSpec) (ApplyOutcome, error) {
-	own := d.SelfServiceName(ctx)
-	isSelf := own != "" && (own == s.ServiceName || own == "qits_"+s.ServiceName)
+	isSelf, err := d.IsSelf(ctx, s.ServiceName)
+	// Taken for another service, the own one could be removed and created again, which nobody would
+	// be left to do. A service that does not exist yet cannot be the own one.
+	if err != nil && !d.ServiceGone(ctx, s.ServiceName) {
+		return "", fmt.Errorf("%s was not changed, since it may be this deployer's own service: %w", s.ServiceName, err)
+	}
 	target := s.ServiceName
 	if isSelf {
+		own, _ := d.SelfServiceName(ctx)
 		target = own
 		if s.RenamedFrom != "" {
 			return "", fmt.Errorf("cannot rename own service %s from %s in-place", own, s.RenamedFrom)

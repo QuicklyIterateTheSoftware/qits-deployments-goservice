@@ -31,6 +31,9 @@ type NetworkInfo struct {
 type Driver interface {
 	EnsureNetwork(ctx context.Context, net NetworkInfo) error
 	Networks(ctx context.Context) ([]NetworkInfo, error)
+	// OwnServiceIn names the deployer's own service when it belongs to the environment, else "".
+	// An error means that it cannot be told.
+	OwnServiceIn(ctx context.Context, environmentID string) (string, error)
 	RemoveEnvironmentContainers(ctx context.Context, environmentID string) error
 	DetachPlatformPlane(ctx context.Context, networks []string) error
 	RemoveNetwork(ctx context.Context, name string) error
@@ -375,6 +378,17 @@ func (s *Service) DeleteEnvironment(ctx context.Context, envID string) error {
 		return domain.Conflict(
 			"Environment " + env.Name + " is the platform environment: a release would enter nowhere and the platform plane would have no tier to deploy into. Designate another environment first.",
 		)
+	}
+
+	// Asked before anything is deleted: the teardown removes every service of the environment.
+	if s.Driver != nil {
+		own, err := s.Driver.OwnServiceIn(ctx, envID)
+		if err != nil {
+			return domain.BadGateway("Environment " + env.Name + " may hold this deployer's own service, so nothing was deleted: " + err.Error() + "; try again")
+		}
+		if own != "" {
+			return domain.Conflict("Environment " + env.Name + " holds this deployer's own service (" + own + "): deleting it would remove the service this door answers on.")
+		}
 	}
 
 	// 1. Collect networks (excluding configured legacy network).

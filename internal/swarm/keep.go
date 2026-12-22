@@ -87,8 +87,9 @@ func (d *Driver) KeepRunning(ctx context.Context, s ServiceSpec) (string, bool) 
 		return "", false
 	}
 	target := s.ServiceName
-	if own := d.SelfServiceName(ctx); own != "" && (own == s.ServiceName || own == "qits_"+s.ServiceName) {
-		target = own
+	// While it cannot be told, the service is looked up by its name; no task is touched here.
+	if self, _ := d.IsSelf(ctx, s.ServiceName); self {
+		target, _ = d.SelfServiceName(ctx)
 	}
 	live, ok := d.readKeepState(ctx, target)
 	if !ok || live.specHash == "" || live.deployment == "" || live.deployment == s.DeploymentID {

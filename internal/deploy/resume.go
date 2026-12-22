@@ -110,13 +110,17 @@ func (e *Engine) sweepInFlight(ctx context.Context) leftRows {
 			left.again = append(left.again, r)
 			continue
 		}
+		// While docker does not say which service is the own one, the name this process was started
+		// under does. Only a deployer started without its name is then taken for another service: its
+		// row is waited for on the worker, and swarm.Driver.Apply does not touch it.
+		own, _ := e.isOwnService(ctx, container)
 		ver := deref(r.Version)
 		// The label decides. Without one the image's tag does.
 		if info.DeploymentID == r.ID || (info.DeploymentID == "" && ver != "" && imageCarriesTag(info.Image, ver)) {
 			a := e.rowSpec(ctx, r)
 			a.spec.ServiceName = e.Driver.LiveName(ctx, container)
 			a.spec.DeploymentID, a.spec.ImageRef = info.DeploymentID, info.Image
-			a.own = e.isOwnService(ctx, container)
+			a.own = own
 			left.adopted = append(left.adopted, a)
 			continue
 		}
@@ -131,7 +135,7 @@ func (e *Engine) sweepInFlight(ctx context.Context) leftRows {
 			e.supersede(ctx, r, fmt.Sprintf("[superseded: %s is already running %s]", container, runningTag))
 			continue
 		}
-		if e.isOwnService(ctx, container) {
+		if own {
 			e.failInterrupted(ctx, r, interruptedBecause("the deployer runs another deployment, and it does not put itself through its own update a second time"), false)
 			continue
 		}

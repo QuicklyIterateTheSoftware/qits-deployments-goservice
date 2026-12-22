@@ -298,7 +298,7 @@ func TestTheResolverAndTheDeployerAreNotMoved(t *testing.T) {
 
 	// It moves nothing while it cannot tell which service is its own.
 	f = settledFleet(t, "dev-a", "dev-self")
-	f.docker.self = ""
+	f.runsAs("")
 	f.vip++
 	f.observe(10)
 	if len(f.moved) != 0 {

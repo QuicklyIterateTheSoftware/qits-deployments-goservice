@@ -30,6 +30,12 @@ func selfRenameRefusal(applicationName, renamedFrom string) string {
 		" — a rename cutover would have to retire the service the deployer answers on, so renaming the deployer stays a manual operation; remove renamed_from and do it by hand"
 }
 
+// deployerRenamedRefusal is the row detail of an application whose spec renames the running deployer.
+func deployerRenamedRefusal(applicationName, renamedFrom string) string {
+	return "the spec of " + applicationName + " declares renamed_from: " + renamedFrom + ", which is this deployer's own service" +
+		" — a rename cutover would have to retire the service the deployer answers on, so renaming the deployer stays a manual operation; remove renamed_from and do it by hand"
+}
+
 // renamedPredecessorOf is the declared predecessor, or "" when the spec declares none or names
 // the application itself.
 func renamedPredecessorOf(appName string, s spec.Spec) string {
@@ -126,13 +132,33 @@ func (e *Engine) renameOf(ctx context.Context, depID, appName string, tier store
 	}, nil
 }
 
-// isOwnService reports whether serviceName is the service this deployer runs as.
-func (e *Engine) isOwnService(ctx context.Context, serviceName string) bool {
+// isOwnService reports whether serviceName is the service this deployer runs as. Docker decides.
+// While it does not answer, the name this process was started under still says yes, but no other
+// name says no: the answer is then an error, and nothing that stops the service may go on.
+func (e *Engine) isOwnService(ctx context.Context, serviceName string) (bool, error) {
 	if e.Driver == nil {
-		return false
+		return false, nil
 	}
-	own := e.Driver.SelfServiceName(ctx)
-	return own != "" && (own == serviceName || own == "qits_"+serviceName)
+	own, err := e.Driver.IsSelf(ctx, serviceName)
+	if err != nil {
+		tier, app := strings.TrimSpace(os.Getenv(domain.EnvEnvironment)), strings.TrimSpace(os.Getenv(domain.EnvApplication))
+		if tier != "" && app != "" && serviceName == domain.WireAlias(tier, app) {
+			return true, nil
+		}
+	}
+	return own, err
+}
+
+// refuseOwnService is the answer to a caller whose request would stop serviceName: 409 with why
+// when it is the deployer's own service, 502 while that cannot be told, and nil for any other.
+func (e *Engine) refuseOwnService(ctx context.Context, serviceName, why string) error {
+	switch own, err := e.isOwnService(ctx, serviceName); {
+	case err != nil:
+		return domain.BadGateway(fmt.Sprintf("%s may be this deployer's own service, so nothing was done: %v; try again", serviceName, err))
+	case own:
+		return domain.Conflict(why)
+	}
+	return nil
 }
 
 // deployerNames are the names the deployer is known to be deployed under: the live one, and the one
@@ -141,7 +167,8 @@ var deployerNames = []string{"qits-deployments-goservice", "qits-deployments"}
 
 // isDeployer reports whether appName in tier envID is this deployer. The known names and the one it
 // was started with decide without docker, so a docker that does not answer lets none of them
-// through. Docker is asked for any other name.
+// through. Docker is asked for any other name. While it does not answer that one, the answer is no:
+// a start or a redeploy goes on, and swarm.Driver.Apply decides again before it touches a service.
 func (e *Engine) isDeployer(ctx context.Context, appName string, envID *string) bool {
 	if slices.Contains(deployerNames, appName) || appName == strings.TrimSpace(os.Getenv(domain.EnvApplication)) {
 		return true
@@ -150,7 +177,11 @@ func (e *Engine) isDeployer(ctx context.Context, appName string, envID *string) 
 		return false
 	}
 	tier, err := store.New(e.Pool).GetEnvironmentByID(ctx, *envID)
-	return err == nil && e.isOwnService(ctx, domain.WireAlias(tier.Name, appName))
+	if err != nil {
+		return false
+	}
+	own, _ := e.isOwnService(ctx, domain.WireAlias(tier.Name, appName))
+	return own
 }
 
 // stopPredecessor is the stop-old half of a live swap: the predecessor's service goes before the

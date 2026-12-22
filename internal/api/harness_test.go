@@ -183,11 +183,14 @@ func closedPool(t *testing.T) *db.Pool {
 	return pool
 }
 
+// selfInspect is how the driver asks docker which service it runs as.
+const selfInspect = `inspect --format {{index .Config.Labels "com.docker.swarm.service.name"}}`
+
 // newHarness builds every service over pool, with the optional routes registered. validator nil
 // with disableAuth true is the test posture; a validator enforces bearers.
 func newHarness(t *testing.T, pool *db.Pool, validator *auth.Validator, disableAuth bool) *harness {
 	t.Helper()
-	runner := &scriptedRunner{answers: map[string]swarm.CmdResult{"service ls": {ExitCode: 0}}}
+	runner := &scriptedRunner{answers: map[string]swarm.CmdResult{"service ls": {ExitCode: 0}, selfInspect: {Stdout: "dev-qits-deployments-goservice"}}}
 	driver := swarm.NewDriver(swarm.Config{}, runner)
 	split := &fakeSplitChecker{result: map[string]any{"passed": true}}
 	hosts := &fakeHostChecker{}
