@@ -1,22 +1,48 @@
 package deploy
 
-// What a restart leaves: rows still QUEUED or STARTING. A row whose deployment swarm already runs
-// is waited for as the interrupted process would have, so it becomes ACTIVE only on swarm's
-// verdict. The deployer updates itself this way every time.
+// What a restart leaves: rows still QUEUED or STARTING. Swarm says what became of each:
+//   - its service runs the deployment: it is waited for as the interrupted process would have, so
+//     it becomes ACTIVE only on swarm's verdict. The deployer updates itself this way every time;
+//   - swarm took it back: ROLLED_BACK;
+//   - it was never applied: it is deployed again, on the same row. Every step before the service's
+//     update can be repeated, and the update itself is one request that swarm has or has not. Not
+//     the deployer's own update, which would stop this process again for a version that did not
+//     start, and not a row older than deployAgainWithin.
+// A row this process fails is announced: the interrupted one said nothing (handover.go).
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
 )
 
 const interruptedDetail = "[interrupted by a qits-deployments restart]"
+
+// deployAgainWithin bounds how old a row may be to be deployed again, so that one whose deployment
+// stops the deployer each time does not do so for good.
+const deployAgainWithin = time.Hour
+
+// How long the startup asks docker about a service while it does not answer. Vars for the tests.
+var (
+	answerPatience = time.Minute
+	answerPause    = 2 * time.Second
+)
+
+// leftRows are the in-flight rows the startup sweep could not settle at once.
+type leftRows struct {
+	adopted []adoptedRow
+	again   []store.PdDeployment // never applied
+}
 
 // adoptedRow is a STARTING row whose service already runs it.
 type adoptedRow struct {
@@ -28,59 +54,228 @@ type adoptedRow struct {
 
 // SweepInFlight adopts or settles QUEUED/STARTING deployments after a deployer restart.
 func (e *Engine) SweepInFlight(ctx context.Context) {
-	e.resumeAdopted(ctx, e.sweepInFlight(ctx))
+	e.resume(ctx, e.sweepInFlight(ctx))
+}
+
+func (e *Engine) resume(ctx context.Context, left leftRows) {
+	e.resumeAdopted(ctx, left.adopted)
+	for _, r := range left.again {
+		if stopping(ctx) {
+			return // the rows stay for the next start
+		}
+		e.deployAgain(ctx, r)
+	}
 }
 
 // sweepInFlight settles every in-flight row the runtime can already answer for and returns the
-// ones swarm is deploying.
-func (e *Engine) sweepInFlight(ctx context.Context) []adoptedRow {
-	q := store.New(e.Pool)
-	rows, err := q.ListInFlightDeployments(ctx)
+// ones swarm is deploying and the ones it has never heard of.
+func (e *Engine) sweepInFlight(ctx context.Context) leftRows {
+	var left leftRows
+	rows, err := store.New(e.Pool).ListInFlightDeployments(ctx)
 	if err != nil {
-		return nil
+		e.log().Error("could not read the deployments a restart interrupted; the next start does", "error", err)
+		return left
 	}
-	now := time.Now().UTC()
-	settle := func(r store.PdDeployment, status, detail string, interrupted bool) {
-		_ = q.UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
-			ID: r.ID, Status: status, Detail: &detail, FinishedAt: &now, Interrupted: interrupted,
-		})
-	}
-	var adopted []adoptedRow
 	for _, r := range rows {
-		if r.Status != "STARTING" || r.ContainerName == nil || *r.ContainerName == "" || e.Driver == nil {
-			settle(r, "FAILED", interruptedDetail, true)
+		if stopping(ctx) {
+			break
+		}
+		if e.Driver == nil {
+			e.failInterrupted(ctx, r, interruptedDetail, true)
 			continue
 		}
-		info, ok := e.Driver.RunningImage(ctx, *r.ContainerName)
-		if !ok {
-			detail := interruptedDetail
-			if e.Driver.IsResolver(r.ApplicationName) && e.Driver.ServiceGone(ctx, *r.ContainerName) {
+		container := strings.TrimSpace(deref(r.ContainerName))
+		if r.Status != "STARTING" || container == "" {
+			left.again = append(left.again, r)
+			continue
+		}
+		info, gone, answered := e.askRunning(ctx, container)
+		if stopping(ctx) {
+			break
+		}
+		if !answered {
+			e.failInterrupted(ctx, r, interruptedBecause("docker did not say what "+container+" runs; the observation recovers this deployment if it is live"), true)
+			continue
+		}
+		if gone {
+			if e.Driver.IsResolver(r.ApplicationName) {
 				// Stopped between removing the resolver and creating it again.
+				detail := interruptedDetail
 				if restored := e.restoreMissingResolver(ctx, r); restored != "" {
 					detail = restored + "\n" + detail
 				}
+				e.failInterrupted(ctx, r, detail, true)
+				continue
 			}
-			settle(r, "FAILED", detail, true)
+			left.again = append(left.again, r)
 			continue
 		}
 		ver := deref(r.Version)
 		// The label decides. Without one the image's tag does.
 		if info.DeploymentID == r.ID || (info.DeploymentID == "" && ver != "" && imageCarriesTag(info.Image, ver)) {
 			a := e.rowSpec(ctx, r)
-			a.spec.ServiceName = e.Driver.LiveName(ctx, *r.ContainerName)
+			a.spec.ServiceName = e.Driver.LiveName(ctx, container)
 			a.spec.DeploymentID, a.spec.ImageRef = info.DeploymentID, info.Image
-			a.own = e.isOwnService(ctx, *r.ContainerName)
-			adopted = append(adopted, a)
+			a.own = e.isOwnService(ctx, container)
+			left.adopted = append(left.adopted, a)
+			continue
+		}
+		if why, ok := e.Driver.RolledBackSince(ctx, e.Driver.LiveName(ctx, container), r.CreatedAt); ok {
+			detail := failureText(why)
+			e.recordFailure(ctx, failedDeployment{row: r, tierName: e.tierNameOf(ctx, r), variant: e.variantOf(ctx, r),
+				status: "ROLLED_BACK", detail: detail, event: detail})
 			continue
 		}
 		runningTag := tagOfImage(info.Image)
-		if runningTag != "" && ver != "" && IsNewerVersion(runningTag, ver) {
-			settle(r, "SUPERSEDED", fmt.Sprintf("[superseded: %s is already running %s]", *r.ContainerName, runningTag), false)
+		if runningTag != "" && ver != "" && IsNewerVersion(runningTag, ver) && !e.replacesActive(ctx, r) {
+			e.supersede(ctx, r, fmt.Sprintf("[superseded: %s is already running %s]", container, runningTag))
 			continue
 		}
-		settle(r, "FAILED", interruptedDetail, true)
+		if e.isOwnService(ctx, container) {
+			e.failInterrupted(ctx, r, interruptedBecause("the deployer runs another deployment, and it does not put itself through its own update a second time"), false)
+			continue
+		}
+		left.again = append(left.again, r)
 	}
-	return adopted
+	return left
+}
+
+// askRunning reads what a service runs. A docker that does not answer is asked again for a while:
+// it has not said that the service is gone.
+func (e *Engine) askRunning(ctx context.Context, service string) (info swarm.RunningImageInfo, gone, answered bool) {
+	for until := time.Now().Add(answerPatience); ; {
+		if info, ok := e.Driver.RunningImage(ctx, service); ok {
+			return info, false, true
+		}
+		if e.Driver.ServiceGone(ctx, service) {
+			return info, true, true
+		}
+		if time.Now().After(until) {
+			return info, false, false
+		}
+		select {
+		case <-ctx.Done():
+			return info, false, false
+		case <-time.After(answerPause):
+		}
+	}
+}
+
+// deployAgain runs a deployment that never reached swarm once more, on its own row, from the
+// deployments.yml of its release.
+func (e *Engine) deployAgain(ctx context.Context, r store.PdDeployment) {
+	q := store.New(e.Pool)
+	refuse := func(why string) {
+		e.failInterrupted(ctx, r, interruptedBecause("not deployed again, since "+why), true)
+	}
+	if cur, err := q.GetDeploymentByID(ctx, r.ID); err != nil || (cur.Status != "QUEUED" && cur.Status != "STARTING") {
+		return
+	}
+	if age := time.Since(r.CreatedAt); age > deployAgainWithin {
+		refuse(fmt.Sprintf("it was asked for %s ago", age.Round(time.Minute)))
+		return
+	}
+	if r.EnvironmentID == nil {
+		refuse("it names no environment")
+		return
+	}
+	tier, err := q.GetEnvironmentByID(ctx, *r.EnvironmentID)
+	if err != nil {
+		refuse("its environment could not be read: " + err.Error())
+		return
+	}
+	active, err := e.lastActive(ctx, r.ApplicationName, tier.ID, r.ID)
+	if err != nil {
+		refuse("what is live could not be read: " + err.Error())
+		return
+	}
+	if active != nil && active.Seq != nil && r.Seq != nil && *active.Seq > *r.Seq {
+		e.supersede(ctx, r, "[superseded: the later deployment "+active.ID+" ("+tagOfRow(*active)+") is live]")
+		return
+	}
+	job := redeployJob{depID: r.ID, appName: r.ApplicationName, version: deref(r.Version), tier: tier, causationID: r.CausationID, firstAt: time.Now().UTC()}
+	if active != nil {
+		job.replaces = active.ID
+	}
+	job.reqRow, err = q.FindDeploymentRequestByDeploymentID(ctx, &r.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		// A redeploy or a rollback has no request of its own. It acts on what is live.
+		if active == nil {
+			refuse("nothing is live that it could replace")
+			return
+		}
+		job.reqRow, err = q.FindNewestDeploymentRequestForAppVersion(ctx, store.FindNewestDeploymentRequestForAppVersionParams{
+			ApplicationName: r.ApplicationName, Version: job.version,
+		})
+	}
+	if err != nil {
+		refuse("the request of its release could not be read: " + err.Error())
+		return
+	}
+	e.log().Info("deploying again what a restart interrupted before it reached swarm", "application", r.ApplicationName, "version", job.version, "deployment", r.ID)
+	if deref(job.reqRow.DeclaredVariants) != "" && deref(job.reqRow.DeploymentID) == r.ID {
+		// Its variants come after it and have no rows yet, so the whole release runs again, on new
+		// rows. Nothing is announced: the new rows speak for the release.
+		now, detail := time.Now().UTC(), interruptedBecause("its release is deployed again with its variants")
+		if err := q.UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{ID: r.ID, Status: "FAILED", Detail: &detail, FinishedAt: &now, Interrupted: true}); err != nil {
+			return
+		}
+		req := job.reqRow
+		e.processRelease(ctx, ReleaseInput{
+			RunID: r.RunID, Repo: peers.RepositoryRef{RepoID: deref(req.RepoID), ProjectID: deref(req.ProjectID), RepoName: deref(req.RepoName)},
+			ApplicationName: cmp.Or(PackageAppName(deref(req.PackageName)), r.ApplicationName), Version: job.version,
+			PackageName: req.PackageName, Priority: req.Priority, ReleaseRequestQualifiedID: req.ReleaseRequestQualifiedID,
+			CausationID: r.CausationID, Door: DoorManual,
+		}, nil)
+		return
+	}
+	if err := q.UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{ID: r.ID, Status: "QUEUED"}); err != nil {
+		e.log().Error("could not queue an interrupted deployment again", "application", r.ApplicationName, "deployment", r.ID, "error", err)
+		return
+	}
+	e.redeployOne(ctx, job)
+}
+
+// replacesActive reports whether a row is a redeploy or rollback of what is live: it has no request
+// of its own, and the live deployment is the older row. Its version may be the older one on purpose.
+func (e *Engine) replacesActive(ctx context.Context, r store.PdDeployment) bool {
+	if _, err := store.New(e.Pool).FindDeploymentRequestByDeploymentID(ctx, &r.ID); !errors.Is(err, pgx.ErrNoRows) {
+		return false
+	}
+	active, err := e.lastActive(ctx, r.ApplicationName, deref(r.EnvironmentID), r.ID)
+	return err == nil && active != nil && active.Seq != nil && r.Seq != nil && *active.Seq < *r.Seq
+}
+
+func interruptedBecause(why string) string {
+	return strings.TrimSuffix(interruptedDetail, "]") + ": " + why + "]"
+}
+
+// failInterrupted settles a row whose deployment a restart ended, and announces it. With redrive
+// the owed-release sweep may still deploy its release afresh, a bounded number of times.
+func (e *Engine) failInterrupted(ctx context.Context, r store.PdDeployment, detail string, redrive bool) {
+	e.recordFailure(ctx, failedDeployment{row: r, tierName: e.tierNameOf(ctx, r), variant: e.variantOf(ctx, r),
+		status: "FAILED", detail: detail, event: detail, interrupted: redrive})
+}
+
+func (e *Engine) supersede(ctx context.Context, r store.PdDeployment, detail string) {
+	now := time.Now().UTC()
+	if err := store.New(e.Pool).UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
+		ID: r.ID, Status: "SUPERSEDED", Detail: &detail, FinishedAt: &now,
+	}); err != nil {
+		e.log().Error("could not record a superseded deployment", "deployment", r.ID, "error", err)
+	}
+}
+
+func (e *Engine) tierNameOf(ctx context.Context, r store.PdDeployment) string {
+	return deref(e.environmentName(ctx, r.EnvironmentID))
+}
+
+func (e *Engine) variantOf(ctx context.Context, r store.PdDeployment) string {
+	req, err := store.New(e.Pool).FindDeploymentRequestByDeploymentID(ctx, &r.ID)
+	if err != nil {
+		return ""
+	}
+	return deref(req.Variant)
 }
 
 // rowSpec is what the tables know of a row's service: its place, its settings and its claims.
@@ -156,14 +351,16 @@ func (e *Engine) settleAdopted(ctx context.Context, a adoptedRow, conv swarm.Con
 			return
 		}
 		detail := fmt.Sprintf("[adopted at startup: %s is running this deployment]", service)
-		if err := domain.InTx(ctx, e.Pool, func(tx pgx.Tx) error {
+		wctx, done := outlivingStop(ctx)
+		defer done()
+		if err := domain.InTx(wctx, e.Pool, func(tx pgx.Tx) error {
 			tq := store.New(tx)
-			if err := tq.DecommissionActiveDeploymentsForPlace(ctx, store.DecommissionActiveDeploymentsForPlaceParams{
+			if err := tq.DecommissionActiveDeploymentsForPlace(wctx, store.DecommissionActiveDeploymentsForPlaceParams{
 				ApplicationName: r.ApplicationName, EnvironmentID: r.EnvironmentID, FinishedAt: &now, ID: r.ID,
 			}); err != nil {
 				return err
 			}
-			return tq.UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
+			return tq.UpdateDeploymentStatus(wctx, store.UpdateDeploymentStatusParams{
 				ID: r.ID, Status: "ACTIVE", Detail: &detail, FinishedAt: &now,
 			})
 		}); err != nil {
@@ -189,20 +386,7 @@ func (e *Engine) settleAdopted(ctx context.Context, a adoptedRow, conv swarm.Con
 		restored = e.restoreResolverOf(ctx, a) + "\n"
 	}
 	detail, eventDetail := restored+failureText(conv.Detail), restored+failureText(conv.Event)
-	_ = store.New(e.Pool).UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
-		ID: r.ID, Status: status, Detail: &detail, FinishedAt: &now,
-	})
-	if e.Announcer != nil {
-		var variant *string
-		if req, err := store.New(e.Pool).FindDeploymentRequestByDeploymentID(ctx, &r.ID); err == nil {
-			variant = req.Variant
-		}
-		_ = e.Announcer.DeploymentFailed(causedBy(ctx, r.CausationID), domain.DeploymentFailedEvent{
-			ApplicationName: r.ApplicationName, CommitSha: r.CommitSha, DeploymentID: &r.ID, Detail: &eventDetail,
-			EnvironmentID: r.EnvironmentID, EnvironmentName: strPtrOrNil(a.tier.Name), FinishedAt: now, RunID: r.RunID,
-			Status: status, Variant: variant, Version: deref(r.Version),
-		})
-	}
+	e.recordFailure(ctx, failedDeployment{row: r, tierName: a.tier.Name, variant: e.variantOf(ctx, r), status: status, detail: detail, event: eventDetail})
 }
 
 // restoreResolverOf is rollBackResolver for a deployment an earlier process applied. The failed

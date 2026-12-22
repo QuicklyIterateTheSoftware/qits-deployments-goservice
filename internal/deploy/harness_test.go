@@ -737,6 +737,9 @@ func newHarness(t *testing.T) *harness {
 	h := &harness{t: t, ctx: context.Background()}
 	h.pool = openPool(t)
 	h.q = store.New(h.pool)
+	shorten(t, &answerPatience, 5*time.Millisecond)
+	shorten(t, &answerPause, time.Millisecond)
+	shorten(t, &replacementPatience, 5*time.Millisecond)
 	h.docker = newFakeDocker()
 	cfg := swarm.DefaultConfig()
 	cfg.HealthTimeout = time.Millisecond
@@ -996,6 +999,12 @@ func statusOf(t *testing.T, err error) int {
 
 func busPayload(app, version string) bus.SoftwareReleasePayload {
 	return bus.SoftwareReleasePayload{RepoID: "repo-" + app, Version: version, PackageName: "qits/" + app}
+}
+
+func shorten(t *testing.T, v *time.Duration, to time.Duration) {
+	old := *v
+	*v = to
+	t.Cleanup(func() { *v = old })
 }
 
 func contextWithCancel(h *harness) (context.Context, context.CancelFunc) {
