@@ -168,6 +168,7 @@ func TestEveryRouteTakesNames(t *testing.T) {
 		{"POST", "applications/both/decommission?environment=dev", "", 200, `"environmentName":"dev"`},
 		{"POST", "applications/retired/decommission?environment=dev", "", 200, `"previousStatus":"DECOMMISSIONED"`},
 		// A name nobody has purges nothing, although the body names a repository.
+		{"POST", "applications/both/decommission?environment=dev", `{"repositories":[]}`, 400, "repositories is empty"},
 		{"POST", "applications/nobody/decommission?environment=dev", `{"repositories":["both"]}`, 404, "nobody"},
 		{"POST", "applications/dev:nobody/decommission", `{"repositories":["both"]}`, 404, "No such environment: dev"},
 		{"PATCH", "environments/live", `{"name":"prod"}`, 200, p.live},

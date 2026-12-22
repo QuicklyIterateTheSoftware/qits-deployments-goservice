@@ -542,6 +542,10 @@ func (h *Handlers) Register(mux RouteMux) map[string]bool {
 			if err := decodeJSON(r, &body, true); err != nil {
 				return domain.BadRequest(`the decommission body must be {"repositories":["<repository>",…]} or absent: ` + err.Error())
 			}
+			// An empty list is a name that got lost on the way. What a decommission deletes is gone for good.
+			if body.Repositories != nil && len(body.Repositories) == 0 {
+				return domain.BadRequest("repositories is empty: name a repository, or leave the field out")
+			}
 			id, err := h.applicationID(r)
 			if err != nil {
 				return err
