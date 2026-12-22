@@ -213,9 +213,11 @@ func (e *Engine) deployAgain(ctx context.Context, r store.PdDeployment) {
 		return
 	}
 	e.log().Info("deploying again what a restart interrupted before it reached swarm", "application", r.ApplicationName, "version", job.version, "deployment", r.ID)
-	if deref(job.reqRow.DeclaredVariants) != "" && deref(job.reqRow.DeploymentID) == r.ID {
+	if deref(job.reqRow.DeclaredVariants) != "" && deref(job.reqRow.DeploymentID) == r.ID && !job.reqRow.DeployHold {
 		// Its variants come after it and have no rows yet, so the whole release runs again, on new
-		// rows. Nothing is announced: the new rows speak for the release.
+		// rows. Nothing is announced: the new rows speak for the release. Not so for a release that
+		// is held for approval: each of its variants has a request of its own, which a person
+		// approves, so only the approved row is deployed again.
 		now, detail := time.Now().UTC(), interruptedBecause("its release is deployed again with its variants")
 		if err := q.UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{ID: r.ID, Status: "FAILED", Detail: &detail, FinishedAt: &now, Interrupted: true}); err != nil {
 			return

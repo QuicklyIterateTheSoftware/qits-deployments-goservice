@@ -155,6 +155,27 @@ func TestAnInterruptedReleaseIsDeployedAgainWithItsVariants(t *testing.T) {
 	h.wantEvents("DeploymentFailed", 0)
 }
 
+// A release held for approval has a request for each variant. The approval of its main application,
+// interrupted by a restart, must not carry over to a variant nobody approved.
+func TestAnInterruptedApprovedReleaseLeavesItsVariantsHeld(t *testing.T) {
+	h := newHarness(t)
+	h.spec(vNew, "routes: /x\nvariants: blue\n")
+	h.git.file(vNew, ".config/qits/deployments.blue.yml", "routes: /blue\n", "sha")
+	h.e.processRelease(h.ctx, h.input(rel{app: "qits-x", version: vNew, hold: true}), nil)
+	if _, err := h.e.ApproveRequest(h.ctx, h.requests("qits-x")[0].ID, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	h.newProcess() // stopped before its worker began the approved deployment
+	h.e.SweepInFlight(h.ctx)
+	if rows := h.deployments("qits-x"); len(rows) != 1 || rows[0].Status != "ACTIVE" {
+		t.Fatalf("the approved deployment: %+v", rows)
+	}
+	if rows := h.deployments("qits-x-blue"); len(rows) != 0 {
+		t.Fatalf("a variant nobody approved was deployed: %+v", rows)
+	}
+	h.wantEvents("DeploymentFailed", 0)
+}
+
 // The first deployment of a place replaces nothing, so its retry waits for the git host alone.
 func TestAnInterruptedFirstDeploymentWaitsForTheGitHost(t *testing.T) {
 	h := newHarness(t)
