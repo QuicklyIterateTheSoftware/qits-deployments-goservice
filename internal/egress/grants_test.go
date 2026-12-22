@@ -395,6 +395,42 @@ routes:
 	}
 }
 
+func TestAReaderSeesTheGrantsOfOnePrincipal(t *testing.T) {
+	routes := func(name string) []Route {
+		return []Route{{Name: name, Target: "https://api.example.com", Methods: []string{"GET"}}}
+	}
+	reason := "bad\n  yaml"
+	s := &Service{Pool: testPool(t), answered: true, projectGrants: map[string]ProjectGrants{
+		projectA: {ProjectID: projectA, Slug: "alpha", Routes: routes("a")},
+		projectB: {ProjectID: projectB, Slug: "beta", DeployedVersion: vp("bbbb"), Refused: &reason},
+	}}
+	refused := "Refused:\nproject:beta at bbbb: bad yaml"
+	for principal, want := range map[string]struct {
+		routes  int
+		refused *string
+	}{
+		"":                     {1, &refused},
+		"project:alpha":        {1, nil},
+		"project:" + projectA:  {1, nil},
+		"project:beta":         {0, &refused},
+		"project:nobody":       {0, nil},
+		"application:" + "app": {0, nil},
+	} {
+		got, err := s.Shown(context.Background(), principal)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got.Routes) != want.routes || !reflect.DeepEqual(got.RefusedText, want.refused) || (len(got.Refused) > 0) != (want.refused != nil) {
+			t.Errorf("%q: %+v", principal, got)
+		}
+		for _, r := range got.Routes {
+			if r.Principal != "project:"+projectA || *r.ProjectSlug != "alpha" {
+				t.Errorf("%q: %+v", principal, r)
+			}
+		}
+	}
+}
+
 func TestTwoProjectsTargetingSameApplicationGetDistinctPrefixedNamesBesideAppOwnRoutes(t *testing.T) {
 	ctx := context.Background()
 	pool := testPool(t)

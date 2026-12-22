@@ -2,6 +2,46 @@
   "version": 1,
   "commands": {
     "deployments applications": {},
+    "deployments decommission": {
+      "args": [
+        {
+          "names": [
+            "--application"
+          ],
+          "type": "string",
+          "required": true
+        },
+        {
+          "names": [
+            "--environment"
+          ],
+          "type": "string"
+        },
+        {
+          "names": [
+            "--repository"
+          ],
+          "type": "array"
+        }
+      ]
+    },
+    "deployments decommissions": {
+      "args": [
+        {
+          "names": [
+            "--application"
+          ],
+          "type": "string",
+          "required": true
+        },
+        {
+          "names": [
+            "--environment"
+          ],
+          "type": "string"
+        }
+      ]
+    },
     "deployments environments": {},
     "deployments list": {
       "args": [
@@ -11,6 +51,23 @@
           ],
           "type": "string",
           "required": true
+        }
+      ]
+    },
+    "deployments redeploy": {
+      "args": [
+        {
+          "names": [
+            "--application"
+          ],
+          "type": "string",
+          "required": true
+        },
+        {
+          "names": [
+            "--environment"
+          ],
+          "type": "string"
         }
       ]
     },
@@ -55,6 +112,54 @@
     },
     "deployments resolver-drift": {},
     "deployments resolver-drift align": {},
+    "deployments retire": {
+      "args": [
+        {
+          "names": [
+            "--application"
+          ],
+          "type": "string",
+          "required": true
+        },
+        {
+          "names": [
+            "--environment"
+          ],
+          "type": "string"
+        }
+      ]
+    },
+    "deployments rollback": {
+      "args": [
+        {
+          "names": [
+            "--application"
+          ],
+          "type": "string",
+          "required": true
+        },
+        {
+          "names": [
+            "--environment"
+          ],
+          "type": "string"
+        },
+        {
+          "names": [
+            "--reason"
+          ],
+          "type": "string",
+          "required": true
+        },
+        {
+          "names": [
+            "--version"
+          ],
+          "type": "string",
+          "required": true
+        }
+      ]
+    },
     "deployments settings delete": {
       "args": [
         {
@@ -92,6 +197,46 @@
         {
           "names": [
             "--environment"
+          ],
+          "type": "string"
+        }
+      ]
+    },
+    "deployments settings preview": {
+      "args": [
+        {
+          "names": [
+            "--application"
+          ],
+          "type": "string",
+          "required": true
+        },
+        {
+          "names": [
+            "--environment"
+          ],
+          "type": "string",
+          "required": true
+        },
+        {
+          "names": [
+            "--include-extras"
+          ],
+          "type": "boolean"
+        }
+      ]
+    },
+    "egress grants list": {
+      "args": [
+        {
+          "names": [
+            "--application"
+          ],
+          "type": "string"
+        },
+        {
+          "names": [
+            "--principal"
           ],
           "type": "string"
         }

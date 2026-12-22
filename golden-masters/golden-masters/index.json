@@ -82,7 +82,10 @@
               "$.deploymentRequest.applicationName",
               "$.deploymentRequest.repoId",
               "$.deployment.applicationId",
-              "$.deployment.applicationName"
+              "$.deployment.applicationName",
+              "$.deployment.environmentName",
+              "$.deploymentRequest.environmentName",
+              "$.deploymentRequest.repositoryName"
             ],
             "listFilteredTo": null
           },
@@ -106,7 +109,9 @@
             ],
             "strings": [
               "$.deploymentRequest.applicationName",
-              "$.deploymentRequest.repoId"
+              "$.deploymentRequest.repoId",
+              "$.deploymentRequest.environmentName",
+              "$.deploymentRequest.repositoryName"
             ],
             "listFilteredTo": null
           }
@@ -144,7 +149,9 @@
             ],
             "strings": [
               "$.deploymentRequest.applicationName",
-              "$.deploymentRequest.repoId"
+              "$.deploymentRequest.repoId",
+              "$.deploymentRequest.environmentName",
+              "$.deploymentRequest.repositoryName"
             ],
             "listFilteredTo": null
           },
@@ -168,7 +175,9 @@
             ],
             "strings": [
               "$.deploymentRequest.applicationName",
-              "$.deploymentRequest.repoId"
+              "$.deploymentRequest.repoId",
+              "$.deploymentRequest.environmentName",
+              "$.deploymentRequest.repositoryName"
             ],
             "listFilteredTo": null
           }
@@ -209,7 +218,10 @@
               "$.deploymentRequest.repoId",
               "$.deployment.applicationId",
               "$.deployment.applicationName",
-              "$.deployment.containerName"
+              "$.deployment.containerName",
+              "$.deployment.environmentName",
+              "$.deploymentRequest.environmentName",
+              "$.deploymentRequest.repositoryName"
             ],
             "listFilteredTo": null
           }
@@ -342,7 +354,9 @@
             ],
             "strings": [
               "$.deploymentRequests[*].applicationName",
-              "$.deploymentRequests[*].repoId"
+              "$.deploymentRequests[*].repoId",
+              "$.deploymentRequests[*].environmentName",
+              "$.deploymentRequests[*].repositoryName"
             ],
             "listFilteredTo": null
           }
@@ -369,7 +383,10 @@
           "frozen": {
             "ids": [],
             "instants": [],
-            "strings": [],
+            "strings": [
+              "$.deploymentRequests[*].environmentName",
+              "$.deploymentRequests[*].repositoryName"
+            ],
             "listFilteredTo": null
           }
         }
@@ -432,7 +449,9 @@
             ],
             "strings": [
               "$.deploymentRequests[*].applicationName",
-              "$.deploymentRequests[*].repoId"
+              "$.deploymentRequests[*].repoId",
+              "$.deploymentRequests[*].environmentName",
+              "$.deploymentRequests[*].repositoryName"
             ],
             "listFilteredTo": null
           }
@@ -475,7 +494,10 @@
           "frozen": {
             "ids": [],
             "instants": [],
-            "strings": [],
+            "strings": [
+              "$.deploymentRequests[*].environmentName",
+              "$.deploymentRequests[*].repositoryName"
+            ],
             "listFilteredTo": null
           }
         }
@@ -514,7 +536,9 @@
             ],
             "strings": [
               "$.deploymentRequests[*].applicationName",
-              "$.deploymentRequests[*].repoId"
+              "$.deploymentRequests[*].repoId",
+              "$.deploymentRequests[*].environmentName",
+              "$.deploymentRequests[*].repositoryName"
             ],
             "listFilteredTo": null
           }
@@ -555,6 +579,68 @@
           "publishes": [
             "DeploymentQueued"
           ]
+        }
+      ]
+    },
+    {
+      "name": "a retired application asked for by its name",
+      "slug": "a-retired-application-asked-for-by-its-name",
+      "params": {
+        "applicationName": "contract-app-00000001",
+        "environmentName": "contract-00000001"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "decommissionApplication",
+          "method": "POST",
+          "path": "/deployments/api/applications/{applicationName}/decommission",
+          "query": {
+            "environment": "{environmentName}"
+          },
+          "body": {},
+          "status": 200,
+          "file": "a-retired-application-asked-for-by-its-name/decommissionApplication.json",
+          "frozen": {
+            "ids": [
+              "$.environmentId",
+              "$.currentDeploymentId",
+              "$.decommissionedIds[*]"
+            ],
+            "instants": [],
+            "strings": [
+              "$.applicationId",
+              "$.applicationName",
+              "$.removedArtifacts[*].name",
+              "$.environmentName"
+            ],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "listDecommissions",
+          "method": "GET",
+          "path": "/deployments/api/applications/{applicationName}/decommissions",
+          "query": {
+            "environment": "{environmentName}"
+          },
+          "status": 200,
+          "file": "a-retired-application-asked-for-by-its-name/listDecommissions.json",
+          "frozen": {
+            "ids": [
+              "$.decommissions[*].id",
+              "$.decommissions[*].environmentId"
+            ],
+            "instants": [
+              "$.decommissions[*].decommissionedAt"
+            ],
+            "strings": [
+              "$.decommissions[*].applicationName",
+              "$.decommissions[*].removed[*].name",
+              "$.decommissions[*].environmentName"
+            ],
+            "listFilteredTo": null
+          }
         }
       ]
     },
@@ -612,7 +698,8 @@
               "$.services[*].createdAt"
             ],
             "strings": [
-              "$.services[*].name"
+              "$.services[*].name",
+              "$.services[*].environmentNames[*]"
             ],
             "listFilteredTo": "$.services"
           }
@@ -639,7 +726,70 @@
               "$.service.createdAt"
             ],
             "strings": [
-              "$.service.name"
+              "$.service.name",
+              "$.service.environmentNames[*]"
+            ],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "an application asked for by its name",
+      "slug": "an-application-asked-for-by-its-name",
+      "params": {
+        "applicationName": "contract-app-00000001",
+        "environmentName": "contract-00000001"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "redeployApplication",
+          "method": "POST",
+          "path": "/deployments/api/applications/{applicationName}/redeploy",
+          "query": {
+            "environment": "{environmentName}"
+          },
+          "status": 202,
+          "file": "an-application-asked-for-by-its-name/redeployApplication.json",
+          "frozen": {
+            "ids": [
+              "$.environmentId",
+              "$.deploymentId"
+            ],
+            "instants": [],
+            "strings": [
+              "$.applicationId",
+              "$.applicationName",
+              "$.services[*]",
+              "$.environmentName"
+            ],
+            "listFilteredTo": null
+          },
+          "publishes": [
+            "DeploymentQueued"
+          ]
+        },
+        {
+          "operationId": "retireApplication",
+          "method": "POST",
+          "path": "/deployments/api/applications/{applicationName}/retire",
+          "query": {
+            "environment": "{environmentName}"
+          },
+          "status": 202,
+          "file": "an-application-asked-for-by-its-name/retireApplication.json",
+          "frozen": {
+            "ids": [
+              "$.environmentId",
+              "$.deploymentId"
+            ],
+            "instants": [],
+            "strings": [
+              "$.applicationId",
+              "$.applicationName",
+              "$.serviceName",
+              "$.environmentName"
             ],
             "listFilteredTo": null
           }
@@ -672,7 +822,8 @@
             ],
             "strings": [
               "$.decommissions[*].applicationName",
-              "$.decommissions[*].removed[*].name"
+              "$.decommissions[*].removed[*].name",
+              "$.decommissions[*].environmentName"
             ],
             "listFilteredTo": null
           }
@@ -729,7 +880,9 @@
             ],
             "strings": [
               "$.deploymentRequests[*].applicationName",
-              "$.deploymentRequests[*].repoId"
+              "$.deploymentRequests[*].repoId",
+              "$.deploymentRequests[*].environmentName",
+              "$.deploymentRequests[*].repositoryName"
             ],
             "listFilteredTo": null
           }
@@ -754,7 +907,8 @@
             "strings": [
               "$.deployments[*].applicationId",
               "$.deployments[*].applicationName",
-              "$.deployments[*].containerName"
+              "$.deployments[*].containerName",
+              "$.deployments[*].environmentName"
             ],
             "listFilteredTo": null
           }
@@ -837,6 +991,29 @@
       ]
     },
     {
+      "name": "an application name without its environment",
+      "slug": "an-application-name-without-its-environment",
+      "params": {
+        "applicationName": "contract-app-00000001"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "retireApplication",
+          "method": "POST",
+          "path": "/deployments/api/applications/{applicationName}/retire",
+          "status": 400,
+          "file": "an-application-name-without-its-environment/retireApplication.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
       "name": "an application running in an environment",
       "slug": "an-application-running-in-an-environment",
       "params": {
@@ -884,7 +1061,8 @@
             "strings": [
               "$.applicationId",
               "$.applicationName",
-              "$.services[*]"
+              "$.services[*]",
+              "$.environmentName"
             ],
             "listFilteredTo": null
           },
@@ -907,7 +1085,8 @@
             "strings": [
               "$.applicationId",
               "$.applicationName",
-              "$.serviceName"
+              "$.serviceName",
+              "$.environmentName"
             ],
             "listFilteredTo": null
           }
@@ -927,7 +1106,8 @@
             "strings": [
               "$.applicationId",
               "$.applicationName",
-              "$.serviceName"
+              "$.serviceName",
+              "$.environmentName"
             ],
             "listFilteredTo": null
           }
@@ -950,7 +1130,8 @@
             "strings": [
               "$.applicationId",
               "$.applicationName",
-              "$.serviceName"
+              "$.serviceName",
+              "$.environmentName"
             ],
             "listFilteredTo": null
           }
@@ -969,7 +1150,8 @@
             "instants": [],
             "strings": [
               "$.applicationId",
-              "$.applicationName"
+              "$.applicationName",
+              "$.environmentName"
             ],
             "listFilteredTo": null
           },
@@ -1023,7 +1205,8 @@
             "instants": [],
             "strings": [
               "$.applicationId",
-              "$.applicationName"
+              "$.applicationName",
+              "$.environmentName"
             ],
             "listFilteredTo": null
           },
@@ -1064,7 +1247,8 @@
             "strings": [
               "$.applicationId",
               "$.applicationName",
-              "$.removedArtifacts[*].name"
+              "$.removedArtifacts[*].name",
+              "$.environmentName"
             ],
             "listFilteredTo": null
           }
@@ -1098,7 +1282,8 @@
             "strings": [
               "$.applicationId",
               "$.applicationName",
-              "$.removedArtifacts[*].name"
+              "$.removedArtifacts[*].name",
+              "$.environmentName"
             ],
             "listFilteredTo": null
           }
@@ -1348,6 +1533,49 @@
       ]
     },
     {
+      "name": "no application of that name",
+      "slug": "no-application-of-that-name",
+      "params": {
+        "applicationName": "contract-app-00000001",
+        "environmentName": "contract-00000001"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "retireApplication",
+          "method": "POST",
+          "path": "/deployments/api/applications/{applicationName}/retire",
+          "query": {
+            "environment": "{environmentName}"
+          },
+          "status": 404,
+          "file": "no-application-of-that-name/retireApplication.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "decommissionApplication",
+          "method": "POST",
+          "path": "/deployments/api/applications/{applicationName}/decommission",
+          "query": {
+            "environment": "{environmentName}"
+          },
+          "status": 404,
+          "file": "no-application-of-that-name/decommissionApplication.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
       "name": "no environment of the name",
       "slug": "no-environment-of-the-name",
       "params": {
@@ -1383,6 +1611,34 @@
           "publishes": [
             "EnvironmentCreated"
           ]
+        }
+      ]
+    },
+    {
+      "name": "the egress grants of one application",
+      "slug": "the-egress-grants-of-one-application",
+      "params": {
+        "application": "qits-edge"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "getEgressGrants",
+          "method": "GET",
+          "path": "/deployments/api/egress-grants",
+          "query": {
+            "application": "{application}"
+          },
+          "status": 200,
+          "file": "the-egress-grants-of-one-application/getEgressGrants.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [
+              "$.routes[*].environment"
+            ],
+            "listFilteredTo": null
+          }
         }
       ]
     },

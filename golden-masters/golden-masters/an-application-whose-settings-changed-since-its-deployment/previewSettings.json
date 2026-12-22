@@ -25,5 +25,6 @@
     }
   ],
   "kept": [],
-  "unchanged": 1
+  "unchanged": 1,
+  "text": "+ NEW_FLAG=off\n- LEGACY_FLAG=on\n~ LOG_LEVEL info -> debug\n1 unchanged."
 }

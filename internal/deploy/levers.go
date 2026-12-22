@@ -25,21 +25,23 @@ var stampPrefixes = []string{"[scaled to ", "[restarted by ", "[decommissioned b
 
 // OperationResponse is returned by POST /scale and POST /restart.
 type OperationResponse struct {
-	ApplicationID   string `json:"applicationId"`
-	ApplicationName string `json:"applicationName"`
-	EnvironmentID   string `json:"environmentId"`
-	ServiceName     string `json:"serviceName"`
-	DeploymentID    string `json:"deploymentId"`
-	Replicas        *int   `json:"replicas"`
+	ApplicationID   string  `json:"applicationId"`
+	ApplicationName string  `json:"applicationName"`
+	EnvironmentID   string  `json:"environmentId"`
+	EnvironmentName *string `json:"environmentName"`
+	ServiceName     string  `json:"serviceName"`
+	DeploymentID    string  `json:"deploymentId"`
+	Replicas        *int    `json:"replicas"`
 }
 
 // StartResponse is returned by POST /start.
 type StartResponse struct {
-	ApplicationID   string `json:"applicationId"`
-	ApplicationName string `json:"applicationName"`
-	EnvironmentID   string `json:"environmentId"`
-	DeploymentID    string `json:"deploymentId"`
-	Version         string `json:"version"`
+	ApplicationID   string  `json:"applicationId"`
+	ApplicationName string  `json:"applicationName"`
+	EnvironmentID   string  `json:"environmentId"`
+	EnvironmentName *string `json:"environmentName"`
+	DeploymentID    string  `json:"deploymentId"`
+	Version         string  `json:"version"`
 }
 
 // RedeployResponse is returned by POST /redeploy.
@@ -47,6 +49,7 @@ type RedeployResponse struct {
 	ApplicationID         string   `json:"applicationId"`
 	ApplicationName       string   `json:"applicationName"`
 	EnvironmentID         string   `json:"environmentId"`
+	EnvironmentName       *string  `json:"environmentName"`
 	DeploymentID          string   `json:"deploymentId"`
 	Version               string   `json:"version"`
 	Services              []string `json:"services"`
@@ -61,22 +64,24 @@ type RollbackRequest struct {
 
 // RollbackResponse is returned by POST /rollback.
 type RollbackResponse struct {
-	ApplicationID   string `json:"applicationId"`
-	ApplicationName string `json:"applicationName"`
-	EnvironmentID   string `json:"environmentId"`
-	FromVersion     string `json:"fromVersion"`
-	ToVersion       string `json:"toVersion"`
-	DeploymentID    string `json:"deploymentId"`
+	ApplicationID   string  `json:"applicationId"`
+	ApplicationName string  `json:"applicationName"`
+	EnvironmentID   string  `json:"environmentId"`
+	EnvironmentName *string `json:"environmentName"`
+	FromVersion     string  `json:"fromVersion"`
+	ToVersion       string  `json:"toVersion"`
+	DeploymentID    string  `json:"deploymentId"`
 }
 
 // RetireResponse is returned by POST /retire.
 type RetireResponse struct {
-	ApplicationID   string `json:"applicationId"`
-	ApplicationName string `json:"applicationName"`
-	EnvironmentID   string `json:"environmentId"`
-	ServiceName     string `json:"serviceName"`
-	DeploymentID    string `json:"deploymentId"`
-	PreviousStatus  string `json:"previousStatus"`
+	ApplicationID   string  `json:"applicationId"`
+	ApplicationName string  `json:"applicationName"`
+	EnvironmentID   string  `json:"environmentId"`
+	EnvironmentName *string `json:"environmentName"`
+	ServiceName     string  `json:"serviceName"`
+	DeploymentID    string  `json:"deploymentId"`
+	PreviousStatus  string  `json:"previousStatus"`
 }
 
 // DecommissionResponse is returned by POST /decommission.
@@ -84,6 +89,7 @@ type DecommissionResponse struct {
 	ApplicationID       string                  `json:"applicationId"`
 	ApplicationName     string                  `json:"applicationName"`
 	EnvironmentID       string                  `json:"environmentId"`
+	EnvironmentName     *string                 `json:"environmentName"`
 	CurrentDeploymentID *string                 `json:"currentDeploymentId"`
 	PreviousStatus      *string                 `json:"previousStatus"`
 	DecommissionedIDs   []string                `json:"decommissionedIds"`
@@ -108,6 +114,19 @@ func parseApplicationID(id string, shortErr bool) (envID *string, appName string
 		return nil, validApp, nil
 	}
 	return &left, validApp, nil
+}
+
+// environmentName is nil for an application on no tier, and when it cannot be read: the action it
+// is shown with is already done.
+func (e *Engine) environmentName(ctx context.Context, envID *string) *string {
+	if envID == nil {
+		return nil
+	}
+	env, err := store.New(e.Pool).GetEnvironmentByID(ctx, *envID)
+	if err != nil {
+		return nil
+	}
+	return &env.Name
 }
 
 // Scale implements POST /deployments/api/applications/{applicationId}/scale.
@@ -169,6 +188,7 @@ func (e *Engine) Scale(ctx context.Context, applicationID string, replicas *int,
 		ApplicationID:   applicationID,
 		ApplicationName: appName,
 		EnvironmentID:   deref(envID),
+		EnvironmentName: e.environmentName(ctx, envID),
 		ServiceName:     svcName,
 		DeploymentID:    depID,
 		Replicas:        &n,
@@ -210,6 +230,7 @@ func (e *Engine) Restart(ctx context.Context, applicationID, actor string) (Oper
 		ApplicationID:   applicationID,
 		ApplicationName: appName,
 		EnvironmentID:   deref(envID),
+		EnvironmentName: e.environmentName(ctx, envID),
 		ServiceName:     svcName,
 		DeploymentID:    depID,
 		Replicas:        nil,
@@ -241,11 +262,11 @@ func (e *Engine) Start(ctx context.Context, applicationID string) (StartResponse
 			Door:            DoorManual,
 		}, nil)
 	})
-	_ = tier
 	return StartResponse{
 		ApplicationID:   applicationID,
 		ApplicationName: appName,
 		EnvironmentID:   *envID,
+		EnvironmentName: &tier.Name,
 		DeploymentID:    active.ID,
 		Version:         ver,
 	}, nil
@@ -278,6 +299,7 @@ func (e *Engine) Redeploy(ctx context.Context, applicationID string) (RedeployRe
 		ApplicationID:         applicationID,
 		ApplicationName:       appName,
 		EnvironmentID:         *envID,
+		EnvironmentName:       &tier.Name,
 		DeploymentID:          newDepID,
 		Version:               ver,
 		Services:              []string{domain.WireAlias(tier.Name, appName)},
@@ -404,6 +426,7 @@ func (e *Engine) Rollback(ctx context.Context, applicationID string, req *Rollba
 		ApplicationID:   applicationID,
 		ApplicationName: appName,
 		EnvironmentID:   tier.ID,
+		EnvironmentName: &tier.Name,
 		FromVersion:     fromVer,
 		ToVersion:       targetVer,
 		DeploymentID:    active.ID,
@@ -457,6 +480,7 @@ func (e *Engine) Retire(ctx context.Context, applicationID, actor string) (Retir
 		ApplicationID:   applicationID,
 		ApplicationName: appName,
 		EnvironmentID:   tier.ID,
+		EnvironmentName: &tier.Name,
 		ServiceName:     svcName,
 		DeploymentID:    depID,
 		PreviousStatus:  prevStatus,
@@ -551,6 +575,14 @@ func (e *Engine) Decommission(ctx context.Context, applicationID string, askedRe
 		if len(askedRepos) == 0 {
 			return DecommissionResponse{}, domain.NotFound(fmt.Sprintf("nothing has ever been deployed for %s, so there is nothing to retire", applicationID))
 		}
+		// The purge deletes for good, so a mistyped id must not reach it.
+		if envID != nil {
+			if _, err := q.GetEnvironmentByID(ctx, *envID); errors.Is(err, pgx.ErrNoRows) {
+				return DecommissionResponse{}, domain.NotFound("No such environment: " + *envID)
+			} else if err != nil {
+				return DecommissionResponse{}, err
+			}
+		}
 		if err := e.refuseIfInUse(ctx, applicationID, appName); err != nil {
 			return DecommissionResponse{}, err
 		}
@@ -641,6 +673,7 @@ func (e *Engine) Decommission(ctx context.Context, applicationID string, askedRe
 		ApplicationID:       applicationID,
 		ApplicationName:     appName,
 		EnvironmentID:       deref(envID),
+		EnvironmentName:     e.environmentName(ctx, envID),
 		CurrentDeploymentID: currentDepID,
 		PreviousStatus:      prevStatus,
 		DecommissionedIDs:   decommissionedIDs,

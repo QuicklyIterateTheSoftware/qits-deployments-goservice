@@ -269,6 +269,11 @@ func allStateNames() map[string]bool {
 		"an egress grant table with a project route":                 true,
 		"an empty egress grant table":                                true,
 		"a public claim table with one claim":                        true,
+		"an application asked for by its name":                       true,
+		"a retired application asked for by its name":                true,
+		"no application of that name":                                true,
+		"an application name without its environment":                true,
+		"the egress grants of one application":                       true,
 	}
 }
 
@@ -350,6 +355,36 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 			"applicationName": "contract-app", "environmentId": envID,
 			"repoId": "contract-repo-id", "version": "2026.1.1",
 		}, false
+
+	case "an application asked for by its name":
+		_, _ = seedProviderState(t, b, "an application running in an environment")
+		return map[string]string{"applicationName": "contract-app", "environmentName": "dev"}, false
+
+	case "a retired application asked for by its name":
+		envID := seedEnv("dev", true)
+		_, _ = q.InsertDeployment(ctx, store.InsertDeploymentParams{
+			ID: ids.New().String(), ApplicationName: "contract-old", EnvironmentID: &envID,
+			Status: "DECOMMISSIONED", CreatedAt: now, FinishedAt: &now, Version: str("2026.1.1"),
+		})
+		_ = q.InsertDecommission(ctx, store.InsertDecommissionParams{
+			ID: ids.New().String(), ApplicationName: "contract-old", EnvironmentID: &envID,
+			Actor: str("an-operator"), DecommissionedAt: now, Repositories: []byte(`["contract-old"]`),
+			PurgeOutcome: "PURGED", Removed: []byte(`[{"type":"oci","repository":"contract-old","name":"qits/contract-old","versions":["2026.1.1"]}]`),
+		})
+		return map[string]string{"applicationName": "contract-old", "environmentName": "dev"}, false
+
+	case "no application of that name":
+		seedEnv("dev", true)
+		return map[string]string{"applicationName": "contract-nobody", "environmentName": "dev"}, false
+
+	case "an application name without its environment":
+		seedActiveApp(seedEnv("dev", true), "dev", "contract-app", "contract-repo-id", "contract-app", "2026.1.1")
+		seedActiveApp(seedEnv("live", false), "live", "contract-app", "contract-repo-id", "contract-app", "2026.1.1")
+		return map[string]string{"applicationName": "contract-app"}, false
+
+	case "the egress grants of one application":
+		_, _ = seedProviderState(t, b, "an egress grant table with one route")
+		return map[string]string{"application": "qits-edge"}, false
 
 	case "an application running in an environment":
 		envID := seedEnv("dev", true)

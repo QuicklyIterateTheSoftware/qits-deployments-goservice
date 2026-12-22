@@ -73,6 +73,8 @@ type PreviewDTO struct {
 	Changed        []PreviewChangeDTO `json:"changed"`
 	Kept           []PreviewEntryDTO  `json:"kept"`
 	Unchanged      int                `json:"unchanged"`
+	// Text is the difference as lines for a person, a secret's value as ********.
+	Text string `json:"text"`
 }
 
 func toDTO(row store.PdSetting) SettingDTO {
@@ -331,6 +333,10 @@ func (s *Service) Preview(ctx context.Context, app, env, extras string) (Preview
 		}
 	}
 
+	var shownKept []PreviewEntryDTO
+	if strings.TrimSpace(extras) == "include" {
+		shownKept = kept
+	}
 	return PreviewDTO{
 		Application:    app,
 		Environment:    env,
@@ -340,7 +346,32 @@ func (s *Service) Preview(ctx context.Context, app, env, extras string) (Preview
 		Changed:        changed,
 		Kept:           kept,
 		Unchanged:      unchanged,
+		Text:           previewText(added, removed, changed, shownKept, unchanged),
 	}, nil
+}
+
+// previewText is a line for each difference: + added, - removed, ~ changed, = kept.
+func previewText(added, removed []PreviewEntryDTO, changed []PreviewChangeDTO, kept []PreviewEntryDTO, unchanged int) string {
+	shown := func(v *string) string {
+		if v == nil {
+			return "********"
+		}
+		return strings.NewReplacer("\r", `\r`, "\n", `\n`).Replace(*v)
+	}
+	var out strings.Builder
+	entries := func(sign string, all []PreviewEntryDTO) {
+		for _, e := range all {
+			fmt.Fprintf(&out, "%s %s=%s\n", sign, e.Key, shown(e.Value))
+		}
+	}
+	entries("+", added)
+	entries("-", removed)
+	for _, c := range changed {
+		fmt.Fprintf(&out, "~ %s %s -> %s\n", c.Key, shown(c.From), shown(c.To))
+	}
+	entries("=", kept)
+	fmt.Fprintf(&out, "%d unchanged.", unchanged)
+	return out.String()
 }
 
 func parseEnvPairs(pairs []string) map[string]string {

@@ -316,6 +316,43 @@ func (q *Queries) ListEnvironments(ctx context.Context) ([]PdEnvironment, error)
 	return items, nil
 }
 
+const listEnvironmentsOfApplication = `-- name: ListEnvironmentsOfApplication :many
+SELECT e.id, e.name
+FROM pd_environment e
+WHERE EXISTS (SELECT 1 FROM pd_deployment d WHERE d.application_name = $1 AND d.environment_id = e.id)
+   OR EXISTS (SELECT 1 FROM pd_decommission x WHERE x.application_name = $1 AND x.environment_id = e.id)
+   OR EXISTS (SELECT 1 FROM pd_service s JOIN pd_service_link l ON l.service_id = s.id
+              WHERE s.name = $1 AND l.environment_id = e.id)
+ORDER BY e.name ASC
+`
+
+type ListEnvironmentsOfApplicationRow struct {
+	ID   string
+	Name string
+}
+
+// Every environment that has or had an application of this name: it is in the catalogue, was
+// deployed, or was decommissioned. So a retired application is found too.
+func (q *Queries) ListEnvironmentsOfApplication(ctx context.Context, applicationName string) ([]ListEnvironmentsOfApplicationRow, error) {
+	rows, err := q.db.Query(ctx, listEnvironmentsOfApplication, applicationName)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListEnvironmentsOfApplicationRow
+	for rows.Next() {
+		var i ListEnvironmentsOfApplicationRow
+		if err := rows.Scan(&i.ID, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listServiceLinksByEnvironment = `-- name: ListServiceLinksByEnvironment :many
 SELECT l.id, l.service_id, l.environment_id, l.created_at,
        s.name AS service_name, s.branch AS service_branch,

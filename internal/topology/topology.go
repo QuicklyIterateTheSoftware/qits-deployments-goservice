@@ -95,6 +95,8 @@ type ServiceDTO struct {
 	HealthPath     *string   `json:"healthPath"`
 	CreatedAt      time.Time `json:"createdAt"`
 	EnvironmentIDs []string  `json:"environmentIds"`
+	// EnvironmentNames are the names of EnvironmentIDs, in the same order.
+	EnvironmentNames []string `json:"environmentNames"`
 }
 
 // CreateEnvironmentRequest is POST /deployments/api/environments.
@@ -475,6 +477,10 @@ func (s *Service) ListServices(ctx context.Context) ([]ServiceDTO, error) {
 	if err != nil {
 		return nil, err
 	}
+	names, err := q.EnvironmentNames(ctx)
+	if err != nil {
+		return nil, err
+	}
 	links, err := q.ListAllServiceLinks(ctx)
 	if err != nil {
 		return nil, err
@@ -497,9 +503,19 @@ func (s *Service) ListServices(ctx context.Context) ([]ServiceDTO, error) {
 			HealthPath:     svc.HealthPath,
 			CreatedAt:      svc.CreatedAt.UTC(),
 			EnvironmentIDs: envIDs,
+
+			EnvironmentNames: namesOf(names, envIDs),
 		})
 	}
 	return out, nil
+}
+
+func namesOf(names map[string]string, envIDs []string) []string {
+	out := make([]string, 0, len(envIDs))
+	for _, id := range envIDs {
+		out = append(out, names[id])
+	}
+	return out
 }
 
 // UpsertService implements PUT /deployments/api/services/{name}. Returns (dto, created, err).
@@ -595,6 +611,8 @@ func (s *Service) UpsertService(ctx context.Context, name string, req UpsertServ
 		return ServiceDTO{}, false, err
 	}
 
+	// The service is stored; without the names the answer is right too.
+	names, _ := store.New(s.Pool).EnvironmentNames(ctx)
 	return ServiceDTO{
 		ID:             row.ID,
 		Name:           row.Name,
@@ -603,6 +621,8 @@ func (s *Service) UpsertService(ctx context.Context, name string, req UpsertServ
 		HealthPath:     row.HealthPath,
 		CreatedAt:      row.CreatedAt.UTC(),
 		EnvironmentIDs: dedup,
+
+		EnvironmentNames: namesOf(names, dedup),
 	}, created, nil
 }
 

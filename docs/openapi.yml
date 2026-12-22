@@ -12,7 +12,7 @@ paths:
         command: deployments applications
         summary: "List every application the deployer deploys, one row per environment it is in: its name, the environment's name and id, the repository it is built from, the branch an environment build follows, and when it was first deployed there."
         notes:
-        - "An application's id is <environmentId>:<name>, what `rollback`, `decommission` and `decommissions` take; the environment id is what `qits deployments list --environment` takes."
+        - "The commands take the name of the application with the name of its environment."
         examples:
         - "qits deployments applications"
         - "qits deployments applications -o json"
@@ -50,12 +50,38 @@ paths:
       summary: Retire an application — its current row becomes DECOMMISSIONED and
         its published artifacts are purged
       operationId: decommissionApplication
+      x-qits-action:
+        version: 1
+        command: deployments decommission
+        summary: "Retire what is left of one application in one environment and DELETE FOR GOOD the packages its repositories published: images, maven, npm and the other artifacts in qits-artifacts. Nothing restores them. The deployer marks its deployments DECOMMISSIONED and purges the artifacts of every repository its release ledger knows, plus each --repository. It prints what it deleted; an empty table means that no published artifact was left."
+        notes:
+        - "It takes the name after `retire` too. `qits deployments decommissions` shows every run."
+        - "The deleted packages are gone for good. Run it only for an application nothing will deploy again."
+        - "Calling it again retries a purge that failed; it deletes nothing a first run already deleted."
+        - "A name that the deployer never deployed is taken only as an id, <environmentId>:<name>, and with --repository."
+        - "HTTP 400: not an application id, or a name without --environment, or not a repository name. HTTP 404: no such application in that environment, or nothing was ever deployed for it. HTTP 409: it is still deployed, or a deployment of it is in flight. HTTP 502: retired, but qits-artifacts could not purge; call it again. Each is exit 1."
+        examples:
+        - "qits deployments decommission --application qits-stt --environment dev"
+        - "qits deployments decommission --application qits-stt --environment dev --repository qits-stt-service"
+        args:
+          applicationId: { option: --application, completes: deployments applications }
+          environment: { completes: deployments environments }
+          body.repositories: { option: --repository }
+        output:
+          rows: removedArtifacts
+          columns:
+          - type
+          - repository
+          - name
+          - versions
       parameters:
       - name: applicationId
+        description: "The application's name, qits-ci, together with the environment; or its id alone, <environmentId>:<name>."
         in: path
         required: true
         schema:
           type: string
+      - $ref: "#/components/parameters/ApplicationEnvironment"
       requestBody:
         description: Repositories to purge beside the ones the release ledger knows;
           may be omitted. Naming at least one lets a never-deployed application be
@@ -104,12 +130,35 @@ paths:
       summary: "Every decommission run of an application, oldest first, and what its\
         \ artifact purge came to"
       operationId: listDecommissions
+      x-qits-action:
+        version: 1
+        command: deployments decommissions
+        summary: "List every decommission run of one application in one environment, oldest first: who ran it, the repositories it purged, and the artifacts it deleted, or why the purge failed."
+        notes:
+        - "An application with no run on record lists none. HTTP 400: not an application id, or a name without --environment. HTTP 404: no such application in that environment."
+        - "REMOVED counts the kinds of artifacts deleted; -o json names them with their versions."
+        examples:
+        - "qits deployments decommissions --application qits-stt --environment dev"
+        args:
+          applicationId: { option: --application, completes: deployments applications }
+          environment: { completes: deployments environments }
+        output:
+          rows: decommissions
+          columns:
+          - decommissionedAt
+          - actor
+          - purgeOutcome
+          - repositories
+          - removed
+          - failureDetail
       parameters:
       - name: applicationId
+        description: "The application's name, qits-ci, together with the environment; or its id alone, <environmentId>:<name>."
         in: path
         required: true
         schema:
           type: string
+      - $ref: "#/components/parameters/ApplicationEnvironment"
       responses:
         "200":
           description: "The runs, oldest first; empty when none is on record"
@@ -118,7 +167,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ListDecommissionsResponse"
         "400":
-          description: Not an application id
+          description: "Not an application id, or a name without its environment; the message says which environments have it"
         "401":
           description: Not Authorized
         "403":
@@ -137,12 +186,31 @@ paths:
       summary: "Deploy one application in one tier again at its serving version, with\
         \ its current settings — no build, no new release"
       operationId: redeployApplication
+      x-qits-action:
+        version: 1
+        command: deployments redeploy
+        summary: "Deploy one application in one environment again at the version it is serving, with its current settings: how a `qits deployments settings set` reaches a running application without a new release. No build: the deployer queues an ordinary deployment of that version, and only that application moves, never the rest of its release. It prints the version and the deployment it queued."
+        notes:
+        - "HTTP 400: not an application id, or a name without --environment. HTTP 404: no such application in that environment, or nothing was ever deployed for it. HTTP 409: a deployment of it is still in flight, nothing of it is ACTIVE, or it is the deployer itself. Each is exit 1, and nothing was queued."
+        examples:
+        - "qits deployments redeploy --application qits-ci --environment dev"
+        args:
+          applicationId: { option: --application, completes: deployments applications }
+          environment: { completes: deployments environments }
+        output:
+          columns:
+          - applicationName
+          - environmentName
+          - version
+          - deploymentId
       parameters:
       - name: applicationId
+        description: "The application's name, qits-ci, together with the environment; or its id alone, <environmentId>:<name>."
         in: path
         required: true
         schema:
           type: string
+      - $ref: "#/components/parameters/ApplicationEnvironment"
       responses:
         "202":
           description: Queued on the deploy worker; the new deployment and the version
@@ -152,7 +220,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/RedeployResponse"
         "400":
-          description: Not an application id
+          description: "Not an application id, or a name without its environment; the message says which environments have it"
         "404":
           description: "Nothing has ever been deployed for this application, or its\
             \ tier is gone"
@@ -178,15 +246,17 @@ paths:
       operationId: restartApplication
       parameters:
       - name: applicationId
+        description: "The application's name, qits-ci, together with the environment; or its id alone, <environmentId>:<name>."
         in: path
         required: true
         schema:
           type: string
+      - $ref: "#/components/parameters/ApplicationEnvironment"
       responses:
         "202":
           description: Queued on the deploy worker
         "400":
-          description: Not an application id
+          description: "Not an application id, or a name without its environment; the message says which environments have it"
         "404":
           description: Nothing has ever been deployed for this application
         "409":
@@ -208,12 +278,33 @@ paths:
       summary: "Retire an application with no successor — service, routes, catalogue\
         \ row, settings and idp client removed, databases kept"
       operationId: retireApplication
+      x-qits-action:
+        version: 1
+        command: deployments retire
+        summary: "Remove one application in one environment that nothing replaces. The deployer removes its swarm service, its catalogue row, its settings and its idp client (unless a setting still names that client), and marks its deployments DECOMMISSIONED. It keeps its databases and volumes. A rollback does not undo it: only a new release of its repository deploys the application again, and its settings are gone. It prints the service it removes."
+        notes:
+        - "The deployer does the work after it answers; `qits deployments` listings show the result."
+        - "Calling it again on a retired application finishes what was left."
+        - "HTTP 400: not an application id, or a name without --environment. HTTP 404: no such application in that environment, or nothing was ever deployed for it. HTTP 409: a deployment of it is still in flight, or it is the deployer itself. Each is exit 1, and nothing was queued."
+        examples:
+        - "qits deployments retire --application qits-stt --environment dev"
+        args:
+          applicationId: { option: --application, completes: deployments applications }
+          environment: { completes: deployments environments }
+        output:
+          columns:
+          - applicationName
+          - environmentName
+          - serviceName
+          - previousStatus
       parameters:
       - name: applicationId
+        description: "The application's name, qits-ci, together with the environment; or its id alone, <environmentId>:<name>."
         in: path
         required: true
         schema:
           type: string
+      - $ref: "#/components/parameters/ApplicationEnvironment"
       responses:
         "202":
           description: Queued on the deploy worker; the rows it will settle and the
@@ -223,7 +314,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/RetireResponse"
         "400":
-          description: Not an application id
+          description: "Not an application id, or a name without its environment; the message says which environments have it"
         "404":
           description: "Nothing has ever been deployed for this application, or its\
             \ tier is gone"
@@ -250,12 +341,34 @@ paths:
       summary: "Roll one application in one tier back to an earlier version that served\
         \ there — no build, start-first only"
       operationId: rollbackApplication
+      x-qits-action:
+        version: 1
+        command: deployments rollback
+        summary: "Put one application in one environment back on an earlier version that already served there. No build: the deployer queues a deployment of that version, and the serving one stays until the new one passes its health check, so a rollback that fails changes nothing. Only that application moves, never the rest of its release. It prints the versions it moves between and the deployment it replaces."
+        notes:
+        - "HTTP 400: not an application id, or a name without --environment, no version or reason, or a reason over 500 characters. HTTP 404: no such application in that environment, or nothing was ever deployed for it. HTTP 409: the version never served there or is the one serving now, it updates stop-first or declares no deployment at that version, it is the deployer itself, a deployment of it is still in flight, or nothing of it is ACTIVE. HTTP 502: the git host could not be read. Each is exit 1, and nothing was queued."
+        examples:
+        - "qits deployments rollback --application qits-ci --environment dev --version 2026.1120.90000 --reason \"the newer version answers 500\""
+        args:
+          applicationId: { option: --application, completes: deployments applications }
+          environment: { completes: deployments environments }
+          body.version: {}
+          body.reason: {}
+        output:
+          columns:
+          - applicationName
+          - environmentName
+          - fromVersion
+          - toVersion
+          - deploymentId
       parameters:
       - name: applicationId
+        description: "The application's name, qits-ci, together with the environment; or its id alone, <environmentId>:<name>."
         in: path
         required: true
         schema:
           type: string
+      - $ref: "#/components/parameters/ApplicationEnvironment"
       requestBody:
         content:
           application/json:
@@ -301,10 +414,12 @@ paths:
       operationId: scaleApplication
       parameters:
       - name: applicationId
+        description: "The application's name, qits-ci, together with the environment; or its id alone, <environmentId>:<name>."
         in: path
         required: true
         schema:
           type: string
+      - $ref: "#/components/parameters/ApplicationEnvironment"
       requestBody:
         content:
           application/json:
@@ -340,16 +455,18 @@ paths:
       operationId: startApplication
       parameters:
       - name: applicationId
+        description: "The application's name, qits-ci, together with the environment; or its id alone, <environmentId>:<name>."
         in: path
         required: true
         schema:
           type: string
+      - $ref: "#/components/parameters/ApplicationEnvironment"
       responses:
         "202":
           description: Queued on the deploy worker; the ACTIVE deployment and the
             version it redeploys are named
         "400":
-          description: Not an application id
+          description: "Not an application id, or a name without its environment; the message says which environments have it"
         "404":
           description: "Nothing has ever been deployed for this application, or its\
             \ tier is gone"
@@ -425,6 +542,7 @@ paths:
         schema:
           type: string
       - name: environmentId
+        description: "The environment's name: dev."
         in: query
         schema:
           type: string
@@ -436,6 +554,7 @@ paths:
         schema:
           type: boolean
       - name: projectId
+        description: "The project's slug: qits."
         in: query
         schema:
           type: string
@@ -676,10 +795,10 @@ paths:
         command: deployments list
         summary: "List one environment's deployments: each application's deployments with their version, status, start and finish, and the detail of a failure."
         notes:
-        - "`qits deployments applications` and `qits deployments environments` show each environment's id."
+        - "`qits deployments environments` shows the environments."
         examples:
-        - "qits deployments list --environment 6f1c2d3e-4a5b-6c7d-8e9f-0a1b2c3d4e5f"
-        - "qits deployments list --environment 6f1c2d3e-4a5b-6c7d-8e9f-0a1b2c3d4e5f -o json"
+        - "qits deployments list --environment dev"
+        - "qits deployments list --environment dev -o json"
         args:
           environmentId: { option: --environment, completes: deployments environments }
         output:
@@ -694,7 +813,7 @@ paths:
           - detail
       parameters:
       - name: environmentId
-        description: "The environment's id, as `qits deployments applications` shows it."
+        description: "The environment's name: dev."
         in: query
         required: true
         schema:
@@ -728,6 +847,45 @@ paths:
       summary: "The egress grant table in force: the routes each ACTIVE deployment's\
         \ egress.yml grants"
       operationId: getEgressGrants
+      x-qits-action:
+        version: 1
+        command: egress grants list
+        summary: "List every repository's declared egress grants: each route's principal, name, target, the secret it is injected with, how it is injected, its methods and the version it was declared at."
+        notes:
+        - "A repository the deployer could not read the declaration of (a bad egress.yml, a version it has not deployed) shows under Refused instead, with the reason."
+        - "--principal is an exact match; --application is shorthand for --principal application:<application>. Both together are refused (HTTP 400)."
+        examples:
+        - "qits egress grants list"
+        - "qits egress grants list --principal application:qits-ci"
+        - "qits egress grants list --principal project:qits"
+        - "qits egress grants list --application qits-ci"
+        - "qits egress grants list -o json"
+        args:
+          principal: {}
+          application: { completes: deployments applications }
+        output:
+          rows: routes
+          columns:
+          - principal
+          - name
+          - target
+          - secret
+          - inject
+          - methods
+          - deployedVersion
+          - projectSlug
+          text: refusedText
+      parameters:
+      - name: principal
+        description: "Only the grants of this principal: application:qits-ci, or project:qits by the project's slug."
+        in: query
+        schema:
+          type: string
+      - name: application
+        description: "Only the grants of this application: qits-ci."
+        in: query
+        schema:
+          type: string
       responses:
         "200":
           description: "The table, versioned; the version moves only when the content\
@@ -736,6 +894,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/EgressGrantTableDto"
+        "400":
+          description: Both principal and application are given
         "401":
           description: Not Authorized
         "403":
@@ -756,15 +916,15 @@ paths:
         command: deployments environments
         summary: "List the environments the deployer deploys into: id, name, network, whether it is the platform environment, and when it was created."
         notes:
-        - "The id is what `qits deployments list --environment` takes; the settings commands take the name."
+        - "The commands take the environment's name."
         examples:
         - "qits deployments environments"
         - "qits deployments environments -o json"
         output:
           rows: environments
           columns:
-          - id
           - name
+          - id
           - network
           - designated
           - createdAt
@@ -819,6 +979,7 @@ paths:
       operationId: updateEnvironment
       parameters:
       - name: environmentId
+        description: "The environment's name: dev."
         in: path
         required: true
         schema:
@@ -857,6 +1018,7 @@ paths:
       operationId: getEnvironment
       parameters:
       - name: environmentId
+        description: "The environment's name: dev."
         in: path
         required: true
         schema:
@@ -888,6 +1050,7 @@ paths:
       operationId: deleteEnvironment
       parameters:
       - name: environmentId
+        description: "The environment's name: dev."
         in: path
         required: true
         schema:
@@ -915,6 +1078,7 @@ paths:
       operationId: listEnvironmentLinks
       parameters:
       - name: environmentId
+        description: "The environment's name: dev."
         in: path
         required: true
         schema:
@@ -1335,9 +1499,8 @@ paths:
         \ live service's: the variables the deployer injects itself (QITS_ENVIRONMENT,\
         \ QITS_APPLICATION, QITS_DOMAIN, the OTEL identity, QITS_RESOURCE_*) plus\
         \ the settings rows, which are the deployer's only source of an application's\
-        \ environment. The extras parameter is accepted for compatibility and changes\
-        \ nothing: include, exclude and absent answer identically (qits-configuration,\
-        \ which include used to read, is gone), and extrasIncluded is always false.\
+        \ environment. includeExtras only adds the kept values to text, and extrasIncluded\
+        \ is always false.\
         \ added/removed/changed compare the two sides; kept lists live keys the next\
         \ deployment does not state but an update never removes (the deployer's own\
         \ variables and QITS_RESOURCE_*), so removed is exactly what an update would\
@@ -1345,18 +1508,42 @@ paths:
         \ or its name contains SECRET, TOKEN, PASSWORD or CREDENTIAL, or ends with\
         \ _AUTH. A service that is not running makes everything added."
       operationId: previewSettings
+      x-qits-action:
+        version: 1
+        command: deployments settings preview
+        summary: "Show what the next deployment of an application in an environment would change in its settings, against what the running deployment was given."
+        notes:
+        - "One line each: `+ KEY=value` added, `- KEY=value` removed, `~ KEY from -> to` changed, `= KEY=value` kept (with --include-extras), a secret's value as ********; then how many are unchanged."
+        - "`qits deployments redeploy` applies the difference now, without a new release."
+        examples:
+        - "qits deployments settings preview --application qits-ci --environment dev"
+        - "qits deployments settings preview --application qits-ci --environment dev --include-extras"
+        args:
+          application: { completes: deployments applications }
+          environment: {}
+          includeExtras: {}
+        output:
+          text: text
       parameters:
       - name: application
+        description: "The application, as qits-deployments names it: qits-ci."
         in: path
         required: true
         schema:
           type: string
       - name: environment
+        description: "The environment: dev."
         in: path
         required: true
         schema:
           type: string
-      - description: Accepted for compatibility; include and exclude answer identically
+      - name: includeExtras
+        description: "Also list in the text the values the running deployment has that no setting holds, which the next deployment keeps (`= KEY=value`)."
+        in: query
+        schema:
+          type: boolean
+          default: false
+      - description: "The older form of includeExtras: include or exclude"
         name: extras
         in: query
         schema:
@@ -1369,7 +1556,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/PdSettingsPreviewDto"
         "400":
-          description: "A name is invalid, or extras is neither include nor exclude"
+          description: "A name is invalid, extras is neither include nor exclude, or includeExtras is no boolean"
         "404":
           description: "No such environment, or an application the deployer does not\
             \ know"
@@ -1529,6 +1716,8 @@ x-qits-action-groups:
     summary: "Deployment requests at qits-deployments: what a release asks to deploy, and the gate it waits behind."
     notes:
     - "`show` prints one; `approve` lets one held for a person's approval deploy; `decline` refuses it for good."
+  egress grants:
+    summary: "The outbound routes a repository has declared it needs, in its own .config/qits/egress.yml, read off the version qits-deployments has deployed. This only reads what was declared; it never grants or changes one."
 x-qits-subtrees:
   /deployments/q/health:
     get:
@@ -1539,6 +1728,13 @@ x-qits-subtrees:
       operationId: healthProbes
       x-qits-open: The platform's health probes.
 components:
+  parameters:
+    ApplicationEnvironment:
+      name: environment
+      description: "The environment's name: dev. Leave it out when the application is given by its id."
+      in: query
+      schema:
+        type: string
   schemas:
     ActiveApplication:
       type: object
@@ -1620,6 +1816,7 @@ components:
       type: object
       properties:
         repositories:
+          description: "A repository whose published artifacts are the application's too, by name. Repeat it for more. The repositories the release ledger knows are purged without it."
           type: array
           items:
             type: string
@@ -1657,6 +1854,9 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/Refused"
+        refusedText:
+          description: "What was refused, as lines for a person. Null when nothing is."
+          type: string
     EnvironmentResponse:
       type: object
       properties:
@@ -1816,6 +2016,8 @@ components:
           type: string
         environmentId:
           type: string
+        environmentName:
+          type: string
         actor:
           type: string
         decommissionedAt:
@@ -1840,6 +2042,8 @@ components:
         applicationId:
           type: string
         applicationName:
+          type: string
+        environmentName:
           type: string
         version:
           type: string
@@ -1878,13 +2082,19 @@ components:
           type: string
         environmentId:
           type: string
+        environmentName:
+          type: string
         packageName:
           type: string
         priority:
           type: string
         repoId:
           type: string
+        repositoryName:
+          type: string
         projectId:
+          type: string
+        projectSlug:
           type: string
         qualityGate:
           $ref: "#/components/schemas/PdQualityGate"
@@ -1999,6 +2209,11 @@ components:
           type: array
           items:
             type: string
+        environmentNames:
+          description: "The names of environmentIds, in the same order."
+          type: array
+          items:
+            type: string
     PdSettingDto:
       type: object
       properties:
@@ -2044,6 +2259,9 @@ components:
         unchanged:
           type: integer
           format: int32
+        text:
+          description: "The difference as lines for a person: + added, - removed, ~ changed, = kept (with includeExtras). A secret's value is ********."
+          type: string
     PendingRequest:
       type: object
       properties:
@@ -2121,6 +2339,8 @@ components:
         applicationName:
           type: string
         environmentId:
+          type: string
+        environmentName:
           type: string
         deploymentId:
           type: string
@@ -2214,6 +2434,8 @@ components:
           type: string
         environmentId:
           type: string
+        environmentName:
+          type: string
         serviceName:
           type: string
         deploymentId:
@@ -2228,6 +2450,8 @@ components:
         applicationName:
           type: string
         environmentId:
+          type: string
+        environmentName:
           type: string
         currentDeploymentId:
           type: string
@@ -2248,8 +2472,10 @@ components:
       - reason
       properties:
         version:
+          description: "The version to put back. It must have served this application in this environment before, and must not be the one serving now."
           type: string
         reason:
+          description: "Why, in at most 500 characters. The deployer writes it to its audit log and its rollback event."
           type: string
     RollbackResponse:
       type: object
@@ -2259,6 +2485,8 @@ components:
         applicationName:
           type: string
         environmentId:
+          type: string
+        environmentName:
           type: string
         fromVersion:
           type: string
@@ -2270,6 +2498,9 @@ components:
       type: object
       properties:
         principal:
+          type: string
+        projectSlug:
+          description: "The slug of the project, when the principal is one."
           type: string
         application:
           type: string

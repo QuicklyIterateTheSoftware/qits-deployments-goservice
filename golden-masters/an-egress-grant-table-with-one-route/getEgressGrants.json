@@ -15,8 +15,10 @@
         "GET",
         "POST",
         "PUT"
-      ]
+      ],
+      "projectSlug": null
     }
   ],
-  "refused": []
+  "refused": [],
+  "refusedText": null
 }

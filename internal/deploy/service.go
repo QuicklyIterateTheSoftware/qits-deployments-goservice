@@ -85,10 +85,13 @@ type DeploymentRequestDTO struct {
 	Variants                  []string   `json:"variants"`
 	Version                   string     `json:"version"`
 	EnvironmentID             *string    `json:"environmentId"`
+	EnvironmentName           *string    `json:"environmentName"`
 	PackageName               *string    `json:"packageName"`
 	Priority                  *string    `json:"priority"`
 	RepoID                    *string    `json:"repoId"`
+	RepositoryName            *string    `json:"repositoryName"`
 	ProjectID                 *string    `json:"projectId"`
+	ProjectSlug               *string    `json:"projectSlug"`
 	QualityGate               string     `json:"qualityGate"`
 	GateDetail                *string    `json:"gateDetail"`
 	DeploymentID              *string    `json:"deploymentId"`
@@ -1477,6 +1480,10 @@ func (e *Engine) ListRequests(ctx context.Context, envID, appName, projectID, re
 	}
 
 	out := make([]DeploymentRequestDTO, 0, len(rows))
+	names, err := q.EnvironmentNames(ctx)
+	if err != nil {
+		return nil, err
+	}
 	completedCount := 0
 	for _, r := range rows {
 		var st *string
@@ -1495,9 +1502,18 @@ func (e *Engine) ListRequests(ctx context.Context, envID, appName, projectID, re
 				completedCount++
 			}
 		}
-		out = append(out, toRequestDTO(r, st))
+		out = append(out, e.named(ctx, toRequestDTO(r, st), names))
 	}
 	return out, nil
+}
+
+// named adds the names of what a request shows by id.
+func (e *Engine) named(ctx context.Context, dto DeploymentRequestDTO, environments map[string]string) DeploymentRequestDTO {
+	dto.EnvironmentName = store.NameOf(environments, dto.EnvironmentID)
+	if e.ProjectSlugs != nil && dto.ProjectID != nil {
+		dto.ProjectSlug = strPtrOrNil(e.ProjectSlugs.SlugOf(ctx, *dto.ProjectID))
+	}
+	return dto
 }
 
 // GetRequest implements GET /deployments/api/deployment-requests/{id}.
@@ -1517,11 +1533,14 @@ func (e *Engine) GetRequest(ctx context.Context, id string) (DeploymentRequestDe
 			s := d.Status
 			depStatus = &s
 			dto := deploymentRowToDTO(d)
+			dto.EnvironmentName = e.environmentName(ctx, d.EnvironmentID)
 			depDTO = &dto
 		}
 	}
+	// Without the names the answer is right too, and an approval must go on.
+	names, _ := q.EnvironmentNames(ctx)
 	return DeploymentRequestDetailResponse{
-		DeploymentRequest: toRequestDTO(r, depStatus),
+		DeploymentRequest: e.named(ctx, toRequestDTO(r, depStatus), names),
 		Deployment:        depDTO,
 	}, nil
 }
@@ -1889,6 +1908,7 @@ func toRequestDTO(r store.PdDeploymentRequest, depStatus *string) DeploymentRequ
 		PackageName:               r.PackageName,
 		Priority:                  r.Priority,
 		RepoID:                    r.RepoID,
+		RepositoryName:            r.RepoName,
 		ProjectID:                 r.ProjectID,
 		QualityGate:               r.QualityGate,
 		GateDetail:                r.GateDetail,

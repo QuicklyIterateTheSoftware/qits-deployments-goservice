@@ -13,6 +13,17 @@ SELECT id, name, network, designated, created_at, causation_id
 FROM pd_environment
 WHERE name = $1;
 
+-- name: ListEnvironmentsOfApplication :many
+-- Every environment that has or had an application of this name: it is in the catalogue, was
+-- deployed, or was decommissioned. So a retired application is found too.
+SELECT e.id, e.name
+FROM pd_environment e
+WHERE EXISTS (SELECT 1 FROM pd_deployment d WHERE d.application_name = $1 AND d.environment_id = e.id)
+   OR EXISTS (SELECT 1 FROM pd_decommission x WHERE x.application_name = $1 AND x.environment_id = e.id)
+   OR EXISTS (SELECT 1 FROM pd_service s JOIN pd_service_link l ON l.service_id = s.id
+              WHERE s.name = $1 AND l.environment_id = e.id)
+ORDER BY e.name ASC;
+
 -- name: GetDesignatedEnvironment :one
 SELECT id, name, network, designated, created_at, causation_id
 FROM pd_environment

@@ -131,7 +131,11 @@ func (h *Handlers) Register(mux RouteMux) map[string]bool {
 	})
 
 	reg("GET /deployments/api/environments/{environmentId}", RolesOpsAgent, false, func(w http.ResponseWriter, r *http.Request) error {
-		env, err := h.Topology.GetEnvironment(r.Context(), r.PathValue("environmentId"))
+		id, err := h.environmentID(r.Context(), r.PathValue("environmentId"))
+		if err != nil {
+			return err
+		}
+		env, err := h.Topology.GetEnvironment(r.Context(), id)
 		if err != nil {
 			return err
 		}
@@ -144,7 +148,11 @@ func (h *Handlers) Register(mux RouteMux) map[string]bool {
 		if err := decodeJSON(r, &req, true); err != nil {
 			return err
 		}
-		env, err := h.Topology.UpdateEnvironment(r.Context(), r.PathValue("environmentId"), req)
+		id, err := h.environmentID(r.Context(), r.PathValue("environmentId"))
+		if err != nil {
+			return err
+		}
+		env, err := h.Topology.UpdateEnvironment(r.Context(), id, req)
 		if err != nil {
 			return err
 		}
@@ -153,7 +161,11 @@ func (h *Handlers) Register(mux RouteMux) map[string]bool {
 	})
 
 	reg("DELETE /deployments/api/environments/{environmentId}", RolesSystemOnly, true, func(w http.ResponseWriter, r *http.Request) error {
-		if err := h.Topology.DeleteEnvironment(r.Context(), r.PathValue("environmentId")); err != nil {
+		id, err := h.environmentID(r.Context(), r.PathValue("environmentId"))
+		if err != nil {
+			return err
+		}
+		if err := h.Topology.DeleteEnvironment(r.Context(), id); err != nil {
 			return err
 		}
 		w.WriteHeader(http.StatusNoContent)
@@ -161,7 +173,11 @@ func (h *Handlers) Register(mux RouteMux) map[string]bool {
 	})
 
 	reg("GET /deployments/api/environments/{environmentId}/links", RolesOpsAgent, false, func(w http.ResponseWriter, r *http.Request) error {
-		links, err := h.Topology.ListEnvironmentLinks(r.Context(), r.PathValue("environmentId"))
+		id, err := h.environmentID(r.Context(), r.PathValue("environmentId"))
+		if err != nil {
+			return err
+		}
+		links, err := h.Topology.ListEnvironmentLinks(r.Context(), id)
 		if err != nil {
 			return err
 		}
@@ -237,7 +253,18 @@ func (h *Handlers) Register(mux RouteMux) map[string]bool {
 	})
 
 	reg("GET /deployments/api/settings/preview/{application}/{environment}", RolesSettingsRd, false, func(w http.ResponseWriter, r *http.Request) error {
-		dto, err := h.Settings.Preview(r.Context(), r.PathValue("application"), r.PathValue("environment"), r.URL.Query().Get("extras"))
+		q := r.URL.Query()
+		extras := q.Get("extras")
+		if raw := q.Get("includeExtras"); raw != "" {
+			include, err := strconv.ParseBool(raw)
+			if err != nil {
+				return domain.BadRequestf("includeExtras is true or false, not '%s'", raw)
+			}
+			if include {
+				extras = "include"
+			}
+		}
+		dto, err := h.Settings.Preview(r.Context(), r.PathValue("application"), r.PathValue("environment"), extras)
 		if err != nil {
 			return err
 		}
@@ -256,7 +283,11 @@ func (h *Handlers) Register(mux RouteMux) map[string]bool {
 	})
 
 	reg("GET /deployments/api/deployments", RolesOpsAgent, false, func(w http.ResponseWriter, r *http.Request) error {
-		deps, err := h.Reads.ListDeployments(r.Context(), r.URL.Query().Get("environmentId"))
+		id, err := h.environmentID(r.Context(), strings.TrimSpace(r.URL.Query().Get("environmentId")))
+		if err != nil {
+			return err
+		}
+		deps, err := h.Reads.ListDeployments(r.Context(), id)
 		if err != nil {
 			return err
 		}
@@ -265,7 +296,11 @@ func (h *Handlers) Register(mux RouteMux) map[string]bool {
 	})
 
 	reg("GET /deployments/api/applications/{applicationId}/decommissions", RolesOpsAgent, false, func(w http.ResponseWriter, r *http.Request) error {
-		list, err := h.Reads.ListDecommissions(r.Context(), r.PathValue("applicationId"))
+		id, err := h.applicationID(r)
+		if err != nil {
+			return err
+		}
+		list, err := h.Reads.ListDecommissions(r.Context(), id)
 		if err != nil {
 			return err
 		}
@@ -363,7 +398,11 @@ func (h *Handlers) Register(mux RouteMux) map[string]bool {
 		reg("GET /deployments/api/deployment-requests", RolesOpsAgentSy, false, func(w http.ResponseWriter, r *http.Request) error {
 			q := r.URL.Query()
 			incVar := strings.EqualFold(q.Get("includeVariants"), "true")
-			list, err := h.Deploy.ListRequests(r.Context(), q.Get("environmentId"), q.Get("applicationName"), q.Get("projectId"), q.Get("repoId"), q.Get("version"), incVar)
+			environmentID, err := h.environmentID(r.Context(), strings.TrimSpace(q.Get("environmentId")))
+			if err != nil {
+				return err
+			}
+			list, err := h.Deploy.ListRequests(r.Context(), environmentID, q.Get("applicationName"), q.Get("projectId"), q.Get("repoId"), q.Get("version"), incVar)
 			if err != nil {
 				return err
 			}
@@ -415,7 +454,11 @@ func (h *Handlers) Register(mux RouteMux) map[string]bool {
 			if err := decodeJSON(r, &body, false); err != nil {
 				return domain.BadRequest("replicas is required")
 			}
-			res, err := h.Deploy.Scale(r.Context(), r.PathValue("applicationId"), body.Replicas, actorStr(r.Context()))
+			id, err := h.applicationID(r)
+			if err != nil {
+				return err
+			}
+			res, err := h.Deploy.Scale(r.Context(), id, body.Replicas, actorStr(r.Context()))
 			if err != nil {
 				return err
 			}
@@ -424,7 +467,11 @@ func (h *Handlers) Register(mux RouteMux) map[string]bool {
 		})
 
 		reg("POST /deployments/api/applications/{applicationId}/restart", RolesOps, false, func(w http.ResponseWriter, r *http.Request) error {
-			res, err := h.Deploy.Restart(r.Context(), r.PathValue("applicationId"), actorStr(r.Context()))
+			id, err := h.applicationID(r)
+			if err != nil {
+				return err
+			}
+			res, err := h.Deploy.Restart(r.Context(), id, actorStr(r.Context()))
 			if err != nil {
 				return err
 			}
@@ -433,7 +480,11 @@ func (h *Handlers) Register(mux RouteMux) map[string]bool {
 		})
 
 		reg("POST /deployments/api/applications/{applicationId}/start", RolesOps, false, func(w http.ResponseWriter, r *http.Request) error {
-			res, err := h.Deploy.Start(r.Context(), r.PathValue("applicationId"))
+			id, err := h.applicationID(r)
+			if err != nil {
+				return err
+			}
+			res, err := h.Deploy.Start(r.Context(), id)
 			if err != nil {
 				return err
 			}
@@ -442,7 +493,11 @@ func (h *Handlers) Register(mux RouteMux) map[string]bool {
 		})
 
 		reg("POST /deployments/api/applications/{applicationId}/redeploy", RolesOps, false, func(w http.ResponseWriter, r *http.Request) error {
-			res, err := h.Deploy.Redeploy(r.Context(), r.PathValue("applicationId"))
+			id, err := h.applicationID(r)
+			if err != nil {
+				return err
+			}
+			res, err := h.Deploy.Redeploy(r.Context(), id)
 			if err != nil {
 				return err
 			}
@@ -455,7 +510,11 @@ func (h *Handlers) Register(mux RouteMux) map[string]bool {
 			if err := decodeJSON(r, &body, false); err != nil {
 				return domain.BadRequest(`the rollback body must be {"version":"<version>","reason":"<why>"}`)
 			}
-			res, err := h.Deploy.Rollback(r.Context(), r.PathValue("applicationId"), &body, actorStr(r.Context()))
+			id, err := h.applicationID(r)
+			if err != nil {
+				return err
+			}
+			res, err := h.Deploy.Rollback(r.Context(), id, &body, actorStr(r.Context()))
 			if err != nil {
 				return err
 			}
@@ -464,7 +523,11 @@ func (h *Handlers) Register(mux RouteMux) map[string]bool {
 		})
 
 		reg("POST /deployments/api/applications/{applicationId}/retire", RolesOps, false, func(w http.ResponseWriter, r *http.Request) error {
-			res, err := h.Deploy.Retire(r.Context(), r.PathValue("applicationId"), actorStr(r.Context()))
+			id, err := h.applicationID(r)
+			if err != nil {
+				return err
+			}
+			res, err := h.Deploy.Retire(r.Context(), id, actorStr(r.Context()))
 			if err != nil {
 				return err
 			}
@@ -479,7 +542,11 @@ func (h *Handlers) Register(mux RouteMux) map[string]bool {
 			if err := decodeJSON(r, &body, true); err != nil {
 				return domain.BadRequest(`the decommission body must be {"repositories":["<repository>",…]} or absent: ` + err.Error())
 			}
-			res, err := h.Deploy.Decommission(r.Context(), r.PathValue("applicationId"), body.Repositories, actorStr(r.Context()))
+			id, err := h.applicationID(r)
+			if err != nil {
+				return err
+			}
+			res, err := h.Deploy.Decommission(r.Context(), id, body.Repositories, actorStr(r.Context()))
 			if err != nil {
 				return err
 			}
@@ -491,7 +558,12 @@ func (h *Handlers) Register(mux RouteMux) map[string]bool {
 	// --- Feature 6: Egress Grants, Public Claims, Resolver Drift (4 ops) ---
 	if h.Egress != nil {
 		reg("GET /deployments/api/egress-grants", RolesTables, false, func(w http.ResponseWriter, r *http.Request) error {
-			tbl, err := h.Egress.Current(r.Context())
+			q := r.URL.Query()
+			principal, err := grantPrincipal(q.Get("principal"), q.Get("application"))
+			if err != nil {
+				return err
+			}
+			tbl, err := h.Egress.Shown(r.Context(), principal)
 			if err != nil {
 				return err
 			}

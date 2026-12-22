@@ -27,6 +27,7 @@ type DeploymentDTO struct {
 	ID              string     `json:"id"`
 	ApplicationID   string     `json:"applicationId"`
 	ApplicationName string     `json:"applicationName"`
+	EnvironmentName *string    `json:"environmentName"`
 	Version         *string    `json:"version"`
 	CommitSha       *string    `json:"commitSha"`
 	RunID           *string    `json:"runId"`
@@ -51,6 +52,7 @@ type DecommissionDTO struct {
 	ID               string               `json:"id"`
 	ApplicationName  string               `json:"applicationName"`
 	EnvironmentID    *string              `json:"environmentId"`
+	EnvironmentName  *string              `json:"environmentName"`
 	Actor            *string              `json:"actor"`
 	DecommissionedAt time.Time            `json:"decommissionedAt"`
 	Repositories     []string             `json:"repositories"`
@@ -139,7 +141,8 @@ func (s *Service) ListDeployments(ctx context.Context, environmentID string) ([]
 		return nil, domain.BadRequest("environmentId is required")
 	}
 	q := store.New(s.Pool)
-	if _, err := q.GetEnvironmentByID(ctx, envID); errors.Is(err, pgx.ErrNoRows) {
+	env, err := q.GetEnvironmentByID(ctx, envID)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, domain.NotFound("No such environment: " + envID)
 	} else if err != nil {
 		return nil, err
@@ -150,7 +153,9 @@ func (s *Service) ListDeployments(ctx context.Context, environmentID string) ([]
 	}
 	out := make([]DeploymentDTO, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, deploymentToDTO(r))
+		dto := deploymentToDTO(r)
+		dto.EnvironmentName = &env.Name
+		out = append(out, dto)
 	}
 	return out, nil
 }
@@ -165,7 +170,12 @@ func (s *Service) ListDecommissions(ctx context.Context, applicationID string) (
 		return nil, err
 	}
 	envID := parsed.EnvironmentID
-	rows, err := store.New(s.Pool).ListDecommissionsByAppAndEnv(ctx, store.ListDecommissionsByAppAndEnvParams{
+	q := store.New(s.Pool)
+	names, err := q.EnvironmentNames(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := q.ListDecommissionsByAppAndEnv(ctx, store.ListDecommissionsByAppAndEnvParams{
 		ApplicationName: parsed.ApplicationName,
 		EnvironmentID:   &envID,
 	})
@@ -190,6 +200,7 @@ func (s *Service) ListDecommissions(ctx context.Context, applicationID string) (
 			ID:               r.ID,
 			ApplicationName:  r.ApplicationName,
 			EnvironmentID:    r.EnvironmentID,
+			EnvironmentName:  store.NameOf(names, r.EnvironmentID),
 			Actor:            r.Actor,
 			DecommissionedAt: r.DecommissionedAt.UTC(),
 			Repositories:     repos,

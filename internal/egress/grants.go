@@ -28,6 +28,21 @@ type GrantTableDTO struct {
 	Refused []Refused    `json:"refused"`
 }
 
+// ShownTable is the table as GET /egress-grants answers it.
+type ShownTable struct {
+	Version int64        `json:"version"`
+	Routes  []ShownRoute `json:"routes"`
+	Refused []Refused    `json:"refused"`
+	// RefusedText is Refused as lines for a person; nil when nothing is refused.
+	RefusedText *string `json:"refusedText"`
+}
+
+// ShownRoute is a route with the slug of the project that its principal is.
+type ShownRoute struct {
+	GrantRoute
+	ProjectSlug *string `json:"projectSlug"`
+}
+
 // GrantRoute is one effective egress route in the table.
 type GrantRoute struct {
 	Principal       string   `json:"principal"`
@@ -451,6 +466,68 @@ func (s *Service) Current(ctx context.Context) (GrantTableDTO, error) {
 		return GrantTableDTO{}, err
 	}
 	return dto, nil
+}
+
+// Shown is the table for a reader: only the grants of principal, or all when it is "", with what
+// was refused as a text. A project's principal is found by its id or its slug.
+func (s *Service) Shown(ctx context.Context, principal string) (ShownTable, error) {
+	table, err := s.Current(ctx)
+	if err != nil {
+		return ShownTable{}, err
+	}
+	slugs := s.projectSlugs()
+	if named, ok := strings.CutPrefix(principal, "project:"); ok {
+		for id, slug := range slugs {
+			if slug == named && slugs[named] == "" {
+				principal = "project:" + id
+			}
+		}
+	}
+	out := ShownTable{Version: table.Version, Routes: []ShownRoute{}, Refused: []Refused{}}
+	for _, r := range table.Routes {
+		if principal != "" && r.Principal != principal {
+			continue
+		}
+		shown := ShownRoute{GrantRoute: r}
+		if slug := slugs[strings.TrimPrefix(r.Principal, "project:")]; slug != "" {
+			shown.ProjectSlug = &slug
+		}
+		out.Routes = append(out.Routes, shown)
+	}
+	for _, r := range table.Refused {
+		if principal == "" || r.Principal == principal {
+			out.Refused = append(out.Refused, r)
+		}
+	}
+	if len(out.Refused) > 0 {
+		var text strings.Builder
+		text.WriteString("Refused:")
+		for _, r := range out.Refused {
+			who := r.Principal
+			if slug := slugs[strings.TrimPrefix(who, "project:")]; slug != "" {
+				who = "project:" + slug
+			}
+			text.WriteString("\n" + who)
+			if r.DeployedVersion != nil {
+				text.WriteString(" at " + *r.DeployedVersion)
+			}
+			text.WriteString(": " + strings.Join(strings.Fields(r.Reason), " "))
+		}
+		shown := text.String()
+		out.RefusedText = &shown
+	}
+	return out, nil
+}
+
+// projectSlugs is the slug of each project with an egress.yml, by the project's id.
+func (s *Service) projectSlugs() map[string]string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make(map[string]string, len(s.projectGrants))
+	for id, p := range s.projectGrants {
+		out[id] = p.Slug
+	}
+	return out
 }
 
 // Reconcile polls projects, pushes updated grant table to qits-egress, and settles secret redeploys.

@@ -338,6 +338,14 @@ func TestTheDefaultPreviewIsTheDeployersOwnVariablesWithTheSettingsOverlaid(t *t
 		if len(got.Kept) != 1 || got.Kept[0].Key != "QITS_RESOURCE_DB_URL" || *got.Kept[0].Value != "jdbc:postgresql://db/app" {
 			t.Fatalf("kept = %+v", got.Kept)
 		}
+		text := "+ NEW_SETTING=new\n- FROM_EXTRAS=extras\n- HAND_ADDED=by-an-operator\n~ OVERRIDDEN extras-value -> setting-value\n" +
+			"~ QITS_RESOURCE_DB_PASSWORD ******** -> ********\n~ SIGNING_KEY ******** -> ********\n"
+		if extras == "include" {
+			text += "= QITS_RESOURCE_DB_URL=jdbc:postgresql://db/app\n"
+		}
+		if got.Text != text+"1 unchanged." {
+			t.Fatalf("text of %q = %q", extras, got.Text)
+		}
 		raw, _ := json.Marshal(got)
 		for _, leak := range []string{secretValue, "stale", "fresh"} {
 			if strings.Contains(string(raw), leak) {
