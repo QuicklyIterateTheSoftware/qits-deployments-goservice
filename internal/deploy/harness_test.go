@@ -182,6 +182,16 @@ func (f *fakeDocker) answer(args []string) swarm.CmdResult {
 		}
 		return failRes("no such object")
 	case "image":
+		if len(args) > 3 && strings.Contains(args[3], ".RootFS.Layers") {
+			// The content key reads layers and config, not the manifest digest: a ref is known by
+			// the digest its tag resolves to, or by being that digest itself.
+			for ref, d := range f.digests {
+				if ref == last || d == last {
+					return outRes(`["sha256:` + d + `"]|{"Cmd":["run"]}|linux|amd64|` + "\n")
+				}
+			}
+			return failRes("no such image")
+		}
 		if d, ok := f.digests[last]; ok {
 			return outRes(d + "\n")
 		}

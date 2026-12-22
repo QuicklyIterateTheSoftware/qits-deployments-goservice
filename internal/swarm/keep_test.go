@@ -96,9 +96,16 @@ const (
 
 var runningDigest = runningRepo + "@sha256:" + strings.Repeat("a", 64)
 
+const inspectKey = "image inspect --format {{json .RootFS.Layers}}|{{json .Config}}|{{.Os}}|{{.Architecture}}|{{.Variant}} "
+
+// inspectOf is what docker prints for an image of the given layers and Env.
+func inspectOf(layer, env string) string {
+	return `["sha256:` + layer + `"]|{"Env":["` + env + `"],"Cmd":["run"]}|linux|amd64|` + "\n"
+}
+
 // keptService scripts a converged service of deployment old whose task runs, and the new tag's
 // local image under digest.
-func keptService(t *testing.T, liveImage, hash, updateState, newDigest string) (*scriptRunner, *Driver, ServiceSpec) {
+func keptService(t *testing.T, liveImage, hash, updateState, newInspect, liveInspect string) (*scriptRunner, *Driver, ServiceSpec) {
 	t.Helper()
 	r := newScript()
 	d := newTestDriver(t, r)
@@ -109,12 +116,21 @@ func keptService(t *testing.T, liveImage, hash, updateState, newDigest string) (
 		hash = d.SpecHash(s, nil)
 	}
 	r.on(keepQuery+keepStateFormat+" dev-qits-gateway", ok(liveImage+"|"+updateState+"|old-dep||"+hash+"\n")).
-		on("image inspect --format {{range .RepoDigests}}{{println .}}{{end}} "+s.ImageRef, ok(newDigest+"\n")).
-		on("image inspect --format {{range .RepoDigests}}{{println .}}{{end}} "+runningRepo+":1.0.0", ok(runningDigest+"\n")).
+		on(inspectKey+s.ImageRef, inspectResult(newInspect)).
+		on(inspectKey+liveImage, inspectResult(liveInspect)).
 		on("service ps dev-qits-gateway", ok("task-1\n")).
 		on("inspect --type task", ok("running|old-dep\n"))
 	return r, d, s
 }
+
+func inspectResult(out string) scriptResult {
+	if out == "" {
+		return fail("No such image")
+	}
+	return ok(out)
+}
+
+var same = inspectOf(strings.Repeat("1", 64), "A=1")
 
 func TestAReleaseOfTheSameImageAndSpecKeepsTheTaskAndMovesTheServiceLabelOnly(t *testing.T) {
 	for name, live := range map[string]string{
@@ -123,7 +139,7 @@ func TestAReleaseOfTheSameImageAndSpecKeepsTheTaskAndMovesTheServiceLabelOnly(t 
 		"tag and digest":               runningRepo + ":1.0.0@sha256:" + strings.Repeat("a", 64),
 	} {
 		t.Run(name, func(t *testing.T) {
-			r, d, s := keptService(t, live, "current", "completed", runningDigest)
+			r, d, s := keptService(t, live, "current", "completed", same, same)
 			prev, kept := d.KeepRunning(context.Background(), s)
 			if !kept || prev != "old-dep" {
 				t.Fatalf("kept=%v previous=%q, want the task of old-dep kept", kept, prev)
@@ -140,19 +156,20 @@ func TestAReleaseOfTheSameImageAndSpecKeepsTheTaskAndMovesTheServiceLabelOnly(t 
 }
 
 func TestAnyDifferenceAppliesTheRelease(t *testing.T) {
-	other := runningRepo + "@sha256:" + strings.Repeat("c", 64)
-	cases := map[string]struct{ hash, state, digest string }{
-		"another spec":         {"0000", "completed", runningDigest},
-		"no fingerprint yet":   {"", "completed", runningDigest},
-		"another image":        {"current", "completed", other},
-		"an image not pulled":  {"current", "completed", ""},
-		"an update under way":  {"current", "updating", runningDigest},
-		"a paused update":      {"current", "paused", runningDigest},
-		"a rolled back update": {"current", "rollback_completed", runningDigest},
+	cases := map[string]struct{ hash, state, newInspect, liveInspect string }{
+		"another spec":         {"0000", "completed", same, same},
+		"no fingerprint yet":   {"", "completed", same, same},
+		"other layers":         {"current", "completed", inspectOf(strings.Repeat("2", 64), "A=1"), same},
+		"another config":       {"current", "completed", inspectOf(strings.Repeat("1", 64), "A=2"), same},
+		"an image not pulled":  {"current", "completed", "", same},
+		"a running image gone": {"current", "completed", same, ""},
+		"an update under way":  {"current", "updating", same, same},
+		"a paused update":      {"current", "paused", same, same},
+		"a rolled back update": {"current", "rollback_completed", same, same},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
-			r, d, s := keptService(t, runningRepo+":1.0.0", c.hash, c.state, c.digest)
+			r, d, s := keptService(t, runningRepo+":1.0.0", c.hash, c.state, c.newInspect, c.liveInspect)
 			if _, kept := d.KeepRunning(context.Background(), s); kept {
 				t.Fatal("kept a task the release changes")
 			}
@@ -164,7 +181,7 @@ func TestAnyDifferenceAppliesTheRelease(t *testing.T) {
 }
 
 func TestATaskThatIsNotRunningIsNotKept(t *testing.T) {
-	r, d, s := keptService(t, runningDigest, "current", "", runningDigest)
+	r, d, s := keptService(t, runningDigest, "current", "", same, same)
 	r.rules = append([]*scriptRule{{prefix: "inspect --type task", results: []scriptResult{ok("starting|old-dep\n")}}}, r.rules...)
 	if _, kept := d.KeepRunning(context.Background(), s); kept {
 		t.Fatal("a task that is not running cannot be kept")

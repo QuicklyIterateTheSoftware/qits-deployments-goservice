@@ -2,12 +2,15 @@ package swarm
 
 // Keeping the running task when a release would change nothing (qits-4730).
 //
-// Release digests are reproducible, so a release whose inputs did not change ships the image that
-// already runs. Applying it anyway replaces every task only because the deployment id and the
+// A release whose inputs did not change ships an image with the layers and runtime config of the one
+// that already runs. Applying it anyway replaces every task only because the deployment id and the
 // commit sha are part of the task template, which cuts every connection of a stop-first service.
 // Apply therefore writes a fingerprint of everything else it asks for onto the service, and a
-// release whose image digest and fingerprint both match a converged service keeps its tasks: only
-// the service label moves to the new deployment, which no task carries.
+// release whose image content and fingerprint both match a converged service keeps its tasks: only
+// the service label moves to the new deployment, which no task carries. Images are compared by
+// their layers and runtime config, not by manifest digest: the image config carries BuildKit's
+// inline build cache, which differs per build, so two builds of identical layers have different
+// manifest digests (qits-4730).
 
 import (
 	"context"
@@ -22,7 +25,7 @@ import (
 
 // SpecHash fingerprints what an Apply of s asks swarm to run: the whole service as a create
 // renders it, with wantedDNS, but without the deployment id, the commit sha and the image, which
-// KeepRunning compares by digest. Any other change of a setting, secret, resource, limit, mount,
+// KeepRunning compares by content. Any other change of a setting, secret, resource, limit, mount,
 // port, label or replica count changes it.
 func (d *Driver) SpecHash(s ServiceSpec, wantedDNS []string) string {
 	s.DeploymentID, s.CommitSha, s.ImageRef, s.specHash = "", "", "", ""
@@ -74,7 +77,8 @@ func (d *Driver) readKeepState(ctx context.Context, service string) (keepState, 
 
 // KeepRunning keeps the tasks of s's service when applying s would change nothing but its
 // deployment id and commit sha: the service converged on its last update, it carries s's
-// SpecHash, and its image is s.ImageRef's by digest. The service label then names s's deployment,
+// SpecHash, and its image has the layers and runtime config of s.ImageRef
+// (not the manifest digest, which the inline build cache in the config changes per build). The service label then names s's deployment,
 // and LabelTaskDeployment the deployment its tasks were started for, so ServesDeployment answers
 // for s. It returns the deployment the service ran. A service deployed before the fingerprint was
 // written has none, so it is applied once.
@@ -98,8 +102,8 @@ func (d *Driver) KeepRunning(ctx context.Context, s ServiceSpec) (string, bool) 
 	if live.specHash != d.SpecHash(s, wanted) {
 		return "", false
 	}
-	want := d.imageDigest(ctx, s.ImageRef)
-	if want == "" || want != d.imageDigest(ctx, live.image) {
+	want := d.imageContentKey(ctx, s.ImageRef)
+	if want == "" || want != d.imageContentKey(ctx, live.image) {
 		return "", false
 	}
 	if !d.ServesDeployment(ctx, ServiceSpec{ServiceName: target, DeploymentID: live.deployment, Replicas: s.Replicas}) {
@@ -119,17 +123,26 @@ func (d *Driver) KeepRunning(ctx context.Context, s ServiceSpec) (string, bool) 
 		return "", false
 	}
 	d.log().Info("the release changes nothing the service runs, so its task is kept", "service", target,
-		"deployment", s.DeploymentID, "previous", live.deployment, "image", want)
+		"deployment", s.DeploymentID, "previous", live.deployment, "image", s.ImageRef, "content", want)
 	return live.deployment, true
 }
 
-// imageDigest is ref as <repository>@sha256:<digest>: read off ref when it names a digest, else
-// the local image's repo digest. "" when neither answers.
-func (d *Driver) imageDigest(ctx context.Context, ref string) string {
-	if _, digest, ok := strings.Cut(ref, "@"); ok && strings.HasPrefix(digest, "sha256:") {
-		return repositoryOf(ref) + "@" + digest
+// imageContentKey fingerprints the image ref names locally by what it runs: its uncompressed
+// layers (diff ids), runtime config, os, architecture and variant. The manifest digest is left
+// out on purpose, as are the config's history and BuildKit cache metadata, which differ per
+// build. "" when the image cannot be inspected or has no layers.
+func (d *Driver) imageContentKey(ctx context.Context, ref string) string {
+	res, err := d.docker(ctx, "image", "inspect", "--format",
+		"{{json .RootFS.Layers}}|{{json .Config}}|{{.Os}}|{{.Architecture}}|{{.Variant}}", ref)
+	if err != nil || res.ExitCode != 0 {
+		return ""
 	}
-	return d.LocalDigest(ctx, ref)
+	out := strings.TrimSpace(res.Stdout)
+	if out == "" || strings.HasPrefix(out, "null|") || strings.HasPrefix(out, "[]|") {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(out))
+	return hex.EncodeToString(sum[:])
 }
 
 // repositoryOf is an image reference without its tag and digest.

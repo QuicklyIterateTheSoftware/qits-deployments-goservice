@@ -1,6 +1,6 @@
 package deploy
 
-// qits-4730: a release whose image digest and spec match the running service keeps its task.
+// qits-4730: a release whose image content and spec match the running service keeps its task.
 
 import (
 	"slices"
