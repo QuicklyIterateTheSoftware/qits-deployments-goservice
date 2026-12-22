@@ -309,7 +309,11 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 	if listening != nil {
 		listening(plain.Addr(), secure)
 	}
-	return tlsserve.Serve(ctx, handler, opts)
+	err = tlsserve.Serve(ctx, handler, opts)
+	if ctx.Err() != nil {
+		engine.WaitStopped(10 * time.Second)
+	}
+	return err
 }
 
 // idpPair is the idp's service-clients base (QITS_RESOURCE_IDP_URL, else the platform domain's idp)

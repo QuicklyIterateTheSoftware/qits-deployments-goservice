@@ -911,9 +911,13 @@ func (e *Engine) RetryRedeploys(ctx context.Context) {
 		if ctx.Err() != nil || time.Since(started) > redeployRetryBudget {
 			return
 		}
-		replaced, err := q.GetDeploymentByID(ctx, job.replaces)
-		if err != nil {
-			continue
+		// One resumed after a restart may have been the first of its place, and replaces nothing.
+		replaced := store.PdDeployment{Status: "ACTIVE"}
+		if job.replaces != "" {
+			var err error
+			if replaced, err = q.GetDeploymentByID(ctx, job.replaces); err != nil {
+				continue
+			}
 		}
 		e.retryMu.Lock()
 		delete(e.heldRedeploys, job.depID)
@@ -931,17 +935,11 @@ func (e *Engine) RetryRedeploys(ctx context.Context) {
 }
 
 func (e *Engine) refuseRedeploy(ctx context.Context, depID, appName string, tier store.PdEnvironment, version, variant string, causationID *string, detail string) {
-	now := time.Now().UTC()
 	e.log().Warn("refusing a redeploy", "application", appName, "version", version, "detail", detail)
-	_ = store.New(e.Pool).UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
-		ID: depID, Status: "FAILED", Detail: &detail, FinishedAt: &now,
+	e.recordFailure(ctx, failedDeployment{
+		row:      store.PdDeployment{ID: depID, ApplicationName: appName, EnvironmentID: &tier.ID, Version: &version, CausationID: causationID},
+		tierName: tier.Name, variant: variant, status: "FAILED", detail: detail, event: detail,
 	})
-	if e.Announcer != nil {
-		_ = e.Announcer.DeploymentFailed(causedBy(ctx, causationID), domain.DeploymentFailedEvent{
-			ApplicationName: appName, DeploymentID: &depID, Detail: &detail, EnvironmentID: &tier.ID, EnvironmentName: &tier.Name,
-			FinishedAt: now, Status: "FAILED", Variant: strPtrOrNil(variant), Version: version,
-		})
-	}
 }
 
 // QueueRedeployLive queues a live redeploy of (app, envName) for rollout hooks (certs, egress, public-name).

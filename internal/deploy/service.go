@@ -175,6 +175,7 @@ type Engine struct {
 
 	instanceID string
 	workCh     chan func(context.Context)
+	workerDone chan struct{}
 	obsPending atomic.Bool
 
 	retryMu     sync.Mutex
@@ -195,6 +196,7 @@ type Engine struct {
 func NewEngine(e *Engine) *Engine {
 	e.instanceID = ids.New().String()
 	e.workCh = make(chan func(context.Context), 256)
+	e.workerDone = make(chan struct{})
 	e.specRetries = map[string]*specRetry{}
 	e.heldRedeploys = map[string]redeployJob{}
 	if e.ImageRepository == "" {
@@ -226,11 +228,16 @@ func (e *Engine) log() *slog.Logger {
 func (e *Engine) Run(ctx context.Context) {
 	// Worker goroutine.
 	go func() {
+		defer close(e.workerDone)
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case fn := <-e.workCh:
+				// Both can be ready at once, and a stopped process begins nothing.
+				if stopping(ctx) {
+					return
+				}
 				fn(ctx)
 			}
 		}
@@ -238,7 +245,7 @@ func (e *Engine) Run(ctx context.Context) {
 
 	// Startup sweeps.
 	e.Enqueue(func(wctx context.Context) {
-		adopted := e.sweepInFlight(wctx)
+		left := e.sweepInFlight(wctx)
 		e.SweepHeldSpecReads(wctx)
 		if e.Resources != nil {
 			e.Resources.BootRegister(wctx)
@@ -250,7 +257,7 @@ func (e *Engine) Run(ctx context.Context) {
 			e.DBDrops.SweepRetiredDatabases(wctx)
 		}
 		// Last, since it waits like the interrupted deployment did.
-		e.resumeAdopted(wctx, adopted)
+		e.resume(wctx, left)
 	})
 
 	// Observation ticker.
@@ -532,6 +539,9 @@ func (e *Engine) processRelease(ctx context.Context, in ReleaseInput, heldRows [
 	// The release's repository is the identity the file cannot choose
 	// (qits-3259). A variant is checked below, where its main application is known.
 	if err := e.checkRepositoryBinding(ctx, appName, "", parsed.Volumes, in.Repo, ".config/qits/deployments.yml of "+appName); err != nil {
+		if stopping(ctx) {
+			return // the owed release stays, and the next process asks again
+		}
 		e.refuseInTiers(ctx, in, appName, tiers, parsed, commitSha, "", "["+err.Error()+"]")
 	} else {
 		if e.PublicClaims != nil {
@@ -575,6 +585,9 @@ func (e *Engine) processRelease(ctx context.Context, in ReleaseInput, heldRows [
 		vApp := hostclaims.ApplicationName(appName+"-"+variant, vSpec)
 		vSpec.Image = imageOfVariant(vSpec, parsed, appName)
 		if err := e.checkRepositoryBinding(ctx, vApp, appName, vSpec.Volumes, in.Repo, vPath+" of "+appName+"@"+in.Version); err != nil {
+			if stopping(ctx) {
+				return
+			}
 			e.refuseInTiers(ctx, in, vApp, tiers, vSpec, vBlob.CommitSha, variant, "[variant "+variant+" unusable: "+err.Error()+"]")
 			continue
 		}
@@ -773,29 +786,9 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 
 	serviceName := domain.WireAlias(tier.Name, appName)
 	// failWith settles the row with everything known of the failure and publishes eventDetail,
-	// which leaves the log tails out.
+	// which leaves the log tails out. It does neither once this process is being stopped.
 	failWith := func(status, detail, eventDetail string) {
-		fin := time.Now().UTC()
-		_ = q.UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
-			ID: depID, Status: status, Detail: &detail, FinishedAt: &fin,
-		})
-		if e.Announcer != nil {
-			envName := tier.Name
-			envID := tier.ID
-			_ = e.Announcer.DeploymentFailed(evCtx, domain.DeploymentFailedEvent{
-				ApplicationName: appName,
-				CommitSha:       row.CommitSha,
-				DeploymentID:    &depID,
-				Detail:          &eventDetail,
-				EnvironmentID:   &envID,
-				EnvironmentName: &envName,
-				FinishedAt:      fin,
-				RunID:           row.RunID,
-				Status:          status,
-				Variant:         strPtrOrNil(variant),
-				Version:         version,
-			})
-		}
+		e.recordFailure(ctx, failedDeployment{row: row, tierName: tier.Name, variant: variant, status: status, detail: detail, event: eventDetail})
 	}
 	fail := func(status, detail string) { failWith(status, detail, detail) }
 
@@ -1048,11 +1041,15 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 		if err != nil {
 			refused := "apply failed: " + err.Error()
 			conv := swarm.ConvergeResult{Detail: refused, Event: refused}
+			if stopping(ctx) {
+				settle("FAILED", "", conv) // leaves the row to the next process
+				return
+			}
 			restored := ""
 			switch {
 			case stopOld:
 				restored = e.restorePredecessor(ctx, tier, s, rename, resBindings, serviceName)
-			case ctx.Err() == nil && e.Driver.IsResolver(appName) && e.Driver.ServiceGone(ctx, serviceName):
+			case e.Driver.IsResolver(appName) && e.Driver.ServiceGone(ctx, serviceName):
 				// A recreate that removed the resolver and could not create it again.
 				restored = e.rollBackResolver(ctx, tier, svcSpec, restore, version)
 			}
@@ -1060,11 +1057,17 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 			return
 		}
 		if outcome == swarm.ApplyHandedOff {
-			// Self-deployment: leave row STARTING for successor's SweepInFlight!
+			// Self-deployment: the row stays STARTING for the successor's SweepInFlight.
+			row.ContainerName = &serviceName
+			e.awaitReplacement(ctx, row)
 			return
 		}
 		conv := e.Driver.AwaitConverged(ctx, svcSpec, timeout)
 		if conv.Status != swarm.ConvergeHealthy {
+			if stopping(ctx) {
+				settle("FAILED", "", conv) // leaves the row to the next process
+				return
+			}
 			if stopOld {
 				// The predecessor was stopped for this successor, so nothing serves the place.
 				settle("FAILED", e.restorePredecessor(ctx, tier, s, rename, resBindings, serviceName), conv)
@@ -1075,7 +1078,7 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 				return
 			}
 			restored := ""
-			if ctx.Err() == nil && e.Driver.IsResolver(appName) {
+			if e.Driver.IsResolver(appName) {
 				restored = e.rollBackResolver(ctx, tier, svcSpec, restore, version)
 			}
 			settle("FAILED", restored, conv)
@@ -1085,9 +1088,10 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 
 	// 6. Cutover to ACTIVE!
 	fin := time.Now().UTC()
-	_ = domain.InTx(ctx, e.Pool, func(tx pgx.Tx) error {
+	wctx, written := outlivingStop(ctx)
+	err = domain.InTx(wctx, e.Pool, func(tx pgx.Tx) error {
 		tq := store.New(tx)
-		if err := tq.DecommissionActiveDeploymentsForPlace(ctx, store.DecommissionActiveDeploymentsForPlaceParams{
+		if err := tq.DecommissionActiveDeploymentsForPlace(wctx, store.DecommissionActiveDeploymentsForPlaceParams{
 			ApplicationName: appName,
 			EnvironmentID:   &tier.ID,
 			FinishedAt:      &fin,
@@ -1095,10 +1099,17 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 		}); err != nil {
 			return err
 		}
-		return tq.UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
+		return tq.UpdateDeploymentStatus(wctx, store.UpdateDeploymentStatusParams{
 			ID: depID, Status: "ACTIVE", Detail: strPtrOrNil(keptDetail), FinishedAt: &fin,
 		})
 	})
+	written()
+	if err != nil {
+		e.log().Error("could not record a deployment as ACTIVE", "application", appName, "deployment", depID, "error", err)
+		if stopping(ctx) {
+			return // the next process adopts the row and announces it
+		}
+	}
 	if e.Announcer != nil {
 		envName := tier.Name
 		envID := tier.ID
@@ -1774,6 +1785,9 @@ func requireHeld(r store.PdDeploymentRequest, verb string) error {
 }
 
 func (e *Engine) recordUnreadableSpec(ctx context.Context, in ReleaseInput, msg string, retryable bool) {
+	if stopping(ctx) {
+		return // the owed release stays, and the next process reads the file again
+	}
 	if !retryable {
 		e.recordRefusedRequest(ctx, in, in.ApplicationName, "[deployment spec unreadable: "+msg+"]")
 		return
@@ -1799,6 +1813,11 @@ func (e *Engine) recordUnreadableSpec(ctx context.Context, in ReleaseInput, msg 
 }
 
 func (e *Engine) recordRefusedRequest(ctx context.Context, in ReleaseInput, appName, reason string) {
+	if stopping(ctx) {
+		return // what refused it may be this process's own end; the next one asks again
+	}
+	ctx, done := outlivingStop(ctx)
+	defer done()
 	now := time.Now().UTC()
 	tiers, _ := e.designatedTiers(ctx)
 	var envID *string

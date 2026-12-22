@@ -641,14 +641,14 @@ func TestInterruptedReleaseRedrive(t *testing.T) {
 		dep := h.seedDeployment(depSeed{app: "qits-x", status: "QUEUED", version: "1.0.0"})
 		h.seedRequest(reqSeed{app: "qits-x", version: "1.0.0", repo: "repo-qits-x", settled: true, depID: dep.ID})
 		ev := h.seedOrphan(owedSeed{app: "qits-x", version: "1.0.0"})
-		h.e.SweepInFlight(h.ctx) // the successor's startup sweep fails it as interrupted
+		h.e.SweepInFlight(h.ctx) // the successor deploys it on its own row (qits-4722)
 		h.e.OwedReleaseSweep(h.ctx)
 		h.drain()
-		if owedOutcome(h, ev) != "DISCHARGED" {
+		if owedOutcome(h, ev) != "ALREADY_REQUESTED" {
 			t.Fatalf("outcome %q", owedOutcome(h, ev))
 		}
 		rows := h.deployments("qits-x")
-		if len(rows) != 2 || rows[0].Status != "ACTIVE" || rows[1].Status != "FAILED" || !rows[1].Interrupted {
+		if len(rows) != 1 || rows[0].ID != dep.ID || rows[0].Status != "ACTIVE" || rows[0].Interrupted {
 			t.Fatalf("rows %+v", rows)
 		}
 	})

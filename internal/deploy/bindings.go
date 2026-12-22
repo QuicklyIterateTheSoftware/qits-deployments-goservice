@@ -136,6 +136,9 @@ func (e *Engine) refuseInTiers(ctx context.Context, in ReleaseInput, appName str
 	e.log().Warn("refusing a release", "application", appName, "version", in.Version, "detail", detail)
 	unheld := in
 	unheld.DeployHold = false
+	// A refused row must not be left QUEUED by a stop: the next process would deploy it.
+	ctx, done := outlivingStop(ctx)
+	defer done()
 	for _, tier := range tiers {
 		depID, queued := e.queueForTier(ctx, unheld, appName, tier, s, commitSha, variant)
 		if !queued || depID == "" {

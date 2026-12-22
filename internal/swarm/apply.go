@@ -107,6 +107,11 @@ func (d *Driver) apply(ctx context.Context, s ServiceSpec) (ApplyOutcome, error)
 		if err != nil {
 			return "", err
 		}
+		// A recreate that was cut off after its removal is applied again as a create (qits-4722),
+		// and the removed service's tasks may still be stopping.
+		if err := d.waitDrained(ctx, target, s); err != nil {
+			return "", err
+		}
 		argv := d.buildCreateArgv(s, target, certSecrets, wantedDNS, sources)
 		res, err := d.docker(ctx, argv...)
 		if err != nil {

@@ -247,3 +247,20 @@ func (d *Driver) ServesDeployment(ctx context.Context, s ServiceSpec) bool {
 	}
 	return len(lines) == len(ids)
 }
+
+// RolledBackSince reports whether swarm took back an update of service it began at since or later,
+// and swarm's reason. An older rollback is another deployment's.
+func (d *Driver) RolledBackSince(ctx context.Context, service string, since time.Time) (string, bool) {
+	st, ok := d.updateStatus(ctx, service)
+	if !ok || !strings.HasPrefix(st.State, "rollback_") {
+		return "", false
+	}
+	started, ok := parseStartedAt(st.StartedAt)
+	if !ok || started.Before(since.Add(-issueSkew)) {
+		return "", false
+	}
+	if st.Message == "" {
+		st.Message = "the successor never went healthy"
+	}
+	return st.Message, true
+}

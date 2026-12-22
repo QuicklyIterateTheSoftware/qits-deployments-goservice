@@ -168,3 +168,57 @@ func TestARestoreRemovesWhatOnlyTheFailedReleaseDeclared(t *testing.T) {
 	s.Undoes = nil
 	mustNotContain(t, updateArgv(d, s, nil), "--limit-memory", "0")
 }
+
+func TestRolledBackSinceIsAboutTheUpdateMadeSince(t *testing.T) {
+	since := time.Date(2026, 12, 22, 11, 39, 0, 0, time.UTC)
+	for name, tc := range map[string]struct {
+		status, want string
+	}{
+		"rolled back since":          {"rollback_completed|2026-12-22 11:40:00 +0000 UTC|unhealthy", "unhealthy"},
+		"being rolled back":          {"rollback_started|2026-12-22 11:40:00 +0000 UTC|", "the successor never went healthy"},
+		"an older update's rollback": {"rollback_completed|2026-12-22 10:00:00 +0000 UTC|unhealthy", ""},
+		"completed":                  {"completed|2026-12-22 11:40:00 +0000 UTC|", ""},
+		"no status":                  {"||", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := NewDriver(DefaultConfig(), runnerFunc(func([]string) (CmdResult, error) { return CmdResult{Stdout: tc.status}, nil }))
+			if why, ok := d.RolledBackSince(context.Background(), "svc", since); why != tc.want || ok != (tc.want != "") {
+				t.Fatalf("%q %v", why, ok)
+			}
+		})
+	}
+}
+
+// A recreate cut off after its removal is applied again as a create.
+func TestACreateWaitsForTheRemovedServicesTasks(t *testing.T) {
+	left := 3
+	created := false
+	d := NewDriver(DefaultConfig(), runnerFunc(func(args []string) (CmdResult, error) {
+		switch {
+		case args[0] == "ps":
+			if left--; left > 0 {
+				return CmdResult{Stdout: "old-task\n"}, nil
+			}
+		case args[0] == "service" && args[1] == "create":
+			created = true
+			if left > 0 {
+				t.Error("created beside the stopping task")
+			}
+		case args[0] == "service" && args[1] == "inspect":
+			return CmdResult{ExitCode: 1, Stderr: "no such service"}, nil
+		}
+		return CmdResult{}, nil
+	}))
+	old := drainPollInterval
+	drainPollInterval = time.Millisecond
+	defer func() { drainPollInterval = old }()
+	if _, err := d.Apply(context.Background(), ServiceSpec{ServiceName: "dev-x", ApplicationName: "x", ImageRef: "x:1"}); err != nil || !created {
+		t.Fatalf("created %v, %v", created, err)
+	}
+}
+
+type runnerFunc func(args []string) (CmdResult, error)
+
+func (f runnerFunc) Run(_ context.Context, _ []string, _, _ string, args ...string) (CmdResult, error) {
+	return f(args)
+}
