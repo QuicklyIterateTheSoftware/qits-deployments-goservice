@@ -260,6 +260,7 @@ func (c *CertificatesClient) DeleteOwn(ctx context.Context, app string) error {
 	return fmt.Errorf("qits-certificates DELETE own-certificates/%s answered %d", app, resp.StatusCode)
 }
 
+// decodePublicCert reads a certificate; one without its serial, chain or key is an error.
 func decodePublicCert(r io.Reader) (PublicCert, error) {
 	var payload struct {
 		Serial      string   `json:"serial"`
@@ -274,6 +275,15 @@ func decodePublicCert(r io.Reader) (PublicCert, error) {
 	chain := payload.Chain
 	if chain == "" {
 		chain = payload.Certificate
+	}
+	var missing []string
+	for _, part := range [][2]string{{"serial", payload.Serial}, {"chain", chain}, {"key", payload.Key}} {
+		if strings.TrimSpace(part[1]) == "" {
+			missing = append(missing, part[0])
+		}
+	}
+	if len(missing) > 0 {
+		return PublicCert{}, fmt.Errorf("qits-certificates answered a certificate without its %s", strings.Join(missing, ", "))
 	}
 	return PublicCert{
 		Serial: payload.Serial,
@@ -297,7 +307,7 @@ type ProjectsClient struct {
 }
 
 // ListProjects calls GET /projects/api/projects, which answers every project at once. An answer
-// without its entries is an error, not an empty list: callers drop what is no longer listed.
+// without its entries, or with one that has no id, is an error: callers drop what is not listed.
 func (c *ProjectsClient) ListProjects(ctx context.Context) ([]ProjectSummary, error) {
 	client := c.HTTP
 	if client == nil {
@@ -337,9 +347,10 @@ func (c *ProjectsClient) ListProjects(ctx context.Context) ([]ProjectSummary, er
 	}
 	out := make([]ProjectSummary, 0, len(payload.Entries))
 	for _, e := range payload.Entries {
-		if e.Project.ID != "" {
-			out = append(out, ProjectSummary{ID: e.Project.ID, Slug: e.Project.Slug})
+		if e.Project.ID == "" {
+			return nil, fmt.Errorf("qits-projects GET /projects answered an entry without an id")
 		}
+		out = append(out, ProjectSummary{ID: e.Project.ID, Slug: e.Project.Slug})
 	}
 	return out, nil
 }

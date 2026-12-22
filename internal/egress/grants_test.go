@@ -617,9 +617,10 @@ func TestAListingThatIsNotWholeChangesNoGrantAndAnEmptyOneRemovesThem(t *testing
 		}
 	}
 	for what, body := range map[string]string{
-		"no entries field": `{}`,
-		"null entries":     `{"entries":null}`,
-		"a cut answer":     `{"entries":[{"project":{"id":"other","slug":"other"}}`,
+		"no entries field":       `{}`,
+		"null entries":           `{"entries":null}`,
+		"an entry without an id": `{"entries":[{"project":{"slug":"qits"}},{"project":{"id":"other","slug":"other"}}]}`,
+		"a cut answer":           `{"entries":[{"project":{"id":"other","slug":"other"}}`,
 	} {
 		r.projects.answerRaw(body)
 		kept(what, "failed listing projects")

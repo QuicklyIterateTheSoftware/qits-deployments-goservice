@@ -1210,18 +1210,39 @@ func TestTheDrainWaitEndsWithItsContext(t *testing.T) {
 	}
 }
 
+// Read as a service without its volume or network, the live one would be removed to be created anew.
+func TestAServiceWhoseMountsOrNetworksCannotBeReadIsNotRecreated(t *testing.T) {
+	s := baseSpec()
+	s.Volumes = []spec.VolumeSpec{{Scope: spec.VolumePrivate, Name: "data", Target: "/data"}}
+	name := s.ServiceName
+	for what, r := range map[string]*scriptRunner{
+		"mounts":        newScript().on(mountsQuery+name, fail("rpc error: deadline")),
+		"a mounts line": newScript().on(mountsQuery+name, ok("vol\n")),
+		"networks":      newScript().on(netsQuery+name, fail("rpc error: deadline")),
+	} {
+		d := newTestDriver(t, liveService(r, name, "", "", "vol|/data\n", "qits-net"))
+		_, err := d.Apply(context.Background(), s)
+		if err == nil || !strings.Contains(err.Error(), "could not be read") {
+			t.Errorf("%s: got %v", what, err)
+		}
+		if r.count("service rm")+r.count("service create")+r.count("service update") != 0 {
+			t.Errorf("%s: the service was touched: %v", what, r.joined())
+		}
+	}
+}
+
 func TestUnreadableSecretsAndMountsAreNoLiveState(t *testing.T) {
 	d := newTestDriver(t, newScript().on("service inspect", fail("no such service")))
-	if d.inspectSecrets(context.Background(), "x") != nil || d.inspectMounts(context.Background(), "x") != nil {
-		t.Fatal("nil on failure")
+	if _, ok := d.inspectMounts(context.Background(), "x"); ok || d.inspectSecrets(context.Background(), "x") != nil {
+		t.Fatal("nothing on failure")
 	}
 	d = newTestDriver(t, newScript().
 		on(secretsQuery+"x", ok("qits-tls-a-crt|qits-tls.crt\n\nbroken\n")).
-		on(mountsQuery+"x", ok("vol|/data\n|/bind\nbroken|\n")))
+		on(mountsQuery+"x", ok("vol|/data\n|/bind\n\n")))
 	if got := d.inspectSecrets(context.Background(), "x"); len(got) != 1 || got["qits-tls-a-crt"] != "qits-tls.crt" {
 		t.Fatalf("secrets %v", got)
 	}
-	if got := d.inspectMounts(context.Background(), "x"); len(got) != 2 || got["/data"] != "vol" || got["/bind"] != "" {
+	if got, ok := d.inspectMounts(context.Background(), "x"); !ok || len(got) != 2 || got["/data"] != "vol" || got["/bind"] != "" {
 		t.Fatalf("mounts %v", got)
 	}
 }

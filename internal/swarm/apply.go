@@ -70,7 +70,7 @@ func (d *Driver) apply(ctx context.Context, s ServiceSpec) (ApplyOutcome, error)
 		liveEnv, _ := d.InspectEnv(ctx, target)
 		liveDNS, _ := d.InspectDNS(ctx, target)
 		liveSecrets := d.inspectSecrets(ctx, target)
-		liveMounts := d.inspectMounts(ctx, target)
+		liveMounts, _ := d.inspectMounts(ctx, target)
 		liveNets := d.AttachedNetworks(ctx, []string{target})[target]
 
 		var dnsPlan ResolverMovePlan
@@ -122,8 +122,12 @@ func (d *Driver) apply(ctx context.Context, s ServiceSpec) (ApplyOutcome, error)
 	liveEnv, _ := d.InspectEnv(ctx, target)
 	liveDNS, _ := d.InspectDNS(ctx, target)
 	liveSecrets := d.inspectSecrets(ctx, target)
-	liveMounts := d.inspectMounts(ctx, target)
-	liveNets := d.AttachedNetworks(ctx, []string{target})[target]
+	liveMounts, mountsRead := d.inspectMounts(ctx, target)
+	liveNets, netsRead := d.AttachedNetworks(ctx, []string{target})[target]
+	if !mountsRead || !netsRead {
+		// Read as none, they would have the service removed and created again.
+		return "", fmt.Errorf("the mounts or networks of the live service %s could not be read; it was not changed", target)
+	}
 
 	var dnsPlan ResolverMovePlan
 	if wantsDNS {
@@ -311,20 +315,25 @@ func (d *Driver) inspectSecrets(ctx context.Context, service string) map[string]
 	return out
 }
 
-func (d *Driver) inspectMounts(ctx context.Context, service string) map[string]string {
+// inspectMounts maps each mount's target to its source; false when they cannot be read in full.
+func (d *Driver) inspectMounts(ctx context.Context, service string) (map[string]string, bool) {
 	res, err := d.docker(ctx, "service", "inspect", "--format",
 		"{{range .Spec.TaskTemplate.ContainerSpec.Mounts}}{{.Source}}|{{.Target}}{{println}}{{end}}", service)
 	if err != nil || res.ExitCode != 0 {
-		return nil
+		return nil, false
 	}
 	out := map[string]string{}
 	for _, line := range strings.Split(res.Stdout, "\n") {
-		src, dst, ok := strings.Cut(strings.TrimSpace(line), "|")
-		if ok && dst != "" {
-			out[dst] = src
+		if line = strings.TrimSpace(line); line == "" {
+			continue
 		}
+		src, dst, _ := strings.Cut(line, "|")
+		if dst == "" {
+			return nil, false
+		}
+		out[dst] = src
 	}
-	return out
+	return out, true
 }
 
 // privateVolumeSource names the docker volume a private volume mounts: the one

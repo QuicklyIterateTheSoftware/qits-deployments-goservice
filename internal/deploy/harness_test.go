@@ -286,14 +286,18 @@ func (f *fakeDocker) answer(args []string) swarm.CmdResult {
 		}
 		format := args[3]
 		if strings.Contains(format, "{{.Spec.Name}}") { // LabelledServices
-			var b strings.Builder
+			var b, gone strings.Builder
 			for _, n := range args[4:] {
 				svc, ok := f.services[n]
 				if !ok {
+					gone.WriteString("no such service: " + n + "\n")
 					continue
 				}
 				raw, _ := json.Marshal(svc.Labels)
 				b.WriteString(n + "\t" + string(raw) + "\n")
+			}
+			if gone.Len() > 0 {
+				return swarm.CmdResult{ExitCode: 1, Stdout: b.String(), Stderr: gone.String()}
 			}
 			return outRes(b.String())
 		}

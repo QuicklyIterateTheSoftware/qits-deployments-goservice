@@ -175,6 +175,29 @@ func TestFetchWildcardAnswers(t *testing.T) {
 	}
 }
 
+// A 200 answer that lacks a part is no certificate, whichever door gave it, and never quotes the key.
+func TestACertificateWithoutItsPartsIsAnError(t *testing.T) {
+	ctx := context.Background()
+	for body, missing := range map[string]string{
+		`{"chain":"LEAF","key":"PRIVATE"}`:              "serial",
+		`{"serial":" ","chain":"LEAF","key":"PRIVATE"}`: "serial",
+		`{"serial":"1","key":"PRIVATE"}`:                "chain",
+		`{"serial":"1","chain":"LEAF"}`:                 "key",
+		`{}`:                                            "serial, chain, key",
+		`null`:                                          "serial, chain, key",
+	} {
+		host := newStub(t, reply(http.StatusOK, body))
+		c := &CertificatesClient{PublicCertURL: host.URL(), Tokens: goodTokens}
+		_, ok, err := c.FetchWildcard(ctx)
+		requireErrContains(t, err, "without its "+missing)
+		if ok || strings.Contains(err.Error(), "PRIVATE") {
+			t.Fatalf("%s: %v %v", body, ok, err)
+		}
+		_, err = c.PutOwn(ctx, "x", []string{"x"})
+		requireErrContains(t, err, "without its "+missing)
+	}
+}
+
 // The own-set door sits beside the public certificate (qits-3417).
 func TestOwnBaseURL(t *testing.T) {
 	cases := map[string]string{
@@ -238,7 +261,7 @@ func TestDeleteOwn(t *testing.T) {
 // --- ProjectsClient (ported from HttpProjectDirectoryTest) --------------------------------------
 
 func TestListProjectsReadsTheEntries(t *testing.T) {
-	host := newStub(t, reply(http.StatusOK, `{"entries":[{"project":{"id":"`+project+`","slug":"qits"}},{"project":{"id":"","slug":"ghost"}}]}`))
+	host := newStub(t, reply(http.StatusOK, `{"entries":[{"project":{"id":"`+project+`","slug":"qits"}}]}`))
 	c := &ProjectsClient{BaseURL: host.URL() + "/projects/api/", Tokens: goodTokens}
 	got, err := c.ListProjects(context.Background())
 	if err != nil || !reflect.DeepEqual(got, []ProjectSummary{{ID: project, Slug: "qits"}}) {
@@ -262,6 +285,14 @@ func TestListProjectsAnswers(t *testing.T) {
 		host.answer(reply(http.StatusOK, body))
 		_, err := c.ListProjects(ctx)
 		requireErrContains(t, err, "without its entries")
+	}
+	for _, entry := range []string{`{"project":{"id":"","slug":"ghost"}}`, `{"project":{"slug":"ghost"}}`, `{"project":null}`, `{}`, `null`} {
+		host.answer(reply(http.StatusOK, `{"entries":[{"project":{"id":"`+project+`","slug":"qits"}},`+entry+`]}`))
+		got, err := c.ListProjects(ctx)
+		requireErrContains(t, err, "without an id")
+		if got != nil {
+			t.Fatalf("%s: a partial list %v", entry, got)
+		}
 	}
 	host.answer(reply(http.StatusBadGateway, ""))
 	_, err := c.ListProjects(ctx)

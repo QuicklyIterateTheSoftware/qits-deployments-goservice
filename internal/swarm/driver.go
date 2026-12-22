@@ -487,7 +487,9 @@ func (d *Driver) RemoveService(ctx context.Context, name string) error {
 	return nil
 }
 
-// LabelledServices implements hostclaims.LabelReader and splitcheck.Driver.
+// LabelledServices implements hostclaims.LabelReader and splitcheck.Driver. False when docker did
+// not answer for every service it listed: one that is left out looks removed, and its certificate
+// unused. A service docker says is gone since it was listed is left out.
 func (d *Driver) LabelledServices(ctx context.Context) ([]domain.LabelledService, bool) {
 	lsRes, err := d.docker(ctx, "service", "ls", "-q")
 	if err != nil || lsRes.ExitCode != 0 {
@@ -499,24 +501,38 @@ func (d *Driver) LabelledServices(ctx context.Context) ([]domain.LabelledService
 	}
 	args := append([]string{"service", "inspect", "--format", "{{.Spec.Name}}\t{{json .Spec.Labels}}"}, ids...)
 	insRes, err := d.docker(ctx, args...)
-	if err != nil || insRes.ExitCode != 0 {
+	if err != nil {
 		return nil, false
+	}
+	gone := 0
+	if insRes.ExitCode != 0 {
+		// docker lists the others all the same.
+		for _, line := range strings.Split(insRes.Stderr, "\n") {
+			_, id, ok := strings.Cut(line, "no such service: ")
+			if ok && slices.Contains(ids, strings.TrimSpace(id)) {
+				gone++
+			}
+		}
+		if gone == 0 {
+			return nil, false
+		}
 	}
 	out := make([]domain.LabelledService, 0, len(ids))
 	for _, line := range strings.Split(insRes.Stdout, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
+		if strings.TrimSpace(line) == "" {
 			continue
 		}
-		parts := strings.SplitN(line, "\t", 2)
-		if len(parts) != 2 {
-			continue
+		name, raw, _ := strings.Cut(line, "\t")
+		labels := map[string]string{} // a service without labels has null or {}
+		if err := json.Unmarshal([]byte(raw), &labels); err != nil || name == "" {
+			d.log().Warn("docker's service listing could not be read: a line without a name or labels", "service", name)
+			return nil, false
 		}
-		labels := map[string]string{}
-		if parts[1] != "" && parts[1] != "null" {
-			_ = json.Unmarshal([]byte(parts[1]), &labels)
-		}
-		out = append(out, domain.LabelledService{Service: parts[0], Labels: labels})
+		out = append(out, domain.LabelledService{Service: name, Labels: labels})
+	}
+	if len(out)+gone != len(ids) {
+		d.log().Warn("docker's service listing is not whole", "listed", len(ids), "answered", len(out), "gone", gone)
+		return nil, false
 	}
 	return out, true
 }

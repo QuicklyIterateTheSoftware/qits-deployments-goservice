@@ -510,9 +510,9 @@ func TestTheDeployerNeverRemovesItself(t *testing.T) {
 
 func TestTheRouteTablesReadEveryLabelOfEveryDeployedServiceInOneInspect(t *testing.T) {
 	r := newScript().
-		on("service ls -q", ok("id1\nid2\nid3\nid4\n")).
+		on("service ls -q", ok("id1\nid2\nid3\n")).
 		on("service inspect", ok("dev-a\t{\"qits.platform.deployments.app-name\":\"a\"}\n"+
-			"dev-b\tnull\n\nmalformed-line\n"+
+			"dev-b\tnull\n\n"+
 			"dev-c\t{}\n"))
 	d := newTestDriver(t, r)
 	got, found := d.LabelledServices(context.Background())
@@ -526,7 +526,7 @@ func TestTheRouteTablesReadEveryLabelOfEveryDeployedServiceInOneInspect(t *testi
 		t.Fatalf("unlabelled services: %+v", got[1:])
 	}
 	ins := r.only(t, "service inspect")
-	if !slices.Equal(ins[len(ins)-4:], []string{"id1", "id2", "id3", "id4"}) {
+	if !slices.Equal(ins[len(ins)-3:], []string{"id1", "id2", "id3"}) {
 		t.Fatalf("one inspect over every id: %v", ins)
 	}
 }
@@ -544,6 +544,43 @@ func TestARuntimeThatCannotAnswerBuildsNoRouteTableRatherThanAnEmptyOne(t *testi
 	got, found := d.LabelledServices(context.Background())
 	if !found || got == nil || len(got) != 0 {
 		t.Fatalf("no services is an empty, answered table: %v %v", got, found)
+	}
+}
+
+// A service left out of the listing would look removed to whoever cleans up after it (qits-4362).
+func TestAListingThatCannotBeReadInFullIsNoListing(t *testing.T) {
+	const a = "dev-a\t{\"k\":\"v\"}\n"
+	for what, answer := range map[string]scriptResult{
+		"a line without labels":     ok(a + "dev-b\n"),
+		"a line without a name":     ok(a + "\t{}\n"),
+		"cut labels":                ok(a + "dev-b\t{\"k\":\"v"),
+		"empty labels":              ok(a + "dev-b\t\n"),
+		"labels that are no labels": ok(a + "dev-b\t[\"k\"]\n"),
+		"a service left out":        ok(a),
+		"no output":                 ok(""),
+		"a line too many":           ok(a + "dev-b\t{}\ndev-c\t{}\n"),
+		"another error for one":     {res: CmdResult{ExitCode: 1, Stdout: a, Stderr: "Error response from daemon: rpc error: deadline\n"}},
+		"an error beside them all":  {res: CmdResult{ExitCode: 1, Stdout: a + "dev-b\t{}\n", Stderr: "template: boom\n"}},
+		"an unknown one missing":    {res: CmdResult{ExitCode: 1, Stdout: a, Stderr: "no such service: id9\n"}},
+		"one gone and one garbled":  {res: CmdResult{ExitCode: 1, Stdout: "dev-a\n", Stderr: "no such service: id2\n"}},
+	} {
+		d := newTestDriver(t, newScript().on("service ls", ok("id1\nid2\n")).on("service inspect", answer))
+		if got, found := d.LabelledServices(context.Background()); found {
+			t.Errorf("%s was read as %+v", what, got)
+		}
+	}
+}
+
+// docker lists the others, names the one that is gone and exits 1. The CLI words it
+// either way; 29.10.2 leaves the "Error: " out.
+func TestAServiceRemovedWhileTheListingIsReadIsLeftOut(t *testing.T) {
+	for _, stderr := range []string{"Error: no such service: id2\n", "no such service: id2\n"} {
+		gone := scriptResult{res: CmdResult{ExitCode: 1, Stdout: "dev-a\tnull\ndev-c\t{\"k\":\"v\"}\n", Stderr: stderr}}
+		d := newTestDriver(t, newScript().on("service ls", ok("id1\nid2\nid3\n")).on("service inspect", gone))
+		got, found := d.LabelledServices(context.Background())
+		if !found || len(got) != 2 || got[0].Service != "dev-a" || got[1].Service != "dev-c" || got[1].Label("k") != "v" {
+			t.Errorf("%q: %+v %v", stderr, got, found)
+		}
 	}
 }
 

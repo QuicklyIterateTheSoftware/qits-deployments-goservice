@@ -38,6 +38,7 @@ type fakeRunner struct {
 	mu       sync.Mutex
 	services []domain.LabelledService
 	failLs   bool
+	inspect  *swarm.CmdResult // answered as it is, in place of the labels
 	calls    [][]string
 }
 
@@ -56,6 +57,9 @@ func (r *fakeRunner) Run(_ context.Context, _ []string, _ string, _ string, args
 		return swarm.CmdResult{Stdout: strings.Join(ids, "\n")}, nil
 	}
 	if len(args) >= 2 && args[0] == "service" && args[1] == "inspect" {
+		if r.inspect != nil {
+			return *r.inspect, nil
+		}
 		var b strings.Builder
 		for _, s := range r.services {
 			raw, _ := json.Marshal(s.Labels)
@@ -395,6 +399,36 @@ func TestServicesThatCannotBeListedKeepTheSetAndTheDropIsOwed(t *testing.T) {
 	m.AfterDeploy(ctx, "x", "dev-x", false)
 	if !reflect.DeepEqual(f.drops, []string{"x"}) {
 		t.Fatalf("the next deployment pays the drop: %v", f.drops)
+	}
+}
+
+// The other environment's service is in the listing, but not to be read (qits-4362).
+func TestAGarbledListingKeepsTheSetAndTheDropIsOwed(t *testing.T) {
+	ctx := context.Background()
+	const x = "dev-x\t{}\n"
+	for what, answer := range map[string]swarm.CmdResult{
+		"a line without labels": {Stdout: x + "prod-x\n"},
+		"cut labels":            {Stdout: x + "prod-x\t{\"qits"},
+		"a service left out":    {Stdout: x},
+	} {
+		f := &fakeCertificates{}
+		r := &fakeRunner{services: []domain.LabelledService{{Service: "dev-x"}, ownService("prod-x", "x")}, inspect: &answer}
+		m := &Manager{Client: certificatesPeer(t, f), Driver: driverWith(r)}
+		m.Release(ctx, "x", "dev-x")
+		if len(f.drops) != 0 || !m.owedDrops["x"] {
+			t.Errorf("%s: drops %v, owed %v", what, f.drops, m.owedDrops)
+		}
+	}
+}
+
+func TestAServiceRemovedMeanwhileDoesNotHoldTheDropUp(t *testing.T) {
+	f := &fakeCertificates{}
+	r := &fakeRunner{services: []domain.LabelledService{ownService("dev-x", "x"), {Service: "dev-y"}},
+		inspect: &swarm.CmdResult{ExitCode: 1, Stdout: "dev-y\tnull\n", Stderr: "no such service: ida\n"}}
+	m := &Manager{Client: certificatesPeer(t, f), Driver: driverWith(r)}
+	m.Release(context.Background(), "x", "dev-x")
+	if !reflect.DeepEqual(f.drops, []string{"x"}) {
+		t.Fatalf("drops %v", f.drops)
 	}
 }
 
