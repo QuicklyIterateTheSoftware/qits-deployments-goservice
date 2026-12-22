@@ -58,12 +58,10 @@ func (d *Driver) apply(ctx context.Context, s ServiceSpec) (ApplyOutcome, error)
 	}
 
 	// Compute desired DNS list for private non-resolver services.
-	var wantedDNS []string
-	var upstreamMissing bool
-	wantsDNS := s.Exposure == spec.ExposurePrivate && !isResolverApp(s.ApplicationName, s.Access.DNSResolver, d.Cfg.ResolverApplications)
-	if wantsDNS {
-		wantedDNS, upstreamMissing = d.WantedDNS(ctx)
-	}
+	wantsDNS, wantedDNS, upstreamMissing := d.dnsFor(ctx, s)
+	// What this Apply asks for, kept on the service so a release that would change nothing keeps
+	// its task (KeepRunning).
+	s.specHash = d.SpecHash(s, wantedDNS)
 
 	// Self-deployment path: single rolling update, never recreate, returns HANDED_OFF.
 	if isSelf {
@@ -248,6 +246,25 @@ func (d *Driver) ensureCertificateSecrets(ctx context.Context, s ServiceSpec) (c
 	if !s.Access.ServesTLS() {
 		return certSecretPair{}, nil
 	}
+	names, certRes, serial := certificateSecretsOf(s)
+	if certRes == nil {
+		return certSecretPair{}, nil
+	}
+	if err := d.ensureSecret(ctx, names.CertSecret, serial, certRes.CertPEM); err != nil {
+		return certSecretPair{}, err
+	}
+	if err := d.ensureSecret(ctx, names.KeySecret, serial, certRes.CertKey); err != nil {
+		return certSecretPair{}, err
+	}
+	return names, nil
+}
+
+// certificateSecretsOf names the swarm secrets s's certificate is handed in, without creating them:
+// the binding they hold and its serial. No binding names none.
+func certificateSecretsOf(s ServiceSpec) (certSecretPair, *ResourceBinding, string) {
+	if !s.Access.ServesTLS() {
+		return certSecretPair{}, nil, ""
+	}
 	var certRes *ResourceBinding
 	for i := range s.Resources {
 		if s.Resources[i].Name == domain.CertificateResource && s.Resources[i].CertPEM != "" && s.Resources[i].CertKey != "" {
@@ -256,7 +273,7 @@ func (d *Driver) ensureCertificateSecrets(ctx context.Context, s ServiceSpec) (c
 		}
 	}
 	if certRes == nil {
-		return certSecretPair{}, nil
+		return certSecretPair{}, nil, ""
 	}
 	serial := certRes.Values["SERIAL"]
 	if serial == "" {
@@ -270,16 +287,10 @@ func (d *Driver) ensureCertificateSecrets(ctx context.Context, s ServiceSpec) (c
 	if len(canonical) > 40 {
 		canonical = canonical[:40]
 	}
-	certName := fmt.Sprintf("qits-tls-%s-crt", canonical)
-	keyName := fmt.Sprintf("qits-tls-%s-key", canonical)
-
-	if err := d.ensureSecret(ctx, certName, serial, certRes.CertPEM); err != nil {
-		return certSecretPair{}, err
-	}
-	if err := d.ensureSecret(ctx, keyName, serial, certRes.CertKey); err != nil {
-		return certSecretPair{}, err
-	}
-	return certSecretPair{CertSecret: certName, KeySecret: keyName}, nil
+	return certSecretPair{
+		CertSecret: fmt.Sprintf("qits-tls-%s-crt", canonical),
+		KeySecret:  fmt.Sprintf("qits-tls-%s-key", canonical),
+	}, certRes, serial
 }
 
 func (d *Driver) ensureSecret(ctx context.Context, name, serial, content string) error {
@@ -733,6 +744,11 @@ func serviceOnlyLabels(s ServiceSpec) (add []string, rm []string) {
 		exp = spec.ExposurePublic
 	}
 	add = append(add, domain.LabelExposure+"="+string(exp))
+	if s.specHash != "" {
+		add = append(add, domain.LabelSpecHash+"="+s.specHash)
+	}
+	// The tasks an Apply starts are its own deployment's.
+	rm = append(rm, domain.LabelTaskDeployment)
 	if exp == spec.ExposureIsolated || s.PlacementNetwork == "" {
 		rm = append(rm, domain.LabelPlacement)
 	} else {

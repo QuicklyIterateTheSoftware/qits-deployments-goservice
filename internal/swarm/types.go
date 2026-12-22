@@ -146,6 +146,9 @@ type ServiceSpec struct {
 	// Undoes is the failed release this spec restores a service from. An update keeps a memory
 	// limit or a mount nobody states any more, so what only the failed release declared is removed.
 	Undoes *ServiceSpec
+
+	// specHash is SpecHash of this spec, which Apply sets and writes as LabelSpecHash.
+	specHash string
 }
 
 // RunningImageInfo is returned by Driver.RunningImage for startup self-deploy adoption.

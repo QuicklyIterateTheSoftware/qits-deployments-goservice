@@ -1007,7 +1007,17 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 		ID: depID, ContainerName: &serviceName,
 	})
 
-	if e.Driver != nil {
+	// A release that would change nothing but its deployment id and commit keeps the running task
+	// (qits-4730): the same image by digest and the same spec otherwise. A rename that takes over a
+	// live predecessor always applies.
+	keptDetail := ""
+	if e.Driver != nil && (rename == nil || !rename.live) {
+		if previous, kept := e.Driver.KeepRunning(ctx, svcSpec); kept {
+			keptDetail = "[image unchanged since " + e.versionOfDeployment(ctx, previous) + "; task kept]"
+		}
+	}
+
+	if e.Driver != nil && keptDetail == "" {
 		if svcSpec.PlacementNetwork != "" {
 			_ = e.Driver.EnsureNetwork(ctx, topology.NetworkInfo{Name: svcSpec.PlacementNetwork, EnvironmentID: tier.ID})
 		}
@@ -1083,7 +1093,7 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 			return err
 		}
 		return tq.UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
-			ID: depID, Status: "ACTIVE", FinishedAt: &fin,
+			ID: depID, Status: "ACTIVE", Detail: strPtrOrNil(keptDetail), FinishedAt: &fin,
 		})
 	})
 	if e.Announcer != nil {
@@ -1111,6 +1121,14 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 	if e.Egress != nil {
 		e.Egress.Reconcile(ctx)
 	}
+}
+
+// versionOfDeployment is the version deployment id released, else its id.
+func (e *Engine) versionOfDeployment(ctx context.Context, id string) string {
+	if row, err := store.New(e.Pool).GetDeploymentByID(ctx, id); err == nil && deref(row.Version) != "" {
+		return *row.Version
+	}
+	return "deployment " + id
 }
 
 // settingsFor is a place's settings as environment variables, and the keys flagged secret.

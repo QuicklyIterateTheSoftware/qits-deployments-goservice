@@ -235,8 +235,11 @@ func (f *fakeDocker) answer(args []string) swarm.CmdResult {
 		before := *svc
 		before.Labels = maps.Clone(svc.Labels)
 		svc.Previous = &before
-		for i := 0; i < len(args)-1; i++ {
+		labelsOnly := true // an update of service labels only replaces no task
+		for i := 2; i < len(args)-1; i++ {
 			switch args[i] {
+			case "--detach", "--no-resolve-image":
+				continue
 			case "--image":
 				svc.Image = args[i+1]
 			case "--replicas":
@@ -244,12 +247,21 @@ func (f *fakeDocker) answer(args []string) swarm.CmdResult {
 			case "--label-add":
 				k, v, _ := strings.Cut(args[i+1], "=")
 				svc.Labels[k] = v
+				i++
+				continue
+			case "--label-rm":
+				delete(svc.Labels, args[i+1])
+				i++
+				continue
 			}
+			labelsOnly = false
 		}
 		if dep := svc.Labels[domain.LabelDeployment]; dep != "" {
 			svc.DeploymentID = dep
 		}
-		f.settle(svc, "completed")
+		if !labelsOnly {
+			f.settle(svc, "completed")
+		}
 		return okRes
 	case "rollback":
 		svc, ok := f.services[last]
@@ -308,6 +320,11 @@ func (f *fakeDocker) answer(args []string) swarm.CmdResult {
 		switch {
 		case format == "{{.ID}}":
 			return outRes("id-" + last)
+		case strings.Contains(format, domain.LabelSpecHash): // KeepRunning
+			return outRes(svc.Image + "|" + svc.UpdateState + "|" + svc.DeploymentID + "|" +
+				svc.Labels[domain.LabelTaskDeployment] + "|" + svc.Labels[domain.LabelSpecHash])
+		case strings.HasPrefix(format, "{{index .Spec.Labels"): // the deployment its tasks were kept for
+			return outRes(svc.DeploymentID + "|" + svc.Labels[domain.LabelTaskDeployment])
 		case strings.Contains(format, "ContainerSpec.Image"):
 			return outRes(svc.Image + "|" + svc.UpdateState + "|" + svc.UpdateMsg + "|" + svc.DeploymentID)
 		case strings.HasPrefix(format, "{{if .UpdateStatus}}"):

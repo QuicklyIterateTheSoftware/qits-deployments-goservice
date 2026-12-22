@@ -255,18 +255,7 @@ func (d *Driver) LocalDigest(ctx context.Context, imageRef string) string {
 	if err != nil || res.ExitCode != 0 {
 		return ""
 	}
-	repo := imageRef
-	if idx := strings.Index(repo, "@"); idx > 0 {
-		repo = repo[:idx]
-	}
-	if lastSlash := strings.LastIndex(repo, "/"); lastSlash >= 0 {
-		if colon := strings.Index(repo[lastSlash+1:], ":"); colon >= 0 {
-			repo = repo[:lastSlash+1+colon]
-		}
-	} else if colon := strings.Index(repo, ":"); colon >= 0 {
-		repo = repo[:colon]
-	}
-	prefix := repo + "@sha256:"
+	prefix := repositoryOf(imageRef) + "@sha256:"
 	for _, line := range strings.Split(res.Stdout, "\n") {
 		l := strings.TrimSpace(line)
 		if strings.HasPrefix(l, prefix) {

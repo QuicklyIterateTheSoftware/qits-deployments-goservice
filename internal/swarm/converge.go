@@ -207,7 +207,9 @@ func (d *Driver) await(ctx context.Context, s ServiceSpec, timeout time.Duration
 // ServesDeployment reports whether every task swarm wants running is s's deployment and healthy
 // (swarm holds a task in Starting until its health check passes). The deployment is read off the
 // task's own container label: the service's label is replaced with the spec, while a start-first
-// predecessor still runs. A deployment without an id is judged by its service's tasks.
+// predecessor still runs. A task kept for s by a release that changed nothing (KeepRunning) still
+// names the deployment it was started for, which the service's LabelTaskDeployment names while
+// its LabelDeployment is s's. A deployment without an id is judged by its service's tasks.
 func (d *Driver) ServesDeployment(ctx context.Context, s ServiceSpec) bool {
 	if s.DeploymentID == "" {
 		return d.Observe(ctx, s.ServiceName).Healthy()
@@ -231,8 +233,15 @@ func (d *Driver) ServesDeployment(ctx context.Context, s ServiceSpec) bool {
 		return false
 	}
 	lines := strings.Fields(res.Stdout)
+	kept, keptRead := "", false
 	for _, line := range lines {
-		if line != "running|"+s.DeploymentID {
+		if line == "running|"+s.DeploymentID {
+			continue
+		}
+		if !keptRead {
+			kept, keptRead = d.keptTaskDeployment(ctx, s), true
+		}
+		if kept == "" || line != "running|"+kept {
 			return false
 		}
 	}

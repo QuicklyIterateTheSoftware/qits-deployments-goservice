@@ -368,6 +368,7 @@ func TestAnUpdateAddsTheLabelsAndRemovesAnOptionalOneTheSpecNoLongerStates(t *te
 	d := newTestDriver(t, newScript())
 	rm := valuesOf(updateArgv(d, baseSpec(), nil), "--label-rm")
 	want := []string{
+		domain.LabelTaskDeployment, // the tasks an update starts are its own (qits-4730)
 		domain.LabelApiDocs, domain.LabelNavigation, domain.LabelIngress,
 		domain.LabelTLS, domain.LabelCertificateReload, domain.LabelServedHosts, domain.LabelCertificateSerial,
 		domain.LabelPublicName, domain.LabelPublicClaims, domain.LabelTrustAnchors, domain.LabelTakesHostFrom,

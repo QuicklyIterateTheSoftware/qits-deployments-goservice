@@ -27,6 +27,17 @@ const (
 	LabelServedHosts       = LabelPrefix + "served-hosts"
 )
 
+// The labels that let a release which changes nothing keep the running task (qits-4730).
+const (
+	// LabelSpecHash is the fingerprint of what the last Apply asked swarm to run, the deployment
+	// and the commit left out (swarm.SpecHash). A service label only: it never changes a task.
+	LabelSpecHash = LabelPrefix + "spec-hash"
+	// LabelTaskDeployment names the deployment whose tasks still run after a release that changed
+	// nothing kept them: their container label names it, while the service label names the
+	// release. Every Apply removes it, since the tasks it starts are its own.
+	LabelTaskDeployment = LabelPrefix + "task-deployment"
+)
+
 // Deployer-injected environment variable names matching DeploymentDriver.
 const (
 	EnvEnvironment       = "QITS_ENVIRONMENT"
