@@ -28,7 +28,10 @@ import (
 	"qits.wohlben.eu/qits-integrations-golib/pgtest"
 )
 
-func TestMain(m *testing.M) { os.Exit(pgtest.Run(m)) }
+func TestMain(m *testing.M) {
+	contracts.RoleFindingsFail = true
+	os.Exit(pgtest.Run(m))
+}
 
 // TestConsumerPacts verifies every deployed consumer's published pact targeting
 // contracts.provider (qits-deployments-goservice) and contracts.former-providers
@@ -214,7 +217,7 @@ func (f *providerFront) setUp(t testing.TB, state string) (params map[string]str
 			panic(failed)
 		}
 	}()
-	b := newStateBackend(f.scope)
+	b := newStateBackend(f.scope, nil)
 	p, gateOn := seedProviderState(f.scope, b, state)
 	target, err := url.Parse(b.srv.URL)
 	if err != nil {

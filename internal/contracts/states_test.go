@@ -123,7 +123,9 @@ type stateBackend struct {
 	blobs      map[string]string
 }
 
-func newStateBackend(t testing.TB) *stateBackend {
+// newStateBackend is the REST surface on an empty database. With a validator it checks the bearer
+// of each request as the running service does; without one the claims come from the request's context.
+func newStateBackend(t testing.TB, validator *auth.Validator) *stateBackend {
 	ctx := context.Background()
 	cfg, err := pgxpool.ParseConfig(pgtest.DSN(t))
 	if err != nil {
@@ -202,7 +204,8 @@ func newStateBackend(t testing.TB) *stateBackend {
 	settingsSvc.Driver = eng
 
 	handlers := &api.Handlers{
-		DisableAuth:  true,
+		Validator:    validator,
+		DisableAuth:  validator == nil,
 		Topology:     topoSvc,
 		Settings:     settingsSvc,
 		Reads:        readsSvc,
@@ -214,6 +217,11 @@ func newStateBackend(t testing.TB) *stateBackend {
 		Driver:       driver,
 	}
 	mux, _ := handlers.RouteSet()
+	if validator != nil {
+		b.srv = httptest.NewServer(mux)
+		t.Cleanup(b.srv.Close)
+		return b
+	}
 	b.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Preserve claims injected by providerFront if running in-process, else derive from path.
 		if auth.ClaimsFrom(r.Context()) == nil {

@@ -1,6 +1,7 @@
 package contracts_test
 
 import (
+	"net/http"
 	"testing"
 
 	certificatesgoldenmasters "qits.wohlben.eu/qits-certificates-golden-masters"
@@ -35,7 +36,12 @@ func TestOpenAPI(t *testing.T) {
 	}
 	contracts.CheckOpenAPI(t, contracts.OpenAPIOptions{
 		File:     docs.OpenAPIFile,
-		Register: func(m contracts.Mux) { h.Register(m) },
+		Register: func(m contracts.Mux) {
+			h.Register(m)
+			// The probes, as newMux in main.go registers them.
+			m.Handle("/deployments/q/health", http.NotFoundHandler())
+			m.Handle("/deployments/q/health/", http.NotFoundHandler())
+		},
 	})
 }
 
