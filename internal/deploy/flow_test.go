@@ -325,6 +325,31 @@ func TestConvergenceOutcomes(t *testing.T) {
 		}
 		mustContain(t, deref(d.Detail), "[apply failed: docker service create dev-qits-demo failed: network not found")
 	})
+	t.Run("an unreadable network fails the deployment and leaves the service alone", func(t *testing.T) {
+		h := newHarness(t)
+		h.spec("1.0.0", "routes: /demo\n")
+		h.spec("1.0.1", "routes: /demo\n")
+		h.announce(rel{app: "qits-demo", version: "1.0.0"})
+		h.docker.svc("dev-qits-demo").Networks = []string{"netid"}
+		h.docker.resetCalls()
+		h.docker.setScript(func(args []string) (swarm.CmdResult, bool) {
+			if len(args) > 3 && args[0] == "network" && args[3] == "{{.Name}}" {
+				return failRes("Error response from daemon: rpc error: context deadline exceeded"), true
+			}
+			return swarm.CmdResult{}, false
+		})
+		h.announce(rel{app: "qits-demo", version: "1.0.1"})
+		deps := h.deployments("qits-demo")
+		if deps[0].Status != "FAILED" || deps[1].Status != "ACTIVE" {
+			t.Fatalf("rows %+v", deps)
+		}
+		mustContain(t, deref(deps[0].Detail), "could not be read")
+		for _, verb := range []string{"rm", "create", "update"} {
+			if calls := h.docker.callsLike("service", verb); len(calls) != 0 {
+				t.Fatalf("the live service was touched: %v", calls)
+			}
+		}
+	})
 	t.Run("a self update leaves the row STARTING for whoever survives", func(t *testing.T) {
 		h := newHarness(t)
 		h.spec("1.0.0", "routes: /deployments\n")

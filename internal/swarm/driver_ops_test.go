@@ -588,15 +588,18 @@ func TestTheNetworkCheckReadsEveryAttachedNetworkByName(t *testing.T) {
 	r := newScript().
 		on("service inspect --format {{range .Spec.TaskTemplate.Networks}}{{.Target}}\n{{end}} dev-a", ok("n1\nn2\nn3\n")).
 		on("service inspect --format {{range .Spec.TaskTemplate.Networks}}{{.Target}}\n{{end}} dev-b", ok("n1\n")).
+		on(netsQuery+"dev-c", ok("n1\nn4\n")).
 		on("service inspect", fail("no such service")).
 		on("network inspect --format {{.Name}} n1", ok("qits-net\n")).
 		on("network inspect --format {{.Name}} n2", ok("ingress\n")).
-		on("network inspect --format {{.Name}} n3", fail("no such network"))
+		on("network inspect --format {{.Name}} n3", fail("Error response from daemon: network n3 not found\n")).
+		on("network inspect --format {{.Name}} n4", fail("Error response from daemon: rpc error: context deadline exceeded\n"))
 	d := newTestDriver(t, r)
-	got := d.AttachedNetworks(context.Background(), []string{"dev-a", "dev-b", "dev-gone"})
-	if len(got) != 2 {
+	got := d.AttachedNetworks(context.Background(), []string{"dev-a", "dev-b", "dev-c", "dev-gone"})
+	if len(got) != 2 { // neither dev-c nor dev-gone
 		t.Fatalf("a service whose networks cannot be read is left out: %v", got)
 	}
+	// n3 no longer exists: it has no name, so it stays under its id.
 	if !got["dev-a"]["qits-net"] || got["dev-a"]["ingress"] || !got["dev-a"]["n3"] || len(got["dev-a"]) != 2 {
 		t.Fatalf("dev-a: %v", got["dev-a"])
 	}

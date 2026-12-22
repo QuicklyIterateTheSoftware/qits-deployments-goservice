@@ -1215,12 +1215,18 @@ func TestAServiceWhoseMountsOrNetworksCannotBeReadIsNotRecreated(t *testing.T) {
 	s := baseSpec()
 	s.Volumes = []spec.VolumeSpec{{Scope: spec.VolumePrivate, Name: "data", Target: "/data"}}
 	name := s.ServiceName
+	const netQuery = "network inspect --format {{.Name}} netid"
 	for what, r := range map[string]*scriptRunner{
-		"mounts":        newScript().on(mountsQuery+name, fail("rpc error: deadline")),
-		"a mounts line": newScript().on(mountsQuery+name, ok("vol\n")),
-		"networks":      newScript().on(netsQuery+name, fail("rpc error: deadline")),
+		"a network, daemon error":  newScript().on(netQuery, fail("Error response from daemon: rpc error: code = DeadlineExceeded desc = context deadline exceeded\n")),
+		"a network, no daemon":     newScript().on(netQuery, fail("dial unix /var/run/docker.sock: connect: no such file or directory\n")),
+		"a network, other 404":     newScript().on(netQuery, fail("Error response from daemon: page not found\n")),
+		"a network, not run":       newScript().on(netQuery, runErr("exec")),
+		"a network without a name": newScript().on(netQuery, ok("\n")),
+		"mounts":                   newScript().on(mountsQuery+name, fail("rpc error: deadline")),
+		"a mounts line":            newScript().on(mountsQuery+name, ok("vol\n")),
+		"networks":                 newScript().on(netsQuery+name, fail("rpc error: deadline")),
 	} {
-		d := newTestDriver(t, liveService(r, name, "", "", "vol|/data\n", "qits-net"))
+		d := newTestDriver(t, liveService(r, name, "", "", "vol|/data\n", "netid"))
 		_, err := d.Apply(context.Background(), s)
 		if err == nil || !strings.Contains(err.Error(), "could not be read") {
 			t.Errorf("%s: got %v", what, err)
@@ -1228,6 +1234,32 @@ func TestAServiceWhoseMountsOrNetworksCannotBeReadIsNotRecreated(t *testing.T) {
 		if r.count("service rm")+r.count("service create")+r.count("service update") != 0 {
 			t.Errorf("%s: the service was touched: %v", what, r.joined())
 		}
+	}
+}
+
+// The words are docker's: 29.10.2 passes the daemon's on, older ones say "No such network".
+func TestAServiceOnANetworkThatNoLongerExistsIsRecreated(t *testing.T) {
+	for _, stderr := range []string{"Error response from daemon: network oldid not found\n", "Error: No such network: oldid\n"} {
+		r := liveService(newScript().on("network inspect --format {{.Name}} oldid", fail(stderr)), "dev-qits-gateway", "", "", "", "oldid")
+		d := newTestDriver(t, r)
+		if _, err := d.Apply(context.Background(), baseSpec()); err != nil {
+			t.Fatalf("%q: %v", stderr, err)
+		}
+		if r.count("service rm") != 1 || r.count("service create") != 1 || r.count("service update") != 0 {
+			t.Fatalf("%q: calls %v", stderr, r.joined())
+		}
+	}
+}
+
+func TestASelfUpdateWhoseNetworksCannotBeReadChangesNothing(t *testing.T) {
+	r := liveService(selfScript("dev-qits-gateway").on("network inspect", fail("rpc error: deadline")), "dev-qits-gateway", "", "", "", "qits-net")
+	d := newTestDriver(t, r)
+	asSelf(t, "me")
+	if _, err := d.Apply(context.Background(), baseSpec()); err == nil || !strings.Contains(err.Error(), "could not be read") {
+		t.Fatalf("got %v", err)
+	}
+	if r.count("service update") != 0 {
+		t.Fatalf("calls %v", r.joined())
 	}
 }
 

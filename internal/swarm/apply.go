@@ -71,7 +71,10 @@ func (d *Driver) apply(ctx context.Context, s ServiceSpec) (ApplyOutcome, error)
 		liveDNS, _ := d.InspectDNS(ctx, target)
 		liveSecrets := d.inspectSecrets(ctx, target)
 		liveMounts, _ := d.inspectMounts(ctx, target)
-		liveNets := d.AttachedNetworks(ctx, []string{target})[target]
+		liveNets, netsRead := d.AttachedNetworks(ctx, []string{target})[target]
+		if !netsRead {
+			return "", fmt.Errorf("the networks of the live service %s could not be read; it was not changed", target)
+		}
 
 		var dnsPlan ResolverMovePlan
 		if wantsDNS && !upstreamMissing && len(wantedDNS) > 0 {

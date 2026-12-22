@@ -537,7 +537,19 @@ func (d *Driver) LabelledServices(ctx context.Context) ([]domain.LabelledService
 	return out, true
 }
 
-// AttachedNetworks implements splitcheck.Driver, resolving each service's non-ingress networks by name.
+// noSuchNetwork reports whether docker answered that it has no network id. Any other failure says
+// nothing about it.
+func noSuchNetwork(res CmdResult, err error, id string) bool {
+	if err != nil || res.ExitCode == 0 {
+		return false
+	}
+	said := strings.ToLower(res.Combined())
+	return strings.Contains(said, "no such network") || strings.Contains(said, "network "+strings.ToLower(id)+" not found")
+}
+
+// AttachedNetworks implements splitcheck.Driver, resolving each service's non-ingress networks by
+// name. A network that no longer exists stays under its id. A service is left out when its networks,
+// or the name of one, cannot be read: under its id the network would look like another one.
 func (d *Driver) AttachedNetworks(ctx context.Context, services []string) map[string]map[string]bool {
 	out := make(map[string]map[string]bool, len(services))
 	netNames := map[string]string{}
@@ -547,22 +559,30 @@ func (d *Driver) AttachedNetworks(ctx context.Context, services []string) map[st
 			continue
 		}
 		nets := map[string]bool{}
+		read := true
 		for _, target := range strings.Fields(res.Stdout) {
 			name, ok := netNames[target]
 			if !ok {
 				nRes, nErr := d.docker(ctx, "network", "inspect", "--format", "{{.Name}}", target)
 				if nErr == nil && nRes.ExitCode == 0 {
 					name = strings.TrimSpace(nRes.Stdout)
-				} else {
+				} else if noSuchNetwork(nRes, nErr, target) {
 					name = target
+				}
+				if name == "" {
+					d.log().Warn("a service's network could not be read", "service", svc, "network", target, "docker", nRes.Combined(), "error", nErr)
+					read = false
+					break
 				}
 				netNames[target] = name
 			}
-			if name != "" && name != "ingress" {
+			if name != "ingress" {
 				nets[name] = true
 			}
 		}
-		out[svc] = nets
+		if read {
+			out[svc] = nets
+		}
 	}
 	return out
 }
