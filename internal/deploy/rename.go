@@ -9,6 +9,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -131,6 +133,24 @@ func (e *Engine) isOwnService(ctx context.Context, serviceName string) bool {
 	}
 	own := e.Driver.SelfServiceName(ctx)
 	return own != "" && (own == serviceName || own == "qits_"+serviceName)
+}
+
+// deployerNames are the names the deployer is known to be deployed under: the live one, and the one
+// it had before, which older rows and requests still carry.
+var deployerNames = []string{"qits-deployments-goservice", "qits-deployments"}
+
+// isDeployer reports whether appName in tier envID is this deployer. The known names and the one it
+// was started with decide without docker, so a docker that does not answer lets none of them
+// through. Docker is asked for any other name.
+func (e *Engine) isDeployer(ctx context.Context, appName string, envID *string) bool {
+	if slices.Contains(deployerNames, appName) || appName == strings.TrimSpace(os.Getenv(domain.EnvApplication)) {
+		return true
+	}
+	if envID == nil {
+		return false
+	}
+	tier, err := store.New(e.Pool).GetEnvironmentByID(ctx, *envID)
+	return err == nil && e.isOwnService(ctx, domain.WireAlias(tier.Name, appName))
 }
 
 // stopPredecessor is the stop-old half of a live swap: the predecessor's service goes before the
