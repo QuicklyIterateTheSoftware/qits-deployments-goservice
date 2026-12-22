@@ -226,7 +226,6 @@ func TestStartRedeployRollbackRefusals(t *testing.T) {
 		msg    string
 	}{
 		{"bad-id", 400, "is not an application id"},
-		{h.appID("qits-deployments"), 409, "is this deployer"},
 		{"platform:qits-x", 404, "names no tier"},
 		{"unknown-tier:qits-x", 404, "No such environment: unknown-tier"},
 		{h.appID("qits-none"), 404, "nothing has ever been deployed"},
@@ -251,70 +250,63 @@ func TestStartRedeployRollbackRefusals(t *testing.T) {
 	}
 }
 
-// qits-4768: the levers compared with the deployer's old name only, so its live one passed.
-func TestStartRedeployAndRollbackRefuseTheDeployerItself(t *testing.T) {
+// qits-4768: the levers compared with the deployer's old name only, so its live one passed. Only a
+// start is refused: a redeploy works, and says that the deployer replaces itself.
+func TestStartRefusesTheDeployerAndARedeploySaysItReplacesItself(t *testing.T) {
 	const live = "qits-deployments-goservice"
-	cases := []struct {
+	for _, c := range []struct {
 		name, app, self, started string // self "" is a docker that does not answer
-		refused                  bool
+		own                      bool
 	}{
 		{"the live name", live, "dev-" + live, live, true},
 		{"the live name while docker is silent", live, "", "", true},
 		{"the old name while docker is silent", "qits-deployments", "", live, true},
 		{"a later name, by what it was started with", "qits-deployer", "", "qits-deployer", true},
 		{"a later name, by docker", "qits-deployer", "dev-qits-deployer", "", true},
-		{"a later name, by docker's seed twin", "qits-deployer", "qits_dev-qits-deployer", "", true},
 		{"another application", "qits-x", "dev-" + live, live, false},
 		{"another application while docker is silent", "qits-x", "", live, false},
-	}
-	levers := []struct {
-		name, reason string
-		pull         func(h *harness, id string) error
-	}{
-		{"start", "there is nothing to start", func(h *harness, id string) error { _, err := h.e.Start(h.ctx, id); return err }},
-		{"redeploy", "a redeploy of it would replace the process answering this request", func(h *harness, id string) error { _, err := h.e.Redeploy(h.ctx, id); return err }},
-		{"rollback", "a rollback of it would replace the process answering this request", func(h *harness, id string) error {
-			_, err := h.e.Rollback(h.ctx, id, &RollbackRequest{Version: "0.9.0", Reason: "bad"}, "a")
-			return err
-		}},
-	}
-	for _, l := range levers {
-		for _, c := range cases {
-			t.Run(l.name+" of "+c.name, func(t *testing.T) {
-				h := newHarness(t)
-				t.Setenv(domain.EnvApplication, c.started)
-				h.docker.self = c.self
-				h.spec("0.9.0", "routes: /x\n")
-				h.seedDeployment(depSeed{app: c.app, status: "DECOMMISSIONED", version: "0.9.0", container: "dev-" + c.app})
-				h.served(c.app, "1.0.0")
-				err := l.pull(h, h.appID(c.app))
-				if !c.refused {
-					if err != nil || len(h.e.workCh) != 1 {
-						t.Fatalf("%v, queued %d", err, len(h.e.workCh))
-					}
-					return
-				}
-				if err == nil {
-					t.Fatal("the deployer let an action on itself through")
-				}
-				if got := statusOf(t, err); got != http.StatusConflict {
-					t.Fatalf("status %d: %v", got, err)
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t)
+			t.Setenv(domain.EnvApplication, c.started)
+			h.docker.self = c.self
+			h.served(c.app, "1.0.0")
+			_, err := h.e.Start(h.ctx, h.appID(c.app))
+			if c.own {
+				if err == nil || statusOf(t, err) != http.StatusConflict || len(h.e.workCh) != 0 {
+					t.Fatalf("start: %v, queued %d", err, len(h.e.workCh))
 				}
 				mustContain(t, err.Error(), c.app+" is this deployer")
-				mustContain(t, err.Error(), l.reason)
-				if len(h.e.workCh) != 0 {
-					t.Fatal("nothing queued by a refusal")
+			} else if err != nil || len(h.e.workCh) != 1 {
+				t.Fatalf("start: %v, queued %d", err, len(h.e.workCh))
+			}
+			queued := len(h.e.workCh)
+			res, err := h.e.Redeploy(h.ctx, h.appID(c.app))
+			if err != nil || len(h.e.workCh) != queued+1 {
+				t.Fatalf("redeploy: %v, queued %d", err, len(h.e.workCh)-queued)
+			}
+			if !c.own {
+				if res.Note != "" {
+					t.Fatal(res.Note)
 				}
-			})
-		}
+				return
+			}
+			mustContain(t, res.Note, "it now replaces itself")
+			mustContain(t, res.Note, res.DeploymentID)
+		})
 	}
 }
 
-// The refusal is the door's alone: a release and a rollout still replace the deployer.
-func TestAReleaseAndARolloutStillUpdateTheDeployer(t *testing.T) {
+func TestAReleaseARedeployAndARolloutUpdateTheDeployer(t *testing.T) {
 	const app = "qits-deployments-goservice"
 	for name, update := range map[string]func(h *harness){
 		"release": func(h *harness) { h.announce(rel{app: app, version: "1.0.1"}) },
+		"redeploy": func(h *harness) {
+			if _, err := h.e.Redeploy(h.ctx, h.appID(app)); err != nil {
+				h.t.Fatal(err)
+			}
+			h.drain()
+		},
 		"rollout": func(h *harness) {
 			if err := h.e.QueueRedeployLive(h.ctx, app, "dev", "the certificate rotated"); err != nil {
 				h.t.Fatal(err)

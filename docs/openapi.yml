@@ -2354,6 +2354,9 @@ components:
           type: array
           items:
             type: string
+        note:
+          description: "Only for a redeploy of the deployer itself: that it replaces itself, and where the result is read."
+          type: string
     Refused:
       type: object
       properties:

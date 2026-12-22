@@ -54,6 +54,7 @@ type RedeployResponse struct {
 	Version               string   `json:"version"`
 	Services              []string `json:"services"`
 	VariantsNotRedeployed []string `json:"variantsNotRedeployed"`
+	Note                  string   `json:"note,omitempty"` // selfNote
 }
 
 // RollbackRequest is POST /rollback body.
@@ -272,21 +273,22 @@ func (e *Engine) Start(ctx context.Context, applicationID string) (StartResponse
 	}, nil
 }
 
+// selfNote is what the caller of a redeploy of the deployer itself has to know (qits-4768): it is
+// allowed, since the worker does it after the answer and the next process adopts the deployment.
+// "" for every other application.
+func (e *Engine) selfNote(ctx context.Context, appName string, envID *string, depID string) string {
+	if !e.isDeployer(ctx, appName, envID) {
+		return ""
+	}
+	return fmt.Sprintf("%s is this deployer, so it now replaces itself and does not answer for a moment. Its next process settles deployment %s; read the result there, in the list of deployments", appName, depID)
+}
+
 // Redeploy implements POST /deployments/api/applications/{applicationId}/redeploy.
 func (e *Engine) Redeploy(ctx context.Context, applicationID string) (RedeployResponse, error) {
 	envID, appName, err := parseApplicationID(applicationID, false)
 	if err != nil {
 		return RedeployResponse{}, err
 	}
-	if e.isDeployer(ctx, appName, envID) {
-		return RedeployResponse{}, domain.Conflict(fmt.Sprintf("%s is this deployer: a redeploy of it would replace the process answering this request; redeploy it by a person", appName))
-	}
-	return e.redeployLive(ctx, applicationID, appName, envID)
-}
-
-// redeployLive is Redeploy without the refusal of the deployer itself: a rollout answers no request
-// that the deployer's own replacement would cut off, and the next process adopts the deployment.
-func (e *Engine) redeployLive(ctx context.Context, applicationID, appName string, envID *string) (RedeployResponse, error) {
 	if envID == nil || *envID == "" {
 		return RedeployResponse{}, domain.NotFound(fmt.Sprintf("%s names no tier, so nothing of it is deployed to redeploy", applicationID))
 	}
@@ -310,6 +312,7 @@ func (e *Engine) redeployLive(ctx context.Context, applicationID, appName string
 		Version:               ver,
 		Services:              []string{domain.WireAlias(tier.Name, appName)},
 		VariantsNotRedeployed: []string{},
+		Note:                  e.selfNote(ctx, appName, envID, newDepID),
 	}, nil
 }
 
@@ -332,9 +335,6 @@ func (e *Engine) Rollback(ctx context.Context, applicationID string, req *Rollba
 	}
 	if len(reason) > 500 {
 		return RollbackResponse{}, domain.BadRequest(fmt.Sprintf("reason is at most 500 characters, and this one is %d", len(reason)))
-	}
-	if e.isDeployer(ctx, appName, envID) {
-		return RollbackResponse{}, domain.Conflict(fmt.Sprintf("%s is this deployer: a rollback of it would replace the process answering this request; roll it back by a person", appName))
 	}
 	if envID == nil || *envID == "" {
 		return RollbackResponse{}, domain.NotFound(fmt.Sprintf("%s names no tier, so nothing of it is deployed to roll back", applicationID))
@@ -949,7 +949,7 @@ func (e *Engine) QueueRedeployLive(ctx context.Context, appName, envName, why st
 		return err
 	}
 	e.log().Info("queuing rollout redeploy", "application", appName, "environment", envName, "why", why)
-	_, err = e.redeployLive(ctx, domain.ApplicationKeyOf(&env.ID, appName), appName, &env.ID)
+	_, err = e.Redeploy(ctx, domain.ApplicationKeyOf(&env.ID, appName))
 	return err
 }
 
