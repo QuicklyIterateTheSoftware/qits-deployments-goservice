@@ -1,0 +1,101 @@
+{
+  "version": 1,
+  "commands": {
+    "deployments applications": {},
+    "deployments environments": {},
+    "deployments list": {
+      "args": [
+        {
+          "names": [
+            "--environment"
+          ],
+          "type": "string",
+          "required": true
+        }
+      ]
+    },
+    "deployments requests approve": {
+      "args": [
+        {
+          "names": [
+            "--request"
+          ],
+          "type": "string",
+          "required": true
+        }
+      ]
+    },
+    "deployments requests decline": {
+      "args": [
+        {
+          "names": [
+            "--note"
+          ],
+          "type": "string"
+        },
+        {
+          "names": [
+            "--request"
+          ],
+          "type": "string",
+          "required": true
+        }
+      ]
+    },
+    "deployments requests show": {
+      "args": [
+        {
+          "names": [
+            "--request"
+          ],
+          "type": "string",
+          "required": true
+        }
+      ]
+    },
+    "deployments resolver-drift": {},
+    "deployments resolver-drift align": {},
+    "deployments settings delete": {
+      "args": [
+        {
+          "names": [
+            "--application"
+          ],
+          "type": "string",
+          "required": true
+        },
+        {
+          "names": [
+            "--environment"
+          ],
+          "type": "string",
+          "required": true
+        },
+        {
+          "names": [
+            "--key"
+          ],
+          "type": "string",
+          "required": true
+        }
+      ]
+    },
+    "deployments settings list": {
+      "args": [
+        {
+          "names": [
+            "--application"
+          ],
+          "type": "string",
+          "required": true
+        },
+        {
+          "names": [
+            "--environment"
+          ],
+          "type": "string"
+        }
+      ]
+    }
+  }
+}
