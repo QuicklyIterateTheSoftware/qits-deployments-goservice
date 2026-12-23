@@ -4,6 +4,8 @@ package domain
 const (
 	LabelPrefix            = "qits.platform.deployments."
 	LabelPublicClaims      = LabelPrefix + "public-claims"
+	LabelPublicIngress     = LabelPrefix + "public-ingress"
+	LabelPublicEndpoints   = LabelPrefix + "public-endpoints"
 	LabelTrustAnchors      = LabelPrefix + "trust-anchors"
 	LabelEnvironment       = LabelPrefix + "environment"
 	LabelApplication       = LabelPrefix + "application"
@@ -54,6 +56,14 @@ const (
 	TLSMountTarget       = "/run/qits/tls"
 	CertificateResource  = "certificate"
 	DefaultUpstreamPort  = 8080
+)
+
+// What qits-5006 hands out: the ingress its table, and a service with an https endpoint where it
+// registers.
+const (
+	EnvPublicEndpointTable = "QITS_PUBLIC_ENDPOINT_TABLE"
+	EnvPublicEndpointHost  = "QITS_PUBLIC_ENDPOINT_HOST"
+	EnvPublicEndpointPort  = "QITS_PUBLIC_ENDPOINT_PORT"
 )
 
 // LabelledService is a running swarm service and its labels read from Docker.

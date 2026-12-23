@@ -1244,7 +1244,8 @@ paths:
     get:
       summary: "The public endpoints that applications declare in .config/qits/endpoints.yml"
       description: "What is declared, with every port in `publishes:` of a deployments.yml, which\
-        \ application has it, and what a person has answered. A path is not exposed yet. The path\
+        \ application has it, and what a person has answered. A path is public once it is deployed,\
+        \ approved and not refused, and the public ingress runs. The path\
         \ prefixes of public.yml are not in it, see /deployments/api/public-claims."
       operationId: listEndpoints
       x-qits-action:
@@ -1307,7 +1308,7 @@ paths:
         - "Only a person can, with their own sign-in: HTTP 403 for an agent, a desk and a service, whatever roles they have."
         - "Another path, port or set of cookies is another endpoint, and waits for a person again."
         - "`qits deployments requests approve` approves a held deployment together with its ports."
-        - "HTTP 404: no such endpoint, or its application no longer declares it. It is exit 1."
+        - "HTTP 404: no such endpoint, or its application no longer declares it. HTTP 409: the cookie names of all public hosts would be over the limit together. Each is exit 1."
         examples:
         - "qits deployments endpoints approve --endpoint 6f1c2d3e-4a5b-6c7d-8e9f-0a1b2c3d4e5f"
         args:
@@ -1342,6 +1343,8 @@ paths:
           description: "Not a person's own sign-in"
         "404":
           description: "No such endpoint, or its application no longer declares it"
+        "409":
+          description: "The cookie names of all public hosts would be over the limit together"
       tags:
       - Pd Endpoint Controller
       security:
@@ -1874,6 +1877,52 @@ paths:
       parameters:
       - name: project
         description: "The project's slug: qits."
+        in: query
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          description: "Every name of the project here. An empty list says that it has none."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NameList"
+        "400":
+          description: "invalid-request: not one slug in project"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NameSourceError"
+        "404":
+          description: "unknown-project: there is no such project"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NameSourceError"
+        "503":
+          description: "unavailable: the names cannot be read, or not all of them are known"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NameSourceError"
+      tags:
+      - Pd Name Source
+  /deployments/api/public-names:
+    get:
+      summary: "The names of the projects' public hosts, for qits-dns"
+      description: "The format of every name source, docs/name-sources.md. In the project public there\
+        \ is one name for each project with a served https endpoint, <project>.public.<domain>, and in\
+        \ every other project none. A 200 is always the\
+        \ whole list, so a name that is not in it is removed. Any other answer says nothing about\
+        \ the names, and the caller keeps the ones it has."
+      operationId: listPublicNames
+      x-qits-open: "qits-dns reads it without a token. The names and their addresses are written\
+        \ into the public DNS zone. The service is exposure private, so only the private network\
+        \ reaches it."
+      parameters:
+      - name: project
+        description: "The project's slug: public."
         in: query
         required: true
         schema:

@@ -132,10 +132,10 @@ func (e *Engine) projectOfRow(ctx context.Context, row store.PdDeployment) (doma
 }
 
 // checkRepositoryBinding refuses a file whose application, or whose main
-// application for a variant, is bound to another repository, and a guarded
+// application for a variant, is bound to another repository, an ingress that may not be one, and a guarded
 // shared volume mounted by an application or from a repository that may not
 // (qits-3259). mainApp is "" for a main file.
-func (e *Engine) checkRepositoryBinding(ctx context.Context, application, mainApp string, volumes []spec.VolumeSpec, repo peers.RepositoryRef, source string) error {
+func (e *Engine) checkRepositoryBinding(ctx context.Context, application, mainApp string, s spec.Spec, repo peers.RepositoryRef, source string) error {
 	names := []string{application}
 	if mainApp != "" {
 		names = []string{mainApp, application}
@@ -145,14 +145,17 @@ func (e *Engine) checkRepositoryBinding(ctx context.Context, application, mainAp
 			return fmt.Errorf("%s: %s", source, conflict)
 		}
 	}
-	if err := spec.CheckVolumeReaders(volumes, application, mainApp, source); err != nil {
+	if err := spec.CheckVolumeReaders(s.Volumes, application, mainApp, source); err != nil {
 		return err
 	}
 	named := ""
 	if slug := e.projectSlug(ctx, repo.ProjectID); slug != "" && repo.RepoName != "" {
 		named = slug + "/" + repo.RepoName
 	}
-	return spec.CheckVolumeRepository(volumes, application, mainApp, named, source)
+	if err := spec.CheckPublicIngress(s, application, named, source); err != nil {
+		return err
+	}
+	return spec.CheckVolumeRepository(s.Volumes, application, mainApp, named, source)
 }
 
 // refuseInTiers records a refused application as a FAILED deployment in each

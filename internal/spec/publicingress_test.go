@@ -1,0 +1,34 @@
+package spec
+
+import (
+	"strings"
+	"testing"
+)
+
+const ingressFile = "public_ingress: true\nexposure: isolated\ntls: own\npublishes: 8443:8443\n"
+
+func TestAPublicIngressSharesNothingWithThePlatform(t *testing.T) {
+	if s, err := Parse(ingressFile, "f"); err != nil || !s.PublicIngress {
+		t.Fatalf("%+v %v", s, err)
+	}
+	for name, c := range map[string][2]string{
+		"on a network":           {"exposure: isolated\n", "exposure: private\n"},
+		"the shared certificate": {"tls: own\n", "tls: wildcard\n"},
+		"no certificate":         {"tls: own\n", ""},
+		"a reload it cannot do":  {"tls: own\n", "tls: own\ncertificate_reload: memory\n"},
+		"the old public name":    {"tls: own\n", "tls: own\npublic_name: true\n"},
+		"a rename":               {"tls: own\n", "tls: own\nrenamed_from: x\n"},
+		"no port":                {"publishes: 8443:8443\n", ""},
+		"another port":           {"8443:8443", "443:8443"},
+		"a second port":          {"8443:8443", "8443:8443, 80:80"},
+		"another protocol":       {"8443:8443", "8443:8443/udp"},
+		"swarm's ingress mode":   {"8443:8443\n", "8443:8443\npublish_mode: ingress\n"},
+	} {
+		if _, err := Parse(strings.Replace(ingressFile, c[0], c[1], 1), "f"); err == nil || !strings.Contains(err.Error(), "public_ingress") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if _, err := ParseVariant("application: x\n"+ingressFile, "f"); err == nil {
+		t.Error("a variant is an ingress")
+	}
+}

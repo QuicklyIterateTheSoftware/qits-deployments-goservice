@@ -1,0 +1,114 @@
+package deploy
+
+// qits-5006: what a deployment hands the public ingress, and the services it serves.
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"qits.wohlben.eu/qits-deployments-goservice/internal/certs"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/publicingress"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
+)
+
+// checkPublicIngress refuses an ingress that is not the one there may be. Every path to a deployment
+// asks it, by the release's own request, whatever was checked when the release came in.
+func (e *Engine) checkPublicIngress(ctx context.Context, row store.PdDeployment, tier store.PdEnvironment, project domain.Project, s spec.Spec) error {
+	if !s.PublicIngress {
+		return nil
+	}
+	req, err := e.requestOfRow(ctx, row)
+	if err != nil {
+		return err
+	}
+	repository := ""
+	if name := deref(req.RepoName); name != "" {
+		repository = project.Slug + "/" + name
+	}
+	if err := spec.CheckPublicIngress(s, row.ApplicationName, repository, row.ApplicationName+"@"+deref(row.Version)); err != nil {
+		return err
+	}
+	switch {
+	case !tier.Designated:
+		return errors.New("the public ingress runs in the platform's environment alone, and " + tier.Name + " is another one")
+	case e.PublicIngress == nil || e.Certs == nil:
+		return errors.New("this deployer cannot hand out the table and the certificate of the public ingress")
+	}
+	return nil
+}
+
+// requestOfRow is the request of the release a deployment is of. A redeploy or a rollback has none
+// of its own.
+func (e *Engine) requestOfRow(ctx context.Context, row store.PdDeployment) (store.PdDeploymentRequest, error) {
+	q := store.New(e.Pool)
+	req, err := q.FindDeploymentRequestByDeploymentID(ctx, &row.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		req, err = q.FindNewestDeploymentRequestForAppVersion(ctx, store.FindNewestDeploymentRequestForAppVersionParams{
+			ApplicationName: row.ApplicationName, Version: deref(row.Version),
+		})
+	}
+	return req, err
+}
+
+// handPublicEndpoints completes svc with the table, for the ingress, and with the place where its
+// https endpoints are registered, for a service that has one, approved or not: an approval then
+// needs no other deployment than the ingress's. After an error neither is known, and svc must not be
+// deployed.
+func (e *Engine) handPublicEndpoints(ctx context.Context, svc *swarm.ServiceSpec, tier store.PdEnvironment, project domain.Project, s spec.Spec, version string) error {
+	if !tier.Designated || e.PublicIngress == nil || e.Endpoints == nil {
+		return nil
+	}
+	if s.PublicIngress {
+		table, err := e.PublicIngress.Table(ctx)
+		if err != nil {
+			return err
+		}
+		svc.PublicEndpointTableJSON, svc.PublicEndpointDigest = table.Encode()
+	}
+	has, err := e.Endpoints.HasPath(ctx, tier.ID, svc.ApplicationName, version)
+	if err != nil {
+		return err
+	}
+	if has {
+		svc.PublicEndpointHost = publicingress.Host(project.Slug, e.PlatformDomain)
+	}
+	return nil
+}
+
+// waitForCertificate leaves the ingress's deployment QUEUED when qits-certificates may give it its
+// certificate soon: it learns of a new project a little later than the ingress is released, and it
+// may not be able to answer now. RetryRedeploys goes on with it. False once it has waited too long
+// or the refusal is final.
+func (e *Engine) waitForCertificate(ctx context.Context, row store.PdDeployment, tier store.PdEnvironment, why error) bool {
+	if !certs.MayComeLater(why) || time.Since(row.CreatedAt) > RedeployRetryDeadline || stopping(ctx) {
+		return false
+	}
+	req, err := e.requestOfRow(ctx, row)
+	if err != nil {
+		return false
+	}
+	live, err := e.lastActive(ctx, row.ApplicationName, tier.ID, row.ID)
+	if err != nil {
+		return false
+	}
+	detail := "[waiting for the certificate of the public ingress; it is asked for again: " + why.Error() + "]"
+	if err := store.New(e.Pool).UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{ID: row.ID, Status: "QUEUED", Detail: &detail}); err != nil {
+		return false
+	}
+	job := redeployJob{
+		depID: row.ID, appName: row.ApplicationName, version: deref(row.Version), tier: tier, reqRow: req,
+		causationID: row.CausationID, firstAt: row.CreatedAt,
+	}
+	if live != nil {
+		job.replaces = live.ID
+	}
+	e.log().Warn("the public ingress waits for its certificate", "version", job.version, "deployment", row.ID, "error", why)
+	e.holdRedeploy(job)
+	return true
+}

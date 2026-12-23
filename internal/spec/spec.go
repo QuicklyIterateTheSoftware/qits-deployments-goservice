@@ -213,6 +213,7 @@ type Spec struct {
 	Ingress                 Ingress
 	TLS                     TLSMode
 	PublicName              bool
+	PublicIngress           bool
 	DNSResolver             bool
 	CertificateReload       CertificateReload
 	TakesHostFrom           string
@@ -685,6 +686,13 @@ func parseInternal(raw, source string, variantFile bool) (Spec, error) {
 			}
 			s.PublicName = b
 
+		case "public_ingress":
+			b, err := parseStrictBool(val, source, lineNo, key)
+			if err != nil {
+				return Spec{}, err
+			}
+			s.PublicIngress = b
+
 		case "dns_resolver":
 			b, err := parseStrictBool(val, source, lineNo, key)
 			if err != nil {
@@ -761,6 +769,11 @@ func parseInternal(raw, source string, variantFile bool) (Spec, error) {
 			return Spec{}, fmt.Errorf("%s: exposure: isolated forbids routes, aliases, resources, ingress, and dns_resolver", source)
 		}
 	}
+	if s.PublicIngress {
+		if err := checkPublicIngressShape(s, variantFile, source); err != nil {
+			return Spec{}, err
+		}
+	}
 	if s.TakesHostFrom != "" {
 		if s.Application != "" && s.TakesHostFrom == s.Application {
 			return Spec{}, fmt.Errorf("%s: takes_host_from cannot equal application", source)
@@ -800,6 +813,46 @@ func CheckTLS(s Spec, application, certificatesApp, source string) error {
 		return nil
 	}
 	return fmt.Errorf("%s: tls: own cannot be declared by the certificates service itself (%s): it must stay on tls: wildcard, which it serves itself before any certificate exists", source, application)
+}
+
+// The one service that may be the public ingress, and its port (qits-5006).
+const (
+	PublicIngressApplication = "public-ingress"
+	publicIngressRepository  = "public/public-ingress-goservice"
+	PublicIngressPort        = 8443
+)
+
+// checkPublicIngressShape refuses a public ingress that would share a network or a key with the
+// platform, or be somewhere else than services are told.
+func checkPublicIngressShape(s Spec, variantFile bool, source string) error {
+	port := strconv.Itoa(PublicIngressPort)
+	switch {
+	case variantFile:
+		return fmt.Errorf("%s: public_ingress is not valid in a variant file", source)
+	case s.Exposure != ExposureIsolated:
+		return fmt.Errorf("%s: public_ingress requires exposure: isolated", source)
+	case s.TLS != TLSOwn || s.CertificateReload == CertReloadMemory:
+		return fmt.Errorf("%s: public_ingress requires tls: own, without certificate_reload: memory: it never gets the shared certificate, and it cannot fetch one", source)
+	case s.PublicName || s.Host != "" || s.RenamedFrom != "":
+		return fmt.Errorf("%s: public_ingress forbids public_name, host and renamed_from", source)
+	case len(s.Publishes) != 1 || s.Publishes[0].Published != port || s.Publishes[0].Target != PublicIngressPort ||
+		s.Publishes[0].Protocol != "tcp" || s.PublishMode != PublishModeHost:
+		return fmt.Errorf("%s: public_ingress requires publishes: %s:%s and publish_mode: host", source, port, port)
+	}
+	return nil
+}
+
+// CheckPublicIngress refuses public_ingress for anything but the one service that may be it.
+// repository is `<project slug>/<repository name>`, "" when it is not known, which is refused.
+func CheckPublicIngress(s Spec, application, repository, source string) error {
+	if !s.PublicIngress || application == PublicIngressApplication && repository == publicIngressRepository {
+		return nil
+	}
+	if repository == "" {
+		repository = "a repository that is not known"
+	}
+	return fmt.Errorf("%s: public_ingress is for the application %s of the repository %s alone, not for %s of %s",
+		source, PublicIngressApplication, publicIngressRepository, application, repository)
 }
 
 // checkReaderBound refuses a reader-bound shared volume for an application

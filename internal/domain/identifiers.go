@@ -82,6 +82,11 @@ func RequireWritableSettingKey(key string) (string, error) {
 	if key == TrustAnchorsKey {
 		return "", BadRequest("'QITS_TRUST_ANCHORS' is written by the deployer itself (the platform's CA bundle from qits-certificates) and cannot be a setting")
 	}
+	switch key {
+	case EnvPublicEndpointTable, EnvPublicEndpointHost, EnvPublicEndpointPort:
+		// Settings come last, so one would put endpoints into the table that no person approved.
+		return "", BadRequestf("'%s' is written by the deployer itself, from the approved public endpoints, and cannot be a setting", key)
+	}
 	return key, nil
 }
 

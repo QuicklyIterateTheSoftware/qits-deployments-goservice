@@ -970,6 +970,16 @@ func (e *Engine) RetryRedeploys(ctx context.Context) {
 			if replaced, err = q.GetDeploymentByID(ctx, job.replaces); err != nil {
 				continue
 			}
+		} else if newer, err := e.lastActive(ctx, job.appName, job.tier.ID, job.depID); err != nil {
+			continue
+		} else if newer != nil {
+			// Something was deployed while the first deployment of the place waited.
+			e.retryMu.Lock()
+			delete(e.heldRedeploys, job.depID)
+			e.retryMu.Unlock()
+			e.supersede(ctx, store.PdDeployment{ID: job.depID, ApplicationName: job.appName, EnvironmentID: &job.tier.ID, Version: &job.version, CausationID: job.causationID},
+				"[superseded: the later deployment "+newer.ID+" ("+tagOfRow(*newer)+") is live]")
+			continue
 		}
 		e.retryMu.Lock()
 		delete(e.heldRedeploys, job.depID)

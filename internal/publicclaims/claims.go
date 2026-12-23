@@ -69,7 +69,10 @@ type Service struct {
 	Driver        *swarm.Driver
 	TrustAnchors  func() string // current QITS_TRUST_ANCHORS PEM
 	QueueRedeploy func(ctx context.Context, app, envName, why string) error
-	Log           *slog.Logger
+	// NewHostCookies counts the cookie names of the approved endpoints on the projects' public hosts
+	// in an environment (endpoints.Service). A browser counts them with this host's.
+	NewHostCookies func(ctx context.Context, environmentID string) (int, error)
+	Log            *slog.Logger
 
 	mu         sync.Mutex
 	rolloutLog map[string]time.Time
@@ -248,7 +251,7 @@ func (s *Service) CookieRefusal(ctx context.Context, appName, version string, en
 			prevDTO = &d
 		}
 	}
-	_, refused, err := s.evaluate(ctx, q, sim, envNames, prevDTO)
+	claims, refused, err := s.evaluate(ctx, q, sim, envNames, prevDTO)
 	if err != nil {
 		return ""
 	}
@@ -261,7 +264,58 @@ func (s *Service) CookieRefusal(ctx context.Context, appName, version string, en
 			return fmt.Sprintf("%s (in %s, if %s@%s deploys)", r.Reason, envStr, appName, version)
 		}
 	}
+	// With the new hosts, but only for a release that adds a name: another one is not to blame.
+	for _, eid := range entryEnvIDs {
+		names := cookieCount(claims, envNames[eid])
+		if s.NewHostCookies == nil || names == 0 {
+			continue
+		}
+		others, err := s.NewHostCookies(ctx, eid)
+		if err != nil || names+others <= MaxCookiesTotal {
+			continue
+		}
+		if had, err := s.CookieCount(ctx, eid); err != nil || names <= had {
+			continue
+		}
+		return fmt.Sprintf("public cookies over the limit: this host and the projects' public hosts would have %d cookie names together, at most %d; %d are of approved endpoints (in %s, if %s@%s deploys)",
+			names+others, MaxCookiesTotal, others, envNames[eid], appName, version)
+	}
 	return ""
+}
+
+// CookieCount is how many cookie names the claims of an environment declare, each application's
+// counted by itself as the limit does.
+func (s *Service) CookieCount(ctx context.Context, environmentID string) (int, error) {
+	q := store.New(s.Pool)
+	env, err := q.GetEnvironmentByID(ctx, environmentID)
+	if err != nil {
+		return 0, err
+	}
+	rows, err := q.ListActiveAndDeployingDeployments(ctx)
+	if err != nil {
+		return 0, err
+	}
+	var prev *ClaimTableDTO
+	if stored, err := q.GetPublicClaimTable(ctx); err == nil {
+		var d ClaimTableDTO
+		if json.Unmarshal(stored.Body, &d) == nil {
+			prev = &d
+		}
+	}
+	claims, _, err := s.evaluate(ctx, q, rows, map[string]string{env.ID: env.Name}, prev)
+	return cookieCount(claims, env.Name), err
+}
+
+func cookieCount(claims []GrantedClaim, envName string) int {
+	names := map[string]bool{}
+	for _, c := range claims {
+		if c.Environment != nil && *c.Environment == envName {
+			for _, name := range c.Cookies {
+				names[c.Principal+"|"+name] = true
+			}
+		}
+	}
+	return len(names)
 }
 
 func (s *Service) evaluate(ctx context.Context, q *store.Queries, rows []store.PdDeployment, envNames map[string]string, prev *ClaimTableDTO) ([]GrantedClaim, []RefusedClaim, error) {

@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 )
@@ -86,7 +87,11 @@ func withPublished(eps []Endpoint, publishes []spec.PublishSpec) []Endpoint {
 // Decide stores a person's answer to an endpoint. The caller has checked that it is a person's.
 // Giving the same answer again changes nothing.
 func (s *Service) Decide(ctx context.Context, id string, approve bool, by string) (Shown, error) {
-	err := domain.InTx(ctx, s.Pool, func(tx pgx.Tx) error {
+	oldHost, err := s.oldHostCookies(ctx, id, approve)
+	if err != nil {
+		return Shown{}, err
+	}
+	err = domain.InTx(ctx, s.Pool, func(tx pgx.Tx) error {
 		q := store.New(tx)
 		r, err := lockedEndpoint(ctx, q, id)
 		if err != nil {
@@ -94,6 +99,16 @@ func (s *Service) Decide(ctx context.Context, id string, approve bool, by string
 		}
 		if !approve && r.Kind == Port && r.Deployed {
 			return domain.Conflictf("%s is deployed with the port %s, and a refusal does not close it. Only retiring the application does: an update of a service leaves its ports as they are.", r.ApplicationName, r.Target)
+		}
+		if approve && r.Kind == HTTPS && stateOf(r) != Approved && len(r.Cookies) > 0 {
+			rows, err := q.ListEndpoints(ctx)
+			if err != nil {
+				return err
+			}
+			if n := oldHost + approvedCookies(rows, r.EnvironmentID) + len(r.Cookies); n > publicclaims.MaxCookiesTotal {
+				return domain.Conflictf("public cookies over the limit: with %s of %s the old public host and the new ones would have %d cookie names together, at most %d. A browser sends them to all of them.",
+					r.Target, r.ApplicationName, n, publicclaims.MaxCookiesTotal)
+			}
 		}
 		return decide(ctx, q, r, approve, by)
 	})
@@ -115,6 +130,41 @@ func (s *Service) Decide(ctx context.Context, id string, approve bool, by string
 		}
 	}
 	return Shown{}, noSuchEndpoint(id)
+}
+
+// oldHostCookies is how many cookie names public.qits.<domain> has beside the endpoint id, asked only
+// when an approval could add some.
+func (s *Service) oldHostCookies(ctx context.Context, id string, approve bool) (int, error) {
+	if !approve || s.OldHostCookies == nil {
+		return 0, nil
+	}
+	rows, err := store.New(s.Pool).ListEndpoints(ctx)
+	if err != nil {
+		return 0, err
+	}
+	i := slices.IndexFunc(rows, func(r store.ListEndpointsRow) bool { return r.ID == id })
+	if i < 0 || len(rows[i].Cookies) == 0 {
+		return 0, nil
+	}
+	return s.OldHostCookies(ctx, rows[i].EnvironmentID)
+}
+
+// approvedCookies counts the cookie names of an environment's approved endpoints. One that several
+// services or paths name counts for each: the hosts and paths they are for differ.
+func approvedCookies(rows []store.ListEndpointsRow, environmentID string) int {
+	n := 0
+	for _, r := range rows {
+		if r.EnvironmentID == environmentID && r.Kind == HTTPS && stateOf(r) == Approved {
+			n += len(r.Cookies)
+		}
+	}
+	return n
+}
+
+// ApprovedCookies is approvedCookies for the limit that public.yml has to keep.
+func (s *Service) ApprovedCookies(ctx context.Context, environmentID string) (int, error) {
+	rows, err := store.New(s.Pool).ListEndpoints(ctx)
+	return approvedCookies(rows, environmentID), err
 }
 
 // Approve approves ports in the caller's transaction, for a person who approves the deployment that
@@ -222,6 +272,24 @@ func (s *Service) Served(ctx context.Context) ([]Shown, error) {
 	return slices.DeleteFunc(list.Endpoints, func(e Shown) bool {
 		return e.Kind != HTTPS || !e.Deployed || e.State != Approved || e.Refused != nil
 	}), nil
+}
+
+// HasPath reports whether the release declares an HTTPS endpoint, or, when its file is not known,
+// whether its application has one. Approved or not does not matter.
+func (s *Service) HasPath(ctx context.Context, environmentID, application, version string) (bool, error) {
+	q := store.New(s.Pool)
+	decl, err := q.GetEndpointDeclaration(ctx, store.GetEndpointDeclarationParams{ApplicationName: application, Version: version})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return false, err
+	}
+	if err == nil && decl.Refused == nil {
+		eps, err := decode(decl.Endpoints)
+		return slices.ContainsFunc(eps, func(e Endpoint) bool { return e.Kind == HTTPS }), err
+	}
+	rows, err := q.ListEndpoints(ctx)
+	return slices.ContainsFunc(rows, func(r store.ListEndpointsRow) bool {
+		return r.EnvironmentID == environmentID && r.ApplicationName == application && r.Kind == HTTPS && r.Deployed
+	}), err
 }
 
 // waitingPaths is the report of the HTTPS endpoints that wait for a person.

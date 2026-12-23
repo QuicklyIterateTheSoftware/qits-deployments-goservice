@@ -40,7 +40,9 @@ type Service struct {
 	Projects *projects.Directory
 	// Published is what the running services publish. False when docker did not say.
 	Published func(ctx context.Context) ([]swarm.PublishedPort, bool)
-	Log       *slog.Logger
+	// OldHostCookies counts the cookie names of public.qits.<domain> in an environment.
+	OldHostCookies func(ctx context.Context, environmentID string) (int, error)
+	Log            *slog.Logger
 
 	mu sync.Mutex
 	// owed are the files the git host did not answer for. Reconcile asks again.

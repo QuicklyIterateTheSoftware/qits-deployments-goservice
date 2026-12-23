@@ -719,6 +719,9 @@ func (d *Driver) buildHealthCmd(s ServiceSpec, hasCert bool) string {
 		return plain + " || exit 1"
 	}
 	host := s.Access.ServedHosts[0]
+	if strings.HasPrefix(host, "*.") {
+		return plain + " || exit 1" // no name to ask for: which hosts there are is in the service's table
+	}
 	port := 443
 	for _, p := range s.Publishes {
 		if p.Published == "443" && (p.Protocol == "" || p.Protocol == "tcp") {
@@ -821,6 +824,18 @@ func serviceOnlyLabels(s ServiceSpec) (add []string, rm []string) {
 	} else {
 		rm = append(rm, domain.LabelPublicName, domain.LabelPublicClaims, domain.LabelTrustAnchors)
 	}
+	// Only the application that may be the ingress has these, so that every other service is
+	// updated as before.
+	switch {
+	case s.Access.PublicIngress:
+		add = append(add, domain.LabelPublicIngress+"=true", domain.LabelPublicEndpoints+"="+s.PublicEndpointDigest)
+		if s.TrustAnchorsDigest != "" {
+			add = append(add, domain.LabelTrustAnchors+"="+s.TrustAnchorsDigest)
+			rm = slices.DeleteFunc(rm, func(l string) bool { return l == domain.LabelTrustAnchors })
+		}
+	case s.ApplicationName == spec.PublicIngressApplication:
+		rm = append(rm, domain.LabelPublicIngress, domain.LabelPublicEndpoints)
+	}
 	if s.Access.TakesHostFrom != "" {
 		add = append(add, domain.LabelTakesHostFrom+"="+s.Access.TakesHostFrom)
 	} else {
@@ -872,6 +887,13 @@ func (d *Driver) deployerEnvVars(s ServiceSpec, hasCert bool) []string {
 	}
 	if s.Access.PublicName && s.PublicClaimTableJSON != "" {
 		out = append(out, domain.EnvPublicClaimTable+"="+s.PublicClaimTableJSON)
+	}
+	if s.PublicEndpointTableJSON != "" {
+		out = append(out, domain.EnvPublicEndpointTable+"="+s.PublicEndpointTableJSON)
+	}
+	if s.PublicEndpointHost != "" {
+		out = append(out, domain.EnvPublicEndpointHost+"="+s.PublicEndpointHost,
+			domain.EnvPublicEndpointPort+"="+strconv.Itoa(spec.PublicIngressPort))
 	}
 	envAttr := s.EnvironmentName
 	if envAttr == "" {

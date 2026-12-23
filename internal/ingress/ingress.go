@@ -23,7 +23,7 @@ var HealthPaths = []string{
 
 // OpenPaths answer without a credential, on exact match: what they say is written into the public DNS
 // zone. The service is exposure private, so only the private network reaches them.
-var OpenPaths = []string{names.Path}
+var OpenPaths = []string{names.Path, names.PublicPath}
 
 // SessionPaths are the paths a live browser session opens for a read without a bearer token
 // (the landing app's API Docs viewer framing swagger-ui and reading openapi).

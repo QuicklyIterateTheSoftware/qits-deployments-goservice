@@ -202,6 +202,17 @@ func (c *CertificatesClient) FetchWildcard(ctx context.Context) (PublicCert, boo
 	return cert, err == nil, err
 }
 
+// OwnCertificateError is an answer of PutOwn that is no certificate.
+type OwnCertificateError struct {
+	Application string
+	Status      int
+	Body        string
+}
+
+func (e *OwnCertificateError) Error() string {
+	return fmt.Sprintf("qits-certificates PUT own-certificates/%s answered %d: %s", e.Application, e.Status, e.Body)
+}
+
 // PutOwn calls PUT /certificates/api/own-certificates/{application}.
 func (c *CertificatesClient) PutOwn(ctx context.Context, app string, names []string) (PublicCert, error) {
 	client := c.HTTP
@@ -228,7 +239,7 @@ func (c *CertificatesClient) PutOwn(ctx context.Context, app string, names []str
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
-		return PublicCert{}, fmt.Errorf("qits-certificates PUT own-certificates/%s answered %d: %s", app, resp.StatusCode, strings.TrimSpace(string(body)))
+		return PublicCert{}, &OwnCertificateError{Application: app, Status: resp.StatusCode, Body: strings.TrimSpace(string(body))}
 	}
 	return decodePublicCert(resp.Body)
 }

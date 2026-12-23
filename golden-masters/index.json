@@ -351,6 +351,32 @@
       ]
     },
     {
+      "name": "a project with a served public endpoint",
+      "slug": "a-project-with-a-served-public-endpoint",
+      "params": {
+        "project": "public"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "listPublicNames",
+          "method": "GET",
+          "path": "/deployments/api/public-names",
+          "query": {
+            "project": "{project}"
+          },
+          "status": 200,
+          "file": "a-project-with-a-served-public-endpoint/listPublicNames.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
       "name": "a project with deployment requests",
       "slug": "a-project-with-deployment-requests",
       "params": {

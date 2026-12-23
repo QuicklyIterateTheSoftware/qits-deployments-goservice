@@ -88,6 +88,7 @@ type AccessShape struct {
 	Ingress           spec.Ingress
 	TLS               spec.TLSMode
 	PublicName        bool
+	PublicIngress     bool
 	DNSResolver       bool
 	CertificateReload spec.CertificateReload
 	TakesHostFrom     string
@@ -144,6 +145,10 @@ type ServiceSpec struct {
 	SecretEnvKeys        []string          // the ExtraEnv keys whose setting is flagged secret
 	PublicClaimTableJSON string
 	PublicClaimDigest    string
+	// The table of the public ingress and its digest, for the ingress alone (qits-5006).
+	PublicEndpointTableJSON, PublicEndpointDigest string
+	// PublicEndpointHost is where the service registers its https endpoints, "" when it has none.
+	PublicEndpointHost string
 	TrustAnchorsPEM      string
 	TrustAnchorsDigest   string
 	CertificateSerial    string

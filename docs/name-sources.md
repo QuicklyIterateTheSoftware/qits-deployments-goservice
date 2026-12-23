@@ -2,7 +2,9 @@
 
 A project states in its wrapper which services know the names under its domain. Each of them is a
 **name source** and answers the format below. qits-dns reads the sources and serves the names. The
-deployer (`GET /deployments/api/names`) is one source; nothing here is special to it.
+deployer (`GET /deployments/api/names`) is one source; nothing here is special to it. For the project
+`public` it is a second one: `GET /deployments/api/public-names` answers one public name for each
+project with a served endpoint ([endpoints.md](endpoints.md)).
 
 ## Request
 

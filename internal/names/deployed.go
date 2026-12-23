@@ -9,14 +9,15 @@ import (
 	"slices"
 	"strings"
 
+	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/projects"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 	"qits.wohlben.eu/qits-integrations-golib/db"
 )
 
-// nodeHost is the platform host's name under the platform domain, which qits-dns answers. Every
+// NodeHost is the platform host's name under the platform domain, which qits-dns answers. Every
 // public name points there.
-const nodeHost = "node"
+const NodeHost = "node"
 
 var hostLabel = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
@@ -34,16 +35,8 @@ type Deployed struct {
 // The names are the ones that qits-dns composed from DeploymentActive: a service that is stopped,
 // gone or whose newest deployment failed keeps its name, and a retired or renamed one has none.
 func (d *Deployed) List(ctx context.Context, slug string) (List, error) {
-	if !hostLabel.MatchString(slug) {
-		return List{}, &Error{CodeInvalidRequest, "project must be the slug of one project"}
-	}
-	project, err := d.Projects.Resolve(ctx, slug)
-	switch {
-	case errors.Is(err, projects.ErrNotAProject), err == nil && project.Slug != slug: // named by its id
-		return List{}, &Error{CodeUnknownProject, "there is no project " + slug}
-	case errors.Is(err, projects.ErrUndetermined):
-		return List{}, &Error{CodeUnavailable, "whether there is a project " + slug + " and how its names are composed is not known yet"}
-	case err != nil:
+	project, err := Resolve(ctx, d.Projects, slug)
+	if err != nil {
 		return List{}, err
 	}
 	rows, err := store.New(d.Pool).ListNamedDeployments(ctx)
@@ -94,7 +87,7 @@ func (d *Deployed) List(ctx context.Context, slug string) (List, error) {
 			if d.Domain == "" {
 				return List{}, &Error{CodeUnavailable, "the platform domain is not configured"}
 			}
-			n.Exposure, n.Target.CNAME = Public, nodeHost+"."+d.Domain
+			n.Exposure, n.Target.CNAME = Public, NodeHost+"."+d.Domain
 		}
 		// Two services share a host only while one takes it over from the other (takes_host_from).
 		// As in qits-dns, a private name wins and otherwise the first application.
@@ -109,6 +102,22 @@ func (d *Deployed) List(ctx context.Context, slug string) (List, error) {
 	}
 	slices.SortFunc(out.Names, func(a, b Name) int { return cmp.Compare(a.Name, b.Name) })
 	return out, nil
+}
+
+// Resolve is the project with this slug, or the *Error a source answers when there is none or it is
+// not known.
+func Resolve(ctx context.Context, directory *projects.Directory, slug string) (domain.Project, error) {
+	if !hostLabel.MatchString(slug) {
+		return domain.Project{}, &Error{CodeInvalidRequest, "project must be the slug of one project"}
+	}
+	project, err := directory.Resolve(ctx, slug)
+	switch {
+	case errors.Is(err, projects.ErrNotAProject), err == nil && project.Slug != slug: // named by its id
+		return domain.Project{}, &Error{CodeUnknownProject, "there is no project " + slug}
+	case errors.Is(err, projects.ErrUndetermined):
+		return domain.Project{}, &Error{CodeUnavailable, "whether there is a project " + slug + " and how its names are composed is not known yet"}
+	}
+	return project, err
 }
 
 // renamed reports whether a newer deployment replaced r's application by a rename. Its rows are

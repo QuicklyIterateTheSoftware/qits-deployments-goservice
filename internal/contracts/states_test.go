@@ -22,6 +22,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/names"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/publicingress"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/reads"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/settings"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
@@ -221,6 +222,7 @@ func newStateBackend(t testing.TB, validator *auth.Validator) *stateBackend {
 		Endpoints:    endpointsSvc,
 		Driver:       driver,
 		Names:        &names.Deployed{Pool: pool, Projects: eng.ProjectDirectory, Domain: "wohlben.eu"},
+		PublicNames:  &publicingress.Service{Pool: pool, Projects: eng.ProjectDirectory, Domain: "wohlben.eu", Served: endpointsSvc.Served},
 	}
 	mux, _ := handlers.RouteSet()
 	if validator != nil {
@@ -279,6 +281,7 @@ func allStateNames() map[string]bool {
 		"a retired application asked for by its name":                true,
 		"no application of that name":                                true,
 		"a project with names":                                       true,
+		"a project with a served public endpoint":                    true,
 		"a project with no names":                                    true,
 		"a project whose names are not all known":                    true,
 		"no project of that slug":                                    true,
@@ -377,6 +380,19 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 		seedNamed(envID, "contract", "contract-public", "public", "isolated", true)
 		seedNamed(envID, "another", "another-app", "other", "private", false)
 		return map[string]string{"project": "contract"}, false
+
+	case "a project with a served public endpoint":
+		envID := seedEnv("dev", true)
+		seedProject("public", true)
+		id := ids.New().String()
+		if err := q.UpsertEndpoint(ctx, store.UpsertEndpointParams{ID: id, EnvironmentID: envID, ProjectSlug: "contract", ApplicationName: "contract-app",
+			Kind: "https", Target: "/join", Cookies: []string{}, Deployed: true, DeclaredAt: now}); err != nil {
+			t.Fatal(err)
+		}
+		if err := q.DecideEndpoint(ctx, store.DecideEndpointParams{EndpointID: id, Approved: true, DecidedBy: "a-person", DecidedAt: now}); err != nil {
+			t.Fatal(err)
+		}
+		return map[string]string{"project": "public"}, false
 
 	case "a project with no names":
 		seedEnv("dev", true)

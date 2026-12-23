@@ -20,6 +20,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/hostclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/names"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/publicingress"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/reads"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/settings"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
@@ -67,6 +68,7 @@ type Handlers struct {
 	Endpoints    *endpoints.Service
 	Driver       *swarm.Driver
 	Names        *names.Deployed
+	PublicNames  *publicingress.Service
 	// ReadPatience bounds how long a GET route repeats a read that lost its database connection.
 	ReadPatience ReadPatience
 	Log          *slog.Logger
@@ -116,7 +118,11 @@ func (h *Handlers) Register(mux RouteMux) map[string]bool {
 	// --- Name source: open, see ingress.OpenPaths ---
 	if h.Names != nil {
 		implemented["GET "+names.Path] = true
-		mux.Handle("GET "+names.Path, http.HandlerFunc(h.listNames))
+		mux.Handle("GET "+names.Path, h.listNames(h.Names.List))
+	}
+	if h.PublicNames != nil {
+		implemented["GET "+names.PublicPath] = true
+		mux.Handle("GET "+names.PublicPath, h.listNames(h.PublicNames.List))
 	}
 
 	// --- Environments (6 ops) ---
@@ -667,13 +673,17 @@ func (h *Handlers) Register(mux RouteMux) map[string]bool {
 
 // listNames answers the format of docs/name-sources.md, errors included: a caller keeps the names it
 // has on every answer that is not a whole list.
-func (h *Handlers) listNames(w http.ResponseWriter, r *http.Request) {
+func (h *Handlers) listNames(source func(ctx context.Context, project string) (names.List, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) { h.answerNames(w, r, source) }
+}
+
+func (h *Handlers) answerNames(w http.ResponseWriter, r *http.Request, source func(ctx context.Context, project string) (names.List, error)) {
 	err := h.patient(func(w http.ResponseWriter, r *http.Request) error {
 		asked := r.URL.Query()["project"]
 		if len(asked) != 1 {
 			return &names.Error{Code: names.CodeInvalidRequest, Message: "give one project, by its slug: ?project=qits"}
 		}
-		list, err := h.Names.List(r.Context(), asked[0])
+		list, err := source(r.Context(), asked[0])
 		if err != nil {
 			return err
 		}

@@ -30,6 +30,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/names"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/publicingress"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/reads"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/resources"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/settings"
@@ -208,6 +209,12 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 		Log:          log,
 	}
 	endpointsSvc := &endpoints.Service{Pool: pool, GitHost: githostClient, Published: driver.PublishedPorts, Log: log}
+	endpointsSvc.OldHostCookies, publicSvc.NewHostCookies = publicSvc.CookieCount, endpointsSvc.ApprovedCookies
+	publicIngress := &publicingress.Service{
+		Pool: pool, Served: endpointsSvc.Served, Domain: cfg.Domain, Driver: driver,
+		TrustAnchors: func() string { return os.Getenv(domain.EnvTrustAnchors) },
+		Log:          log,
+	}
 	certMgr := &certs.Manager{
 		Pool: pool, Client: certsClient, Driver: driver, PlatformDomain: cfg.Domain,
 		CertificatesApp: strings.TrimSpace(os.Getenv("QITS_DEPLOYMENTS_CERTIFICATES_APPLICATION")),
@@ -217,7 +224,7 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 	engine := deploy.NewEngine(&deploy.Engine{
 		Pool: pool, Driver: driver,
 		Topology: topoSvc, Settings: settingsSvc, HostClaims: hostChecker, SplitCheck: splitChecker,
-		Resources: resProv, DBDrops: dbDropsSvc, Egress: egressSvc, PublicClaims: publicSvc, Endpoints: endpointsSvc,
+		Resources: resProv, DBDrops: dbDropsSvc, Egress: egressSvc, PublicClaims: publicSvc, Endpoints: endpointsSvc, PublicIngress: publicIngress,
 		Certs: certMgr, Announcer: announcer, GitHost: githostClient, Artifacts: artifactsClient,
 		Projects: projectsClient, Release: releaseClient, PlatformDomain: cfg.Domain,
 		ImageRepository: cfg.ImageRepository, PullRetryDelays: cfg.PullRetryDelays, ObserveEvery: cfg.ObserveInterval,
@@ -230,6 +237,7 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 	settingsSvc.OnEgressSecret = egressSvc.NotifySettingChanged
 	egressSvc.QueueRedeploy = engine.QueueRedeployLive
 	publicSvc.QueueRedeploy = engine.QueueRedeployLive
+	publicIngress.QueueRedeploy = engine.QueueRedeployLive
 	certMgr.QueueRedeploy = engine.QueueRedeployLive
 
 	// Build eventstream bus with TLS cert listener + 4 durable listeners.
@@ -281,6 +289,7 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 		Endpoints:    endpointsSvc,
 		Driver:       driver,
 		Names:        &names.Deployed{Pool: pool, Projects: engine.ProjectDirectory, Domain: cfg.Domain},
+		PublicNames:  publicIngress,
 		ReadPatience: api.ReadPatience{Deadline: cfg.DBRetryDeadline},
 		Log:          log,
 	}

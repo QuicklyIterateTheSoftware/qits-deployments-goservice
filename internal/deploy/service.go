@@ -27,6 +27,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/projects"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/projectslugs"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/publicingress"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/reads"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/resources"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/settings"
@@ -150,12 +151,14 @@ type Engine struct {
 	DBDrops      *dbdrops.Service
 	Egress       *egress.Service
 	PublicClaims *publicclaims.Service
-	Endpoints    *endpoints.Service
-	Certs        *certs.Manager
-	Announcer    *bus.Announcer
-	GitHost      *peers.GitHostClient
-	Artifacts    *peers.ArtifactsClient
-	Projects     *peers.ProjectsClient
+	// PublicIngress is nil where no public ingress can run.
+	PublicIngress *publicingress.Service
+	Endpoints     *endpoints.Service
+	Certs         *certs.Manager
+	Announcer     *bus.Announcer
+	GitHost       *peers.GitHostClient
+	Artifacts     *peers.ArtifactsClient
+	Projects      *peers.ProjectsClient
 	// ProjectSlugs turns a release's project, named by UUID or slug, into the
 	// UUID a request stores; built from Projects when nil.
 	ProjectSlugs *projectslugs.Slugs
@@ -220,6 +223,9 @@ func NewEngine(e *Engine) *Engine {
 	}
 	if e.Endpoints != nil && e.Endpoints.Projects == nil {
 		e.Endpoints.Projects = e.ProjectDirectory
+	}
+	if e.PublicIngress != nil && e.PublicIngress.Projects == nil {
+		e.PublicIngress.Projects = e.ProjectDirectory
 	}
 	if e.Tips == nil {
 		e.Tips = &ReleaseTips{Pool: e.Pool}
@@ -305,6 +311,9 @@ func (e *Engine) Run(ctx context.Context) {
 							}
 							if e.Endpoints != nil {
 								e.Endpoints.Reconcile(wctx)
+							}
+							if e.PublicIngress != nil {
+								e.PublicIngress.CheckRollout(wctx)
 							}
 							if e.Certs != nil {
 								e.Certs.RetryRollouts(wctx)
@@ -561,7 +570,7 @@ func (e *Engine) processRelease(ctx context.Context, in ReleaseInput, heldRows [
 	}
 	// The release's repository is the identity the file cannot choose
 	// (qits-3259). A variant is checked below, where its main application is known.
-	if err := e.checkRepositoryBinding(ctx, appName, "", parsed.Volumes, in.Repo, ".config/qits/deployments.yml of "+appName); err != nil {
+	if err := e.checkRepositoryBinding(ctx, appName, "", parsed, in.Repo, ".config/qits/deployments.yml of "+appName); err != nil {
 		if stopping(ctx) {
 			return // the owed release stays, and the next process asks again
 		}
@@ -607,7 +616,7 @@ func (e *Engine) processRelease(ctx context.Context, in ReleaseInput, heldRows [
 		}
 		vApp := hostclaims.ApplicationName(appName+"-"+variant, vSpec)
 		vSpec.Image = imageOfVariant(vSpec, parsed, appName)
-		if err := e.checkRepositoryBinding(ctx, vApp, appName, vSpec.Volumes, in.Repo, vPath+" of "+appName+"@"+in.Version); err != nil {
+		if err := e.checkRepositoryBinding(ctx, vApp, appName, vSpec, in.Repo, vPath+" of "+appName+"@"+in.Version); err != nil {
 			if stopping(ctx) {
 				return
 			}
@@ -863,6 +872,11 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 		return
 	}
 
+	if err := e.checkPublicIngress(ctx, row, tier, project, s); err != nil {
+		fail("FAILED", "["+err.Error()+"; nothing was changed]")
+		return
+	}
+
 	// The rename cutover (qits-4310): everything that can refuse a rename is asked first, while
 	// nothing has been transferred, provisioned, pulled or stopped.
 	predecessor := renamedPredecessorOf(appName, s)
@@ -1032,8 +1046,15 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 
 	// 4. Settings, names and claims, then the TLS certificate fetch.
 	svcSpec := e.specToDeploy(ctx, appName, tier, project, s, variant, commitSha)
+	if err := e.handPublicEndpoints(ctx, &svcSpec, tier, project, s, version); err != nil {
+		fail("FAILED", "[the public endpoints could not be read: "+err.Error()+"; nothing was changed]")
+		return
+	}
 	if e.Certs != nil && s.TLS != spec.TLSNone {
 		certBind, serial, err := e.Certs.ForDeploy(ctx, appName, serviceName, s.TLS, svcSpec.Access.ServedHosts)
+		if err != nil && s.PublicIngress && e.waitForCertificate(ctx, row, tier, err) {
+			return
+		}
 		if err != nil {
 			fail("FAILED", err.Error())
 			return
@@ -1232,8 +1253,14 @@ func (e *Engine) specToDeploy(ctx context.Context, appName string, tier store.Pd
 	svcSpec.CommitSha = commitSha
 	if e.Certs != nil && s.TLS != spec.TLSNone {
 		svcSpec.Access.ServedHosts = e.Certs.ServedHosts(project, tier.Name, browserHostOf(appName, s))
+		if s.PublicIngress {
+			svcSpec.Access.ServedHosts = []string{publicingress.CertificateName(e.PlatformDomain)}
+		}
 	}
 	svcSpec.ExtraEnv, svcSpec.SecretEnvKeys = e.settingsFor(ctx, appName, tier.Name)
+	for _, k := range []string{domain.EnvPublicEndpointTable, domain.EnvPublicEndpointHost, domain.EnvPublicEndpointPort} {
+		delete(svcSpec.ExtraEnv, k) // refused as settings, but one may be from before
+	}
 	svcSpec.TrustAnchorsPEM, svcSpec.TrustAnchorsDigest = trustAnchors()
 	return svcSpec
 }

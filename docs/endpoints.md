@@ -2,8 +2,8 @@
 
 A service states what it wants reachable from outside in `.config/qits/endpoints.yml` (a variant:
 `endpoints.<variant>.yml`). The deployer reads it at the release tag, and a person approves each new
-endpoint. No path is exposed because of this file yet; `endpoints.Service.Served` is what may be. `public.yml`, the path prefixes on
-`public.qits.<domain>`, is another file with its own table.
+endpoint. The approved paths are served by the public ingress (below). `public.yml`, the path prefixes
+on `public.qits.<domain>`, is another file with its own table.
 
 ```yaml
 version: 1
@@ -54,6 +54,46 @@ endpoints:
 An update of a running service does not change its published ports: swarm keeps those it was created
 with. A release without a `publishes:` entry therefore ends the approval but does not close the port;
 retiring the application does.
+
+## The public ingress
+
+One service serves the approved paths, each project's on `https://<project>.public.<domain>:8443`: the
+application `public-ingress` of the repository `public-ingress-goservice` in the project `public`. Its
+deployments.yml states `public_ingress: true`, which is refused for every other service. It also needs
+`exposure: isolated`, `tls: own`, `publishes: 8443:8443` and `publish_mode: host`, and no `host`,
+`public_name`, `renamed_from` or `certificate_reload: memory`. Its health is asked on container port
+8080 alone, at `health_path` (`/q/health/ready` has to be stated, the default carries the
+application's name). Its port waits for a person like any
+other.
+
+It is on no private network, so its deployment hands it everything:
+
+| Variable | Content |
+|---|---|
+| `QITS_PUBLIC_ENDPOINT_TABLE` | the endpoints that are deployed, approved and not refused, as JSON sorted by host and path. No version is in it |
+| `QITS_TLS_CERT_FILE`, `QITS_TLS_KEY_FILE` | its own certificate for `*.public.<domain>`, never the shared one |
+| `QITS_TRUST_ANCHORS` | as for every service |
+
+```json
+{"version":1,"hosts":[{"host":"nodes.public.example.org","project":"nodes","endpoints":[
+  {"path":"/join","principal":"application:nodes-control","application":"nodes-control","environment":"dev","cookies":["state"]}]}]}
+```
+
+- A service that declares an https endpoint is handed `QITS_PUBLIC_ENDPOINT_HOST`
+  (`<project>.public.<domain>`) and `QITS_PUBLIC_ENDPOINT_PORT` (`8443`), approved or not. It registers
+  its paths there. None of these variables can be a setting.
+- The ingress is deployed again when the table, its certificate or the trust anchors change, and is
+  dark for seconds then. A changed table waits until nothing has changed for a minute, five minutes at
+  most, so that several changes are one deployment. A release that changes no endpoint causes none.
+- While the endpoints cannot be read, neither the ingress nor a service is deployed with a guess.
+- When `qits-certificates` does not know the project `public` yet or cannot answer, the ingress's
+  deployment stays QUEUED and asks again for ten minutes.
+- The deployer is the name source of the hosts: `GET /deployments/api/public-names`
+  ([name-sources.md](name-sources.md)). The wrapper of the project `public` has to list it.
+- Only the platform's environment has public hosts.
+- Browsers count the cookies of all hosts of a domain together. So the names in `public.yml` and those
+  of the approved endpoints may be 31 together. An approval above that is refused with 409, and so is
+  a release that adds a name to its `public.yml`.
 
 ## What is reported
 

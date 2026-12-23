@@ -8,8 +8,13 @@ import (
 	"strconv"
 )
 
-// Path is where the deployer answers. It takes no credential.
-const Path = "/deployments/api/names"
+// Where the deployer answers. Neither takes a credential.
+const (
+	// Path is the source of the deployed services' names (Deployed).
+	Path = "/deployments/api/names"
+	// PublicPath is the source of the projects' public hosts (publicingress.Service).
+	PublicPath = "/deployments/api/public-names"
+)
 
 // The exposures of a name.
 const (

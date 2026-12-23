@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -86,7 +88,7 @@ func (m *Manager) ForDeploy(ctx context.Context, appName, serviceName string, tl
 		}
 		cert, err := m.Client.PutOwn(ctx, appName, servedHosts)
 		if err != nil {
-			return nil, "", fmt.Errorf("[certificate unavailable: %v]", err)
+			return nil, "", fmt.Errorf("[certificate unavailable: %w]", err)
 		}
 		// The set is wanted again, so a drop still owed is moot.
 		m.settleDrop(appName)
@@ -123,6 +125,17 @@ func (m *Manager) ForDeploy(ctx context.Context, appName, serviceName string, tl
 		return nil, "", nil
 	}
 	return nil, "", fmt.Errorf("[certificate unavailable: %s]", reason)
+}
+
+// MayComeLater reports whether an own certificate that ForDeploy did not get may be given soon.
+// qits-certificates answers 400 for a project it has not heard of yet.
+func MayComeLater(err error) bool {
+	var answer *peers.OwnCertificateError
+	if errors.As(err, &answer) {
+		return answer.Status == http.StatusBadRequest || answer.Status >= 500
+	}
+	var unreached *url.Error
+	return errors.As(err, &unreached)
 }
 
 // WillHold reports whether a deployment with tlsMode is given a certificate, without asking for one:

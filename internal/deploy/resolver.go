@@ -356,6 +356,7 @@ func declaredSpec(appName, serviceName string, tier store.PdEnvironment, s spec.
 			Ingress:           s.Ingress,
 			TLS:               s.TLS,
 			PublicName:        s.PublicName,
+			PublicIngress:     s.PublicIngress,
 			DNSResolver:       s.DNSResolver,
 			CertificateReload: s.CertificateReload,
 			TakesHostFrom:     s.TakesHostFrom,

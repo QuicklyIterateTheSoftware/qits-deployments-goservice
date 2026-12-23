@@ -52,6 +52,11 @@ func (e *Engine) StagedEnvironment(ctx context.Context, app string, tier store.P
 		variant = deref(release.Variant)
 	}
 	next := e.specToDeploy(ctx, app, tier, project, s, variant, commitSha)
+	if dep != nil {
+		if err := e.handPublicEndpoints(ctx, &next, tier, project, s, tagOfRow(*dep)); err != nil {
+			return nil, err
+		}
+	}
 	if e.Resources != nil {
 		var err error
 		if next.Resources, err = e.Resources.PreviewBindings(ctx, app, tier.Name, s.Resources); err != nil {

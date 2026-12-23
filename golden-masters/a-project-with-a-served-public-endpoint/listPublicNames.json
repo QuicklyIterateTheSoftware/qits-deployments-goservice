@@ -1,0 +1,12 @@
+{
+  "project": "public",
+  "names": [
+    {
+      "name": "contract",
+      "exposure": "public",
+      "target": {
+        "cname": "node.wohlben.eu"
+      }
+    }
+  ]
+}
