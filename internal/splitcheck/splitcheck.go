@@ -130,14 +130,14 @@ func (c *Checker) Observe(ctx context.Context, now time.Time) {
 }
 
 // Run performs one split check at now and caches the result.
-func (c *Checker) Run(ctx context.Context, now time.Time) (Result, bool) {
+func (c *Checker) Run(ctx context.Context, now time.Time) (none Result, _ bool) {
 	if c.Driver == nil {
-		return Result{}, false
+		return none, false
 	}
 	services, ok := c.Driver.LabelledServices(ctx)
 	if !ok {
 		c.log().Debug("The services' labels could not be read; the split check waits for the next pass")
-		return Result{}, false
+		return none, false
 	}
 	names := make([]string, len(services))
 	for i, s := range services {

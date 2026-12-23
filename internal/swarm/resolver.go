@@ -181,10 +181,10 @@ func PlanResolverMove(live, wanted []string) ResolverMovePlan {
 }
 
 // ResolverDrift evaluates DNS drift across all private non-resolver labelled services.
-func (d *Driver) ResolverDrift(ctx context.Context) (ResolverDriftDTO, bool) {
+func (d *Driver) ResolverDrift(ctx context.Context) (none ResolverDriftDTO, _ bool) {
 	services, ok := d.LabelledServices(ctx)
 	if !ok {
-		return ResolverDriftDTO{}, false
+		return none, false
 	}
 	slices.SortFunc(services, func(a, b domain.LabelledService) int {
 		return strings.Compare(a.Service, b.Service)

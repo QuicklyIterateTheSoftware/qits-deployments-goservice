@@ -88,6 +88,7 @@ func retirementOf(d deploy.DecommissionResponse) apigen.RetirementResponse {
 	out := apigen.RetirementResponse{
 		ApplicationName: d.ApplicationName, EnvironmentID: d.EnvironmentID, EnvironmentName: d.EnvironmentName,
 		CurrentDeploymentID: d.CurrentDeploymentID, PreviousStatus: d.PreviousStatus, DecommissionedIds: d.DecommissionedIDs,
+		RemovedArtifacts: nil,
 	}
 	if d.RemovedArtifacts != nil {
 		out.RemovedArtifacts = []apigen.RemovedArtifact{}
