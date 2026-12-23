@@ -222,6 +222,10 @@ func TestTheHostClaimCheckDoor(t *testing.T) {
 	if rec.Code != http.StatusOK || hh.hosts.gotRepo != "repo-a" || hh.hosts.gotDecl != "hosts: []" {
 		t.Fatalf("check = %d %s, repo %q decl %q", rec.Code, rec.Body, hh.hosts.gotRepo, hh.hosts.gotDecl)
 	}
+	rec = call(t, hh.mux, "POST", "/deployments/api/host-claims/check", []byte(`{"repository":"repo-a","project":" acme ","declaration":""}`), nil)
+	if rec.Code != http.StatusOK || hh.hosts.gotProj != "acme" {
+		t.Fatalf("check = %d %s, project %q", rec.Code, rec.Body, hh.hosts.gotProj)
+	}
 	shape := `the body must be {"repository":"<name>","declaration":"<deployments.yml>"}`
 	for _, body := range []string{`{"declaration":"x"}`, `{"repository":"  ","declaration":"x"}`, `{"repository":"r"}`, `[1]`} {
 		rec := call(t, hh.mux, "POST", "/deployments/api/host-claims/check", []byte(body), nil)

@@ -60,30 +60,13 @@ func (m *Manager) log() *slog.Logger {
 	return slog.Default()
 }
 
-// ServedHosts computes the FQDNs served by (projectSlug, envName, hostLabel).
-func (m *Manager) ServedHosts(projectSlug, envName, hostLabel string) []string {
-	dom := strings.TrimSpace(m.PlatformDomain)
-	host := strings.TrimSpace(hostLabel)
-	if dom == "" || host == "" {
-		return nil
+// ServedHosts are the names a service with hostLabel serves in envName: the one qits-dns gives it
+// under its project, or none without a host label.
+func (m *Manager) ServedHosts(project domain.Project, envName, hostLabel string) []string {
+	if host := project.Host(envName, hostLabel, m.PlatformDomain); host != "" {
+		return []string{host}
 	}
-	proj := strings.TrimSpace(projectSlug)
-	if proj == "" {
-		proj = "qits"
-	}
-	primary := host + "." + proj + "." + dom
-	if host == "landing" {
-		primary = proj + "." + dom
-	}
-	out := []string{primary}
-	if proj != "qits" && strings.TrimSpace(envName) != "" {
-		scoped := host + "." + envName + "." + proj + "." + dom
-		if host == "landing" {
-			scoped = envName + "." + proj + "." + dom
-		}
-		out = append(out, scoped)
-	}
-	return out
+	return nil
 }
 
 // ForDeploy fetches the appropriate TLS certificate binding (wildcard or own) for a deployment.

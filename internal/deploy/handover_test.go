@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"qits.wohlben.eu/qits-deployments-goservice/internal/bus"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 	"qits.wohlben.eu/qits-integrations-golib/ids"
 )
@@ -198,7 +197,7 @@ func TestAStopWhileAReleaseIsReadRefusesNothing(t *testing.T) {
 	h := newHarness(t)
 	h.spec("1.0.0", "routes: /x\n")
 	event := ids.New().String()
-	if err := h.e.HandleSoftwareRelease(h.ctx, event, bus.SoftwareReleasePayload{RepoID: "r", Version: "1.0.0", PackageName: "qits/qits-x"}); err != nil {
+	if err := h.e.HandleSoftwareRelease(h.ctx, event, busPayload("qits-x", "1.0.0")); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := contextWithCancel(h)

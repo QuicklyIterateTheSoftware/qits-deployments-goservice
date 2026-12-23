@@ -57,9 +57,9 @@ func listener(t *testing.T, ls []eventstream.Listener, consumer string) eventstr
 	return eventstream.Listener{}
 }
 
-func TestSubscribersAreTheThreeDurableConsumers(t *testing.T) {
+func TestSubscribersAreTheFourDurableConsumers(t *testing.T) {
 	ls := Subscribers(nil, nil, nil, nil) // nil logger defaults
-	if len(ls) != 3 {
+	if len(ls) != 4 {
 		t.Fatalf("listeners = %d", len(ls))
 	}
 	// pd-software-released starts at the head: an epoch replay would redeploy the release history.
@@ -71,6 +71,11 @@ func TestSubscribersAreTheThreeDurableConsumers(t *testing.T) {
 	ren := listener(t, ls, ConsumerRepositoryRenamed)
 	if !slices.Equal(ren.Names, []string{"RepositoryRenamed"}) || !ren.ReplayFromEpoch {
 		t.Fatalf("repository renamed: %+v", ren)
+	}
+	// pd-project-lifecycle replays the whole log: pd_project has no other source.
+	proj := listener(t, ls, "pd-project-lifecycle")
+	if !slices.Equal(proj.Names, []string{"ProjectCreated", "ProjectChanged", "ProjectDeleted"}) || !proj.ReplayFromEpoch {
+		t.Fatalf("project lifecycle: %+v", proj)
 	}
 	cert := listener(t, ls, ConsumerCertificateRollout)
 	if !slices.Equal(cert.Names, []string{"CertificateIssued", "CertificateExpiring"}) || cert.ReplayFromEpoch {

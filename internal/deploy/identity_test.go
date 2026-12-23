@@ -78,6 +78,7 @@ func TestASlugTheDirectoryCouldNotResolveIsKeptAndStillListsUnderTheUuid(t *test
 		http.Error(w, "qits-projects is down", http.StatusBadGateway)
 	})
 	h.spec("2026.903.301", "routes: /slug\n")
+	h.seedProject(uuid, "proj-3082", true) // its ProjectCreated was read, so the listing is not needed
 
 	h.announce(rel{app: "repo-req-slug-down", version: "2026.903.301", project: "proj-3082"})
 	reqs := h.requests("repo-req-slug-down")

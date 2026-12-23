@@ -19,6 +19,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/deploy"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/egress"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/hostclaims"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/projects"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/splitcheck"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
@@ -64,6 +65,7 @@ func ownPacts(t *testing.T) []contracts.ConsumerPact {
 			Listeners: []contracts.CatchUpListener{
 				{ConsumerID: bus.ConsumerSoftwareReleased, Names: []string{"SoftwareRelease"}},
 				{ConsumerID: bus.ConsumerRepositoryRenamed, Names: []string{"RepositoryRenamed"}},
+				{ConsumerID: projects.Consumer, Names: projects.Events, ReplayFromEpoch: true},
 				{ConsumerID: bus.ConsumerCertificateRollout, Names: []string{"CertificateIssued", "CertificateExpiring"}},
 				{ConsumerID: certificate.ListenerID, Names: certificate.Events},
 			},

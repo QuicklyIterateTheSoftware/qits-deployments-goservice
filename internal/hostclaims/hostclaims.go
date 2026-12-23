@@ -4,12 +4,14 @@ package hostclaims
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/projects"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 	"qits.wohlben.eu/qits-integrations-golib/db"
@@ -31,12 +33,15 @@ type Deploying struct {
 	Service         string
 	EnvironmentID   string
 	ApplicationName string
-	Exposure        spec.Exposure
-	Hosts           []string
-	Ingress         spec.Ingress
-	PublicName      bool
-	TakesHostFrom   string
-	RenamedFrom     string
+	// Project is the slug of the project it belongs to, "" when that is not known: its host is then
+	// compared with those of every project.
+	Project       string
+	Exposure      spec.Exposure
+	Hosts         []string
+	Ingress       spec.Ingress
+	PublicName    bool
+	TakesHostFrom string
+	RenamedFrom   string
 }
 
 var platformLabels = map[string]string{
@@ -53,7 +58,10 @@ const (
 type Checker struct {
 	Pool   *db.Pool
 	Reader LabelReader
-	Log    *slog.Logger
+	// Projects finds the project of each application. Nil knows none, so a host may be claimed once
+	// on the whole platform.
+	Projects *projects.Directory
+	Log      *slog.Logger
 }
 
 func (c *Checker) log() *slog.Logger {
@@ -105,11 +113,22 @@ func (c *Checker) Refusals(ctx context.Context, deploying Deploying) ([]string, 
 		nameList = append(nameList, n)
 	}
 
-	added := Problems(ExtractClaims(after, envNames), nameList, deploying.ApplicationName)
+	slugs, err := c.projectSlugs(ctx, envNames)
+	if err != nil {
+		c.log().Warn("the projects of the running services could not be read", "error", err)
+		return nil, false
+	}
+	claimsAfter := withProjects(ExtractClaims(after, envNames), slugs)
+	for i, claim := range claimsAfter {
+		if claim.Application == deploying.ApplicationName && claim.Environment == envNames[deploying.EnvironmentID] {
+			claimsAfter[i].Project = deploying.Project
+		}
+	}
+	added := Problems(claimsAfter, nameList, deploying.ApplicationName)
 	if len(added) == 0 {
 		return []string{}, true
 	}
-	already := Problems(ExtractClaims(current, envNames), nameList, deploying.ApplicationName)
+	already := Problems(withProjects(ExtractClaims(current, envNames), slugs), nameList, deploying.ApplicationName)
 	alreadySet := make(map[string]bool, len(already))
 	for _, p := range already {
 		alreadySet[p] = true
@@ -128,8 +147,9 @@ func (c *Checker) Refusals(ctx context.Context, deploying Deploying) ([]string, 
 	return refusals, true
 }
 
-// Check implements POST /deployments/api/host-claims/check (HostPreflight).
-func (c *Checker) Check(ctx context.Context, repository, declaration string) (CheckResponse, error) {
+// Check implements POST /deployments/api/host-claims/check (HostPreflight). project names the
+// repository's project by id or slug; "" takes the one the application was deployed for before.
+func (c *Checker) Check(ctx context.Context, repository, project, declaration string) (CheckResponse, error) {
 	parsed, err := spec.Parse(declaration, ".config/qits/deployments.yml of "+repository)
 	if err != nil {
 		return CheckResponse{
@@ -144,6 +164,14 @@ func (c *Checker) Check(ctx context.Context, repository, declaration string) (Ch
 	}
 	problems := make([]string, 0)
 	for _, tier := range tiers {
+		slug, err := c.projectOf(ctx, project, appName, tier.ID)
+		if errors.Is(err, projects.ErrUndetermined) {
+			problems = append(problems, err.Error())
+			continue
+		}
+		if err != nil {
+			return CheckResponse{}, err
+		}
 		var hosts []string
 		if parsed.Host != "" {
 			hosts = []string{parsed.Host}
@@ -152,6 +180,7 @@ func (c *Checker) Check(ctx context.Context, repository, declaration string) (Ch
 			Service:         domain.WireAlias(tier.Name, appName),
 			EnvironmentID:   tier.ID,
 			ApplicationName: appName,
+			Project:         slug,
 			Exposure:        parsed.Exposure,
 			Hosts:           hosts,
 			Ingress:         parsed.Ingress,
@@ -169,6 +198,50 @@ func (c *Checker) Check(ctx context.Context, repository, declaration string) (Ch
 		Application: appName,
 		Problems:    problems,
 	}, nil
+}
+
+// projectOf is the project a declaration is checked for. An application that names none and was
+// never deployed has "": its host must then be free in every project.
+func (c *Checker) projectOf(ctx context.Context, named, application, environmentID string) (string, error) {
+	if c.Projects == nil {
+		return "", nil
+	}
+	if strings.TrimSpace(named) != "" {
+		p, err := c.Projects.Resolve(ctx, named)
+		return p.Slug, err
+	}
+	p, err := c.Projects.OfApplication(ctx, application, environmentID)
+	if errors.Is(err, projects.ErrUndetermined) {
+		return "", nil
+	}
+	return p.Slug, err
+}
+
+// projectSlugs is the project of each deployed application, by claimKey.
+func (c *Checker) projectSlugs(ctx context.Context, envNames map[string]string) (map[string]string, error) {
+	if c.Projects == nil {
+		return nil, nil
+	}
+	places, err := c.Projects.OfPlaces(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(places))
+	for place, slug := range places {
+		if env := envNames[place.EnvironmentID]; env != "" {
+			out[claimKey(env, place.Application)] = slug
+		}
+	}
+	return out, nil
+}
+
+func claimKey(environment, application string) string { return environment + "\n" + application }
+
+func withProjects(claims []HostClaim, slugs map[string]string) []HostClaim {
+	for i, claim := range claims {
+		claims[i].Project = slugs[claimKey(claim.Environment, claim.Application)]
+	}
+	return claims
 }
 
 // ApplicationName derives the deployed application name from repository and spec.
@@ -210,9 +283,16 @@ func (c *Checker) designatedEnvironments(ctx context.Context) ([]store.PdEnviron
 type HostClaim struct {
 	Environment   string
 	Application   string
+	Project       string // its slug, "" when not known
 	Host          string
 	Direct        bool
 	TakesHostFrom string
+}
+
+// sameProject reports whether two claims compete for a host. One whose project is not known
+// competes with every other.
+func sameProject(a, b HostClaim) bool {
+	return a.Project == b.Project || a.Project == "" || b.Project == ""
 }
 
 func linked(a, b HostClaim, host string) bool {
@@ -243,7 +323,7 @@ func ExtractClaims(services []domain.LabelledService, envNames map[string]string
 		if len(hosts) == 0 || env == "" {
 			continue
 		}
-		key := env + "\n" + app
+		key := claimKey(env, app)
 		if seen[key] {
 			continue
 		}
@@ -283,7 +363,7 @@ func Problems(claims []HostClaim, environmentNames []string, application string)
 			byApp[key] = claim
 		}
 	}
-	claimed := make(map[string]HostClaim)
+	claimed := make(map[string][]HostClaim) // the first claim of each project
 	var found []string
 	for _, app := range all {
 		raw := strings.TrimSpace(app.Host)
@@ -308,14 +388,19 @@ func Problems(claims []HostClaim, environmentNames []string, application string)
 			found = append(found, fmt.Sprintf("the host `%s` is %s's platform name, and %s claims it", host, owner, name))
 		}
 		key := app.Environment + "\n" + host
-		first, exists := claimed[key]
-		if !exists {
-			claimed[key] = app
-			continue
+		known := false
+		for _, first := range claimed[key] {
+			if !sameProject(first, app) {
+				continue
+			}
+			known = known || first.Project == app.Project
+			incumbent := first.Application
+			if incumbent != name && !linked(first, app, host) && (ours || incumbent == application) {
+				found = append(found, fmt.Sprintf("the %s host `%s` is claimed by both %s and %s", app.Environment, host, incumbent, name))
+			}
 		}
-		incumbent := first.Application
-		if incumbent != name && !linked(first, app, host) && (ours || incumbent == application) {
-			found = append(found, fmt.Sprintf("the %s host `%s` is claimed by both %s and %s", app.Environment, host, incumbent, name))
+		if !known {
+			claimed[key] = append(claimed[key], app)
 		}
 	}
 	return found

@@ -791,6 +791,7 @@ func newHarness(t *testing.T) *harness {
 		Log:            discardLog,
 	})
 	h.env = h.seedEnv("dev", true)
+	h.seedProject("proj-1", "proj-1", false)
 	return h
 }
 
@@ -799,6 +800,17 @@ func (h *harness) runsAs(self string) {
 	h.docker.self = self
 	h.driver = swarm.NewDriver(h.driver.Cfg, h.docker)
 	h.e.Driver = h.driver
+}
+
+// seedProject records a project as its lifecycle events do.
+func (h *harness) seedProject(id, slug string, environments bool) {
+	h.t.Helper()
+	if _, err := h.q.UpsertProject(h.ctx, store.UpsertProjectParams{
+		Slug: slug, ProjectID: id, Present: true, SupportsEnvironments: environments,
+		EventID: ids.New().String(), OccurredAt: time.Now().UTC(),
+	}); err != nil {
+		h.t.Fatal(err)
+	}
 }
 
 func (h *harness) seedEnv(name string, designated bool) store.PdEnvironment {
@@ -830,7 +842,8 @@ func (h *harness) spec(version, content string) {
 }
 
 type rel struct {
-	app, version, repo, project, repoName string
+	app, version, repo, project, repoName string // project defaults to the platform's own
+	noProject                             bool
 	runID, priority, qid                  *string
 	hold                                  bool
 	causation                             *string
@@ -841,9 +854,13 @@ func (h *harness) input(r rel) ReleaseInput {
 	if repo == "" {
 		repo = "repo-" + r.app
 	}
+	project := r.project
+	if project == "" && !r.noProject {
+		project = domain.PlatformProject
+	}
 	return ReleaseInput{
 		RunID:                     r.runID,
-		Repo:                      peers.RepositoryRef{RepoID: repo, ProjectID: r.project, RepoName: r.repoName},
+		Repo:                      peers.RepositoryRef{RepoID: repo, ProjectID: project, RepoName: r.repoName},
 		ApplicationName:           r.app,
 		Version:                   r.version,
 		Priority:                  r.priority,
@@ -949,6 +966,7 @@ type reqSeed struct {
 	hold                                                      bool
 	settled                                                   bool
 	depID                                                     string
+	noProject                                                 bool
 	pkg                                                       string
 }
 
@@ -967,9 +985,13 @@ func (h *harness) seedRequest(s reqSeed) store.PdDeploymentRequest {
 		now := time.Now().UTC()
 		settled = &now
 	}
+	project := s.project
+	if project == "" && !s.noProject {
+		project = domain.PlatformProject
+	}
 	row, err := h.q.InsertDeploymentRequest(h.ctx, store.InsertDeploymentRequestParams{
 		ID: ids.New().String(), ApplicationName: s.app, Version: s.version, EnvironmentID: env,
-		RepoID: strPtrOrNil(s.repo), ProjectID: strPtrOrNil(s.project), RepoName: strPtrOrNil(s.repoName),
+		RepoID: strPtrOrNil(s.repo), ProjectID: strPtrOrNil(project), RepoName: strPtrOrNil(s.repoName),
 		QualityGate: gate, CreatedAt: time.Now().UTC(), GateSettledAt: settled, DeployHold: s.hold,
 		ReleaseRequestQualifiedID: strPtrOrNil(s.qid), Variant: strPtrOrNil(s.variant),
 		DeploymentID: strPtrOrNil(s.depID), PackageName: strPtrOrNil(s.pkg),
@@ -1008,7 +1030,7 @@ func statusOf(t *testing.T, err error) int {
 }
 
 func busPayload(app, version string) bus.SoftwareReleasePayload {
-	return bus.SoftwareReleasePayload{RepoID: "repo-" + app, Version: version, PackageName: "qits/" + app}
+	return bus.SoftwareReleasePayload{RepoID: "repo-" + app, ProjectID: sp(domain.PlatformProject), Version: version, PackageName: "qits/" + app}
 }
 
 func shorten(t *testing.T, v *time.Duration, to time.Duration) {

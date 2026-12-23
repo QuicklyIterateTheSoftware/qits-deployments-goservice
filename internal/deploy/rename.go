@@ -77,6 +77,8 @@ type renameCutover struct {
 	row store.PdDeployment
 	// service is the name the runtime holds the predecessor under.
 	service string
+	// project is the successor's: a rename stays in its repository, so in its project.
+	project domain.Project
 	// firstDeploy: the successor has never been live in this tier, so it takes the settings.
 	firstDeploy bool
 }
@@ -280,7 +282,7 @@ func (e *Engine) predecessorSpec(ctx context.Context, tier store.PdEnvironment, 
 		CertificateReload: s.CertificateReload,
 	}
 	if e.Certs != nil && s.TLS != spec.TLSNone {
-		access.ServedHosts = e.Certs.ServedHosts("qits", tier.Name, deref(r.row.BrowserHost))
+		access.ServedHosts = e.Certs.ServedHosts(r.project, tier.Name, deref(r.row.BrowserHost))
 	}
 	imageRef := fmt.Sprintf("registry.qits.%s/%s/%s:%s", e.PlatformDomain, e.ImageRepository, pred, r.version())
 	return swarm.ServiceSpec{

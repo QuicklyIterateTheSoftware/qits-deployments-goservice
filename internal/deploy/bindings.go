@@ -106,6 +106,31 @@ func (e *Engine) projectSlug(ctx context.Context, project string) string {
 	return project
 }
 
+// projectOf is the project a deployment belongs to: the one its release names by id or slug, else
+// the one application was deployed for before.
+func (e *Engine) projectOf(ctx context.Context, named, application, environmentID string) (domain.Project, error) {
+	if strings.TrimSpace(named) == "" {
+		return e.ProjectDirectory.OfApplication(ctx, application, environmentID)
+	}
+	return e.ProjectDirectory.Resolve(ctx, named)
+}
+
+// projectOfRow is the project of a deployment on record, by the request of its release.
+func (e *Engine) projectOfRow(ctx context.Context, row store.PdDeployment) (domain.Project, error) {
+	q := store.New(e.Pool)
+	req, err := q.FindDeploymentRequestByDeploymentID(ctx, &row.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		// A redeploy or a rollback has no request of its own.
+		req, err = q.FindNewestDeploymentRequestForAppVersion(ctx, store.FindNewestDeploymentRequestForAppVersionParams{
+			ApplicationName: row.ApplicationName, Version: deref(row.Version),
+		})
+	}
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return domain.Project{}, err
+	}
+	return e.projectOf(ctx, deref(req.ProjectID), row.ApplicationName, deref(row.EnvironmentID))
+}
+
 // checkRepositoryBinding refuses a file whose application, or whose main
 // application for a variant, is bound to another repository, and a guarded
 // shared volume mounted by an application or from a repository that may not

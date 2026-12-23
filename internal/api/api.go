@@ -40,7 +40,7 @@ var (
 
 // HostChecker checks host claims for POST /deployments/api/host-claims/check.
 type HostChecker interface {
-	Check(ctx context.Context, repository, declaration string) (hostclaims.CheckResponse, error)
+	Check(ctx context.Context, repository, project, declaration string) (hostclaims.CheckResponse, error)
 }
 
 // SplitChecker returns the latest cached split check result for GET /deployments/api/split-check.
@@ -348,6 +348,7 @@ func (h *Handlers) Register(mux RouteMux) map[string]bool {
 		reg("POST /deployments/api/host-claims/check", RolesOpsAgentSy, false, func(w http.ResponseWriter, r *http.Request) error {
 			var req struct {
 				Repository  *string `json:"repository"`
+				Project     string  `json:"project"`
 				Declaration *string `json:"declaration"`
 			}
 			if err := decodeJSON(r, &req, false); err != nil {
@@ -356,7 +357,7 @@ func (h *Handlers) Register(mux RouteMux) map[string]bool {
 			if req.Repository == nil || strings.TrimSpace(*req.Repository) == "" || req.Declaration == nil {
 				return domain.BadRequest(`the body must be {"repository":"<name>","declaration":"<deployments.yml>"}`)
 			}
-			resp, err := h.HostChecker.Check(r.Context(), strings.TrimSpace(*req.Repository), *req.Declaration)
+			resp, err := h.HostChecker.Check(r.Context(), strings.TrimSpace(*req.Repository), strings.TrimSpace(req.Project), *req.Declaration)
 			if err != nil {
 				return err
 			}

@@ -35,6 +35,8 @@ type resolverRestore struct {
 	// declared is previous's own deployments.yml, nil when unreadable says why it could not be read.
 	declared   *spec.Spec
 	unreadable string
+	// project is previous's, whose names it serves; set with declared when that has a certificate.
+	project domain.Project
 	// cert is fetched only when the new release's certificate is not the kind previous declares.
 	cert *swarm.ResourceBinding
 }
@@ -50,6 +52,9 @@ func (e *Engine) planResolverRestore(ctx context.Context, tier store.PdEnvironme
 		return plan
 	}
 	declared, err := e.declaredBy(ctx, *plan.previous)
+	if err == nil && e.Certs != nil && declared.TLS != spec.TLSNone {
+		plan.project, err = e.projectOfRow(ctx, *plan.previous)
+	}
 	if err != nil {
 		plan.unreadable = err.Error()
 		e.log().Warn("could not read the configuration of the version a failed resolver would be put back to",
@@ -58,7 +63,7 @@ func (e *Engine) planResolverRestore(ctx context.Context, tier store.PdEnvironme
 	}
 	plan.declared = &declared
 	if e.Certs != nil && declared.TLS != spec.TLSNone && (current == nil || current.TLS != declared.TLS) {
-		hosts := e.Certs.ServedHosts("qits", tier.Name, deref(plan.previous.BrowserHost))
+		hosts := e.Certs.ServedHosts(plan.project, tier.Name, deref(plan.previous.BrowserHost))
 		if plan.cert, _, err = e.Certs.ForDeploy(ctx, appName, domain.WireAlias(tier.Name, appName), declared.TLS, hosts); err != nil {
 			e.log().Warn("could not fetch the certificate for a restore", "application", appName, "error", err)
 		}
@@ -244,7 +249,7 @@ func (e *Engine) restoredSpec(ctx context.Context, tier store.PdEnvironment, fai
 		restored.PublicClaimTableJSON, restored.PublicClaimDigest = failed.PublicClaimTableJSON, failed.PublicClaimDigest
 		restored.Resources = failed.Resources
 		if e.Certs != nil && s.TLS != spec.TLSNone {
-			restored.Access.ServedHosts = e.Certs.ServedHosts("qits", tier.Name, deref(previous.BrowserHost))
+			restored.Access.ServedHosts = e.Certs.ServedHosts(plan.project, tier.Name, deref(previous.BrowserHost))
 			restored.CertificateSerial = failed.CertificateSerial
 		}
 		restored.Undoes = &failed

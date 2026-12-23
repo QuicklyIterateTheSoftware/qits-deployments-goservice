@@ -1888,6 +1888,11 @@ components:
       properties:
         repository:
           type: string
+        project:
+          type: string
+          description: "The repository's project, by slug or id. Without it, the project\
+            \ the application was deployed for before; a new application's host is then\
+            \ compared with those of every project"
         declaration:
           type: string
     HostCheckResponse:

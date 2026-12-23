@@ -936,7 +936,7 @@ func (e *Engine) redeployOne(ctx context.Context, job redeployJob) {
 			"[not redeployed: the deployments.yml of "+job.appName+"@"+job.version+" could not be read: "+unreadable+"; nothing was changed]")
 		return
 	}
-	e.executeDeployment(ctx, job.depID, job.appName, job.tier, parsed, job.version, commitSha, deref(job.reqRow.Variant))
+	e.executeDeployment(ctx, job.depID, job.appName, job.tier, deref(job.reqRow.ProjectID), parsed, job.version, commitSha, deref(job.reqRow.Variant))
 }
 
 func (e *Engine) holdRedeploy(job redeployJob) {

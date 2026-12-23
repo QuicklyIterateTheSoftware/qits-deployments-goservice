@@ -23,6 +23,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/egress"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/hostclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/projects"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/projectslugs"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/reads"
@@ -154,10 +155,13 @@ type Engine struct {
 	Projects     *peers.ProjectsClient
 	// ProjectSlugs turns a release's project, named by UUID or slug, into the
 	// UUID a request stores; built from Projects when nil.
-	ProjectSlugs    *projectslugs.Slugs
-	Release         *peers.ReleaseClient
-	PlatformDomain  string
-	ImageRepository string
+	ProjectSlugs *projectslugs.Slugs
+	// ProjectDirectory finds the project whose names a deployment serves; built from Pool and
+	// ProjectSlugs when nil.
+	ProjectDirectory *projects.Directory
+	Release          *peers.ReleaseClient
+	PlatformDomain   string
+	ImageRepository  string
 	// PullRetryDelays are the waits between the attempts of an image pull that failed with an
 	// error (Java qits.deployments.pull-retry-delays, qits-3261): three waits, four attempts. A
 	// missing image and a refused credential are answers and are not retried. Nil pulls once.
@@ -204,6 +208,12 @@ func NewEngine(e *Engine) *Engine {
 	}
 	if e.ProjectSlugs == nil && e.Projects != nil {
 		e.ProjectSlugs = &projectslugs.Slugs{Directory: e.Projects, Log: e.Log}
+	}
+	if e.ProjectDirectory == nil {
+		e.ProjectDirectory = &projects.Directory{Pool: e.Pool, Slugs: e.ProjectSlugs}
+	}
+	if e.HostClaims != nil && e.HostClaims.Projects == nil {
+		e.HostClaims.Projects = e.ProjectDirectory
 	}
 	if e.Tips == nil {
 		e.Tips = &ReleaseTips{Pool: e.Pool}
@@ -564,7 +574,7 @@ func (e *Engine) processRelease(ctx context.Context, in ReleaseInput, heldRows [
 		for _, tier := range tiers {
 			depID, queued := e.queueForTier(ctx, in, appName, tier, parsed, commitSha, "")
 			if queued && depID != "" {
-				e.executeDeployment(ctx, depID, appName, tier, parsed, in.Version, commitSha, "")
+				e.executeDeployment(ctx, depID, appName, tier, in.Repo.ProjectID, parsed, in.Version, commitSha, "")
 			}
 		}
 	}
@@ -600,7 +610,7 @@ func (e *Engine) processRelease(ctx context.Context, in ReleaseInput, heldRows [
 		for _, tier := range tiers {
 			depID, queued := e.queueForTier(ctx, in, vApp, tier, vSpec, vBlob.CommitSha, variant)
 			if queued && depID != "" {
-				e.executeDeployment(ctx, depID, vApp, tier, vSpec, in.Version, vBlob.CommitSha, variant)
+				e.executeDeployment(ctx, depID, vApp, tier, in.Repo.ProjectID, vSpec, in.Version, vBlob.CommitSha, variant)
 			}
 		}
 	}
@@ -751,7 +761,8 @@ func causedBy(ctx context.Context, cause *string) context.Context {
 	return httpx.WithCausation(ctx, deref(cause))
 }
 
-func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, tier store.PdEnvironment, s spec.Spec, version, commitSha, variant string) {
+// executeDeployment deploys one row. projectNamed is the project its release names, by id or slug.
+func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, tier store.PdEnvironment, projectNamed string, s spec.Spec, version, commitSha, variant string) {
 	q := store.New(e.Pool)
 	row, err := q.GetDeploymentByID(ctx, depID)
 	if err != nil || row.Status != "QUEUED" {
@@ -814,6 +825,13 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 		return
 	}
 
+	// The project's names are what the service serves, so without it nothing is deployed (qits-4991).
+	project, err := e.projectOf(ctx, projectNamed, appName, tier.ID)
+	if err != nil {
+		fail("FAILED", "["+err.Error()+"; nothing was changed]")
+		return
+	}
+
 	// The rename cutover (qits-4310): everything that can refuse a rename is asked first, while
 	// nothing has been transferred, provisioned, pulled or stopped.
 	predecessor := renamedPredecessorOf(appName, s)
@@ -844,6 +862,10 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 				return
 			}
 		}
+	}
+
+	if rename != nil {
+		rename.project = project
 	}
 
 	var resolved []resources.Resolved
@@ -944,6 +966,7 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 			Service:         serviceName,
 			EnvironmentID:   tier.ID,
 			ApplicationName: appName,
+			Project:         project.Slug,
 			Exposure:        s.Exposure,
 			Hosts:           hosts,
 			Ingress:         s.Ingress,
@@ -960,7 +983,7 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 	var servedHosts []string
 	var certSerial string
 	if e.Certs != nil && s.TLS != spec.TLSNone {
-		servedHosts = e.Certs.ServedHosts("qits", tier.Name, host)
+		servedHosts = e.Certs.ServedHosts(project, tier.Name, host)
 		certBind, serial, err := e.Certs.ForDeploy(ctx, appName, serviceName, s.TLS, servedHosts)
 		if err != nil {
 			fail("FAILED", err.Error())
@@ -1695,7 +1718,7 @@ func (e *Engine) ApproveRequest(ctx context.Context, id, actor string) (Deployme
 		return DeploymentRequestDetailResponse{}, err
 	}
 	e.Enqueue(func(wctx context.Context) {
-		e.executeDeployment(wctx, depID, r.ApplicationName, tier, parsed, r.Version, commitSha, deref(r.Variant))
+		e.executeDeployment(wctx, depID, r.ApplicationName, tier, deref(r.ProjectID), parsed, r.Version, commitSha, deref(r.Variant))
 	})
 	e.HoldIssues.Nudge()
 	_ = depRow

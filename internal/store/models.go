@@ -125,6 +125,15 @@ type PdOwedRelease struct {
 	ReleaseRequestQualifiedID *string
 }
 
+type PdProject struct {
+	Slug                 string
+	ProjectID            string
+	Present              bool
+	SupportsEnvironments bool
+	EventID              string
+	OccurredAt           time.Time
+}
+
 type PdPublicClaimTable struct {
 	ID          string
 	Version     int64

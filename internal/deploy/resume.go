@@ -410,7 +410,11 @@ func (e *Engine) restoreResolverOf(ctx context.Context, a adoptedRow) string {
 		failed.ExtraEnv, failed.SecretEnvKeys, failed.Resources = a.spec.ExtraEnv, a.spec.SecretEnvKeys, a.spec.Resources
 		failed.TrustAnchorsPEM, failed.TrustAnchorsDigest = a.spec.TrustAnchorsPEM, a.spec.TrustAnchorsDigest
 		if e.Certs != nil && declared.TLS != "" {
-			failed.Access.ServedHosts = e.Certs.ServedHosts("qits", a.tier.Name, deref(a.row.BrowserHost))
+			project, err := e.projectOfRow(ctx, a.row)
+			if err != nil {
+				e.log().Warn("the names of a failed resolver are unknown to its restore", "application", a.row.ApplicationName, "error", err)
+			}
+			failed.Access.ServedHosts = e.Certs.ServedHosts(project, a.tier.Name, deref(a.row.BrowserHost))
 		}
 	} else if plan.previous != nil && plan.declared == nil &&
 		!e.Driver.CanRevertTo(ctx, a.spec.ServiceName, plan.previous.ID) {

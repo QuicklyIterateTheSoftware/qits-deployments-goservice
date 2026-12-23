@@ -10,6 +10,7 @@ import (
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/certs"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/projects"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 	"qits.wohlben.eu/qits-eventstream-golib"
 	"qits.wohlben.eu/qits-integrations-golib/db"
@@ -48,7 +49,7 @@ type RepositoryRenamedPayload struct {
 	NewName      string `json:"newName"`
 }
 
-// Subscribers constructs the 3 durable eventstream listeners.
+// Subscribers constructs the 4 durable eventstream listeners.
 func Subscribers(
 	pool *db.Pool,
 	releases ReleaseReceiver,
@@ -100,6 +101,7 @@ func Subscribers(
 				})
 			},
 		},
+		projects.Listener(pool, log),
 		{
 			ConsumerID:      ConsumerCertificateRollout,
 			Names:           []string{"CertificateIssued", "CertificateExpiring"},

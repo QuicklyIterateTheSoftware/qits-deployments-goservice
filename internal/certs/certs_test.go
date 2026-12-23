@@ -161,28 +161,31 @@ func holder(service, serial string) domain.LabelledService {
 
 func TestServedHosts(t *testing.T) {
 	m := &Manager{PlatformDomain: "wohlben.eu"}
+	platform, tiered, single := domain.Project{Slug: "qits"}, domain.Project{Slug: "acme", Environments: true}, domain.Project{Slug: "nodes"}
 	cases := []struct {
-		project, env, host string
-		want               []string
+		project   domain.Project
+		env, host string
+		want      []string
 	}{
-		// A platform service serves one name.
-		{"qits", "dev", "registry", []string{"registry.qits.wohlben.eu"}},
-		{"qits", "dev", "landing", []string{"qits.wohlben.eu"}},
-		// Another project also serves the environment form.
-		{"acme", "dev", "ci", []string{"ci.acme.wohlben.eu", "ci.dev.acme.wohlben.eu"}},
-		{"acme", "dev", "landing", []string{"acme.wohlben.eu", "dev.acme.wohlben.eu"}},
-		// A blank project is the platform's own; another project without an environment serves one.
-		{" ", "dev", "ci", []string{"ci.qits.wohlben.eu"}},
-		{"acme", " ", "ci", []string{"ci.acme.wohlben.eu"}},
-		// No host label: nothing is served.
-		{"acme", "dev", " ", nil},
+		{platform, "dev", "registry", []string{"registry.qits.wohlben.eu"}},
+		{platform, "dev", "landing", []string{"qits.wohlben.eu"}},
+		// A project has environments unless it states otherwise, and qits-dns then gives its
+		// services no name without one.
+		{tiered, "dev", "ci", []string{"ci.dev.acme.wohlben.eu"}},
+		{tiered, "dev", "landing", []string{"dev.acme.wohlben.eu"}},
+		{single, "dev", "api", []string{"api.nodes.wohlben.eu"}},
+		{single, "dev", "landing", []string{"nodes.wohlben.eu"}},
+		// No project, no environment where the name needs one, no host label: nothing is served.
+		{domain.Project{}, "dev", "ci", nil},
+		{tiered, " ", "ci", nil},
+		{platform, "dev", " ", nil},
 	}
 	for _, c := range cases {
 		if got := m.ServedHosts(c.project, c.env, c.host); !reflect.DeepEqual(got, c.want) {
-			t.Errorf("ServedHosts(%q, %q, %q) = %v, want %v", c.project, c.env, c.host, got, c.want)
+			t.Errorf("ServedHosts(%+v, %q, %q) = %v, want %v", c.project, c.env, c.host, got, c.want)
 		}
 	}
-	if got := (&Manager{PlatformDomain: "  "}).ServedHosts("qits", "dev", "ci"); got != nil {
+	if got := (&Manager{PlatformDomain: "  "}).ServedHosts(platform, "dev", "ci"); got != nil {
 		t.Errorf("no domain must serve nothing, got %v", got)
 	}
 }

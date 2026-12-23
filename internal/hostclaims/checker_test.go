@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/projects"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 	"qits.wohlben.eu/qits-deployments-goservice/migrations"
@@ -117,7 +118,7 @@ func (p preflight) declaration(extra string) string {
 func TestCheckAHostAnotherApplicationHoldsIsTheDeploysRefusal(t *testing.T) {
 	p := newPreflight(t)
 	c, _ := newChecker(p.pool, &fakeReader{ok: true, services: []domain.LabelledService{p.serving("qits-projects-goservice", p.host, "")}})
-	res, err := c.Check(context.Background(), "qits-projects-service", p.declaration("application: qits-projects\n"))
+	res, err := c.Check(context.Background(), "qits-projects-service", "", p.declaration("application: qits-projects\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +131,7 @@ func TestCheckAHostAnotherApplicationHoldsIsTheDeploysRefusal(t *testing.T) {
 func TestCheckAFreeHostPasses(t *testing.T) {
 	p := newPreflight(t)
 	c, _ := newChecker(p.pool, &fakeReader{ok: true, services: []domain.LabelledService{p.serving("qits-other", "other-"+p.host, "")}})
-	res, err := c.Check(context.Background(), "qits-projects-service", p.declaration("application: qits-projects\n"))
+	res, err := c.Check(context.Background(), "qits-projects-service", "", p.declaration("application: qits-projects\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +143,7 @@ func TestCheckAFreeHostPasses(t *testing.T) {
 func TestCheckTheApplicationsOwnServiceIsNoCollision(t *testing.T) {
 	p := newPreflight(t)
 	c, _ := newChecker(p.pool, &fakeReader{ok: true, services: []domain.LabelledService{p.serving("qits-projects", p.host, "")}})
-	res, err := c.Check(context.Background(), "qits-projects-service", p.declaration("application: qits-projects\n"))
+	res, err := c.Check(context.Background(), "qits-projects-service", "", p.declaration("application: qits-projects\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +153,7 @@ func TestCheckTheApplicationsOwnServiceIsNoCollision(t *testing.T) {
 func TestCheckALinkedTakeoverPassesAsAtDeploy(t *testing.T) {
 	p := newPreflight(t)
 	c, _ := newChecker(p.pool, &fakeReader{ok: true, services: []domain.LabelledService{p.serving("qits-projects", p.host, "")}})
-	res, err := c.Check(context.Background(), "qits-projects-goservice", p.declaration("takes_host_from: qits-projects\n"))
+	res, err := c.Check(context.Background(), "qits-projects-goservice", "", p.declaration("takes_host_from: qits-projects\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +165,7 @@ func TestCheckALinkedTakeoverPassesAsAtDeploy(t *testing.T) {
 
 func TestCheckAFileThatDoesNotParseIsAProblem(t *testing.T) {
 	c, _ := newChecker(nil, &fakeReader{ok: true})
-	res, err := c.Check(context.Background(), "qits-broken", "routes: [not a list\nunknown_key: 1\n")
+	res, err := c.Check(context.Background(), "qits-broken", "", "routes: [not a list\nunknown_key: 1\n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +177,7 @@ func TestCheckAFileThatDoesNotParseIsAProblem(t *testing.T) {
 func TestCheckAnUnreadableRuntimeChecksNothing(t *testing.T) {
 	p := newPreflight(t)
 	c, _ := newChecker(p.pool, &fakeReader{ok: false})
-	_, err := c.Check(context.Background(), "qits-projects-service", p.declaration(""))
+	_, err := c.Check(context.Background(), "qits-projects-service", "", p.declaration(""))
 	var he *domain.HTTPError
 	if !errors.As(err, &he) || he.Status != http.StatusServiceUnavailable {
 		t.Fatalf("err = %v, want 503", err)
@@ -187,7 +188,7 @@ func TestCheckWithoutADesignatedEnvironmentChecksNothing(t *testing.T) {
 	pool := openPool(t)
 	createEnvironment(t, pool, "plain", false)
 	c, _ := newChecker(pool, &fakeReader{ok: false})
-	res, err := c.Check(context.Background(), "qits-x", "host: x\nroutes: /x\nexposure: private\n")
+	res, err := c.Check(context.Background(), "qits-x", "", "host: x\nroutes: /x\nexposure: private\n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +201,7 @@ func TestCheckADatabaseThatCannotBeReadIsAnError(t *testing.T) {
 	pool := openPool(t)
 	pool.Close()
 	c, _ := newChecker(pool, &fakeReader{ok: true})
-	if _, err := c.Check(context.Background(), "qits-x", "host: x\nroutes: /x\nexposure: private\n"); err == nil {
+	if _, err := c.Check(context.Background(), "qits-x", "", "host: x\nroutes: /x\nexposure: private\n"); err == nil {
 		t.Fatal("expected the store error")
 	}
 	// Refusals reads the environments too, and checks nothing when it cannot.
@@ -427,5 +428,44 @@ func TestClashWithoutReadableLabelsChecksNothing(t *testing.T) {
 	}
 	if noReader.log() != slog.Default() {
 		t.Fatal("default logger expected")
+	}
+}
+
+func TestCheckAHostIsComparedWithinItsProject(t *testing.T) {
+	p := newPreflight(t)
+	ctx := context.Background()
+	q := store.New(p.pool)
+	if _, err := p.pool.Exec(ctx, "TRUNCATE pd_project, pd_deployment, pd_deployment_request"); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().UTC()
+	for _, slug := range []string{"acme", "nodes"} {
+		if _, err := q.UpsertProject(ctx, store.UpsertProjectParams{Slug: slug, ProjectID: "p-" + slug, Present: true, EventID: "e", OccurredAt: at}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dep, named := ids.New().String(), "p-acme"
+	if _, err := q.InsertDeployment(ctx, store.InsertDeploymentParams{ID: dep, ApplicationName: "acme-site", EnvironmentID: &p.envID, Status: "ACTIVE", CreatedAt: at}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.InsertDeploymentRequest(ctx, store.InsertDeploymentRequestParams{ID: ids.New().String(), ApplicationName: "acme-site", Version: "1",
+		EnvironmentID: &p.envID, ProjectID: &named, QualityGate: "MET", DeploymentID: &dep, CreatedAt: at}); err != nil {
+		t.Fatal(err)
+	}
+	c, _ := newChecker(p.pool, &fakeReader{ok: true, services: []domain.LabelledService{p.serving("acme-site", p.host, "")}})
+	c.Projects = &projects.Directory{Pool: p.pool}
+	clash := []string{"the " + p.envName + " host `" + p.host + "` is claimed by both acme-site and new-site"}
+	for project, want := range map[string][]string{
+		"nodes":  nil,
+		"acme":   clash,
+		"p-acme": clash,
+		"":       clash, // a new application whose project nobody named
+		"nobody": {"the project of this deployment cannot be determined: no project nobody is known"},
+	} {
+		res, err := c.Check(ctx, "new-site", project, p.declaration(""))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Run("project "+project, func(t *testing.T) { eq(t, res.Problems, want) })
 	}
 }

@@ -108,13 +108,14 @@ type fakeHostChecker struct {
 	resp      hostclaims.CheckResponse
 	err       error
 	gotRepo   string
+	gotProj   string
 	gotDecl   string
 	callCount int
 }
 
-func (f *fakeHostChecker) Check(_ context.Context, repository, declaration string) (hostclaims.CheckResponse, error) {
+func (f *fakeHostChecker) Check(_ context.Context, repository, project, declaration string) (hostclaims.CheckResponse, error) {
 	f.callCount++
-	f.gotRepo, f.gotDecl = repository, declaration
+	f.gotRepo, f.gotProj, f.gotDecl = repository, project, declaration
 	return f.resp, f.err
 }
 

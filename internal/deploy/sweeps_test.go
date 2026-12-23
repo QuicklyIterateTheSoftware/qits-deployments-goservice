@@ -513,7 +513,7 @@ func (h *harness) seedOrphan(s owedSeed) string {
 	for i := 0; i < max(1, s.attempts); i++ {
 		if _, err := h.q.UpsertOwedRelease(h.ctx, store.UpsertOwedReleaseParams{
 			ID: ids.New().String(), EventID: eventID, ApplicationName: s.app, Version: s.version, PackageName: &pkg,
-			RepoID: sp("repo-" + s.app), RepoName: sp(s.app), AcceptedBy: sp("dead-instance"), AcceptedAt: time.Now().UTC(),
+			RepoID: sp("repo-" + s.app), ProjectID: sp(domain.PlatformProject), RepoName: sp(s.app), AcceptedBy: sp("dead-instance"), AcceptedAt: time.Now().UTC(),
 			Priority: s.priority, DeployHold: s.hold, ReleaseRequestQualifiedID: s.qid, CausationID: &eventID,
 		}); err != nil {
 			h.t.Fatal(err)

@@ -229,7 +229,7 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 	publicSvc.QueueRedeploy = engine.QueueRedeployLive
 	certMgr.QueueRedeploy = engine.QueueRedeployLive
 
-	// Build eventstream bus with TLS cert listener + 3 durable listeners.
+	// Build eventstream bus with TLS cert listener + 4 durable listeners.
 	listeners := bus.Subscribers(pool, engine, certMgr, telemetry.Logger("subscribers"))
 	if certHolder != nil {
 		listeners = append(listeners, certificate.Listener(certHolder))

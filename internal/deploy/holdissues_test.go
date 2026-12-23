@@ -159,7 +159,7 @@ func TestANewerReleaseSupersedesTheHeldOneAndAnOvertakenHoldFilesNothing(t *test
 	h.seedRequest(reqSeed{app: "qits-y", version: "1.0.0", repo: "r", project: "p", gate: "UNMET", hold: true})
 	h.seedRequest(reqSeed{app: "qits-y", version: "1.0.1", repo: "r", project: "p", settled: true})
 	// ...and neither does one without a project.
-	h.seedRequest(reqSeed{app: "qits-z", version: "1.0.0", repo: "r", gate: "UNMET", hold: true})
+	h.seedRequest(reqSeed{app: "qits-z", version: "1.0.0", repo: "r", noProject: true, gate: "UNMET", hold: true})
 	h.e.HoldIssues.Sweep(h.ctx)
 	if len(desk.opened) != 1 {
 		t.Fatalf("opened %v", desk.opened)

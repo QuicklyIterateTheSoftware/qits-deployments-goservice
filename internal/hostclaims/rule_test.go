@@ -224,3 +224,23 @@ func TestApplicationName(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+func TestProblemsAHostIsClaimedOncePerProject(t *testing.T) {
+	claim := func(app, project string) HostClaim {
+		return HostClaim{Environment: "dev", Application: app, Project: project, Host: "landing"}
+	}
+	both := func(a, b string) string { return "the dev host `landing` is claimed by both " + a + " and " + b }
+	for name, c := range map[string]struct {
+		claims []HostClaim
+		want   []string
+	}{
+		"two projects":   {[]HostClaim{claim("a", "acme"), claim("x", "nodes")}, nil},
+		"one project":    {[]HostClaim{claim("a", "acme"), claim("b", "nodes"), claim("x", "nodes")}, []string{both("b", "x")}},
+		"not known":      {[]HostClaim{claim("a", ""), claim("x", "nodes")}, []string{both("a", "x")}},
+		"ours not known": {[]HostClaim{claim("a", "acme"), claim("x", "")}, []string{both("a", "x")}},
+		"behind one that is not known": {[]HostClaim{claim("a", ""), claim("b", "nodes"), claim("x", "nodes")},
+			[]string{both("a", "x"), both("b", "x")}},
+	} {
+		t.Run(name, func(t *testing.T) { eq(t, Problems(c.claims, []string{"dev"}, "x"), c.want) })
+	}
+}
