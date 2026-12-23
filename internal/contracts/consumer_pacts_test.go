@@ -155,14 +155,13 @@ func newProviderFront(t *testing.T) *providerFront {
 			return
 		}
 		// Inject claims matching Java SuiteBearers.forRequest unless gateOn with no auth header.
+		// With the gate on, the backend's own token check answers.
+		if gateOn {
+			proxy.ServeHTTP(w, r)
+			return
+		}
 		authHeader := r.Header.Get("Authorization")
 		if authHeader == "" {
-			if gateOn {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusUnauthorized)
-				_, _ = w.Write([]byte(`{"message":"authentication required"}`))
-				return
-			}
 			r = r.WithContext(auth.WithClaims(r.Context(), defaultClaimsFor(r.Method, r.URL.Path)))
 		} else {
 			r = r.WithContext(auth.WithClaims(r.Context(), &auth.Claims{
@@ -219,6 +218,10 @@ func (f *providerFront) setUp(t testing.TB, state string) (params map[string]str
 	}()
 	b := newStateBackend(f.scope, nil)
 	p, gateOn := seedProviderState(f.scope, b, state)
+	if gateOn {
+		validator, _ := newRoleIdp(f.scope)
+		b = newStateBackend(f.scope, validator)
+	}
 	target, err := url.Parse(b.srv.URL)
 	if err != nil {
 		return nil, err

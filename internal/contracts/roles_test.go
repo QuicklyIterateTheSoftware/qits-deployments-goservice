@@ -39,7 +39,7 @@ func TestRoles(t *testing.T) {
 
 // newRoleIdp is an idp with one key: the validator that trusts it, and the Authorization header of
 // a caller holding exactly the given roles.
-func newRoleIdp(t *testing.T) (*auth.Validator, func(t *testing.T, roles ...string) string) {
+func newRoleIdp(t testing.TB) (*auth.Validator, func(t *testing.T, roles ...string) string) {
 	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
