@@ -147,7 +147,7 @@ func (q *Queries) ListEndpointPlaces(ctx context.Context) ([]ListEndpointPlacesR
 
 const listEndpoints = `-- name: ListEndpoints :many
 SELECT p.id, p.environment_id, e.name AS environment_name, p.project_slug, p.application_name, p.kind,
-       p.target, p.cookies, p.deployed, p.refused, p.declared_at,
+       p.target, p.cookies, p.container_port, p.deployed, p.refused, p.declared_at,
        d.approved, d.decided_by, d.decided_at,
        EXISTS (
            SELECT 1
@@ -170,6 +170,7 @@ type ListEndpointsRow struct {
 	Kind            string
 	Target          string
 	Cookies         []string
+	ContainerPort   *int32
 	Deployed        bool
 	Refused         *string
 	DeclaredAt      time.Time
@@ -198,6 +199,7 @@ func (q *Queries) ListEndpoints(ctx context.Context) ([]ListEndpointsRow, error)
 			&i.Kind,
 			&i.Target,
 			&i.Cookies,
+			&i.ContainerPort,
 			&i.Deployed,
 			&i.Refused,
 			&i.DeclaredAt,
@@ -266,6 +268,50 @@ func (q *Queries) ListRefusedEndpointDeclarations(ctx context.Context) ([]ListRe
 	return items, nil
 }
 
+const listRepositoriesDeployedAs = `-- name: ListRepositoriesDeployedAs :many
+SELECT r.repo_id, r.project_id, r.repo_name
+FROM pd_deployment d
+JOIN pd_deployment_request r ON r.deployment_id = d.id
+WHERE d.application_name = $1 AND d.environment_id = $2
+  AND d.id <> $3
+  AND d.status IN ('ACTIVE', 'SCALED_TO_ZERO', 'GONE', 'DECOMMISSIONED', 'SUPERSEDED')
+GROUP BY r.repo_id, r.project_id, r.repo_name
+ORDER BY max(d.seq) DESC
+`
+
+type ListRepositoriesDeployedAsParams struct {
+	ApplicationName string
+	EnvironmentID   *string
+	But             string
+}
+
+type ListRepositoriesDeployedAsRow struct {
+	RepoID    *string
+	ProjectID *string
+	RepoName  *string
+}
+
+// The repositories whose releases have run as an application, the last one first.
+func (q *Queries) ListRepositoriesDeployedAs(ctx context.Context, arg ListRepositoriesDeployedAsParams) ([]ListRepositoriesDeployedAsRow, error) {
+	rows, err := q.db.Query(ctx, listRepositoriesDeployedAs, arg.ApplicationName, arg.EnvironmentID, arg.But)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListRepositoriesDeployedAsRow
+	for rows.Next() {
+		var i ListRepositoriesDeployedAsRow
+		if err := rows.Scan(&i.RepoID, &i.ProjectID, &i.RepoName); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockEndpoints = `-- name: LockEndpoints :exec
 SELECT pg_advisory_xact_lock(hashtext('pd_endpoint'))
 `
@@ -277,9 +323,10 @@ func (q *Queries) LockEndpoints(ctx context.Context) error {
 }
 
 const upsertEndpoint = `-- name: UpsertEndpoint :exec
-INSERT INTO pd_endpoint (id, environment_id, project_slug, application_name, kind, target, cookies, deployed, refused, declared_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-ON CONFLICT (id) DO UPDATE SET deployed = excluded.deployed, refused = excluded.refused
+INSERT INTO pd_endpoint (id, environment_id, project_slug, application_name, kind, target, cookies, deployed, refused, declared_at, container_port)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+ON CONFLICT (id) DO UPDATE
+    SET deployed = excluded.deployed, refused = excluded.refused, container_port = excluded.container_port
 `
 
 type UpsertEndpointParams struct {
@@ -293,6 +340,7 @@ type UpsertEndpointParams struct {
 	Deployed        bool
 	Refused         *string
 	DeclaredAt      time.Time
+	ContainerPort   *int32
 }
 
 func (q *Queries) UpsertEndpoint(ctx context.Context, arg UpsertEndpointParams) error {
@@ -307,6 +355,7 @@ func (q *Queries) UpsertEndpoint(ctx context.Context, arg UpsertEndpointParams) 
 		arg.Deployed,
 		arg.Refused,
 		arg.DeclaredAt,
+		arg.ContainerPort,
 	)
 	return err
 }

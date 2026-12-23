@@ -202,7 +202,7 @@ func TestAVersionIsNotPartOfAnEndpoint(t *testing.T) {
 	h.declares("one", "1.0.0", "proj-1", "", joinPath)
 	first := h.listed().Endpoints
 	h.declares("one", "1.0.1", "proj-1", "", joinPath)
-	if second := h.listed().Endpoints; len(first) != 1 || len(second) != 1 || first[0].ID != second[0].ID || !first[0].DeclaredAt.Equal(second[0].DeclaredAt) {
+	if second := h.listed().Endpoints; len(first) != 1 || len(second) != 1 || first[0].ID != second[0].ID || !first[0].DeclaredAt.Equal(*second[0].DeclaredAt) {
 		t.Fatalf("%+v, then %+v", first, second)
 	}
 	h.declares("one", "1.0.2", "proj-1", "", joinPath+"    cookies: [state]\n")

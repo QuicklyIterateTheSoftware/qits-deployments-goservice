@@ -113,6 +113,7 @@ type PdEndpoint struct {
 	Deployed        bool
 	Refused         *string
 	DeclaredAt      time.Time
+	ContainerPort   *int32
 }
 
 type PdEndpointDecision struct {

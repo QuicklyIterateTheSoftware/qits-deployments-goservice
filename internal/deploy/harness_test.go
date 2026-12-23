@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -267,6 +268,11 @@ func (f *fakeDocker) answer(args []string) swarm.CmdResult {
 				svc.Image = args[i+1]
 			case "--replicas":
 				svc.Replicas, _ = strconv.Atoi(args[i+1])
+			case "--env-add":
+				k, _, _ := strings.Cut(args[i+1], "=")
+				svc.Env = append(withoutEnv(svc.Env, k), args[i+1])
+			case "--env-rm":
+				svc.Env = withoutEnv(svc.Env, args[i+1])
 			case "--label-add":
 				k, v, _ := strings.Cut(args[i+1], "=")
 				svc.Labels[k] = v
@@ -416,7 +422,12 @@ func (f *fakeDocker) settle(svc *fakeSvc, state string) {
 // revert is swarm putting the previous spec back.
 func (f *fakeDocker) revert(svc *fakeSvc) {
 	p := svc.Previous
-	svc.Image, svc.DeploymentID, svc.Labels, svc.TaskDep, svc.Previous = p.Image, p.DeploymentID, p.Labels, p.DeploymentID, nil
+	svc.Image, svc.DeploymentID, svc.Labels, svc.Env, svc.TaskDep, svc.Previous = p.Image, p.DeploymentID, p.Labels, p.Env, p.DeploymentID, nil
+}
+
+// withoutEnv is a copy of env without key.
+func withoutEnv(env []string, key string) []string {
+	return slices.DeleteFunc(slices.Clone(env), func(kv string) bool { return strings.HasPrefix(kv, key+"=") })
 }
 
 func (f *fakeDocker) put(name string, svc *fakeSvc) {

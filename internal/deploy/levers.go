@@ -610,6 +610,7 @@ func (e *Engine) executeRetire(ctx context.Context, appName string, tier store.P
 	if e.DBDrops != nil {
 		_ = e.DBDrops.MarkRetired(ctx, appName, tier.Name)
 	}
+	e.settleEndpoints(ctx)
 }
 
 // Decommission implements POST /deployments/api/applications/{applicationId}/decommission (synchronous 200).

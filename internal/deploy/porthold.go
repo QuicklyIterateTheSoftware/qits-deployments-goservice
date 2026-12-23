@@ -103,6 +103,23 @@ func portRefusal(ports []endpoints.Undecided) string {
 	return ""
 }
 
+// portsStillApproved asks again, right before a deployment opens its ports: a person may have refused
+// one during the image pull. It answers why the deployment must not go on.
+func (e *Engine) portsStillApproved(ctx context.Context, row store.PdDeployment, d endpoints.Deploying) string {
+	if len(d.Publishes) == 0 {
+		return ""
+	}
+	declared, err := e.declareEndpoints(ctx, d)
+	why := portRefusal(declared.Ports)
+	switch {
+	case err != nil:
+		why = portsUnknown(err)
+	case why == "" && len(declared.Ports) > 0:
+		why = e.holdForPorts(ctx, row, declared.Ports)
+	}
+	return strings.Replace(why, "; nothing was changed]", "; no service was changed]", 1)
+}
+
 func portHoldDetail(ports []endpoints.Undecided) string {
 	targets := make([]string, len(ports))
 	for i, p := range ports {

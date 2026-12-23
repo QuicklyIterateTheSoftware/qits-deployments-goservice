@@ -632,7 +632,7 @@ func (h *Handlers) Register(mux RouteMux) map[string]bool {
 					return err
 				}
 				if h.Deploy != nil {
-					h.Deploy.Enqueue(h.Deploy.SettlePortHolds)
+					h.Deploy.Enqueue(h.Deploy.SettleAnswer)
 				}
 				domain.WriteJSON(w, http.StatusOK, res)
 				return nil

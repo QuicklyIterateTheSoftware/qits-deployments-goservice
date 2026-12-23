@@ -876,6 +876,12 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 		fail("FAILED", "["+err.Error()+"; nothing was changed]")
 		return
 	}
+	if err := e.nameStillServed(ctx, row, tier); err != nil {
+		if !e.waitLater(ctx, row, tier, "[waiting until the public ingress has its new table: "+err.Error()+"]") {
+			fail("FAILED", "["+err.Error()+"; nothing was changed]")
+		}
+		return
+	}
 
 	// The rename cutover (qits-4310): everything that can refuse a rename is asked first, while
 	// nothing has been transferred, provisioned, pulled or stopped.
@@ -1109,6 +1115,10 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 	}
 
 	if e.Driver != nil && keptDetail == "" {
+		if why := e.portsStillApproved(ctx, row, deploying); why != "" {
+			fail("FAILED", why)
+			return
+		}
 		if svcSpec.PlacementNetwork != "" {
 			_ = e.Driver.EnsureNetwork(ctx, topology.NetworkInfo{Name: svcSpec.PlacementNetwork, EnvironmentID: tier.ID})
 		}
@@ -1236,9 +1246,7 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 	}
 	// ...and then the predecessor itself, every step after the frames.
 	e.retireAfterCutover(ctx, tier, appName, predecessor, serviceName, rename)
-	if e.Endpoints != nil {
-		e.Endpoints.Reconcile(ctx)
-	}
+	e.settleEndpoints(ctx)
 	if e.Egress != nil {
 		e.Egress.Reconcile(ctx)
 	}

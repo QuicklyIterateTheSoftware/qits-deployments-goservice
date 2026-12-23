@@ -2,6 +2,9 @@ package endpoints
 
 import (
 	"context"
+	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
@@ -22,14 +25,22 @@ type Shown struct {
 	Kind            string   `json:"kind"`
 	Target          string   `json:"target"`
 	Cookies         []string `json:"cookies"`
-	Deployed        bool     `json:"deployed"`
+	// ContainerPort is where a published port leads, null for a path and while it is not known.
+	ContainerPort *int `json:"containerPort"`
+	Deployed      bool `json:"deployed"`
+	// StillServed: the running public ingress serves the path, although it should not any more. It
+	// ends once the ingress has the new table. Null for a port, and when docker did not say.
+	StillServed *bool `json:"stillServed"`
 	// State is a person's answer: Waiting, Approved or Refused.
 	State     string     `json:"state"`
 	DecidedBy *string    `json:"decidedBy"`
 	DecidedAt *time.Time `json:"decidedAt"`
 	// Refused is why the application does not have it, null when nothing but the approval is missing.
-	Refused    *string   `json:"refused"`
-	DeclaredAt time.Time `json:"declaredAt"`
+	Refused *string `json:"refused"`
+	// Note is what else to know of the answer: that a parent path serves this one.
+	Note *string `json:"note"`
+	// DeclaredAt is null for a path that is still served and declared no more.
+	DeclaredAt *time.Time `json:"declaredAt"`
 }
 
 // RefusedFile is an application whose last release has an endpoints.yml that is invalid or could not
@@ -41,8 +52,80 @@ type RefusedFile struct {
 	ReadAt          time.Time `json:"readAt"`
 }
 
-// List is every declared endpoint and every refused file.
+// HandedPath is one path that a running public ingress serves.
+type HandedPath struct {
+	Environment, Project, Application, Path string
+	Cookies                                 []string
+}
+
+// List is every declared endpoint, every refused file and every path that the running public ingress
+// still serves without one.
 func (s *Service) List(ctx context.Context) (List, error) {
+	out, err := s.declared(ctx)
+	if err != nil {
+		return List{}, err
+	}
+	addNotes(out.Endpoints)
+	if s.Handed == nil {
+		return out, nil
+	}
+	handed, ok := s.Handed(ctx)
+	if !ok {
+		s.log().Warn("docker did not say what the public ingress serves, so the endpoints are listed without it")
+		return out, nil
+	}
+	still := make([]bool, len(out.Endpoints))
+	for i := range out.Endpoints {
+		if out.Endpoints[i].Kind == HTTPS {
+			out.Endpoints[i].StillServed = &still[i]
+		}
+	}
+	for _, h := range handed {
+		if i := slices.IndexFunc(out.Endpoints[:len(still)], func(e Shown) bool {
+			return e.Kind == HTTPS && e.EnvironmentName == h.Environment && e.ProjectSlug == h.Project && e.ApplicationName == h.Application &&
+				e.Target == h.Path && slices.Equal(e.Cookies, h.Cookies)
+		}); i >= 0 {
+			still[i] = !out.Endpoints[i].served()
+			continue
+		}
+		yes, why := true, h.Path+" is no longer declared like this, and still served until the public ingress has its new table"
+		out.Endpoints = append(out.Endpoints, Shown{
+			ID: "served:" + h.Project + ":" + h.Path, EnvironmentName: h.Environment, ProjectSlug: h.Project, ApplicationName: h.Application,
+			Kind: HTTPS, Target: h.Path, Cookies: append([]string{}, h.Cookies...), State: Waiting, StillServed: &yes, Refused: &why,
+		})
+	}
+	return out, nil
+}
+
+// addNotes says where the answer to a path is not the whole truth: an approved path serves everything
+// below it, whatever is answered to a longer path of the same service.
+func addNotes(list []Shown) {
+	for i := range list {
+		for j := range list {
+			parent, child := &list[i], &list[j]
+			if !parent.served() || child.Kind != HTTPS || child.served() || !strings.HasPrefix(child.Target, strings.TrimSuffix(parent.Target, "/")+"/") || child.Target == parent.Target ||
+				child.EnvironmentName != parent.EnvironmentName || child.ProjectSlug != parent.ProjectSlug || child.ApplicationName != parent.ApplicationName {
+				continue
+			}
+			child.note(fmt.Sprintf("%s is approved and serves %s too, so it is public all the same: refuse %s to close it", parent.Target, child.Target, parent.Target))
+			state := "waits for an answer"
+			if child.State == Refused {
+				state = "is refused"
+			}
+			parent.note(fmt.Sprintf("it serves %s too, which %s", child.Target, state))
+		}
+	}
+}
+
+func (e *Shown) note(s string) {
+	if e.Note != nil {
+		s = *e.Note + "; " + s
+	}
+	e.Note = &s
+}
+
+// declared is List as the tables have it.
+func (s *Service) declared(ctx context.Context) (List, error) {
 	out := List{Endpoints: []Shown{}, Refused: []RefusedFile{}}
 	q := store.New(s.Pool)
 	rows, err := q.ListEndpoints(ctx)
@@ -50,16 +133,7 @@ func (s *Service) List(ctx context.Context) (List, error) {
 		return List{}, err
 	}
 	for _, r := range rows {
-		decidedAt := r.DecidedAt
-		if decidedAt != nil {
-			utc := decidedAt.UTC()
-			decidedAt = &utc
-		}
-		out.Endpoints = append(out.Endpoints, Shown{
-			ID: r.ID, EnvironmentName: r.EnvironmentName, ProjectSlug: r.ProjectSlug, ApplicationName: r.ApplicationName,
-			Kind: r.Kind, Target: r.Target, Cookies: r.Cookies, Deployed: r.Deployed,
-			State: stateOf(r), DecidedBy: r.DecidedBy, DecidedAt: decidedAt, Refused: r.Refused, DeclaredAt: r.DeclaredAt.UTC(),
-		})
+		out.Endpoints = append(out.Endpoints, shownOf(r))
 	}
 	refused, err := q.ListRefusedEndpointDeclarations(ctx)
 	if err != nil {
@@ -69,4 +143,22 @@ func (s *Service) List(ctx context.Context) (List, error) {
 		out.Refused = append(out.Refused, RefusedFile{ApplicationName: r.ApplicationName, Version: r.Version, Reason: r.Refused, ReadAt: r.ReadAt.UTC()})
 	}
 	return out, nil
+}
+
+func shownOf(r store.ListEndpointsRow) Shown {
+	declaredAt := r.DeclaredAt.UTC()
+	e := Shown{
+		ID: r.ID, EnvironmentName: r.EnvironmentName, ProjectSlug: r.ProjectSlug, ApplicationName: r.ApplicationName,
+		Kind: r.Kind, Target: r.Target, Cookies: r.Cookies, Deployed: r.Deployed,
+		State: stateOf(r), DecidedBy: r.DecidedBy, Refused: r.Refused, DeclaredAt: &declaredAt,
+	}
+	if r.DecidedAt != nil {
+		utc := r.DecidedAt.UTC()
+		e.DecidedAt = &utc
+	}
+	if r.ContainerPort != nil {
+		port := int(*r.ContainerPort)
+		e.ContainerPort = &port
+	}
+	return e
 }
