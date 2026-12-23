@@ -47,15 +47,6 @@ FROM pd_deployment
 WHERE environment_id = $1
 ORDER BY seq DESC;
 
--- name: GetNewestDeploymentForPlace :one
-SELECT id, application_name, environment_id, commit_sha, run_id, status, container_name, detail,
-       created_at, finished_at, seq, causation_id, routes, upstream_port, navigation_label,
-       navigation_position, browser_host, navigation_entries, api_docs, version, interrupted, retired_settings
-FROM pd_deployment
-WHERE application_name = $1 AND environment_id = $2
-ORDER BY seq DESC
-LIMIT 1;
-
 -- name: ListAllDeploymentsDesc :many
 SELECT id, application_name, environment_id, commit_sha, run_id, status, container_name, detail,
        created_at, finished_at, seq, causation_id, routes, upstream_port, navigation_label,

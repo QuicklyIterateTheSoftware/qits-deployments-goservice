@@ -406,7 +406,7 @@ func (e *Engine) restoreResolverOf(ctx context.Context, a adoptedRow) string {
 	failed := a.spec
 	readCtx, cancel := context.WithTimeout(ctx, restorePlanTimeout)
 	defer cancel()
-	declared, err := e.declaredBy(readCtx, a.row)
+	declared, _, _, err := e.declaredBy(readCtx, a.row)
 	if err == nil {
 		failed = declaredSpec(a.row.ApplicationName, a.spec.ServiceName, a.tier, declared)
 		failed.DeploymentID, failed.CommitSha, failed.ImageRef = a.spec.DeploymentID, a.spec.CommitSha, a.spec.ImageRef

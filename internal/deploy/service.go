@@ -979,12 +979,10 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 		}
 	}
 
-	// 4. TLS certificate fetch.
-	var servedHosts []string
-	var certSerial string
+	// 4. Settings, names and claims, then the TLS certificate fetch.
+	svcSpec := e.specToDeploy(ctx, appName, tier, project, s, variant, commitSha)
 	if e.Certs != nil && s.TLS != spec.TLSNone {
-		servedHosts = e.Certs.ServedHosts(project, tier.Name, host)
-		certBind, serial, err := e.Certs.ForDeploy(ctx, appName, serviceName, s.TLS, servedHosts)
+		certBind, serial, err := e.Certs.ForDeploy(ctx, appName, serviceName, s.TLS, svcSpec.Access.ServedHosts)
 		if err != nil {
 			fail("FAILED", err.Error())
 			return
@@ -992,30 +990,23 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 		if certBind != nil {
 			resBindings = append(resBindings, *certBind)
 		}
-		certSerial = serial
+		svcSpec.CertificateSerial = serial
 	}
 	// Read before the update rewrites the label: a deployment that leaves tls: own drops its own
 	// certificate once it is live (qits-3417).
 	replacesOwn := e.Certs != nil && s.TLS != spec.TLSOwn && e.Certs.HoldsOwn(ctx, serviceName)
 
-	// 5. Settings & public claim table.
-	extraEnv, secretKeys := e.settingsFor(ctx, appName, tier.Name)
-	var pubTableJSON, pubDigest string
+	// 5. Public claim table.
 	if s.PublicName && e.PublicClaims != nil {
 		if tbl, err := e.PublicClaims.Current(ctx); err == nil {
 			envTbl := publicclaims.ForEnvironment(tbl, tier.Name)
 			raw, _ := json.Marshal(envTbl)
-			pubTableJSON = string(raw)
-			pubDigest = publicclaims.Digest(envTbl)
+			svcSpec.PublicClaimTableJSON = string(raw)
+			svcSpec.PublicClaimDigest = publicclaims.Digest(envTbl)
 		}
 	}
 
-	trustAnchorsPEM, trustAnchorsDigest := trustAnchors()
-
-	svcSpec := declaredSpec(appName, serviceName, tier, s)
-	svcSpec.Variant = variant
 	svcSpec.DeploymentID = depID
-	svcSpec.CommitSha = commitSha
 	svcSpec.ImageRef = imageRef
 	svcSpec.TakesOverPredecessor = rename != nil && rename.live
 	svcSpec.PrivateVolumeSources = volumeSources
@@ -1026,18 +1017,10 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 		ApiDocs:      s.ApiDocs,
 		Navigation:   s.Navigation,
 	}
-	svcSpec.Access.ServedHosts = servedHosts
 	svcSpec.Resources = resBindings
 	// Every declared resource was provisioned and the certificate fetched, so a resource key the
 	// service still carries beyond these is a leftover the update removes (qits-5000).
 	svcSpec.ResourcesComplete = e.Resources != nil || len(s.Resources) == 0
-	svcSpec.ExtraEnv = extraEnv
-	svcSpec.SecretEnvKeys = secretKeys
-	svcSpec.TrustAnchorsPEM = trustAnchorsPEM
-	svcSpec.TrustAnchorsDigest = trustAnchorsDigest
-	svcSpec.PublicClaimTableJSON = pubTableJSON
-	svcSpec.PublicClaimDigest = pubDigest
-	svcSpec.CertificateSerial = certSerial
 
 	_ = q.UpdateDeploymentContainerName(ctx, store.UpdateDeploymentContainerNameParams{
 		ID: depID, ContainerName: &serviceName,
@@ -1184,6 +1167,21 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 	if e.Egress != nil {
 		e.Egress.Reconcile(ctx)
 	}
+}
+
+// specToDeploy is the service a deployment of s runs, as far as it is known without changing or
+// asking for anything: the preview states its environment too (qits-5031). A deployment adds the
+// resources, the certificate and the public claim table.
+func (e *Engine) specToDeploy(ctx context.Context, appName string, tier store.PdEnvironment, project domain.Project, s spec.Spec, variant, commitSha string) swarm.ServiceSpec {
+	svcSpec := declaredSpec(appName, domain.WireAlias(tier.Name, appName), tier, s)
+	svcSpec.Variant = variant
+	svcSpec.CommitSha = commitSha
+	if e.Certs != nil && s.TLS != spec.TLSNone {
+		svcSpec.Access.ServedHosts = e.Certs.ServedHosts(project, tier.Name, browserHostOf(appName, s))
+	}
+	svcSpec.ExtraEnv, svcSpec.SecretEnvKeys = e.settingsFor(ctx, appName, tier.Name)
+	svcSpec.TrustAnchorsPEM, svcSpec.TrustAnchorsDigest = trustAnchors()
+	return svcSpec
 }
 
 // declaresIdpClient is whether the declared resources hold an idp client.

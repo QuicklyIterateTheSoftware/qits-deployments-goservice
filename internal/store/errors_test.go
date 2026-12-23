@@ -16,11 +16,7 @@ func TestEveryQueryFailsOnAClosedPool(t *testing.T) {
 
 	calls := map[string]func() error{
 		// core_reads
-		"DeleteSetting": func() error { _, e := q.DeleteSetting(ctx, DeleteSettingParams{}); return e },
-		"GetNewestDeploymentForPlace": func() error {
-			_, e := q.GetNewestDeploymentForPlace(ctx, GetNewestDeploymentForPlaceParams{})
-			return e
-		},
+		"DeleteSetting":               func() error { _, e := q.DeleteSetting(ctx, DeleteSettingParams{}); return e },
 		"GetSetting":                  func() error { _, e := q.GetSetting(ctx, GetSettingParams{}); return e },
 		"ListAllDeploymentsDesc":      func() error { _, e := q.ListAllDeploymentsDesc(ctx); return e },
 		"ListAppNamesForRepoFromOwed": func() error { _, e := q.ListAppNamesForRepoFromOwed(ctx, nil); return e },
@@ -179,8 +175,8 @@ func TestEveryQueryFailsOnAClosedPool(t *testing.T) {
 		},
 		"UnmarkLiveResourceDrops": func() error { _, e := q.UnmarkLiveResourceDrops(ctx); return e },
 	}
-	if len(calls) != 114 {
-		t.Fatalf("expected one entry per generated method (114), have %d", len(calls))
+	if len(calls) != 113 {
+		t.Fatalf("expected one entry per generated method (113), have %d", len(calls))
 	}
 	for name, call := range calls {
 		if err := call(); err == nil {

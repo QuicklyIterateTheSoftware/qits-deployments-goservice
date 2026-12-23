@@ -1520,7 +1520,8 @@ paths:
         \ live service's: the variables the deployer injects itself (QITS_ENVIRONMENT,\
         \ QITS_APPLICATION, QITS_DOMAIN, the OTEL identity, QITS_RESOURCE_*) plus\
         \ the settings rows, which are the deployer's only source of an application's\
-        \ environment. includeExtras only adds the kept values to text, and extrasIncluded\
+        \ environment. The next deployment is a redeploy: the ACTIVE deployment's version\
+        \ with the deployments.yml of its release. includeExtras only adds the kept values to text, and extrasIncluded\
         \ is always false.\
         \ added/removed/changed compare the two sides; kept lists live keys the next\
         \ deployment does not state but an update never removes (the deployer's own\
@@ -1581,6 +1582,8 @@ paths:
         "404":
           description: "No such environment, or an application the deployer does not\
             \ know"
+        "409":
+          description: "What the next deployment states is unknown, such as when the deployments.yml of its release cannot be read"
         "401":
           description: Not Authorized
         "403":

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -21,14 +22,15 @@ import (
 // PreviewDriver supplies live and staged environment maps for GET /settings/preview/{app}/{env}.
 type PreviewDriver interface {
 	LiveEnvironment(ctx context.Context, serviceName string) []string
-	StagedEnvironment(ctx context.Context, app, env, serviceName, version string, resources []store.PdResource) []string
+	// StagedEnvironment is what the next deployment of dep's version states, dep nil when there is none.
+	StagedEnvironment(ctx context.Context, app string, tier store.PdEnvironment, dep *store.PdDeployment) ([]string, error)
 }
 
 // Service manages pd_setting rows and settings previews.
 type Service struct {
-	Pool             *db.Pool
-	Driver           PreviewDriver
-	OnEgressSecret   func(app, env, key string)
+	Pool           *db.Pool
+	Driver         PreviewDriver
+	OnEgressSecret func(app, env, key string)
 }
 
 // SettingDTO matches Java's PdSettingDto byte-for-byte.
@@ -232,17 +234,18 @@ func (s *Service) Preview(ctx context.Context, app, env, extras string) (Preview
 		return PreviewDTO{}, err
 	}
 
-	var newest *store.PdDeployment
-	dep, err := q.GetNewestDeploymentForPlace(ctx, store.GetNewestDeploymentForPlaceParams{
+	deps, err := q.ListDeploymentsForPlaceDesc(ctx, store.ListDeploymentsForPlaceDescParams{
 		ApplicationName: app,
 		EnvironmentID:   &tier.ID,
 	})
-	if err == nil {
-		newest = &dep
-	} else if !errors.Is(err, pgx.ErrNoRows) {
+	if err != nil {
 		return PreviewDTO{}, err
 	}
-	if newest == nil {
+	var dep *store.PdDeployment
+	if len(deps) > 0 {
+		// A redeploy takes the ACTIVE one, whatever failed after it.
+		dep = &deps[max(0, slices.IndexFunc(deps, func(d store.PdDeployment) bool { return d.Status == "ACTIVE" }))]
+	} else {
 		if _, err := q.GetServiceByName(ctx, app); errors.Is(err, pgx.ErrNoRows) {
 			return PreviewDTO{}, domain.NotFound(fmt.Sprintf("the deployer knows no application %s in %s", app, env))
 		} else if err != nil {
@@ -250,14 +253,6 @@ func (s *Service) Preview(ctx context.Context, app, env, extras string) (Preview
 		}
 	}
 
-	envName := env
-	resources, err := q.ListResourcesForAppAndEnv(ctx, store.ListResourcesForAppAndEnvParams{
-		ApplicationName: app,
-		EnvironmentName: &envName,
-	})
-	if err != nil {
-		return PreviewDTO{}, err
-	}
 	rows, err := q.ListSettings(ctx, store.ListSettingsParams{
 		Column1: app,
 		Column2: env,
@@ -267,18 +262,18 @@ func (s *Service) Preview(ctx context.Context, app, env, extras string) (Preview
 	}
 
 	serviceName := domain.WireAlias(env, app)
-	version := ""
-	if newest != nil {
-		if newest.ContainerName != nil && strings.TrimSpace(*newest.ContainerName) != "" {
-			serviceName = *newest.ContainerName
-		}
-		version = domain.ImageTag(newest.Version, newest.CommitSha)
+	if dep != nil && dep.ContainerName != nil && strings.TrimSpace(*dep.ContainerName) != "" {
+		serviceName = *dep.ContainerName
 	}
 
 	next := map[string]string{}
 	running := map[string]string{}
 	if s.Driver != nil {
-		next = parseEnvPairs(s.Driver.StagedEnvironment(ctx, app, env, serviceName, version, resources))
+		staged, err := s.Driver.StagedEnvironment(ctx, app, tier, dep)
+		if err != nil {
+			return PreviewDTO{}, err
+		}
+		next = parseEnvPairs(staged)
 		running = parseEnvPairs(s.Driver.LiveEnvironment(ctx, serviceName))
 	}
 	secretKeys := map[string]bool{}
@@ -323,7 +318,7 @@ func (s *Service) Preview(ctx context.Context, app, env, extras string) (Preview
 		case inNext && !inRun:
 			added = append(added, PreviewEntryDTO{Key: k, Value: mask(nextVal), Secret: sec})
 		// A resource key the claims no longer state leaves with the next update (qits-5000).
-		case !inNext && domain.KeptByDeployer(k) && !domain.LeavesWithItsResource(k):
+		case !inNext && domain.KeptByDeployer(k) && !domain.LeavesWithItsResource(k) && !slices.Contains(domain.RetiredCertificateKeys, k):
 			kept = append(kept, PreviewEntryDTO{Key: k, Value: mask(runVal), Secret: sec})
 		case !inNext:
 			removed = append(removed, PreviewEntryDTO{Key: k, Value: mask(runVal), Secret: sec})

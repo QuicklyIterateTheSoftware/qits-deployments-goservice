@@ -244,6 +244,7 @@ func TestToDTOMasking(t *testing.T) {
 type fakePreview struct {
 	staged map[string][]string // by app
 	live   map[string][]string // by service name
+	err    error
 	calls  []string
 }
 
@@ -252,9 +253,13 @@ func (f *fakePreview) LiveEnvironment(_ context.Context, serviceName string) []s
 	return f.live[serviceName]
 }
 
-func (f *fakePreview) StagedEnvironment(_ context.Context, app, env, serviceName, version string, resources []store.PdResource) []string {
-	f.calls = append(f.calls, fmt.Sprintf("staged:%s:%s:%s:%s:%d", app, env, serviceName, version, len(resources)))
-	return f.staged[app]
+func (f *fakePreview) StagedEnvironment(_ context.Context, app string, tier store.PdEnvironment, dep *store.PdDeployment) ([]string, error) {
+	call := "staged:" + app + ":" + tier.Name
+	if dep != nil {
+		call += ":" + domain.ImageTag(dep.Version, dep.CommitSha)
+	}
+	f.calls = append(f.calls, call)
+	return f.staged[app], f.err
 }
 
 // registerPlace creates the environment and the service, as PUT /environments and
@@ -353,8 +358,8 @@ func TestTheDefaultPreviewIsTheDeployersOwnVariablesWithTheSettingsOverlaid(t *t
 			}
 		}
 	}
-	if f.calls[0] != "staged:set-preview-app:set-preview:set-preview-set-preview-app::0" || f.calls[1] != "live:set-preview-set-preview-app" {
-		t.Fatalf("with no deployment yet the wire alias is asked, with no version: %v", f.calls)
+	if f.calls[0] != "staged:set-preview-app:set-preview" || f.calls[1] != "live:set-preview-set-preview-app" {
+		t.Fatalf("with no deployment yet the wire alias is asked: %v", f.calls)
 	}
 }
 
@@ -368,17 +373,11 @@ func TestPreviewAsksTheNewestDeploymentsContainerAndVersion(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := q.InsertResource(ctx, store.InsertResourceParams{
-		ID: ids.New().String(), ApplicationName: "set-deployed-app", EnvironmentName: ptr("set-deployed"), ResourceName: "db",
-		ResourceType: "postgresql", Password: "pw", CreatedAt: time.Now(), Server: "private",
-	}); err != nil {
-		t.Fatal(err)
-	}
 	f.live["custom-container"] = []string{"QITS_APPLICATION=set-deployed-app"}
 	if _, err := s.Preview(ctx, "set-deployed-app", "set-deployed", ""); err != nil {
 		t.Fatal(err)
 	}
-	if f.calls[0] != "staged:set-deployed-app:set-deployed:custom-container:2026.1220.100000:1" || f.calls[1] != "live:custom-container" {
+	if f.calls[0] != "staged:set-deployed-app:set-deployed:2026.1220.100000" || f.calls[1] != "live:custom-container" {
 		t.Fatalf("calls = %v", f.calls)
 	}
 	// A deployment with a blank container name falls back to the wire alias; the place is known
@@ -396,9 +395,12 @@ func TestPreviewAsksTheNewestDeploymentsContainerAndVersion(t *testing.T) {
 	if _, err := s.Preview(ctx, "set-deployed-app", "set-deployed", ""); err != nil {
 		t.Fatal(err)
 	}
-	if f.calls[0] != "staged:set-deployed-app:set-deployed:set-deployed-set-deployed-app:abc:1" {
+	if f.calls[0] != "staged:set-deployed-app:set-deployed:abc" || f.calls[1] != "live:set-deployed-set-deployed-app" {
 		t.Fatalf("calls = %v", f.calls)
 	}
+	f.err = domain.Conflict("unknown")
+	_, err := s.Preview(ctx, "set-deployed-app", "set-deployed", "")
+	wantStatus(t, err, http.StatusConflict)
 }
 
 func TestAServiceThatIsNotRunningMakesEverythingAdded(t *testing.T) {
@@ -573,7 +575,7 @@ func TestSettingsDatabaseErrorsSurface(t *testing.T) {
 	_, err = s.Preview(ctx, "app", "dev", "")
 	wantPlainError(t, err)
 
-	for _, table := range []string{"pd_deployment", "pd_service", "pd_resource", "pd_setting"} {
+	for _, table := range []string{"pd_deployment", "pd_service", "pd_setting"} {
 		t.Run("preview without "+table, func(t *testing.T) {
 			pool := openPool(t)
 			registerPlace(t, pool, "dev", "app")

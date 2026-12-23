@@ -527,7 +527,11 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 	case "an application whose settings changed since its deployment":
 		envID := seedEnv("dev", true)
 		seedActiveApp(envID, "dev", "contract-app", "contract-repo-id", "contract-app", "2026.1.1")
-		otelAttrs := "service.version=2026.1.1,deployment.environment.name=dev,service.instance.id=dev-contract-app"
+		b.blobs[".config/qits/deployments.yml"] = "routes: /contract-app\n"
+		if _, err := b.pool.Exec(ctx, "UPDATE pd_deployment_request SET project_id = 'qits'"); err != nil {
+			t.Fatal(err)
+		}
+		otelAttrs := "service.version=0123456789abcdef0123456789abcdef01234567,deployment.environment.name=dev,service.instance.id=dev-contract-app"
 		b.runner.liveEnv["dev-contract-app"] = []string{
 			"QITS_APPLICATION=contract-app",
 			"QITS_ENVIRONMENT=dev",

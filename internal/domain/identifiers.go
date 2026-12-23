@@ -166,6 +166,9 @@ func LeavesWithItsResource(key string) bool {
 	return strings.HasPrefix(key, EnvResourcePrefix) && !strings.HasPrefix(key, EnvResourcePrefix+"CERTIFICATE_")
 }
 
+// RetiredCertificateKeys are removed by every update: the certificate is a swarm secret now.
+var RetiredCertificateKeys = []string{"QITS_RESOURCE_CERTIFICATE_PEM", "QITS_RESOURCE_CERTIFICATE_KEY"}
+
 // ImageTag matches PdDeployment.imageTag().
 func ImageTag(version, commitSha *string) string {
 	if version != nil && *version != "" {

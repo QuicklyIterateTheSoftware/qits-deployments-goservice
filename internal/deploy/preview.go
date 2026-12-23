@@ -2,15 +2,11 @@ package deploy
 
 import (
 	"context"
-	"os"
 	"sort"
-	"strings"
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/resources"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
 )
 
 // LiveEnvironment implements settings.PreviewDriver by reading the live Swarm service's env.
@@ -34,63 +30,33 @@ func (e *Engine) LiveEnvironment(ctx context.Context, serviceName string) []stri
 	return out
 }
 
-// StagedEnvironment implements settings.PreviewDriver by rendering deployer-owned env vars
-// (identity, OTEL, recorded resource bindings, and live TLS shape) without extras.
-func (e *Engine) StagedEnvironment(ctx context.Context, app, env, serviceName, version string, res []store.PdResource) []string {
+// StagedEnvironment implements settings.PreviewDriver: the variables the next deployment of dep's
+// version states, without the settings. It changes nothing, so the certificate's serial and the
+// public claim table, which only a deployment fetches, are not among them. dep is nil for an
+// application that was never deployed.
+func (e *Engine) StagedEnvironment(ctx context.Context, app string, tier store.PdEnvironment, dep *store.PdDeployment) ([]string, error) {
 	if e.Driver == nil {
-		return nil
+		return nil, nil
 	}
-	bindings := make([]swarm.ResourceBinding, 0, len(res))
-	for _, r := range res {
-		switch r.ResourceType {
-		case "postgresql", "postgresql-monitor":
-			if r.DatabaseName != nil && r.RoleName != nil {
-				bindings = append(bindings, swarm.ResourceBinding{
-					Name: r.ResourceName,
-					Values: map[string]string{
-						"URL":      resources.JDBCURL(env, *r.DatabaseName),
-						"USERNAME": *r.RoleName,
-						"PASSWORD": r.Password,
-					},
-				})
-			}
-		case "idp-client":
-			if r.ClientID != nil {
-				// A preview shows what a deploy would hand over; without a dotted domain a deploy
-				// refuses, so there is no idp address to show.
-				idpURL, err := domain.IdpURL(e.PlatformDomain)
-				if err != nil {
-					continue
-				}
-				bindings = append(bindings, swarm.ResourceBinding{
-					Name: r.ResourceName,
-					Values: map[string]string{
-						"URL":           idpURL,
-						"CLIENT_ID":     *r.ClientID,
-						"CLIENT_SECRET": r.Password,
-					},
-				})
-			}
+	var project domain.Project
+	s, commitSha, variant := spec.Defaults(), "", ""
+	if dep != nil {
+		var release store.PdDeploymentRequest
+		var err error
+		if s, release, commitSha, err = e.declaredBy(ctx, *dep); err == nil {
+			project, err = e.projectOf(ctx, deref(release.ProjectID), app, tier.ID)
+		}
+		if err != nil {
+			return nil, domain.Conflict("what the next deployment of " + app + "@" + tagOfRow(*dep) + " states is unknown: " + err.Error())
+		}
+		variant = deref(release.Variant)
+	}
+	next := e.specToDeploy(ctx, app, tier, project, s, variant, commitSha)
+	if e.Resources != nil {
+		var err error
+		if next.Resources, err = e.Resources.PreviewBindings(ctx, app, tier.Name, s.Resources); err != nil {
+			return nil, err
 		}
 	}
-	access := swarm.AccessShape{}
-	if services, ok := e.Driver.LabelledServices(ctx); ok {
-		for _, ls := range services {
-			if ls.Service == serviceName {
-				if ls.Label(domain.LabelTLS) == string(spec.TLSWildcard) {
-					access.TLS = spec.TLSWildcard
-				}
-				break
-			}
-		}
-	}
-	return e.Driver.StagedEnvVars(swarm.ServiceSpec{
-		ApplicationName: app,
-		EnvironmentName: env,
-		ServiceName:     serviceName,
-		CommitSha:       version,
-		Access:          access,
-		TrustAnchorsPEM: strings.TrimSpace(os.Getenv(domain.EnvTrustAnchors)),
-		Resources:       bindings,
-	}, false)
+	return e.Driver.StagedEnvVars(next, e.Certs != nil && e.Certs.WillHold(ctx, s.TLS)), nil
 }

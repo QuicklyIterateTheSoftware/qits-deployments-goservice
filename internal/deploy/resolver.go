@@ -51,7 +51,7 @@ func (e *Engine) planResolverRestore(ctx context.Context, tier store.PdEnvironme
 	if plan.previous, plan.err = e.lastActive(ctx, appName, tier.ID, exceptID); plan.previous == nil {
 		return plan
 	}
-	declared, err := e.declaredBy(ctx, *plan.previous)
+	declared, _, _, err := e.declaredBy(ctx, *plan.previous)
 	if err == nil && e.Certs != nil && declared.TLS != spec.TLSNone {
 		plan.project, err = e.projectOfRow(ctx, *plan.previous)
 	}
@@ -71,35 +71,33 @@ func (e *Engine) planResolverRestore(ctx context.Context, tier store.PdEnvironme
 	return plan
 }
 
-// declaredBy is the deployments.yml of the release a row deployed, read at its tag.
-func (e *Engine) declaredBy(ctx context.Context, row store.PdDeployment) (spec.Spec, error) {
+// declaredBy is the deployments.yml of the release a row deployed, read at its tag, with that
+// release's request and commit.
+func (e *Engine) declaredBy(ctx context.Context, row store.PdDeployment) (s spec.Spec, req store.PdDeploymentRequest, commitSha string, err error) {
 	if e.GitHost == nil {
-		return spec.Spec{}, errors.New("no git host is configured")
+		return s, req, "", errors.New("no git host is configured")
 	}
 	if deref(row.Version) == "" {
-		return spec.Spec{}, errors.New("the deployment names no released version")
+		return s, req, "", errors.New("the deployment names no released version")
 	}
 	q := store.New(e.Pool)
-	req, err := q.FindDeploymentRequestByDeploymentID(ctx, &row.ID)
+	req, err = q.FindDeploymentRequestByDeploymentID(ctx, &row.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		req, err = q.FindNewestDeploymentRequestForAppVersion(ctx, store.FindNewestDeploymentRequestForAppVersionParams{
 			ApplicationName: row.ApplicationName, Version: *row.Version,
 		})
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
-		return spec.Spec{}, errors.New("no release request is on record for it")
+		return s, req, "", errors.New("no release request is on record for it")
 	}
 	if err != nil {
-		return spec.Spec{}, err
+		return s, req, "", err
 	}
-	s, _, found, err := e.releasedSpec(ctx, req, *row.Version)
-	if err != nil {
-		return spec.Spec{}, err
+	s, commitSha, found, err := e.releasedSpec(ctx, req, *row.Version)
+	if err == nil && !found {
+		err = errors.New("its release has no " + specPathOf(deref(req.Variant)))
 	}
-	if !found {
-		return spec.Spec{}, errors.New("its release has no " + specPathOf(deref(req.Variant)))
-	}
-	return s, nil
+	return s, req, commitSha, err
 }
 
 func specPathOf(variant string) string {

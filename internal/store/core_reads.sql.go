@@ -49,51 +49,6 @@ func (q *Queries) GetLatestDecommissionAt(ctx context.Context, arg GetLatestDeco
 	return decommissioned_at, err
 }
 
-const getNewestDeploymentForPlace = `-- name: GetNewestDeploymentForPlace :one
-SELECT id, application_name, environment_id, commit_sha, run_id, status, container_name, detail,
-       created_at, finished_at, seq, causation_id, routes, upstream_port, navigation_label,
-       navigation_position, browser_host, navigation_entries, api_docs, version, interrupted, retired_settings
-FROM pd_deployment
-WHERE application_name = $1 AND environment_id = $2
-ORDER BY seq DESC
-LIMIT 1
-`
-
-type GetNewestDeploymentForPlaceParams struct {
-	ApplicationName string
-	EnvironmentID   *string
-}
-
-func (q *Queries) GetNewestDeploymentForPlace(ctx context.Context, arg GetNewestDeploymentForPlaceParams) (PdDeployment, error) {
-	row := q.db.QueryRow(ctx, getNewestDeploymentForPlace, arg.ApplicationName, arg.EnvironmentID)
-	var i PdDeployment
-	err := row.Scan(
-		&i.ID,
-		&i.ApplicationName,
-		&i.EnvironmentID,
-		&i.CommitSha,
-		&i.RunID,
-		&i.Status,
-		&i.ContainerName,
-		&i.Detail,
-		&i.CreatedAt,
-		&i.FinishedAt,
-		&i.Seq,
-		&i.CausationID,
-		&i.Routes,
-		&i.UpstreamPort,
-		&i.NavigationLabel,
-		&i.NavigationPosition,
-		&i.BrowserHost,
-		&i.NavigationEntries,
-		&i.ApiDocs,
-		&i.Version,
-		&i.Interrupted,
-		&i.RetiredSettings,
-	)
-	return i, err
-}
-
 const getSetting = `-- name: GetSetting :one
 SELECT id, application_name, environment_name, setting_key, value, secret, updated_at, updated_by
 FROM pd_setting

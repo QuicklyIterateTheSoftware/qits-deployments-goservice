@@ -16,7 +16,6 @@ import (
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/certs"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 )
 
 func TestVersions(t *testing.T) {
@@ -399,33 +398,7 @@ func TestLiveEnvironment(t *testing.T) {
 		t.Fatal("nothing live is nil")
 	}
 	h.e.Driver = nil
-	if h.e.LiveEnvironment(h.ctx, "dev-qits-x") != nil || h.e.StagedEnvironment(h.ctx, "a", "dev", "s", "1", nil) != nil {
+	if staged, err := h.e.StagedEnvironment(h.ctx, "a", h.env, nil); h.e.LiveEnvironment(h.ctx, "dev-qits-x") != nil || staged != nil || err != nil {
 		t.Fatal("no driver, no environment")
-	}
-}
-
-func TestStagedEnvironmentRendersTheDeployerOwnedVariables(t *testing.T) {
-	h := newHarness(t)
-	t.Setenv(domain.EnvTrustAnchors, " anchors ")
-	h.docker.put("dev-qits-x", &fakeSvc{Labels: map[string]string{domain.LabelTLS: "wildcard"}})
-	h.docker.put("dev-qits-other", &fakeSvc{})
-	res := []store.PdResource{
-		{ResourceType: "postgresql", ResourceName: "db", DatabaseName: sp("qits_x"), RoleName: sp("qits_x"), Password: "pw", Server: "public"},
-		{ResourceType: "postgresql-monitor", ResourceName: "mon", RoleName: sp("qits_x_monitor"), DatabaseName: sp("postgres"), Password: "mpw", Server: "private"},
-		{ResourceType: "postgresql", ResourceName: "half"}, // no database recorded: skipped
-		{ResourceType: "idp-client", ResourceName: "idp", ClientID: sp("dev-qits-x"), Password: "secret"},
-		{ResourceType: "idp-client", ResourceName: "noclient"},
-	}
-	got := strings.Join(h.e.StagedEnvironment(h.ctx, "qits-x", "dev", "dev-qits-x", "1.0.0", res), "\n")
-	for _, want := range []string{
-		"QITS_ENVIRONMENT=dev", "QITS_APPLICATION=qits-x", "QITS_RESOURCE_DB_USERNAME=qits_x", "QITS_RESOURCE_DB_PASSWORD=pw",
-		"QITS_RESOURCE_DB_URL=jdbc:postgresql://", "QITS_RESOURCE_MON_USERNAME=qits_x_monitor",
-		"QITS_RESOURCE_IDP_URL=https://idp.qits.wohlben.eu/idp", "QITS_RESOURCE_IDP_CLIENT_ID=dev-qits-x",
-		"QITS_RESOURCE_IDP_CLIENT_SECRET=secret", domain.EnvTrustAnchors + "=anchors", "service.version=1.0.0",
-	} {
-		mustContain(t, got, want)
-	}
-	if strings.Contains(got, "HALF") || strings.Contains(got, "NOCLIENT") {
-		t.Fatalf("incomplete resources rendered: %s", got)
 	}
 }

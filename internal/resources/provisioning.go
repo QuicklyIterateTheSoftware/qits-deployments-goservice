@@ -427,14 +427,7 @@ func (p *Provisioner) ensurePostgres(
 		return swarm.ResourceBinding{}, err
 	}
 
-	return swarm.ResourceBinding{
-		Name: r.Name,
-		Values: map[string]string{
-			"URL":      JDBCURL(envName, r.Database),
-			"USERNAME": r.Role,
-			"PASSWORD": inEffect,
-		},
-	}, nil
+	return p.binding(envName, r, inEffect)
 }
 
 func (p *Provisioner) ensureMonitor(ctx context.Context, appName, envName string, r Resolved) (swarm.ResourceBinding, error) {
@@ -531,14 +524,7 @@ func (p *Provisioner) ensureMonitor(ctx context.Context, appName, envName string
 		return swarm.ResourceBinding{}, err
 	}
 
-	return swarm.ResourceBinding{
-		Name: r.Name,
-		Values: map[string]string{
-			"URL":      JDBCURL(envName, MaintenanceDB),
-			"USERNAME": r.Role,
-			"PASSWORD": inEffect,
-		},
-	}, nil
+	return p.binding(envName, r, inEffect)
 }
 
 func (p *Provisioner) ensureIdpClient(ctx context.Context, appName, envName string, r Resolved) (swarm.ResourceBinding, error) {
@@ -947,6 +933,45 @@ func (p *Provisioner) bootRegisterIdp(ctx context.Context, app string, env *stri
 	if err != nil {
 		p.log().Warn("could not record this deployer's own idp client", "application", app, "clientId", clientID, "error", err)
 	}
+}
+
+// binding is what a service is handed for r.
+func (p *Provisioner) binding(envName string, r Resolved, secret string) (swarm.ResourceBinding, error) {
+	database := r.Database
+	switch r.Type {
+	case spec.ResourceIdpClient:
+		idpURL, err := domain.IdpURL(p.PlatformDomain)
+		return idpBinding(idpURL, r.ClientID, secret), err
+	case spec.ResourcePostgresMonitor:
+		database = MaintenanceDB
+	}
+	return swarm.ResourceBinding{Name: r.Name, Values: map[string]string{
+		"URL": JDBCURL(envName, database), "USERNAME": r.Role, "PASSWORD": secret,
+	}}, nil
+}
+
+// PreviewBindings are the bindings EnsureAll would give declared, without provisioning anything. A
+// resource not provisioned yet has an empty secret.
+func (p *Provisioner) PreviewBindings(ctx context.Context, appName, envName string, declared []spec.ResourceSpec) ([]swarm.ResourceBinding, error) {
+	resolved, err := Resolve(appName, envName, declared)
+	if err != nil {
+		return nil, err
+	}
+	var out []swarm.ResourceBinding
+	for _, r := range resolved {
+		row, err := store.New(p.Pool).GetResourceOne(ctx, store.GetResourceOneParams{
+			ApplicationName: appName, EnvironmentName: &envName, ResourceName: r.Name,
+		})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+		b, err := p.binding(envName, r, row.Password)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, nil
 }
 
 func idpBinding(idpURL, clientID, secret string) swarm.ResourceBinding {

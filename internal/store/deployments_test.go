@@ -68,14 +68,6 @@ func TestDeploymentsComeBackInTheOrderTheyWereWritten(t *testing.T) {
 	}
 	sameIDs(t, "several applications", depIDs(names), []string{"mmmm-third", "zzzz-second", "aaaa-first"})
 
-	newest, err := q.GetNewestDeploymentForPlace(ctx, GetNewestDeploymentForPlaceParams{ApplicationName: "app", EnvironmentID: env})
-	if err != nil || newest.ID != "zzzz-second" {
-		t.Fatalf("newest for place: %+v %v", newest, err)
-	}
-	if _, err := q.GetNewestDeploymentForPlace(ctx, GetNewestDeploymentForPlaceParams{ApplicationName: "ghost", EnvironmentID: env}); !errors.Is(err, pgx.ErrNoRows) {
-		t.Fatalf("no deployment for the place: %v", err)
-	}
-
 	byIDs, err := q.ListDeploymentsByIDs(ctx, []string{"aaaa-first", "mmmm-third", "absent"})
 	if err != nil || len(byIDs) != 2 {
 		t.Fatalf("by ids: %v %v", byIDs, err)

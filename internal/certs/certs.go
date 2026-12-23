@@ -125,6 +125,16 @@ func (m *Manager) ForDeploy(ctx context.Context, appName, serviceName string, tl
 	return nil, "", fmt.Errorf("[certificate unavailable: %s]", reason)
 }
 
+// WillHold reports whether a deployment with tlsMode is given a certificate, without asking for one:
+// it is, or it fails, unless it is tls: wildcard while no live service holds a certificate yet.
+func (m *Manager) WillHold(ctx context.Context, tlsMode spec.TLSMode) bool {
+	if tlsMode != spec.TLSWildcard {
+		return tlsMode == spec.TLSOwn
+	}
+	live, listed := m.liveServices(ctx)
+	return !listed || anyHasCertificate(live)
+}
+
 // HoldsOwn reports whether the live service carries tls=own. False when it does not exist or the
 // services cannot be listed.
 func (m *Manager) HoldsOwn(ctx context.Context, service string) bool {

@@ -598,7 +598,7 @@ func (d *Driver) buildUpdateCommon(s ServiceSpec, target string, isSelf bool, li
 		args = append(args, "--env-add", k+"="+s.ExtraEnv[k])
 	}
 	// Always remove retired certificate env vars if present.
-	for _, retired := range []string{"QITS_RESOURCE_CERTIFICATE_PEM", "QITS_RESOURCE_CERTIFICATE_KEY"} {
+	for _, retired := range domain.RetiredCertificateKeys {
 		if _, exists := liveEnv[retired]; exists {
 			args = append(args, "--env-rm", retired)
 		}
@@ -610,7 +610,7 @@ func (d *Driver) buildUpdateCommon(s ServiceSpec, target string, isSelf bool, li
 		if KeptByDeployer(k) && !(s.ResourcesComplete && domain.LeavesWithItsResource(k)) {
 			continue
 		}
-		if k == "QITS_RESOURCE_CERTIFICATE_PEM" || k == "QITS_RESOURCE_CERTIFICATE_KEY" {
+		if slices.Contains(domain.RetiredCertificateKeys, k) {
 			continue
 		}
 		args = append(args, "--env-rm", k)
