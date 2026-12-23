@@ -119,15 +119,11 @@ func (e *Engine) renameOf(ctx context.Context, depID, appName string, tier store
 			first = false
 		}
 	}
-	service := strings.TrimSpace(deref(pred.ContainerName))
-	if service == "" {
-		service = domain.WireAlias(tier.Name, predecessor)
-	}
 	return &renameCutover{
 		predecessor: predecessor,
 		live:        pred.Status == "ACTIVE",
 		row:         pred,
-		service:     service,
+		service:     serviceOf(rows, tier.Name, predecessor),
 		firstDeploy: first,
 	}, nil
 }
@@ -176,11 +172,18 @@ func (e *Engine) isDeployer(ctx context.Context, appName string, envID *string) 
 	if envID == nil {
 		return false
 	}
-	tier, err := store.New(e.Pool).GetEnvironmentByID(ctx, *envID)
+	q := store.New(e.Pool)
+	tier, err := q.GetEnvironmentByID(ctx, *envID)
 	if err != nil {
 		return false
 	}
-	own, _ := e.isOwnService(ctx, domain.WireAlias(tier.Name, appName))
+	rows, err := q.ListDeploymentsForPlaceDesc(ctx, store.ListDeploymentsForPlaceDescParams{
+		ApplicationName: appName, EnvironmentID: envID,
+	})
+	if err != nil {
+		return false
+	}
+	own, _ := e.isOwnService(ctx, serviceOf(rows, tier.Name, appName))
 	return own
 }
 
@@ -471,7 +474,6 @@ func (e *Engine) settlePredecessorRows(ctx context.Context, r retirement) (strin
 		if rows[0].Status == "STARTING" {
 			return fmt.Errorf("the newest deployment of %s is STARTING", r.predecessor)
 		}
-		pred, _ := predecessorRow(rows)
 		deployed := deployedRows(rows)
 		now := time.Now().UTC()
 		stamp := fmt.Sprintf("[decommissioned by rename to %s at %s: %s is %s now — nothing deploys under this name any more, and the rows below are what it did while it existed]",
@@ -491,10 +493,7 @@ func (e *Engine) settlePredecessorRows(ctx context.Context, r retirement) (strin
 				return err
 			}
 		}
-		service = strings.TrimSpace(deref(pred.ContainerName))
-		if service == "" {
-			service = domain.WireAlias(r.tier.Name, r.predecessor)
-		}
+		service = serviceOf(rows, r.tier.Name, r.predecessor)
 		return nil
 	})
 	return service, err

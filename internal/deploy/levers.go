@@ -453,10 +453,16 @@ func (e *Engine) Retire(ctx context.Context, applicationID, actor string) (Retir
 	if err != nil {
 		return RetireResponse{}, err
 	}
-	newest, err := e.requireDeployed(ctx, applicationID, appName, envID, "nothing has ever been deployed for %s, so there is nothing to retire")
+	deps, err := store.New(e.Pool).ListDeploymentsForPlaceDesc(ctx, store.ListDeploymentsForPlaceDescParams{
+		ApplicationName: appName, EnvironmentID: envID,
+	})
 	if err != nil {
 		return RetireResponse{}, err
 	}
+	if len(deps) == 0 {
+		return RetireResponse{}, domain.NotFound(fmt.Sprintf("nothing has ever been deployed for %s, so there is nothing to retire", applicationID))
+	}
+	newest := deps[0]
 	if newest.Status == "QUEUED" || newest.Status == "STARTING" {
 		return RetireResponse{}, domain.Conflict(fmt.Sprintf("the newest deployment of %s is %s, so the deploy worker still has work for this application: retire it once that deployment has settled", applicationID, newest.Status))
 	}
@@ -470,15 +476,27 @@ func (e *Engine) Retire(ctx context.Context, applicationID, actor string) (Retir
 	if err != nil {
 		return RetireResponse{}, err
 	}
-	svcName := domain.WireAlias(tier.Name, appName)
-	if err := e.refuseOwnService(ctx, svcName, fmt.Sprintf("%s is this deployer's own service (%s): retiring it would remove the service this door answers on, with the rest of the retirement still to run", applicationID, svcName)); err != nil {
+	refuseOwn := func(service string) error {
+		return e.refuseOwnService(ctx, service, fmt.Sprintf("%s is this deployer's own service (%s): retiring it would remove the service this door answers on, with the rest of the retirement still to run", applicationID, service))
+	}
+	svcName := serviceOf(deps, tier.Name, appName)
+	if err := refuseOwn(svcName); err != nil {
 		return RetireResponse{}, err
 	}
 	// Read here, where a docker that does not answer can still refuse: the retirement announces the
 	// access and removes the service. A service that is gone already is announced as public.
-	access, ok := e.liveServiceAccess(ctx, svcName)
-	if !ok && !e.Driver.ServiceGone(ctx, svcName) {
+	access := liveAccess{exposure: string(spec.ExposurePublic)}
+	live, ok := e.liveServicesOf(ctx, tier.ID, appName, svcName)
+	if !ok {
 		return RetireResponse{}, domain.BadGateway(fmt.Sprintf("docker could not say how %s is reached, so nothing was retired: try again", svcName))
+	}
+	for _, s := range live {
+		if err := refuseOwn(s.Service); err != nil {
+			return RetireResponse{}, err
+		}
+	}
+	if len(live) > 0 {
+		svcName, access = live[0].Service, accessOf(live[0])
 	}
 	if strings.TrimSpace(actor) == "" {
 		actor = "an operator"
@@ -499,7 +517,57 @@ func (e *Engine) Retire(ctx context.Context, applicationID, actor string) (Retir
 	}, nil
 }
 
+// serviceOf is the name the runtime holds a place's service under: the one its deployment recorded,
+// since a service keeps its name when its environment is renamed (qits-4782). It is made from the
+// environment's name only when no deployment recorded one. rows are the place's, newest first.
+func serviceOf(rows []store.PdDeployment, envName, appName string) string {
+	if len(rows) > 0 {
+		row, _ := predecessorRow(rows)
+		if name := strings.TrimSpace(deref(row.ContainerName)); name != "" {
+			return name
+		}
+	}
+	return domain.WireAlias(envName, appName)
+}
+
+// liveServicesOf are the services that run a place now, the recorded one first: that one, or its
+// seed twin, and every other that its labels give to the place. False when docker did not answer.
+func (e *Engine) liveServicesOf(ctx context.Context, envID, appName, recorded string) ([]domain.LabelledService, bool) {
+	if e.Driver == nil {
+		return nil, true
+	}
+	all, ok := e.Driver.LabelledServices(ctx)
+	if !ok {
+		return nil, false
+	}
+	var named, labelled []domain.LabelledService
+	for _, s := range all {
+		tier := s.Label(domain.LabelEnvironment)
+		switch {
+		case tier != "" && tier != envID: // another environment may hold the recorded name by now
+		case s.Service == recorded, s.Service == "qits_"+recorded:
+			named = append(named, s)
+		case tier == envID && s.Label(domain.LabelAppName) == appName:
+			labelled = append(labelled, s)
+		}
+	}
+	return append(named, labelled...), true
+}
+
 func (e *Engine) executeRetire(ctx context.Context, appName string, tier store.PdEnvironment, svcName, newestDepID, actor string, access liveAccess) {
+	// The services go first: while one runs, or docker does not say, it keeps all that it needs, and
+	// its rows still say that it is deployed, so the retirement can be asked for again.
+	live, ok := e.liveServicesOf(ctx, tier.ID, appName, svcName)
+	if !ok {
+		e.log().Warn("docker did not list the services, so nothing was retired; retire it again", "application", appName, "environment", tier.Name)
+		return
+	}
+	for _, s := range live {
+		if err := e.Driver.RemoveService(ctx, s.Service); err != nil {
+			e.log().Warn("could not remove a service, so its application was not retired; retire it again", "application", appName, "environment", tier.Name, "service", s.Service, "error", err)
+			return
+		}
+	}
 	now := time.Now().UTC()
 	q := store.New(e.Pool)
 	deps, _ := q.ListDeploymentsForPlaceDesc(ctx, store.ListDeploymentsForPlaceDescParams{
@@ -529,9 +597,6 @@ func (e *Engine) executeRetire(ctx context.Context, appName string, tier store.P
 			Navigation:      []domain.NavigationEntryEvent{},
 			PublicName:      access.publicName,
 		})
-	}
-	if e.Driver != nil {
-		_ = e.Driver.RemoveService(ctx, svcName)
 	}
 	if e.Topology != nil {
 		_ = e.Topology.DeleteService(ctx, appName)
@@ -710,19 +775,6 @@ func (e *Engine) refuseIfInUse(ctx context.Context, applicationID, appName strin
 		return domain.Conflict(fmt.Sprintf("%s has a deployment request waiting for approval: its artifacts are about to be deployed, so they are not purged; approve or decline that request first", appName))
 	}
 	return nil
-}
-
-func (e *Engine) requireDeployed(ctx context.Context, applicationID, appName string, envID *string, notFoundFmt string) (store.PdDeployment, error) {
-	deps, err := store.New(e.Pool).ListDeploymentsForPlaceDesc(ctx, store.ListDeploymentsForPlaceDescParams{
-		ApplicationName: appName, EnvironmentID: envID,
-	})
-	if err != nil {
-		return store.PdDeployment{}, err
-	}
-	if len(deps) == 0 {
-		return store.PdDeployment{}, domain.NotFound(fmt.Sprintf(notFoundFmt, applicationID))
-	}
-	return deps[0], nil
 }
 
 // requireRunnable is the place's newest deployment that has a service. A deployment refused before it

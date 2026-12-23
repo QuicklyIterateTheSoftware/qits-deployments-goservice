@@ -1375,19 +1375,24 @@ func (e *Engine) liveServiceAccess(ctx context.Context, containerName string) (l
 		if ls.Service != containerName && ls.Service != "qits_"+containerName {
 			continue
 		}
-		if exp := strings.TrimSpace(ls.Label(domain.LabelExposure)); exp != "" {
-			access.exposure = exp
-		}
-		if ig := strings.TrimSpace(ls.Label(domain.LabelIngress)); ig != "" {
-			access.ingress = &ig
-		}
-		if strings.EqualFold(strings.TrimSpace(ls.Label(domain.LabelPublicName)), "true") {
-			t := true
-			access.publicName = &t
-		}
-		return access, true
+		return accessOf(ls), true
 	}
 	return access, false
+}
+
+func accessOf(ls domain.LabelledService) liveAccess {
+	access := liveAccess{exposure: string(spec.ExposurePublic)}
+	if exp := strings.TrimSpace(ls.Label(domain.LabelExposure)); exp != "" {
+		access.exposure = exp
+	}
+	if ig := strings.TrimSpace(ls.Label(domain.LabelIngress)); ig != "" {
+		access.ingress = &ig
+	}
+	if strings.EqualFold(strings.TrimSpace(ls.Label(domain.LabelPublicName)), "true") {
+		t := true
+		access.publicName = &t
+	}
+	return access
 }
 
 // AnnounceAdopted emits DeploymentActive from a deployment row's stored routing snapshot and the

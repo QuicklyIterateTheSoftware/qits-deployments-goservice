@@ -551,11 +551,14 @@ func TestRetiringAnAbsentServiceIsNotAFailure(t *testing.T) {
 }
 
 func TestAServiceRmTheDaemonRefusesIsAnError(t *testing.T) {
-	d := newTestDriver(t, newScript().on("service rm", fail("rpc error: code = Unavailable")))
-	if err := d.RemoveService(context.Background(), "x"); err == nil || !strings.Contains(err.Error(), "Unavailable") {
-		t.Fatalf("got %v", err)
+	// The last two are a docker that cannot be reached, which is no word that the service is gone.
+	for _, msg := range []string{"rpc error: code = Unavailable", "dial tcp: lookup docker: no such host", "dial unix /var/run/docker.sock: connect: no such file or directory"} {
+		d := newTestDriver(t, newScript().on("service rm", fail(msg)))
+		if err := d.RemoveService(context.Background(), "x"); err == nil || !strings.Contains(err.Error(), msg) {
+			t.Fatalf("%q: got %v", msg, err)
+		}
 	}
-	d = newTestDriver(t, newScript().on("service rm", runErr("exec")))
+	d := newTestDriver(t, newScript().on("service rm", runErr("exec")))
 	if err := d.RemoveService(context.Background(), "x"); err == nil {
 		t.Fatal("runner error surfaces")
 	}

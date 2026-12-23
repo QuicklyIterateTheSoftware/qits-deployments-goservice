@@ -530,7 +530,10 @@ func (d *Driver) RemoveService(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	if res.ExitCode != 0 && !isNotFound(res.Combined()) {
+	// Only docker's own word that the service is gone counts: "no such host" is a docker that does
+	// not answer (qits-4782).
+	gone := noSuchService(res, nil) || strings.Contains(res.Combined(), "service "+name+" not found")
+	if res.ExitCode != 0 && !gone {
 		return fmt.Errorf("docker service rm %s failed: %s", name, res.Combined())
 	}
 	return nil
