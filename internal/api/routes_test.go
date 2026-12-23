@@ -416,6 +416,15 @@ func TestTheRequestAndLeverDoorsAnswerOnSuccess(t *testing.T) {
 	}
 }
 
+func TestAnEnvironmentInUseIsNotRenamedThroughTheDoor(t *testing.T) {
+	hh := newHarness(t, migratedPool(t), nil, true)
+	s := seed(t, hh)
+	rec := call(t, hh.mux, "PATCH", "/deployments/api/environments/"+s.envID, []byte(`{"name":"lev-renamed"}`), nil)
+	if rec.Code != 409 || !strings.Contains(message(t, rec), "is in use") {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+}
+
 func TestADeclineNoteThatIsNotJSONIsRefusedWithTheShape(t *testing.T) {
 	hh := newHarness(t, migratedPool(t), nil, true)
 	rec := call(t, hh.mux, "POST", "/deployments/api/deployment-requests/x/decline", []byte(`"just text"`), nil)

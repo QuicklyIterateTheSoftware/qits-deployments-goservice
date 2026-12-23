@@ -171,8 +171,9 @@ func TestEveryRouteTakesNames(t *testing.T) {
 		{"POST", "applications/both/decommission?environment=dev", `{"repositories":[]}`, 400, "repositories is empty"},
 		{"POST", "applications/nobody/decommission?environment=dev", `{"repositories":["both"]}`, 404, "nobody"},
 		{"POST", "applications/dev:nobody/decommission", `{"repositories":["both"]}`, 404, "No such environment: dev"},
-		{"PATCH", "environments/live", `{"name":"prod"}`, 200, p.live},
-		{"DELETE", "environments/live", "", 404, "live"},
+		{"PATCH", "environments/live", `{"name":"prod"}`, 409, "is in use"},
+		{"PATCH", "environments/dev", `{"name":"prod"}`, 200, p.dev},
+		{"DELETE", "environments/dev", "", 404, "dev"},
 		{"DELETE", "environments/prod", "", 204, ""},
 	} {
 		var body []byte

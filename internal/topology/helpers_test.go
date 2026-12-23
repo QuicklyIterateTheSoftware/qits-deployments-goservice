@@ -106,6 +106,8 @@ type fakeDriver struct {
 	duringReap func()
 	own        string // the deployer's own service, when the environment holds it
 	ownErr     error
+	services   []domain.LabelledService
+	silent     bool // docker does not list the services
 }
 
 func (d *fakeDriver) record(s string) {
@@ -126,6 +128,10 @@ func (d *fakeDriver) Networks(context.Context) ([]NetworkInfo, error) {
 
 func (d *fakeDriver) OwnServiceIn(context.Context, string) (string, error) {
 	return d.own, d.ownErr
+}
+
+func (d *fakeDriver) LabelledServices(context.Context) ([]domain.LabelledService, bool) {
+	return d.services, !d.silent
 }
 
 func (d *fakeDriver) RemoveEnvironmentContainers(_ context.Context, envID string) error {

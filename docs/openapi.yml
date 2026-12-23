@@ -288,6 +288,7 @@ paths:
         summary: "Remove one application in one environment that nothing replaces. The deployer removes its swarm service, its catalogue row, its settings and its idp client (unless a setting still names that client), and marks its deployments DECOMMISSIONED. It keeps its databases and volumes. A rollback does not undo it: only a new release of its repository deploys the application again, and its settings are gone. It prints the service it removes."
         notes:
         - "The deployer does the work after it answers; `qits deployments` listings show the result."
+        - "When its service cannot be removed, nothing else is removed either and its deployment stays as it is: call it again."
         - "Calling it again on a retired application finishes what was left."
         - "HTTP 400: not an application id, or a name without --environment. HTTP 404: no such application in that environment, or nothing was ever deployed for it. HTTP 409: a deployment of it is still in flight, or it is the deployer itself. Each is exit 1, and nothing was queued."
         examples:
@@ -1010,8 +1011,12 @@ paths:
         "404":
           description: No such environment
         "409":
-          description: "Another environment already has that name, or the platform\
+          description: "Another environment already has that name, something runs\
+            \ in the environment to rename or is being deployed to it, or the platform\
             \ designation was cleared rather than moved"
+        "502":
+          description: Docker did not say what runs in the environment to rename;
+            nothing was changed
         "401":
           description: Gate on and no machine token presented
         "403":

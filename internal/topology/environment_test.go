@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"testing"
 
+	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 	"qits.wohlben.eu/qits-integrations-golib/httpx"
 	"qits.wohlben.eu/qits-integrations-golib/ids"
@@ -241,6 +242,53 @@ func TestPatchRenamesWithoutTouchingDocker(t *testing.T) {
 	}
 	if len(a.changed) != 1 || a.changed[0].EnvironmentID != env.ID || a.changed[0].EnvironmentName != "env-renamed" {
 		t.Fatalf("EnvironmentChanged = %+v", a.changed)
+	}
+}
+
+func TestAnEnvironmentInUseIsNotRenamed(t *testing.T) {
+	ctx := context.Background()
+	for _, c := range []struct {
+		name, row string // row is the status of its deployment
+		service   bool   // a service carries its label
+		silent    bool
+		status    int // 0 is renamed
+	}{
+		{name: "it serves", row: "ACTIVE", status: http.StatusConflict},
+		{name: "a deployment is on its way", row: "QUEUED", status: http.StatusConflict},
+		{name: "a stopped or failed service exists", row: "FAILED", service: true, status: http.StatusConflict},
+		{name: "docker is silent", silent: true, status: http.StatusBadGateway},
+		{name: "everything is retired", row: "DECOMMISSIONED"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, d, a := newService(t)
+			env := mustCreate(t, s, CreateEnvironmentRequest{Name: "env-used"})
+			other := mustCreate(t, s, CreateEnvironmentRequest{Name: "env-other"})
+			d.silent = c.silent
+			d.services = []domain.LabelledService{{Service: "env-other-svc", Labels: map[string]string{domain.LabelEnvironment: other.ID}}}
+			if c.service {
+				d.services = append(d.services, domain.LabelledService{Service: "env-used-svc", Labels: map[string]string{domain.LabelEnvironment: env.ID}})
+			}
+			if c.row != "" {
+				if _, err := s.Pool.Exec(ctx, `INSERT INTO pd_deployment (id, application_name, environment_id, status, created_at) VALUES ('dep-used', 'svc', $1, $2, now())`, env.ID, c.row); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := s.UpdateEnvironment(ctx, env.ID, UpdateEnvironmentRequest{Name: ptr("env-renamed")})
+			if c.status == 0 {
+				if err != nil || got.Name != "env-renamed" {
+					t.Fatalf("%+v %v", got, err)
+				}
+				return
+			}
+			wantStatus(t, err, c.status)
+			if now, err := s.GetEnvironment(ctx, env.ID); err != nil || now.Name != "env-used" || len(a.changed) != 0 {
+				t.Fatalf("something changed: %+v %v %v", now, err, a.changed)
+			}
+			// Its own name and a designation rename nothing.
+			if _, err := s.UpdateEnvironment(ctx, env.ID, UpdateEnvironmentRequest{Name: ptr("env-used"), Designated: ptr(true)}); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 

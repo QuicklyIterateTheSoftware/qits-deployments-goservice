@@ -34,6 +34,8 @@ type Driver interface {
 	// OwnServiceIn names the deployer's own service when it belongs to the environment, else "".
 	// An error means that it cannot be told.
 	OwnServiceIn(ctx context.Context, environmentID string) (string, error)
+	// LabelledServices are the services that exist. False when docker did not answer.
+	LabelledServices(ctx context.Context) ([]domain.LabelledService, bool)
 	RemoveEnvironmentContainers(ctx context.Context, environmentID string) error
 	DetachPlatformPlane(ctx context.Context, networks []string) error
 	RemoveNetwork(ctx context.Context, name string) error
@@ -322,6 +324,9 @@ func (s *Service) UpdateEnvironment(ctx context.Context, envID string, req Updat
 			} else if !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
+			if err := s.refuseRenameInUse(ctx, q, env); err != nil {
+				return err
+			}
 			targetName = newName
 		}
 		targetDesignated := env.Designated
@@ -363,6 +368,39 @@ func (s *Service) UpdateEnvironment(ctx context.Context, envID string, req Updat
 	}
 
 	return envToDTO(updated, apps), nil
+}
+
+// refuseRenameInUse refuses to rename an environment that something runs in or is being deployed to
+// (qits-4782). Its services, their addresses, their idp clients, their settings and their databases'
+// records are all named after it, so the next deployment of each application would start a second
+// service beside the first, without its settings and with a database host that does not exist.
+func (s *Service) refuseRenameInUse(ctx context.Context, q *store.Queries, env store.PdEnvironment) error {
+	refuse := func(why string) error {
+		return domain.Conflict("Environment " + env.Name + " is in use (" + why + "): its services, their addresses, clients, settings and databases are named after it, and a rename would cut them off. Only an environment that nothing runs in can be renamed.")
+	}
+	rows, err := q.ListActiveAndDeployingDeployments(ctx)
+	if err != nil {
+		return err
+	}
+	for _, r := range rows {
+		if r.EnvironmentID != nil && *r.EnvironmentID == env.ID {
+			return refuse("a deployment of " + r.ApplicationName + " is " + r.Status)
+		}
+	}
+	if s.Driver == nil {
+		return nil
+	}
+	// A stopped service, or one whose deployment failed, has no such row and exists all the same.
+	services, ok := s.Driver.LabelledServices(ctx)
+	if !ok {
+		return domain.BadGateway("docker did not say what runs in environment " + env.Name + ", so it was not renamed: try again")
+	}
+	for _, svc := range services {
+		if svc.Label(domain.LabelEnvironment) == env.ID {
+			return refuse("the service " + svc.Service + " exists")
+		}
+	}
+	return nil
 }
 
 // DeleteEnvironment implements DELETE /deployments/api/environments/{environmentId}.
