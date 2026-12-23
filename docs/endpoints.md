@@ -41,7 +41,7 @@ endpoints:
   approved release, a redeploy, a rollback, a rename, a variant and what a restart left. The held
   deployment request says so and goes on once a person approves. Nothing is changed until then.
 - **A refused path or port** is free for others. Held deployments are declined, and a release that
-  still publishes the port fails with the reason. A port that is open already cannot be refused.
+  still publishes the port fails with the reason.
 - Only a person's own sign-in decides: `qits deployments endpoints approve|refuse`, or
   `qits deployments requests approve` for a held deployment with its ports. An agent, a desk and a
   service get 403 whatever roles they have (`internal/api/person.go`), and so does a token that does
@@ -51,9 +51,25 @@ endpoints:
 - `443/tcp` of `qits-public` and `47812/udp` of `qits-gateway`, in the project `qits`, are approved by
   rule (`approvedByRule` in `internal/endpoints/approval.go`).
 
-An update of a running service does not change its published ports: swarm keeps those it was created
-with. A release without a `publishes:` entry therefore ends the approval but does not close the port;
-retiring the application does.
+## An open port
+
+The published ports of a running service follow its deployed release (qits-5069):
+
+- A release without a `publishes:` entry closes the port, one with a new approved entry opens it. An
+  update that changes no port states none, so docker leaves them as they are.
+- **Refusing a port that is open closes it**, without a deployment: the worker updates the service to
+  one without the port, after the deployment that is running, if any. That restarts the service. A
+  task that fails then is not rolled back, since that would open the port again. If the port is open
+  all the same, because swarm rolled a failed release back, it is closed with the next observation at
+  the latest.
+- The version that publishes a refused port keeps running without it and cannot be deployed again, also
+  not for a setting or a certificate. Approved again, the port opens with the next deployment.
+- Refusing `443/tcp` of `qits-public` or `47812/udp` of `qits-gateway` shuts the public host or the
+  tunnel.
+- docker removes a published port by its container port and mode. Where a release drops one of two
+  published ports of the same container port, the service is created again.
+- The list has every port that docker reports as published, whatever is declared, and says of each
+  whether it is `open`. One that no deployed release publishes has no answer to give.
 
 ## The public ingress
 

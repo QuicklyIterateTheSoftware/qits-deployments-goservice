@@ -18,6 +18,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
 )
 
 // The answers to an endpoint.
@@ -87,6 +88,9 @@ func withPublished(eps []Endpoint, publishes []spec.PublishSpec) []Endpoint {
 // Decide stores a person's answer to an endpoint. The caller has checked that it is a person's.
 // Giving the same answer again changes nothing.
 func (s *Service) Decide(ctx context.Context, id string, approve bool, by string) (Shown, error) {
+	if strings.HasPrefix(id, undeclaredID) {
+		return Shown{}, domain.Conflict("No deployed release publishes this port, so there is nothing to answer. Deploying or retiring its application closes it.")
+	}
 	oldHost, err := s.oldHostCookies(ctx, id, approve)
 	if err != nil {
 		return Shown{}, err
@@ -96,9 +100,6 @@ func (s *Service) Decide(ctx context.Context, id string, approve bool, by string
 		r, err := lockedEndpoint(ctx, q, id)
 		if err != nil {
 			return err
-		}
-		if !approve && r.Kind == Port && r.Deployed {
-			return domain.Conflictf("%s is deployed with the port %s, and a refusal does not close it. Only retiring the application does: an update of a service leaves its ports as they are.", r.ApplicationName, r.Target)
 		}
 		if approve && r.Kind == HTTPS && stateOf(r) != Approved && len(r.Cookies) > 0 {
 			rows, err := q.ListEndpoints(ctx)
@@ -265,12 +266,34 @@ func (s *Service) DeciderOf(ctx context.Context, id string) (string, error) {
 // Served are the HTTPS endpoints that may be exposed: deployed, approved by a person and no other
 // application's. Whatever exposes endpoints reads these and nothing else.
 func (s *Service) Served(ctx context.Context) ([]Shown, error) {
-	list, err := s.List(ctx)
+	list, err := s.declared(ctx)
 	if err != nil {
 		return nil, err
 	}
 	return slices.DeleteFunc(list.Endpoints, func(e Shown) bool {
 		return e.Kind != HTTPS || !e.Deployed || e.State != Approved || e.Refused != nil
+	}), nil
+}
+
+// RefusedPorts are those of ports, what docker reports as published, that a person refused. ports is
+// asked only when there is a refusal.
+func (s *Service) RefusedPorts(ctx context.Context, ports func() ([]swarm.PublishedPort, bool)) ([]swarm.PublishedPort, error) {
+	rows, err := store.New(s.Pool).ListEndpoints(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows = slices.DeleteFunc(rows, func(r store.ListEndpointsRow) bool { return r.Kind != Port || stateOf(r) != Refused })
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	published, ok := ports()
+	if !ok {
+		return nil, errors.New("docker did not say which ports are published")
+	}
+	return slices.DeleteFunc(published, func(p swarm.PublishedPort) bool {
+		return !slices.ContainsFunc(rows, func(r store.ListEndpointsRow) bool {
+			return r.EnvironmentID == p.EnvironmentID && r.ApplicationName == p.Application && r.Target == p.Port
+		})
 	}), nil
 }
 

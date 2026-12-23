@@ -56,6 +56,11 @@ func (d *Driver) apply(ctx context.Context, s ServiceSpec) (ApplyOutcome, error)
 		return "", err
 	}
 
+	wantedPorts, err := portsOf(s)
+	if err != nil {
+		return "", err
+	}
+
 	// Ensure certificate secrets if TLS is active and certificate binding provided.
 	certSecrets, err := d.ensureCertificateSecrets(ctx, s)
 	if err != nil {
@@ -78,12 +83,20 @@ func (d *Driver) apply(ctx context.Context, s ServiceSpec) (ApplyOutcome, error)
 		if !netsRead {
 			return "", fmt.Errorf("the networks of the live service %s could not be read; it was not changed", target)
 		}
+		livePorts, portsRead := d.livePorts(ctx, target)
+		if !portsRead {
+			return "", fmt.Errorf("the published ports of the live service %s could not be read; it was not changed", target)
+		}
+		portFlags, entangled := changePorts(livePorts, wantedPorts)
+		if len(entangled) > 0 {
+			return "", fmt.Errorf("docker cannot close one published port of %s and keep another of the same container port, %d; it was not changed", target, entangled[0].target)
+		}
 
 		var dnsPlan ResolverMovePlan
 		if wantsDNS && !upstreamMissing && len(wantedDNS) > 0 {
 			dnsPlan = PlanResolverMove(liveDNS, wantedDNS)
 		}
-		argv := d.buildSelfUpdateArgv(s, target, liveEnv, liveSecrets, liveMounts, liveNets, certSecrets, dnsPlan)
+		argv := withFlags(d.buildSelfUpdateArgv(s, target, liveEnv, liveSecrets, liveMounts, liveNets, certSecrets, dnsPlan), portFlags)
 		res, err := d.docker(ctx, argv...)
 		if err != nil {
 			return "", err
@@ -140,6 +153,12 @@ func (d *Driver) apply(ctx context.Context, s ServiceSpec) (ApplyOutcome, error)
 		return "", fmt.Errorf("the mounts or networks of the live service %s could not be read; it was not changed", target)
 	}
 
+	livePorts, portsRead := d.livePorts(ctx, target)
+	if !portsRead {
+		return "", fmt.Errorf("the published ports of the live service %s could not be read; it was not changed", target)
+	}
+	portFlags, entangled := changePorts(livePorts, wantedPorts)
+
 	var dnsPlan ResolverMovePlan
 	if wantsDNS {
 		if upstreamMissing {
@@ -149,7 +168,8 @@ func (d *Driver) apply(ctx context.Context, s ServiceSpec) (ApplyOutcome, error)
 		}
 	}
 
-	needsRecreate := false
+	// An update closes the ports of one container port together.
+	needsRecreate := len(entangled) > 0
 	if dnsPlan.Kind == ResolverMoveRecreate {
 		needsRecreate = true
 	}
@@ -198,7 +218,7 @@ func (d *Driver) apply(ctx context.Context, s ServiceSpec) (ApplyOutcome, error)
 		return ApplyApplied, nil
 	}
 
-	argv := d.buildUpdateArgv(s, target, liveEnv, liveSecrets, liveMounts, liveNets, certSecrets, dnsPlan)
+	argv := withFlags(d.buildUpdateArgv(s, target, liveEnv, liveSecrets, liveMounts, liveNets, certSecrets, dnsPlan), portFlags)
 	issued := issuedUpdate{at: time.Now()}
 	issued.before, issued.beforeRead = d.updateStatus(ctx, target)
 	if replicas, ok := d.DesiredReplicas(ctx, target); ok && replicas == 0 {

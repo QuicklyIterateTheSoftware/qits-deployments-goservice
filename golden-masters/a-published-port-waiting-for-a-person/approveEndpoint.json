@@ -7,6 +7,7 @@
   "target": "27812/udp",
   "cookies": [],
   "deployed": false,
+  "open": null,
   "state": "approved",
   "decidedBy": "a-person",
   "decidedAt": "2026-01-01T00:00:00Z",

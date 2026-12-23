@@ -1109,6 +1109,8 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 	}
 
 	if e.Driver != nil && keptDetail == "" {
+		// A failed update that swarm rolls back, or a predecessor put back, has its ports again.
+		defer e.closeRefusedPorts(ctx)
 		if svcSpec.PlacementNetwork != "" {
 			_ = e.Driver.EnsureNetwork(ctx, topology.NetworkInfo{Name: svcSpec.PlacementNetwork, EnvironmentID: tier.ID})
 		}

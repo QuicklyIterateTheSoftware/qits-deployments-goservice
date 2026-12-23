@@ -6,6 +6,7 @@ package deploy
 // truncated tables, so tests are independent but must not run in parallel.
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -108,14 +110,51 @@ type fakeSvc struct {
 	Tasks        string // `docker service ps` output; "" means no task lines
 	// TaskDep is the deployment label on the running tasks. It follows DeploymentID only once an
 	// update completed: until then a start-first predecessor's task is the one that runs.
-	TaskDep  string
-	Previous *fakeSvc // the spec before the last update
-	Replicas int
-	Labels   map[string]string
-	Env      []string
-	Networks []string
-	Aliases  []string // network aliases the create declared
-	Ports    []string // published ports, <published>/<protocol>
+	TaskDep   string
+	Previous  *fakeSvc // the spec before the last update
+	OnFailure string   // --update-failure-action of the last update
+	Replicas  int
+	Labels    map[string]string
+	Env       []string
+	Networks  []string
+	Aliases   []string // network aliases the create declared
+	Mounts    []string // <source>|<target>, as set by a test: a create does not fill it
+	Ports     []string // published ports, <published>:<target>/<protocol>/<mode>, sorted
+}
+
+// fakePort is a --publish, --publish-add or --publish-rm as docker's CLI reads it: ingress unless
+// host is stated, also in the short form <target>/<protocol>.
+func fakePort(arg string) (published, rest string) {
+	if !strings.Contains(arg, "=") {
+		target, proto, _ := strings.Cut(arg, "/")
+		return "", target + "/" + cmp.Or(proto, "tcp") + "/ingress"
+	}
+	f := map[string]string{"protocol": "tcp", "mode": "ingress"}
+	for _, part := range strings.Split(arg, ",") {
+		k, v, _ := strings.Cut(part, "=")
+		f[k] = v
+	}
+	return f["published"], f["target"] + "/" + f["protocol"] + "/" + f["mode"]
+}
+
+// updatePorts is updatePorts of docker/cli: a removal takes every published port with its target,
+// protocol and mode, and an added port is skipped when the service had it, also if it is removed.
+func updatePorts(had, add, rm []string) []string {
+	var out []string
+	for _, p := range had {
+		_, rest, _ := strings.Cut(p, ":")
+		if !slices.ContainsFunc(rm, func(r string) bool { _, gone := fakePort(r); return gone == rest }) {
+			out = append(out, p)
+		}
+	}
+	for _, a := range add {
+		published, rest := fakePort(a)
+		if p := published + ":" + rest; !slices.Contains(had, p) {
+			out = append(out, p)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // fakeDocker is a scripted docker CLI. Services created or updated through it
@@ -221,16 +260,7 @@ func (f *fakeDocker) answer(args []string) swarm.CmdResult {
 				k, v, _ := strings.Cut(args[i+1], "=")
 				svc.Labels[k] = v
 			case "--publish":
-				var port, proto string
-				for _, part := range strings.Split(args[i+1], ",") {
-					switch k, v, _ := strings.Cut(part, "="); k {
-					case "published":
-						port = v
-					case "protocol":
-						proto = v
-					}
-				}
-				svc.Ports = append(svc.Ports, port+"/"+proto)
+				svc.Ports = updatePorts(svc.Ports, []string{args[i+1]}, nil)
 			case "--env":
 				svc.Env = append(svc.Env, args[i+1])
 			case "--network":
@@ -259,6 +289,7 @@ func (f *fakeDocker) answer(args []string) swarm.CmdResult {
 		before.Labels = maps.Clone(svc.Labels)
 		svc.Previous = &before
 		labelsOnly := true // an update of service labels only replaces no task
+		var portsAdded, portsRemoved []string
 		for i := 2; i < len(args)-1; i++ {
 			switch args[i] {
 			case "--detach", "--no-resolve-image":
@@ -267,6 +298,12 @@ func (f *fakeDocker) answer(args []string) swarm.CmdResult {
 				svc.Image = args[i+1]
 			case "--replicas":
 				svc.Replicas, _ = strconv.Atoi(args[i+1])
+			case "--publish-add":
+				portsAdded = append(portsAdded, args[i+1])
+			case "--publish-rm":
+				portsRemoved = append(portsRemoved, args[i+1])
+			case "--update-failure-action":
+				svc.OnFailure = args[i+1]
 			case "--label-add":
 				k, v, _ := strings.Cut(args[i+1], "=")
 				svc.Labels[k] = v
@@ -279,6 +316,7 @@ func (f *fakeDocker) answer(args []string) swarm.CmdResult {
 			}
 			labelsOnly = false
 		}
+		svc.Ports = updatePorts(svc.Ports, portsAdded, portsRemoved)
 		if dep := svc.Labels[domain.LabelDeployment]; dep != "" {
 			svc.DeploymentID = dep
 		}
@@ -332,8 +370,12 @@ func (f *fakeDocker) answer(args []string) swarm.CmdResult {
 				}
 				var ports []string
 				for _, p := range svc.Ports {
-					port, proto, _ := strings.Cut(p, "/")
-					ports = append(ports, `{"Protocol":"`+proto+`","PublishedPort":`+port+`}`)
+					published, rest, _ := strings.Cut(p, ":")
+					f := strings.Split(rest, "/")
+					ports = append(ports, `{"Protocol":"`+f[1]+`","TargetPort":`+f[0]+`,"PublishedPort":`+published+`,"PublishMode":"`+f[2]+`"}`)
+				}
+				if !strings.Contains(format, "{{.Spec.Name}}") {
+					return outRes(`{"Ports":[` + strings.Join(ports, ",") + "]}\n") // livePorts
 				}
 				b.WriteString(`{"Ports":[` + strings.Join(ports, ",") + "]}\t" + n + "\t" + svc.Labels[domain.LabelEnvironment] + "\t" + svc.Labels[domain.LabelAppName] + "\n")
 			}
@@ -380,6 +422,8 @@ func (f *fakeDocker) answer(args []string) swarm.CmdResult {
 			return outRes(strconv.Itoa(svc.Replicas))
 		case strings.Contains(format, "ContainerSpec.Env"):
 			return outRes(strings.Join(svc.Env, "\n"))
+		case strings.Contains(format, "ContainerSpec.Mounts"):
+			return outRes(strings.Join(svc.Mounts, "\n"))
 		case strings.Contains(format, "{{range .Aliases}}"):
 			return outRes(strings.Join(svc.Aliases, "\n"))
 		case strings.Contains(format, "TaskTemplate.Networks"):
@@ -408,6 +452,10 @@ func (f *fakeDocker) settle(svc *fakeSvc, state string) {
 	case "completed":
 		svc.TaskDep = svc.DeploymentID
 	case "rollback_completed":
+		if svc.OnFailure == "continue" {
+			svc.UpdateState = "completed" // swarm goes on with the new spec
+			return
+		}
 		f.revert(svc)
 		svc.UpdateState = state
 	}
@@ -416,7 +464,7 @@ func (f *fakeDocker) settle(svc *fakeSvc, state string) {
 // revert is swarm putting the previous spec back.
 func (f *fakeDocker) revert(svc *fakeSvc) {
 	p := svc.Previous
-	svc.Image, svc.DeploymentID, svc.Labels, svc.TaskDep, svc.Previous = p.Image, p.DeploymentID, p.Labels, p.DeploymentID, nil
+	svc.Image, svc.DeploymentID, svc.Labels, svc.Ports, svc.TaskDep, svc.Previous = p.Image, p.DeploymentID, p.Labels, p.Ports, p.DeploymentID, nil
 }
 
 func (f *fakeDocker) put(name string, svc *fakeSvc) {

@@ -75,6 +75,9 @@ func (s *scriptRunner) Run(_ context.Context, env []string, stdin string, _ stri
 		}
 		return out.res, out.err
 	}
+	if strings.HasPrefix(joined, "service inspect --format "+portsFormat+" ") {
+		return CmdResult{Stdout: "null\n"}, nil // no published ports
+	}
 	return CmdResult{}, nil
 }
 
