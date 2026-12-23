@@ -42,7 +42,11 @@ type Service struct {
 	Published func(ctx context.Context) ([]swarm.PublishedPort, bool)
 	// OldHostCookies counts the cookie names of public.qits.<domain> in an environment.
 	OldHostCookies func(ctx context.Context, environmentID string) (int, error)
-	Log            *slog.Logger
+	// Handed is what the running public ingresses serve. False when docker did not say.
+	Handed func(ctx context.Context) ([]HandedPath, bool)
+	// CheckTable is why the public ingress could not be handed served, nil when it can.
+	CheckTable func(served []Shown) error
+	Log        *slog.Logger
 
 	mu sync.Mutex
 	// owed are the files the git host did not answer for. Reconcile asks again.
@@ -402,7 +406,7 @@ func (s *Service) reconcile(ctx context.Context) error {
 				granted = append(granted, c)
 			}
 			wanted[id] = true
-			if ok && r.Deployed && deref(r.Refused) == why {
+			if ok && r.Deployed && deref(r.Refused) == why && deref(r.ContainerPort) == int32(c.ContainerPort) {
 				continue
 			}
 			if !ok {
@@ -457,7 +461,7 @@ type claim struct {
 
 func claimOf(r store.ListEndpointsRow) claim {
 	return claim{
-		Endpoint:      Endpoint{Kind: r.Kind, Target: r.Target, Cookies: r.Cookies, Refused: deref(r.Refused)},
+		Endpoint:      Endpoint{Kind: r.Kind, Target: r.Target, Cookies: r.Cookies, Refused: deref(r.Refused), ContainerPort: int(deref(r.ContainerPort))},
 		environmentID: r.EnvironmentID, environment: r.EnvironmentName, project: r.ProjectSlug, application: r.ApplicationName,
 	}
 }
@@ -498,6 +502,10 @@ func (c claim) params(id string, deployed bool, refused string, since time.Time)
 	if p.Cookies == nil {
 		p.Cookies = []string{}
 	}
+	if c.ContainerPort != 0 {
+		port := int32(c.ContainerPort)
+		p.ContainerPort = &port
+	}
 	if refused != "" {
 		p.Refused = &refused
 	}
@@ -522,9 +530,9 @@ func decode(raw []byte) ([]Endpoint, error) {
 	return eps, nil
 }
 
-func deref(s *string) string {
-	if s == nil {
-		return ""
+func deref[T any](p *T) (v T) {
+	if p != nil {
+		v = *p
 	}
-	return *s
+	return v
 }

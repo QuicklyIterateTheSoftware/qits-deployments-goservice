@@ -124,10 +124,16 @@ func endpointOf(e endpoints.Shown) (none apigen.DeclaredEndpoint, _ error) {
 	if err != nil {
 		return none, err
 	}
+	var containerPort *int32
+	if e.ContainerPort != nil {
+		port := int32(*e.ContainerPort)
+		containerPort = &port
+	}
 	return apigen.DeclaredEndpoint{
 		ID: e.ID, EnvironmentName: e.EnvironmentName, ProjectSlug: e.ProjectSlug, ApplicationName: e.ApplicationName, Kind: kind,
-		Target: e.Target, Cookies: e.Cookies, Deployed: e.Deployed, State: state, DecidedBy: e.DecidedBy, DecidedAt: e.DecidedAt,
-		Refused: e.Refused, DeclaredAt: e.DeclaredAt,
+		Target: e.Target, Cookies: e.Cookies, ContainerPort: containerPort, Deployed: e.Deployed, Open: e.Open,
+		StillServed: e.StillServed, State: state, DecidedBy: e.DecidedBy, DecidedAt: e.DecidedAt, Refused: e.Refused,
+		Note: e.Note, DeclaredAt: e.DeclaredAt,
 	}, nil
 }
 

@@ -1490,7 +1490,8 @@ paths:
       description: "What is declared, with every port in `publishes:` of a deployments.yml, which\
         \ application has it, and what a person has answered. A path is public once it is deployed,\
         \ approved and not refused, and the public ingress runs. The path\
-        \ prefixes of public.yml are not in it, see /deployments/api/public-claims."
+        \ prefixes of public.yml are not in it, see /deployments/api/public-claims. A port that docker\
+        \ reports as published is always in it, whatever is declared."
       operationId: listEndpoints
       x-qits-action:
         version: 1
@@ -1499,7 +1500,10 @@ paths:
         notes:
         - "STATE is waiting until a person answers. A waiting path is not public, and its application runs without it. A waiting port holds the deployment that would open it."
         - "REFUSED says why the application does not have the endpoint, for example because another one has it. An approval alone does not change that."
-        - "-o json also has the files that are invalid or could not be read: refusedFiles. Such an application keeps the endpoints it had."
+        - "OPEN is what docker reports of a port. One that no deployed release publishes is listed too, with an id that begins with undeclared: it cannot be answered, and deploying or retiring its application closes it."
+        - "STILL SERVED: the running public ingress serves the path although it should not any more, until it has its new table. A path that is declared no more is listed for that time."
+        - "NOTE says when an approved path serves a longer one of the same application that was refused, or that waits."
+        - "-o json also has openPortsKnown, false when docker did not say which ports are open, and the files that are invalid or could not be read: refusedFiles. Such an application keeps the endpoints it had."
         examples:
         - "qits deployments endpoints list"
         - "qits deployments endpoints list -o json"
@@ -1512,12 +1516,16 @@ paths:
           - environmentName
           - kind
           - target
+          - containerPort
           - cookies
           - state
           - decidedBy
           - decidedAt
           - deployed
+          - open
+          - stillServed
           - refused
+          - note
       responses:
         "200":
           description: "Every declared endpoint and every refused file"
@@ -1550,9 +1558,10 @@ paths:
         summary: "Approve a public endpoint, as a person. The answer holds for exactly this application, environment, path or port, and set of cookies, in every version, until the application is deployed without it. A deployment held only for this port goes on."
         notes:
         - "Only a person can, with their own sign-in: HTTP 403 for an agent, a desk and a service, whatever roles they have."
-        - "Another path, port or set of cookies is another endpoint, and waits for a person again."
+        - "Another path, port or set of cookies is another endpoint, and waits for a person again. The container port behind a published port is shown, and may change without an answer."
+        - "NOTE says so when an approved path serves a longer one of the same application that was refused, or that waits."
         - "`qits deployments requests approve` approves a held deployment together with its ports."
-        - "HTTP 404: no such endpoint, or its application no longer declares it. HTTP 409: the cookie names of all public hosts would be over the limit together. Each is exit 1."
+        - "HTTP 404: no such endpoint, or its application no longer declares it. HTTP 409: the cookie names of all public hosts would be over the limit together, or the table of the public ingress would be too large. Each is exit 1."
         examples:
         - "qits deployments endpoints approve --endpoint 6f1c2d3e-4a5b-6c7d-8e9f-0a1b2c3d4e5f"
         args:
@@ -1563,10 +1572,13 @@ paths:
           - applicationName
           - environmentName
           - target
+          - containerPort
           - state
           - decidedBy
           - decidedAt
+          - stillServed
           - refused
+          - note
       parameters:
       - name: id
         description: "The endpoint's id, as `qits deployments endpoints list` shows it."
@@ -1592,7 +1604,8 @@ paths:
               schema:
                 $ref: "#/components/schemas/Message"
         "409":
-          description: "The cookie names of all public hosts would be over the limit together"
+          description: "The cookie names of all public hosts would be over the limit together, or the\
+            \ table of the public ingress would be too large"
           content:
             application/json:
               schema:
@@ -1606,16 +1619,19 @@ paths:
   /deployments/api/endpoints/{id}/refuse:
     post:
       summary: "Refuse a public endpoint, as a person"
-      description: "The path or port is free for other applications then. A deployment held for this port is declined, and a later one that still publishes it is refused."
+      description: "The path or port is free for other applications then. A port that is open is closed: its service is restarted without it, once the deployment that is running, if any, is done. A deployment held for this port is declined, and a later one that still publishes it is refused."
       operationId: refuseEndpoint
       x-qits-action:
         version: 1
         command: deployments endpoints refuse
-        summary: "Refuse a public endpoint, as a person. The path or port is free for other applications then. A deployment held for this port is declined, and a later one that still publishes it is refused."
+        summary: "Refuse a public endpoint, as a person. The path or port is free for other applications then. A port that is open is closed: its service is restarted without it, once the deployment that is running, if any, is done. A deployment held for this port is declined, and a later one that still publishes it is refused."
         notes:
         - "Only a person can, with their own sign-in: HTTP 403 for an agent, a desk and a service, whatever roles they have."
+        - "STILL SERVED is true until the running public ingress has the table without the path, which takes seconds. NOTE says when an approved parent path serves this one all the same: refuse that one too."
         - "The answer can be changed: approve the endpoint. A deployment that was declined needs a new release."
-        - "HTTP 404: no such endpoint, or its application no longer declares it. HTTP 409: a port that is open already, which a refusal does not close. Each is exit 1."
+        - "HTTP 404: no such endpoint, or its application no longer declares it. HTTP 409: a port that no deployed release publishes. Each is exit 1."
+        - "While a port is refused, no version that publishes it is deployed, also not again for a setting or a certificate. Refusing 443/tcp of qits-public or 47812/udp of qits-gateway shuts the public host or the tunnel."
+        - "A port that is approved again opens with the next deployment of its application."
         examples:
         - "qits deployments endpoints refuse --endpoint 6f1c2d3e-4a5b-6c7d-8e9f-0a1b2c3d4e5f"
         args:
@@ -1626,10 +1642,13 @@ paths:
           - applicationName
           - environmentName
           - target
+          - containerPort
           - state
           - decidedBy
           - decidedAt
+          - stillServed
           - refused
+          - note
       parameters:
       - name: id
         description: "The endpoint's id, as `qits deployments endpoints list` shows it."
@@ -1655,7 +1674,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Message"
         "409":
-          description: "The application is deployed with this port, and a refusal does not close it"
+          description: "No deployed release publishes this port"
           content:
             application/json:
               schema:
@@ -2349,7 +2368,7 @@ components:
   schemas:
     EndpointList:
       type: object
-      required: [endpoints, refusedFiles]
+      required: [endpoints, refusedFiles, openPortsKnown]
       properties:
         endpoints:
           type: array
@@ -2359,19 +2378,24 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/RefusedEndpointFile"
+        openPortsKnown:
+          type: boolean
+          description: "False when docker did not say which ports are published. A port that no endpoint declares may be missing then"
     DeclaredEndpoint:
       type: object
-      required: [id, environmentName, projectSlug, applicationName, kind, target, cookies,
-        deployed, state, decidedBy, decidedAt, refused, declaredAt]
+      required: [id, environmentName, projectSlug, applicationName, kind, target, cookies, containerPort,
+        deployed, open, stillServed, state, decidedBy, decidedAt, refused, note, declaredAt]
       properties:
         id:
           type: string
           description: "The same across the versions of the application, for as long as it declares\
-            \ this endpoint unchanged"
+            \ this endpoint unchanged. undeclared:<service>:<port> for an open port that no\
+            \ deployed release publishes, served:<project>:<path> for a path that is still served and declared no more"
         environmentName:
           type: string
         projectSlug:
           type: string
+          description: "Empty for an open port that no release declares"
         applicationName:
           type: string
         kind:
@@ -2385,9 +2409,23 @@ components:
           type: array
           items:
             type: string
+        containerPort:
+          type: [integer, "null"]
+          format: int32
+          description: "Where the published port leads. Not part of the endpoint: it may change\
+            \ without another approval. Null for a path, and until the next deployment of an\
+            \ application that was deployed before this was kept"
         deployed:
           type: boolean
           description: "False: declared by a release that is not deployed"
+        open:
+          type: [boolean, "null"]
+          description: "Docker reports the port as published by the application's service. Null for a\
+            \ path, and when docker did not say"
+        stillServed:
+          type: [boolean, "null"]
+          description: "The running public ingress serves the path although it should not any more,\
+            \ until it has its new table. Null for a port, and when docker did not say"
         state:
           type: string
           enum: [waiting, approved, refused]
@@ -2403,9 +2441,14 @@ components:
           type: [string, "null"]
           description: "Why the application does not have the endpoint, null when at most a person's\
             \ approval is missing"
+        note:
+          type: [string, "null"]
+          description: "What else to know of the answer: an approved path serves every longer one of\
+            \ the same application, also a refused one"
         declaredAt:
-          type: string
+          type: [string, "null"]
           format: date-time
+          description: "Null for an open port that no release declares, and for a path that is still served and declared no more"
     RefusedEndpointFile:
       type: object
       description: "An application whose last release has an endpoints.yml that is invalid or could\

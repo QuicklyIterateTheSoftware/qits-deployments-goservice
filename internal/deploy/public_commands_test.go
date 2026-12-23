@@ -35,14 +35,47 @@ func TestTheDockerCommandsOfQitsPublicAreAsBefore(t *testing.T) {
 		}
 		h.docker.svc("dev-qits-public").Networks = nil // it is isolated, else it is created again
 	}
+	h.wantCommands("dev-qits-public", "testdata/qits-public.commands")
+}
+
+// The same for the tunnel port of the gateway, 47812/udp. The file was written by the deployer before
+// qits-5069 (commit 63a14f0).
+func TestTheDockerCommandsOfTheGatewayAreAsBefore(t *testing.T) {
+	raw, err := os.ReadFile("testdata/qits-gateway.deployments.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newRenameHarness(t).harness
+	t.Setenv(domain.EnvTrustAnchors, "ANCHORS")
+	for _, version := range []string{"1.0.1", "1.0.2", "1.0.3"} {
+		h.spec(version, string(raw))
+		h.announce(rel{app: "qits-gateway", version: version})
+		if d := h.deployments("qits-gateway")[0]; d.Status != "ACTIVE" {
+			t.Fatalf("%s %s", d.Status, deref(d.Detail))
+		}
+		svc := h.docker.svc("dev-qits-gateway")
+		svc.Mounts = []string{"qits-gateway-state|/state"}
+		if create := h.docker.callsLike("service", "create")[0]; argAfter(create, "--network") != "" {
+			name, _, _ := strings.Cut(strings.TrimPrefix(argAfter(create, "--network"), "name="), ",")
+			svc.Networks = []string{name}
+		}
+	}
+	if n := len(h.docker.callsLike("service", "create")); n != 1 {
+		t.Fatalf("created %d times", n)
+	}
+	h.wantCommands("dev-qits-gateway", "testdata/qits-gateway.commands")
+}
+
+func (h *harness) wantCommands(service, file string) {
+	t := h.t
+	t.Helper()
 	var got strings.Builder
-	for _, argv := range h.applied("dev-qits-public") {
+	for _, argv := range h.applied(service) {
 		got.WriteString(strings.Join(argv, "\n") + "\n\n")
 	}
 	text := regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f-]{27}`).ReplaceAllString(got.String(), "<id>")
 	text = regexp.MustCompile(`"version":\d+,`).ReplaceAllString(text, `"version":<time>,`)
 	text = regexp.MustCompile(`(spec-hash=)[0-9a-f]+`).ReplaceAllString(text, "$1<of the ids above>")
-	const file = "testdata/qits-public.commands"
 	if os.Getenv("QITS_GOLDEN_UPDATE") == "true" {
 		if err := os.WriteFile(file, []byte(text), 0o644); err != nil {
 			t.Fatal(err)

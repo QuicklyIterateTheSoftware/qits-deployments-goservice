@@ -45,7 +45,7 @@ func (h *harness) answer(app, target string, approve bool) {
 	if _, err := h.e.Endpoints.Decide(h.ctx, h.endpoint(app, target).ID, approve, alice.Name); err != nil {
 		h.t.Fatal(err)
 	}
-	h.e.Enqueue(h.e.SettlePortHolds)
+	h.e.Enqueue(h.e.SettleAnswer)
 	h.drain()
 }
 
@@ -380,10 +380,6 @@ func TestARefusedPortEndsWhatWaitsForIt(t *testing.T) {
 	// Another application gets it.
 	h.declares("two", "1.0.2", "proj-1", opens, portEntry)
 	h.wantHas("two 27812/udp")
-	// And one that runs with it is not refused: that would close nothing.
-	if _, err := h.e.Endpoints.Decide(h.ctx, h.endpoint("two", "27812/udp").ID, false, "alice"); statusOf(t, err) != http.StatusConflict {
-		t.Fatal(err)
-	}
 }
 
 func TestARefusedPathIsFreeForOthers(t *testing.T) {

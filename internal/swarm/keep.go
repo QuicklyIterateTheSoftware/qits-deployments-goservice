@@ -111,6 +111,10 @@ func (d *Driver) KeepRunning(ctx context.Context, s ServiceSpec) (string, bool) 
 			return "", false
 		}
 	}
+	// Nor are the ports a refusal closed, or an update before qits-5069 left as they were.
+	if !d.portsFollow(ctx, target, s) {
+		return "", false
+	}
 	want := d.imageContentKey(ctx, s.ImageRef)
 	if want == "" || want != d.imageContentKey(ctx, live.image) {
 		return "", false

@@ -524,7 +524,7 @@ func (h *Handlers) ListEndpoints(ctx context.Context, _ apigen.ListEndpointsCall
 		refused, _ := each(res.Refused, func(f endpoints.RefusedFile) (apigen.RefusedEndpointFile, error) {
 			return apigen.RefusedEndpointFile(f), nil
 		})
-		return apigen.ListEndpoints200(apigen.EndpointList{Endpoints: shown, RefusedFiles: refused}), nil
+		return apigen.ListEndpoints200(apigen.EndpointList{Endpoints: shown, RefusedFiles: refused, OpenPortsKnown: res.OpenPortsKnown}), nil
 	})
 }
 
@@ -551,7 +551,7 @@ func (h *Handlers) decide(ctx context.Context, id string, approve bool) (apigen.
 		return apigen.DeclaredEndpoint{}, err
 	}
 	if h.Deploy != nil {
-		h.Deploy.Enqueue(h.Deploy.SettlePortHolds)
+		h.Deploy.Enqueue(h.Deploy.SettleAnswer)
 	}
 	return endpointOf(res)
 }

@@ -67,7 +67,7 @@ SELECT pg_advisory_xact_lock(hashtext('pd_endpoint'));
 -- name: ListEndpoints :many
 -- retired: its application was retired after it was declared.
 SELECT p.id, p.environment_id, e.name AS environment_name, p.project_slug, p.application_name, p.kind,
-       p.target, p.cookies, p.deployed, p.refused, p.declared_at,
+       p.target, p.cookies, p.container_port, p.deployed, p.refused, p.declared_at,
        d.approved, d.decided_by, d.decided_at,
        EXISTS (
            SELECT 1
@@ -81,9 +81,10 @@ LEFT JOIN pd_endpoint_decision d ON d.endpoint_id = p.id
 ORDER BY e.name, p.project_slug, p.application_name, p.kind, p.target, p.cookies, p.id;
 
 -- name: UpsertEndpoint :exec
-INSERT INTO pd_endpoint (id, environment_id, project_slug, application_name, kind, target, cookies, deployed, refused, declared_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-ON CONFLICT (id) DO UPDATE SET deployed = excluded.deployed, refused = excluded.refused;
+INSERT INTO pd_endpoint (id, environment_id, project_slug, application_name, kind, target, cookies, deployed, refused, declared_at, container_port)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+ON CONFLICT (id) DO UPDATE
+    SET deployed = excluded.deployed, refused = excluded.refused, container_port = excluded.container_port;
 
 -- name: DeleteEndpoints :exec
 DELETE FROM pd_endpoint WHERE id = ANY(sqlc.arg(ids)::text[]);
@@ -93,3 +94,14 @@ INSERT INTO pd_endpoint_decision (endpoint_id, approved, decided_by, decided_at)
 VALUES ($1, $2, $3, $4)
 ON CONFLICT (endpoint_id) DO UPDATE
     SET approved = excluded.approved, decided_by = excluded.decided_by, decided_at = excluded.decided_at;
+
+-- name: ListRepositoriesDeployedAs :many
+-- The repositories whose releases have run as an application, the last one first.
+SELECT r.repo_id, r.project_id, r.repo_name
+FROM pd_deployment d
+JOIN pd_deployment_request r ON r.deployment_id = d.id
+WHERE d.application_name = sqlc.arg(application_name) AND d.environment_id = sqlc.arg(environment_id)
+  AND d.id <> sqlc.arg(but)
+  AND d.status IN ('ACTIVE', 'SCALED_TO_ZERO', 'GONE', 'DECOMMISSIONED', 'SUPERSEDED')
+GROUP BY r.repo_id, r.project_id, r.repo_name
+ORDER BY max(d.seq) DESC;

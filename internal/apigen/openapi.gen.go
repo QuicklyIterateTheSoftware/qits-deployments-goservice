@@ -14,6 +14,9 @@ import (
 type EndpointList struct {
 	Endpoints    []DeclaredEndpoint    `json:"endpoints"`
 	RefusedFiles []RefusedEndpointFile `json:"refusedFiles"`
+	// False when docker did not say which ports are published. A port that no endpoint declares
+	// may be missing then
+	OpenPortsKnown bool `json:"openPortsKnown"`
 }
 
 // DeclaredEndpointKind is the document's schema.
@@ -102,17 +105,29 @@ func (e *DeclaredEndpointState) UnmarshalText(text []byte) (err error) {
 // DeclaredEndpoint is the document's schema.
 type DeclaredEndpoint struct {
 	// The same across the versions of the application, for as long as it declares this endpoint
-	// unchanged
-	ID              string               `json:"id"`
-	EnvironmentName string               `json:"environmentName"`
+	// unchanged. undeclared:<service>:<port> for an open port that no deployed release publishes,
+	// served:<project>:<path> for a path that is still served and declared no more
+	ID              string `json:"id"`
+	EnvironmentName string `json:"environmentName"`
+	// Empty for an open port that no release declares
 	ProjectSlug     string               `json:"projectSlug"`
 	ApplicationName string               `json:"applicationName"`
 	Kind            DeclaredEndpointKind `json:"kind"`
 	// https: the path prefix, /join. port: the published port and its protocol, 27812/udp
 	Target  string   `json:"target"`
 	Cookies []string `json:"cookies"`
+	// Where the published port leads. Not part of the endpoint: it may change without another
+	// approval. Null for a path, and until the next deployment of an application that was
+	// deployed before this was kept
+	ContainerPort *int32 `json:"containerPort"`
 	// False: declared by a release that is not deployed
 	Deployed bool `json:"deployed"`
+	// Docker reports the port as published by the application's service. Null for a path, and
+	// when docker did not say
+	Open *bool `json:"open"`
+	// The running public ingress serves the path although it should not any more, until it has
+	// its new table. Null for a port, and when docker did not say
+	StillServed *bool `json:"stillServed"`
 	// What a person has answered
 	State DeclaredEndpointState `json:"state"`
 	// Who answered. qits-5003 for the ports of qits-public and the gateway, which were open
@@ -121,8 +136,13 @@ type DeclaredEndpoint struct {
 	DecidedAt *time.Time `json:"decidedAt"`
 	// Why the application does not have the endpoint, null when at most a person's approval is
 	// missing
-	Refused    *string   `json:"refused"`
-	DeclaredAt time.Time `json:"declaredAt"`
+	Refused *string `json:"refused"`
+	// What else to know of the answer: an approved path serves every longer one of the same
+	// application, also a refused one
+	Note *string `json:"note"`
+	// Null for an open port that no release declares, and for a path that is still served and
+	// declared no more
+	DeclaredAt *time.Time `json:"declaredAt"`
 }
 
 // RefusedEndpointFile: An application whose last release has an endpoints.yml that is invalid
@@ -2390,7 +2410,7 @@ func ApproveEndpoint404(body Message) ApproveEndpointAnswer {
 }
 
 // ApproveEndpoint409 answers 409. The cookie names of all public hosts would be over the
-// limit together
+// limit together, or the table of the public ingress would be too large
 func ApproveEndpoint409(body Message) ApproveEndpointAnswer {
 	return ApproveEndpointAnswer{apicall.JSON(409, body)}
 }
@@ -2429,8 +2449,7 @@ func RefuseEndpoint404(body Message) RefuseEndpointAnswer {
 	return RefuseEndpointAnswer{apicall.JSON(404, body)}
 }
 
-// RefuseEndpoint409 answers 409. The application is deployed with this port, and a refusal
-// does not close it
+// RefuseEndpoint409 answers 409. No deployed release publishes this port
 func RefuseEndpoint409(body Message) RefuseEndpointAnswer {
 	return RefuseEndpointAnswer{apicall.JSON(409, body)}
 }

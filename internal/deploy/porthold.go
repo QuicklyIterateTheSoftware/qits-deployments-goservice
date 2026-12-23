@@ -19,6 +19,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/endpoints"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
 	"qits.wohlben.eu/qits-integrations-golib/ids"
 )
 
@@ -101,6 +102,23 @@ func portRefusal(ports []endpoints.Undecided) string {
 		}
 	}
 	return ""
+}
+
+// portsStillApproved asks again, right before a deployment opens its ports: a person may have refused
+// one during the image pull. It answers why the deployment must not go on.
+func (e *Engine) portsStillApproved(ctx context.Context, row store.PdDeployment, d endpoints.Deploying) string {
+	if len(d.Publishes) == 0 {
+		return ""
+	}
+	declared, err := e.declareEndpoints(ctx, d)
+	why := portRefusal(declared.Ports)
+	switch {
+	case err != nil:
+		why = portsUnknown(err)
+	case why == "" && len(declared.Ports) > 0:
+		why = e.holdForPorts(ctx, row, declared.Ports)
+	}
+	return strings.Replace(why, "; nothing was changed]", "; no service was changed]", 1)
 }
 
 func portHoldDetail(ports []endpoints.Undecided) string {
@@ -200,11 +218,13 @@ func (e *Engine) requirePerson(ctx context.Context, r store.PdDeploymentRequest,
 
 // SettlePortHolds goes on with what a person has decided about the ports: it deploys a request that
 // waited for nothing else, and ends one whose port was refused or whose deployment has been replaced
-// since. It runs on the worker after each answer and with each observation.
+// since. An open port that was refused is closed. It runs on the worker after each answer and with
+// each observation.
 func (e *Engine) SettlePortHolds(ctx context.Context) {
 	if e.Endpoints == nil {
 		return
 	}
+	e.closeRefusedPorts(ctx)
 	q := store.New(e.Pool)
 	rows, err := q.ListRequestsWaitingForEndpoints(ctx)
 	if err != nil {
@@ -255,6 +275,27 @@ func (e *Engine) SettlePortHolds(ctx context.Context) {
 		if err != nil {
 			log.Warn("a deployment whose ports were approved could not be deployed; the next observation tries again", "error", err)
 		}
+	}
+}
+
+// closeRefusedPorts closes what a running service publishes although a person refused it: a port that
+// was open when it was refused, or that swarm opened again when it rolled a failed update back. The
+// service runs on without the port, and its version cannot be deployed again.
+func (e *Engine) closeRefusedPorts(ctx context.Context) {
+	if e.Endpoints == nil || e.Driver == nil || stopping(ctx) {
+		return
+	}
+	ports, err := e.Endpoints.RefusedPorts(ctx, func() ([]swarm.PublishedPort, bool) { return e.Driver.PublishedPorts(ctx) })
+	if err != nil {
+		e.log().Warn("whether a refused port is open is not known; the next observation asks again", "error", err)
+		return
+	}
+	for _, p := range ports {
+		if err := e.Driver.ClosePort(ctx, p.Service, p.Port); err != nil {
+			e.log().Warn("a refused port is still open; the next observation tries again", "service", p.Service, "port", p.Port, "error", err)
+			continue
+		}
+		e.log().Info("closed a port that a person refused", "service", p.Service, "port", p.Port)
 	}
 }
 

@@ -2,7 +2,6 @@ package swarm
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -607,7 +606,7 @@ func (d *Driver) PublishedPorts(ctx context.Context) ([]PublishedPort, bool) {
 	if len(ids) == 0 {
 		return nil, true
 	}
-	format := "{{json .Spec.EndpointSpec}}\t{{.Spec.Name}}\t{{index .Spec.Labels \"" + domain.LabelEnvironment + "\"}}\t{{index .Spec.Labels \"" + domain.LabelAppName + "\"}}"
+	format := portsFormat + "\t{{.Spec.Name}}\t{{index .Spec.Labels \"" + domain.LabelEnvironment + "\"}}\t{{index .Spec.Labels \"" + domain.LabelAppName + "\"}}"
 	res, err := d.docker(ctx, append([]string{"service", "inspect", "--format", format}, ids...)...)
 	if err != nil || res.ExitCode != 0 {
 		return nil, false
@@ -615,19 +614,17 @@ func (d *Driver) PublishedPorts(ctx context.Context) ([]PublishedPort, bool) {
 	var out []PublishedPort
 	for _, line := range strings.Split(strings.Trim(res.Stdout, "\r\n"), "\n") {
 		fields := strings.Split(line, "\t")
-		var ep struct {
-			Ports []struct {
-				Protocol      string
-				PublishedPort int
-			}
-		}
-		if len(fields) != 4 || json.Unmarshal([]byte(fields[0]), &ep) != nil {
+		if len(fields) != 4 {
 			return nil, false
 		}
-		for _, p := range ep.Ports {
+		ports, err := parsePorts(fields[0])
+		if err != nil {
+			return nil, false
+		}
+		for _, p := range ports {
 			out = append(out, PublishedPort{
 				Service: fields[1], EnvironmentID: strings.TrimSpace(fields[2]), Application: strings.TrimSpace(fields[3]),
-				Port: fmt.Sprintf("%d/%s", p.PublishedPort, cmp.Or(p.Protocol, "tcp")),
+				Port: p.key(),
 			})
 		}
 	}
