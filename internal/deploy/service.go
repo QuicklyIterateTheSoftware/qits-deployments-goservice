@@ -21,6 +21,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/dbdrops"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/egress"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/endpoints"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/hostclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/projects"
@@ -148,6 +149,7 @@ type Engine struct {
 	DBDrops      *dbdrops.Service
 	Egress       *egress.Service
 	PublicClaims *publicclaims.Service
+	Endpoints    *endpoints.Service
 	Certs        *certs.Manager
 	Announcer    *bus.Announcer
 	GitHost      *peers.GitHostClient
@@ -215,6 +217,9 @@ func NewEngine(e *Engine) *Engine {
 	if e.HostClaims != nil && e.HostClaims.Projects == nil {
 		e.HostClaims.Projects = e.ProjectDirectory
 	}
+	if e.Endpoints != nil && e.Endpoints.Projects == nil {
+		e.Endpoints.Projects = e.ProjectDirectory
+	}
 	if e.Tips == nil {
 		e.Tips = &ReleaseTips{Pool: e.Pool}
 	}
@@ -268,6 +273,9 @@ func (e *Engine) Run(ctx context.Context) {
 		}
 		// Last, since it waits like the interrupted deployment did.
 		e.resume(wctx, left)
+		if e.Endpoints != nil {
+			e.Endpoints.Reconcile(wctx)
+		}
 	})
 
 	// Observation ticker.
@@ -292,6 +300,9 @@ func (e *Engine) Run(ctx context.Context) {
 							}
 							if e.PublicClaims != nil {
 								e.PublicClaims.CheckRollout(wctx)
+							}
+							if e.Endpoints != nil {
+								e.Endpoints.Reconcile(wctx)
 							}
 							if e.Certs != nil {
 								e.Certs.RetryRollouts(wctx)
@@ -561,6 +572,9 @@ func (e *Engine) processRelease(ctx context.Context, in ReleaseInput, heldRows [
 			}
 		}
 
+		// Only now: the release is known to be of the application's own repository.
+		e.recordEndpoints(ctx, in.Repo, appName, in.Version, "", parsed)
+
 		// Register in service catalog and link to entry tiers.
 		if e.Topology != nil {
 			hp := resolveHealthPath(appName, parsed)
@@ -607,12 +621,20 @@ func (e *Engine) processRelease(ctx context.Context, in ReleaseInput, heldRows [
 		if e.PublicClaims != nil {
 			e.PublicClaims.Record(ctx, in.Repo, vApp, in.Version, variant)
 		}
+		e.recordEndpoints(ctx, in.Repo, vApp, in.Version, variant, vSpec)
 		for _, tier := range tiers {
 			depID, queued := e.queueForTier(ctx, in, vApp, tier, vSpec, vBlob.CommitSha, variant)
 			if queued && depID != "" {
 				e.executeDeployment(ctx, depID, vApp, tier, in.Repo.ProjectID, vSpec, in.Version, vBlob.CommitSha, variant)
 			}
 		}
+	}
+}
+
+// recordEndpoints reads the endpoints.yml of a release beside its deployments.yml, which is s.
+func (e *Engine) recordEndpoints(ctx context.Context, repo peers.RepositoryRef, appName, version, variant string, s spec.Spec) {
+	if e.Endpoints != nil {
+		e.Endpoints.Record(ctx, endpoints.Release{Repo: repo, Application: appName, Version: version, Variant: variant, Publishes: s.Publishes})
 	}
 }
 
@@ -798,7 +820,11 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 	serviceName := domain.WireAlias(tier.Name, appName)
 	// failWith settles the row with everything known of the failure and publishes eventDetail,
 	// which leaves the log tails out. It does neither once this process is being stopped.
+	// It ends with what is wrong with the declared endpoints, which fails nothing itself: a port that
+	// another service has is why swarm cannot start the task.
+	endpointsReport := ""
 	failWith := func(status, detail, eventDetail string) {
+		detail, eventDetail = joinLines(detail, endpointsReport), joinLines(eventDetail, endpointsReport)
 		e.recordFailure(ctx, failedDeployment{row: row, tierName: tier.Name, variant: variant, status: status, detail: detail, event: eventDetail})
 	}
 	fail := func(status, detail string) { failWith(status, detail, detail) }
@@ -866,6 +892,15 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 
 	if rename != nil {
 		rename.project = project
+	}
+	if e.Endpoints != nil {
+		d := endpoints.Deploying{EnvironmentID: tier.ID, Application: appName, Version: version, Project: project.Slug}
+		if rename != nil {
+			d.Predecessor = predecessor
+		}
+		if problems := e.Endpoints.Declare(ctx, d); problems != "" {
+			endpointsReport = "[endpoints refused: " + problems + "]"
+		}
 	}
 
 	var resolved []resources.Resolved
@@ -1128,7 +1163,7 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 			return err
 		}
 		return tq.UpdateDeploymentStatus(wctx, store.UpdateDeploymentStatusParams{
-			ID: depID, Status: "ACTIVE", Detail: strPtrOrNil(keptDetail), FinishedAt: &fin,
+			ID: depID, Status: "ACTIVE", Detail: strPtrOrNil(joinLines(keptDetail, endpointsReport)), FinishedAt: &fin,
 		})
 	})
 	written()
@@ -1164,6 +1199,9 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 	}
 	// ...and then the predecessor itself, every step after the frames.
 	e.retireAfterCutover(ctx, tier, appName, predecessor, serviceName, rename)
+	if e.Endpoints != nil {
+		e.Endpoints.Reconcile(ctx)
+	}
 	if e.Egress != nil {
 		e.Egress.Reconcile(ctx)
 	}
@@ -1796,6 +1834,7 @@ func (e *Engine) ApproveRequest(ctx context.Context, id, actor string) (Deployme
 		return DeploymentRequestDetailResponse{}, err
 	}
 	e.Enqueue(func(wctx context.Context) {
+		e.recordEndpoints(wctx, peers.RepositoryRef{RepoID: deref(r.RepoID), ProjectID: deref(r.ProjectID), RepoName: deref(r.RepoName)}, r.ApplicationName, r.Version, deref(r.Variant), parsed)
 		e.executeDeployment(wctx, depID, r.ApplicationName, tier, deref(r.ProjectID), parsed, r.Version, commitSha, deref(r.Variant))
 	})
 	e.HoldIssues.Nudge()
@@ -2146,6 +2185,14 @@ func (e *Engine) pullWithRetries(ctx context.Context, serviceName, imageRef stri
 		pr = e.Driver.Pull(ctx, imageRef)
 	}
 	return pr
+}
+
+// joinLines is a and b on lines of their own, without an empty one.
+func joinLines(a, b string) string {
+	if a == "" || b == "" {
+		return a + b
+	}
+	return a + "\n" + b
 }
 
 func firstLineOf(s string) string {

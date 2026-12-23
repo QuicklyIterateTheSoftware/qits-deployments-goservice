@@ -1,0 +1,38 @@
+{
+  "endpoints": [
+    {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "environmentName": "dev",
+      "projectSlug": "contract",
+      "applicationName": "contract-app",
+      "kind": "https",
+      "target": "/join",
+      "cookies": [
+        "state"
+      ],
+      "deployed": true,
+      "refused": null,
+      "declaredAt": "2026-01-01T00:00:00Z"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000002",
+      "environmentName": "dev",
+      "projectSlug": "contract",
+      "applicationName": "contract-app",
+      "kind": "port",
+      "target": "27812/udp",
+      "cookies": [],
+      "deployed": false,
+      "refused": "27812/udp is already published by the service dev-another-app, and a port has one service",
+      "declaredAt": "2026-01-01T00:00:00Z"
+    }
+  ],
+  "refusedFiles": [
+    {
+      "applicationName": "contract-other",
+      "version": "2026.1.1",
+      "reason": ".config/qits/endpoints.yml of contract-other@2026.1.1: missing required `version: 1`",
+      "readAt": "2026-01-01T00:00:00Z"
+    }
+  ]
+}

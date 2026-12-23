@@ -43,7 +43,7 @@ func openPool(t *testing.T) *db.Pool {
 	if _, err := db.Migrate(ctx, pool, migrations.FS, db.MigrateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `TRUNCATE pd_setting, pd_service_link, pd_service, pd_environment, pd_deployment, pd_resource`); err != nil {
+	if _, err := pool.Exec(ctx, `TRUNCATE pd_setting, pd_service_link, pd_service, pd_environment, pd_deployment, pd_resource CASCADE`); err != nil {
 		t.Fatal(err)
 	}
 	return pool

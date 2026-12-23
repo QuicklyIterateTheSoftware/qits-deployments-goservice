@@ -1,0 +1,75 @@
+package endpoints
+
+import (
+	"reflect"
+	"strings"
+	"testing"
+
+	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
+)
+
+func TestParse(t *testing.T) {
+	got, err := Parse("version: 1\nendpoints:\n  - https: /join          # a comment\n    cookies: [state, lang]\n  - port: 27812/udp\n  - https: /join/x\n", "f")
+	want := []Endpoint{{Kind: HTTPS, Target: "/join", Cookies: []string{"lang", "state"}}, {Kind: Port, Target: "27812/udp"}, {Kind: HTTPS, Target: "/join/x"}}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("%+v, %v", got, err)
+	}
+	if got, err := Parse("version: 1\nendpoints: []\n", "f"); err != nil || len(got) != 0 {
+		t.Fatalf("%+v, %v", got, err)
+	}
+}
+
+func TestParseRefusesTheWholeFile(t *testing.T) {
+	const head = "version: 1\nendpoints:\n"
+	for raw, want := range map[string]string{
+		"":                                                  "missing required `version: 1`",
+		"endpoints: []\n":                                   "missing required `version: 1`",
+		"version: 2\nendpoints: []\n":                       "unsupported version 2",
+		"version: 1\n":                                      "missing required `endpoints:`",
+		"version: 1\nendpoints:\n":                          "missing required `endpoints:`",
+		"version: 1\nendpoints: /join\n":                    "cannot unmarshal",
+		"version: 1\nclaims: []\n":                          "claims not found",
+		"version: 1\nversion: 1\n":                          "already defined",
+		"version: 1\nendpoints: [\n":                        "yaml:",
+		head + "  - prefix: /join\n":                        "prefix not found",
+		head + "  - https: /a\n    port: 1/tcp\n":           "exactly one of",
+		head + "  - cookies: [a]\n":                         "exactly one of",
+		head + "  - https: join\n":                          "invalid public prefix",
+		head + "  - https: /../x\n":                         "invalid public prefix",
+		head + "  - https: /auth/x\n":                       "overlaps reserved prefix",
+		head + "  - https: /a\n  - https: /a\n":             "duplicate public prefix",
+		head + "  - https: /" + strings.Repeat("a", 200):    "longer than 200",
+		head + "  - https: /a\n    cookies: [qits-session]": "reserved for platform login",
+		head + "  - https: /a\n    cookies: [a, b, c]\n  - https: /b\n    cookies: [d, e]\n": "5 cookie names, at most 4",
+		head + "  - port: 27812\n":                     "invalid port `27812`",
+		head + "  - port: 027812/udp\n":                "invalid port",
+		head + "  - port: 65536/udp\n":                 "at most 65535",
+		head + "  - port: 1/sctp\n":                    "invalid port",
+		head + "  - port: 1/udp\n  - port: 1/udp\n":    "duplicate port",
+		head + "  - port: 1/udp\n    cookies: [a]\n":   "only an https endpoint has cookies",
+		head + strings.Repeat("  - https: /a\n", 33):   "33 endpoints, at most 32",
+		"version: 1\nendpoints: []\n---\nversion: 1\n": "more than one document",
+	} {
+		got, err := Parse(raw, "the-file")
+		if err == nil || got != nil || !strings.HasPrefix(err.Error(), "the-file: ") || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "\n") {
+			t.Errorf("%q: %v, %v; want %q", raw, got, err, want)
+		}
+	}
+}
+
+func TestAPortMustBePublishedWithItsProtocol(t *testing.T) {
+	eps := []Endpoint{{Kind: Port, Target: "443/tcp"}, {Kind: Port, Target: "443/udp"}, {Kind: Port, Target: "8443/tcp"}, {Kind: HTTPS, Target: "/a"}}
+	matchPublishes(eps, []spec.PublishSpec{{Published: "443", Target: 8443, Protocol: "tcp"}})
+	if eps[0].Refused != "" || eps[3].Refused != "" {
+		t.Fatalf("%+v", eps)
+	}
+	for _, e := range eps[1:3] {
+		if !strings.Contains(e.Refused, "matches no `publishes:` entry") || !strings.Contains(e.Refused, "it publishes 443/tcp") {
+			t.Fatalf("%+v", e)
+		}
+	}
+	matchPublishes(eps, nil)
+	if !strings.Contains(eps[0].Refused, "it publishes nothing") {
+		t.Fatalf("%+v", eps[0])
+	}
+}

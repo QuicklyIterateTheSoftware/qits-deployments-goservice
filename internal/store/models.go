@@ -100,6 +100,28 @@ type PdEgressGrantTable struct {
 	BuiltAt     time.Time
 }
 
+type PdEndpoint struct {
+	ID              string
+	EnvironmentID   string
+	ProjectSlug     string
+	ApplicationName string
+	Kind            string
+	Target          string
+	Cookies         []string
+	Deployed        bool
+	Refused         *string
+	DeclaredAt      time.Time
+}
+
+type PdEndpointDeclaration struct {
+	ApplicationName string
+	Version         string
+	Endpoints       []byte
+	Refused         *string
+	Unread          bool
+	ReadAt          time.Time
+}
+
 type PdEnvironment struct {
 	ID          string
 	Name        string

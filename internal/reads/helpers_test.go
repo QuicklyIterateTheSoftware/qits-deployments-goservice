@@ -36,7 +36,7 @@ func newReads(t *testing.T) *Service {
 	if _, err := db.Migrate(ctx, pool, migrations.FS, db.MigrateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `TRUNCATE pd_service_link, pd_environment, pd_deployment, pd_deployment_request, pd_owed_release, pd_resource, pd_decommission`); err != nil {
+	if _, err := pool.Exec(ctx, `TRUNCATE pd_service_link, pd_environment, pd_deployment, pd_deployment_request, pd_owed_release, pd_resource, pd_decommission CASCADE`); err != nil {
 		t.Fatal(err)
 	}
 	return &Service{Pool: pool}

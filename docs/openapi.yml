@@ -1238,6 +1238,33 @@ paths:
         - qits:system
         - qits:admin
         - qits:agent
+  /deployments/api/endpoints:
+    get:
+      summary: "The public endpoints that applications declare in .config/qits/endpoints.yml"
+      description: "What is declared, and which application has it. Nothing here is exposed yet. The\
+        \ path prefixes of public.yml are not in it, see /deployments/api/public-claims."
+      operationId: listEndpoints
+      responses:
+        "200":
+          description: "Every declared endpoint and every refused file"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EndpointList"
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+      tags:
+      - Pd Endpoint Controller
+      security:
+      - SecurityScheme:
+        - qits:admin
+        - qits:admin-agent
+        - qits:desk-admin
+        - qits:desk
+        - qits:agent
+        - qits:system
   /deployments/api/repositories/{repositoryName}/active:
     get:
       summary: Whether a repository currently has any active deployment or pending
@@ -1804,6 +1831,68 @@ components:
       schema:
         type: string
   schemas:
+    EndpointList:
+      type: object
+      required: [endpoints, refusedFiles]
+      properties:
+        endpoints:
+          type: array
+          items:
+            $ref: "#/components/schemas/DeclaredEndpoint"
+        refusedFiles:
+          type: array
+          items:
+            $ref: "#/components/schemas/RefusedEndpointFile"
+    DeclaredEndpoint:
+      type: object
+      required: [id, environmentName, projectSlug, applicationName, kind, target, cookies, deployed, refused, declaredAt]
+      properties:
+        id:
+          type: string
+          description: "The same across the versions of the application, for as long as it declares\
+            \ this endpoint unchanged"
+        environmentName:
+          type: string
+        projectSlug:
+          type: string
+        applicationName:
+          type: string
+        kind:
+          type: string
+          enum: [https, port]
+        target:
+          type: string
+          description: "https: the path prefix, /join. port: the published port and its protocol,\
+            \ 27812/udp"
+        cookies:
+          type: array
+          items:
+            type: string
+        deployed:
+          type: boolean
+          description: "False: declared by a release that is not deployed"
+        refused:
+          type: string
+          nullable: true
+          description: "Why the application does not have the endpoint"
+        declaredAt:
+          type: string
+          format: date-time
+    RefusedEndpointFile:
+      type: object
+      description: "An application whose last release has an endpoints.yml that is invalid or could\
+        \ not be read"
+      required: [applicationName, version, reason, readAt]
+      properties:
+        applicationName:
+          type: string
+        version:
+          type: string
+        reason:
+          type: string
+        readAt:
+          type: string
+          format: date-time
     NameList:
       type: object
       required: [project, names]

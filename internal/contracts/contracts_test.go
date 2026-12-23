@@ -18,6 +18,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/certificate"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/deploy"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/egress"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/endpoints"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/hostclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/names"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/projects"
@@ -34,6 +35,7 @@ func TestOpenAPI(t *testing.T) {
 		Deploy:       &deploy.Engine{},
 		Egress:       &egress.Service{},
 		PublicClaims: &publicclaims.Service{},
+		Endpoints:    &endpoints.Service{},
 		Driver:       &swarm.Driver{},
 		Names:        &names.Deployed{},
 	}

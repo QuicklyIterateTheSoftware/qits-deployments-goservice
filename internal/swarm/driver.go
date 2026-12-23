@@ -2,6 +2,7 @@ package swarm
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -585,6 +586,50 @@ func (d *Driver) LabelledServices(ctx context.Context) ([]domain.LabelledService
 	if len(out)+gone != len(ids) {
 		d.log().Warn("docker's service listing is not whole", "listed", len(ids), "answered", len(out), "gone", gone)
 		return nil, false
+	}
+	return out, true
+}
+
+// PublishedPort is a port that a service publishes on the host.
+type PublishedPort struct {
+	Service, EnvironmentID, Application string
+	Port                                string // <published>/<protocol>, as spec.PublishSpec.PortKey
+}
+
+// PublishedPorts lists the published ports of every service. False when docker did not answer for
+// all of them.
+func (d *Driver) PublishedPorts(ctx context.Context) ([]PublishedPort, bool) {
+	lsRes, err := d.docker(ctx, "service", "ls", "-q")
+	if err != nil || lsRes.ExitCode != 0 {
+		return nil, false
+	}
+	ids := strings.Fields(lsRes.Stdout)
+	if len(ids) == 0 {
+		return nil, true
+	}
+	format := "{{json .Spec.EndpointSpec}}\t{{.Spec.Name}}\t{{index .Spec.Labels \"" + domain.LabelEnvironment + "\"}}\t{{index .Spec.Labels \"" + domain.LabelAppName + "\"}}"
+	res, err := d.docker(ctx, append([]string{"service", "inspect", "--format", format}, ids...)...)
+	if err != nil || res.ExitCode != 0 {
+		return nil, false
+	}
+	var out []PublishedPort
+	for _, line := range strings.Split(strings.Trim(res.Stdout, "\r\n"), "\n") {
+		fields := strings.Split(line, "\t")
+		var ep struct {
+			Ports []struct {
+				Protocol      string
+				PublishedPort int
+			}
+		}
+		if len(fields) != 4 || json.Unmarshal([]byte(fields[0]), &ep) != nil {
+			return nil, false
+		}
+		for _, p := range ep.Ports {
+			out = append(out, PublishedPort{
+				Service: fields[1], EnvironmentID: strings.TrimSpace(fields[2]), Application: strings.TrimSpace(fields[3]),
+				Port: fmt.Sprintf("%d/%s", p.PublishedPort, cmp.Or(p.Protocol, "tcp")),
+			})
+		}
 	}
 	return out, true
 }

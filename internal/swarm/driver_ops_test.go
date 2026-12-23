@@ -1008,3 +1008,28 @@ func TestAGraceIsSpelledTheWayDockerReadsIt(t *testing.T) {
 		}
 	}
 }
+
+func TestPublishedPortsReadsEveryServiceOrSaysThatItCannot(t *testing.T) {
+	const two = `{"Mode":"vip","Ports":[{"Protocol":"udp","TargetPort":1,"PublishedPort":47812,"PublishMode":"host"}]}` + "\tdev-gw\tenv-1\tgw\n" + `{"Mode":"vip"}` + "\tother\t\t\nnull\tthird\t\t\n"
+	for _, c := range []struct {
+		name string
+		ls   scriptResult
+		res  scriptResult
+		want []PublishedPort
+		ok   bool
+	}{
+		{"every service", ok("a\nb\nc\n"), ok(two), []PublishedPort{{Service: "dev-gw", EnvironmentID: "env-1", Application: "gw", Port: "47812/udp"}}, true},
+		{"no service", ok(""), fail("unasked"), nil, true},
+		{"no listing", fail("down"), ok(two), nil, false},
+		{"one gone", ok("a\n"), fail("no such service: a"), nil, false},
+		{"not understood", ok("a\n"), ok("what\n"), nil, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := newScript().on("service ls -q", c.ls).on("service inspect", c.res)
+			got, answered := NewDriver(DefaultConfig(), s).PublishedPorts(context.Background())
+			if answered != c.ok || !slices.Equal(got, c.want) {
+				t.Fatalf("%+v %v", got, answered)
+			}
+		})
+	}
+}

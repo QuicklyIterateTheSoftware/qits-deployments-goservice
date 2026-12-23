@@ -21,6 +21,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/deploy"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/egress"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/endpoints"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/hostclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/reads"
@@ -164,7 +165,7 @@ func migratedPool(t *testing.T) *db.Pool {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, `TRUNCATE pd_service_link, pd_service, pd_environment, pd_deployment, pd_deployment_request,
-		pd_owed_release, pd_resource, pd_setting, pd_decommission`); err != nil {
+		pd_owed_release, pd_resource, pd_setting, pd_decommission CASCADE`); err != nil {
 		t.Fatal(err)
 	}
 	return pool
@@ -206,6 +207,7 @@ func newHarness(t *testing.T, pool *db.Pool, validator *auth.Validator, disableA
 		Deploy:       deploy.NewEngine(&deploy.Engine{Pool: pool, PlatformDomain: "example.test"}),
 		Egress:       &egress.Service{Pool: pool},
 		PublicClaims: &publicclaims.Service{Pool: pool},
+		Endpoints:    &endpoints.Service{Pool: pool},
 		Driver:       driver,
 	}
 	mux, _ := h.RouteSet()

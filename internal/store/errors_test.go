@@ -131,6 +131,18 @@ func TestEveryQueryFailsOnAClosedPool(t *testing.T) {
 		"UpsertPublicClaimTable":         func() error { return q.UpsertPublicClaimTable(ctx, UpsertPublicClaimTableParams{}) },
 		"UpsertPublicDeclaration":        func() error { return q.UpsertPublicDeclaration(ctx, UpsertPublicDeclarationParams{}) },
 		"UpsertPublishOwner":             func() error { return q.UpsertPublishOwner(ctx, UpsertPublishOwnerParams{}) },
+		// endpoints
+		"DeleteEndpoints": func() error { return q.DeleteEndpoints(ctx, nil) },
+		"GetEndpointDeclaration": func() error {
+			_, e := q.GetEndpointDeclaration(ctx, GetEndpointDeclarationParams{})
+			return e
+		},
+		"ListEndpointPlaces":              func() error { _, e := q.ListEndpointPlaces(ctx); return e },
+		"ListEndpoints":                   func() error { _, e := q.ListEndpoints(ctx); return e },
+		"ListRefusedEndpointDeclarations": func() error { _, e := q.ListRefusedEndpointDeclarations(ctx); return e },
+		"LockEndpoints":                   func() error { return q.LockEndpoints(ctx) },
+		"UpsertEndpoint":                  func() error { return q.UpsertEndpoint(ctx, UpsertEndpointParams{}) },
+		"UpsertEndpointDeclaration":       func() error { return q.UpsertEndpointDeclaration(ctx, UpsertEndpointDeclarationParams{}) },
 		// environments
 		"ClearDesignatedEnvironments":     func() error { return q.ClearDesignatedEnvironments(ctx, "") },
 		"DeleteDeploymentsByEnvironment":  func() error { return q.DeleteDeploymentsByEnvironment(ctx, nil) },
@@ -175,8 +187,8 @@ func TestEveryQueryFailsOnAClosedPool(t *testing.T) {
 		},
 		"UnmarkLiveResourceDrops": func() error { _, e := q.UnmarkLiveResourceDrops(ctx); return e },
 	}
-	if len(calls) != 113 {
-		t.Fatalf("expected one entry per generated method (113), have %d", len(calls))
+	if len(calls) != 121 {
+		t.Fatalf("expected one entry per generated method (121), have %d", len(calls))
 	}
 	for name, call := range calls {
 		if err := call(); err == nil {

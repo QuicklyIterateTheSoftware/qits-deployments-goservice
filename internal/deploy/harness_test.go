@@ -29,6 +29,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/dbdrops"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/egress"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/endpoints"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/hostclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
@@ -114,6 +115,7 @@ type fakeSvc struct {
 	Env      []string
 	Networks []string
 	Aliases  []string // network aliases the create declared
+	Ports    []string // published ports, <published>/<protocol>
 }
 
 // fakeDocker is a scripted docker CLI. Services created or updated through it
@@ -218,6 +220,17 @@ func (f *fakeDocker) answer(args []string) swarm.CmdResult {
 			case "--label":
 				k, v, _ := strings.Cut(args[i+1], "=")
 				svc.Labels[k] = v
+			case "--publish":
+				var port, proto string
+				for _, part := range strings.Split(args[i+1], ",") {
+					switch k, v, _ := strings.Cut(part, "="); k {
+					case "published":
+						port = v
+					case "protocol":
+						proto = v
+					}
+				}
+				svc.Ports = append(svc.Ports, port+"/"+proto)
 			case "--env":
 				svc.Env = append(svc.Env, args[i+1])
 			case "--network":
@@ -310,6 +323,22 @@ func (f *fakeDocker) answer(args []string) swarm.CmdResult {
 			return okRes
 		}
 		format := args[3]
+		if strings.Contains(format, "EndpointSpec") { // PublishedPorts
+			var b strings.Builder
+			for _, n := range args[4:] {
+				svc, ok := f.services[n]
+				if !ok {
+					return failRes("no such service: " + n)
+				}
+				var ports []string
+				for _, p := range svc.Ports {
+					port, proto, _ := strings.Cut(p, "/")
+					ports = append(ports, `{"Protocol":"`+proto+`","PublishedPort":`+port+`}`)
+				}
+				b.WriteString(`{"Ports":[` + strings.Join(ports, ",") + "]}\t" + n + "\t" + svc.Labels[domain.LabelEnvironment] + "\t" + svc.Labels[domain.LabelAppName] + "\n")
+			}
+			return outRes(b.String())
+		}
 		if strings.Contains(format, "{{.Spec.Name}}") { // LabelledServices
 			var b, gone strings.Builder
 			for _, n := range args[4:] {
@@ -786,6 +815,7 @@ func newHarness(t *testing.T) *harness {
 		DBDrops:        &dbdrops.Service{Pool: h.pool, Driver: h.driver, Log: discardLog},
 		Egress:         &egress.Service{Pool: h.pool, GitHost: gitClient, Log: discardLog},
 		PublicClaims:   &publicclaims.Service{Pool: h.pool, GitHost: gitClient, Driver: h.driver, Log: discardLog},
+		Endpoints:      &endpoints.Service{Pool: h.pool, GitHost: gitClient, Published: func(ctx context.Context) ([]swarm.PublishedPort, bool) { return h.driver.PublishedPorts(ctx) }, Log: discardLog},
 		Certs:          &certs.Manager{Pool: h.pool, Client: &peers.CertificatesClient{PublicCertURL: h.certSrv.URL + "/certificates/api/public-certificate", Tokens: staticTokens{}}, Driver: h.driver, PlatformDomain: "wohlben.eu", Log: discardLog},
 		Announcer:      bus.NewAnnouncer(evBus),
 		GitHost:        gitClient,

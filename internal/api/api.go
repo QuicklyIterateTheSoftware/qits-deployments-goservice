@@ -16,6 +16,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/deploy"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/egress"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/endpoints"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/hostclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/names"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
@@ -62,6 +63,7 @@ type Handlers struct {
 	Deploy       *deploy.Engine
 	Egress       *egress.Service
 	PublicClaims *publicclaims.Service
+	Endpoints    *endpoints.Service
 	Driver       *swarm.Driver
 	Names        *names.Deployed
 	// ReadPatience bounds how long a GET route repeats a read that lost its database connection.
@@ -599,6 +601,17 @@ func (h *Handlers) Register(mux RouteMux) map[string]bool {
 				return nil
 			}
 			domain.WriteJSON(w, http.StatusOK, tbl)
+			return nil
+		})
+	}
+
+	if h.Endpoints != nil {
+		reg("GET /deployments/api/endpoints", RolesOpsAgentSy, false, func(w http.ResponseWriter, r *http.Request) error {
+			list, err := h.Endpoints.List(r.Context())
+			if err != nil {
+				return err
+			}
+			domain.WriteJSON(w, http.StatusOK, list)
 			return nil
 		})
 	}

@@ -1377,6 +1377,34 @@
       ]
     },
     {
+      "name": "an application with declared endpoints",
+      "slug": "an-application-with-declared-endpoints",
+      "params": {},
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "listEndpoints",
+          "method": "GET",
+          "path": "/deployments/api/endpoints",
+          "status": 200,
+          "file": "an-application-with-declared-endpoints/listEndpoints.json",
+          "frozen": {
+            "ids": [
+              "$.endpoints[0].id",
+              "$.endpoints[1].id"
+            ],
+            "instants": [
+              "$.endpoints[0].declaredAt",
+              "$.endpoints[1].declaredAt",
+              "$.refusedFiles[0].readAt"
+            ],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
       "name": "an application with settings in an environment",
       "slug": "an-application-with-settings-in-an-environment",
       "params": {

@@ -24,6 +24,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/deploy"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/egress"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/endpoints"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/hostclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/ingress"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/names"
@@ -206,6 +207,7 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 		TrustAnchors: func() string { return os.Getenv(domain.EnvTrustAnchors) },
 		Log:          log,
 	}
+	endpointsSvc := &endpoints.Service{Pool: pool, GitHost: githostClient, Published: driver.PublishedPorts, Log: log}
 	certMgr := &certs.Manager{
 		Pool: pool, Client: certsClient, Driver: driver, PlatformDomain: cfg.Domain,
 		CertificatesApp: strings.TrimSpace(os.Getenv("QITS_DEPLOYMENTS_CERTIFICATES_APPLICATION")),
@@ -215,7 +217,7 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 	engine := deploy.NewEngine(&deploy.Engine{
 		Pool: pool, Driver: driver,
 		Topology: topoSvc, Settings: settingsSvc, HostClaims: hostChecker, SplitCheck: splitChecker,
-		Resources: resProv, DBDrops: dbDropsSvc, Egress: egressSvc, PublicClaims: publicSvc,
+		Resources: resProv, DBDrops: dbDropsSvc, Egress: egressSvc, PublicClaims: publicSvc, Endpoints: endpointsSvc,
 		Certs: certMgr, Announcer: announcer, GitHost: githostClient, Artifacts: artifactsClient,
 		Projects: projectsClient, Release: releaseClient, PlatformDomain: cfg.Domain,
 		ImageRepository: cfg.ImageRepository, PullRetryDelays: cfg.PullRetryDelays, ObserveEvery: cfg.ObserveInterval,
@@ -276,6 +278,7 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 		Deploy:       engine,
 		Egress:       egressSvc,
 		PublicClaims: publicSvc,
+		Endpoints:    endpointsSvc,
 		Driver:       driver,
 		Names:        &names.Deployed{Pool: pool, Projects: engine.ProjectDirectory, Domain: cfg.Domain},
 		ReadPatience: api.ReadPatience{Deadline: cfg.DBRetryDeadline},

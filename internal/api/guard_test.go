@@ -63,6 +63,7 @@ func routes() []route {
 		{"POST", "/deployments/api/applications/env:app/decommission", "", RolesOps, false},
 		{"GET", "/deployments/api/egress-grants", "", RolesTables, false},
 		{"GET", "/deployments/api/public-claims", "", RolesTables, false},
+		{"GET", "/deployments/api/endpoints", "", RolesOpsAgentSy, false},
 		{"GET", "/deployments/api/resolver-drift", "", RolesOpsAgent, false},
 		{"POST", "/deployments/api/resolver-drift/align", "", RolesOpsSy, false},
 	}
@@ -117,6 +118,7 @@ func TestOptionalDoorsAreOnlyRegisteredWithTheirDependency(t *testing.T) {
 		"POST /deployments/api/events/software-released",
 		"GET /deployments/api/egress-grants",
 		"GET /deployments/api/public-claims",
+		"GET /deployments/api/endpoints",
 		"GET /deployments/api/resolver-drift",
 		"GET /deployments/api/names",
 	} {
@@ -296,7 +298,7 @@ func TestAnAgentReadsAndCannotWrite(t *testing.T) {
 		"/deployments/api/applications", "/deployments/api/environments",
 		"/deployments/api/services", "/deployments/api/pins", "/deployments/api/claims/idp-clients",
 		"/deployments/api/claims/databases", "/deployments/api/resolver-drift", "/deployments/api/repositories/agt-repo/active",
-		"/deployments/api/settings", "/deployments/api/egress-grants", "/deployments/api/public-claims", "/deployments/api/split-check",
+		"/deployments/api/settings", "/deployments/api/egress-grants", "/deployments/api/public-claims", "/deployments/api/endpoints", "/deployments/api/split-check",
 	}
 	for _, p := range reads {
 		if got := call(t, hh.mux, "GET", p, nil, agent); got.Code != http.StatusOK {

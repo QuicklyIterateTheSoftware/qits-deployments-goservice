@@ -17,6 +17,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/deploy"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/egress"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/endpoints"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/hostclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/names"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
@@ -144,7 +145,7 @@ func newStateBackend(t testing.TB, validator *auth.Validator) *stateBackend {
 		pd_service_link, pd_service, pd_environment, pd_deployment, pd_deployment_request,
 		pd_owed_release, pd_setting, pd_resource, pd_decommission,
 		pd_egress_declaration, pd_egress_grant_table, pd_publish_owner,
-		pd_public_declaration, pd_public_claim_table, pd_project CASCADE`); err != nil {
+		pd_public_declaration, pd_public_claim_table, pd_project, pd_endpoint_declaration CASCADE`); err != nil {
 		t.Fatal(err)
 	}
 
@@ -196,10 +197,12 @@ func newStateBackend(t testing.TB, validator *auth.Validator) *stateBackend {
 	egressSvc := &egress.Service{Pool: pool, GitHost: githostClient}
 	publicSvc := &publicclaims.Service{Pool: pool, GitHost: githostClient, Driver: driver}
 
+	endpointsSvc := &endpoints.Service{Pool: pool, GitHost: githostClient}
+
 	eng := deploy.NewEngine(&deploy.Engine{
 		Pool: pool, Driver: driver, Topology: topoSvc, Settings: settingsSvc,
 		HostClaims: hostChecker, SplitCheck: b.splitCheck,
-		Egress: egressSvc, PublicClaims: publicSvc, GitHost: githostClient, Artifacts: artClient,
+		Egress: egressSvc, PublicClaims: publicSvc, Endpoints: endpointsSvc, GitHost: githostClient, Artifacts: artClient,
 		PlatformDomain: "wohlben.eu",
 	})
 	settingsSvc.Driver = eng
@@ -215,6 +218,7 @@ func newStateBackend(t testing.TB, validator *auth.Validator) *stateBackend {
 		Deploy:       eng,
 		Egress:       egressSvc,
 		PublicClaims: publicSvc,
+		Endpoints:    endpointsSvc,
 		Driver:       driver,
 		Names:        &names.Deployed{Pool: pool, Projects: eng.ProjectDirectory, Domain: "wohlben.eu"},
 	}
@@ -280,6 +284,7 @@ func allStateNames() map[string]bool {
 		"no project of that slug":                                    true,
 		"an application name without its environment":                true,
 		"the egress grants of one application":                       true,
+		"an application with declared endpoints":                     true,
 	}
 }
 
@@ -726,6 +731,25 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 		return map[string]string{"projectId": ids.New().String()}, false
 
 	case "an empty egress grant table":
+		return map[string]string{}, false
+
+	case "an application with declared endpoints":
+		envID := seedEnv("dev", true)
+		for _, ep := range []store.UpsertEndpointParams{
+			{Kind: "https", Target: "/join", Cookies: []string{"state"}, Deployed: true},
+			{Kind: "port", Target: "27812/udp", Cookies: []string{}, Refused: str("27812/udp is already published by the service dev-another-app, and a port has one service")},
+		} {
+			ep.ID, ep.EnvironmentID, ep.ProjectSlug, ep.ApplicationName, ep.DeclaredAt = ids.New().String(), envID, "contract", "contract-app", now
+			if err := q.UpsertEndpoint(ctx, ep); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := q.UpsertEndpointDeclaration(ctx, store.UpsertEndpointDeclarationParams{
+			ApplicationName: "contract-other", Version: "2026.1.1", Endpoints: []byte("[]"), ReadAt: now,
+			Refused: str(".config/qits/endpoints.yml of contract-other@2026.1.1: missing required `version: 1`"),
+		}); err != nil {
+			t.Fatal(err)
+		}
 		return map[string]string{}, false
 
 	case "a public claim table with one claim":
