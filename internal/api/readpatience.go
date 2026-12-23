@@ -4,21 +4,21 @@ import (
 	"context"
 	"errors"
 	"io"
-	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"qits.wohlben.eu/qits-integrations-golib/apicall"
 	"qits.wohlben.eu/qits-integrations-golib/db"
 )
 
 // The read seam (qits-4310 item 7, Java PdReadPatience). Writes retry through domain.InTx, and the
 // pool waits patiently for a connection, but a read whose connection died after it was handed out
 // (a database restart or cutover terminating its backends: 57P01) answered 500 at once. Every GET
-// route is wrapped here, at the handler, rather than inside the services: a read is safe to run
-// twice, and a handler writes nothing before its reads succeed.
+// operation reads through patiently, here at the handler, rather than inside the services: a read is
+// safe to run twice, and an answer is written after it.
 
 // RetryableRead reports whether a read failed because the database connection was lost or is not
 // there yet: db.Retryable's classes (08xxx, 57P03, a connection that could not be made or was
@@ -62,45 +62,24 @@ func (p ReadPatience) bounds() (time.Duration, time.Duration) {
 	return d, s
 }
 
-// patient runs fn again while it fails with a RetryableRead error and has written nothing, until
-// the deadline. A database that stays gone is still the error it was.
-func (h *Handlers) patient(fn func(http.ResponseWriter, *http.Request) error) func(http.ResponseWriter, *http.Request) error {
-	return func(w http.ResponseWriter, r *http.Request) error {
-		deadline, pause := h.ReadPatience.bounds()
-		until := time.Now().Add(deadline)
-		for attempt := 1; ; attempt++ {
-			tw := &trackingWriter{ResponseWriter: w}
-			err := fn(tw, r)
-			if err == nil || tw.wrote || !RetryableRead(err) || time.Now().Add(pause).After(until) {
-				return err
-			}
-			if h.Log != nil {
-				h.Log.Warn("a read lost its database connection, trying again",
-					"route", r.Pattern, "attempt", attempt, "error", err)
-			}
-			select {
-			case <-r.Context().Done():
-				return err
-			case <-time.After(pause):
-			}
+// patiently runs read again while it fails with a RetryableRead error, until the deadline. A database
+// that stays gone is still the error it was.
+func patiently[A any](ctx context.Context, h *Handlers, op apicall.Operation, read func() (A, error)) (A, error) {
+	deadline, pause := h.ReadPatience.bounds()
+	until := time.Now().Add(deadline)
+	for attempt := 1; ; attempt++ {
+		answer, err := read()
+		if err == nil || !RetryableRead(err) || time.Now().Add(pause).After(until) {
+			return answer, err
+		}
+		if h.Log != nil {
+			h.Log.Warn("a read lost its database connection, trying again",
+				"route", op.Pattern, "attempt", attempt, "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			return answer, err
+		case <-time.After(pause):
 		}
 	}
 }
-
-// trackingWriter notes whether a handler has started its answer, after which it cannot be retried.
-type trackingWriter struct {
-	http.ResponseWriter
-	wrote bool
-}
-
-func (t *trackingWriter) WriteHeader(status int) {
-	t.wrote = true
-	t.ResponseWriter.WriteHeader(status)
-}
-
-func (t *trackingWriter) Write(b []byte) (int, error) {
-	t.wrote = true
-	return t.ResponseWriter.Write(b)
-}
-
-func (t *trackingWriter) Unwrap() http.ResponseWriter { return t.ResponseWriter }

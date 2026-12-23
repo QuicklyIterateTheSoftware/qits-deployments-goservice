@@ -32,7 +32,7 @@ func (h *harness) renameEnv(name string) {
 func (h *harness) belongings(app string) {
 	h.t.Helper()
 	h.certSrv.handle(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
-	if _, _, err := h.e.Topology.UpsertService(h.ctx, app, topology.UpsertServiceRequest{EnvironmentIDs: []string{h.env.ID}}); err != nil {
+	if _, _, err := h.e.Topology.UpsertService(h.ctx, app, topology.UpsertServiceRequest{EnvironmentIds: []string{h.env.ID}}); err != nil {
 		h.t.Fatal(err)
 	}
 	if _, err := h.q.UpsertSetting(h.ctx, store.UpsertSettingParams{ID: ids.New().String(), ApplicationName: app, EnvironmentName: h.env.Name, SettingKey: "K", Value: "v", UpdatedAt: time.Now()}); err != nil {

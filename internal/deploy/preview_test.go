@@ -66,7 +66,7 @@ func TestThePreviewStatesWhatTheDeploymentSubmits(t *testing.T) {
 			}
 			got := h.preview("qits-demo")
 			submitted := len(h.docker.svc("dev-qits-demo").Env)
-			if len(got.Added)+len(got.Removed)+len(got.Changed) != 0 || got.Unchanged != submitted-len(c.kept) ||
+			if len(got.Added)+len(got.Removed)+len(got.Changed) != 0 || int(got.Unchanged) != submitted-len(c.kept) ||
 				!slices.Equal(previewKeys(got.Kept), c.kept) {
 				t.Fatalf("of %d submitted, kept %v:\n%s", submitted, previewKeys(got.Kept), got.Text)
 			}
@@ -79,7 +79,7 @@ func TestThePreviewOfAVariantStatesItsVariant(t *testing.T) {
 	h.spec("1.0.0", "routes: /demo\nvariants: blue\n")
 	h.git.file("1.0.0", ".config/qits/deployments.blue.yml", "routes: /blue\n", "sha-blue")
 	h.announce(rel{app: "qits-demo", version: "1.0.0"})
-	if got := h.preview("qits-demo-blue"); got.Unchanged != len(h.docker.svc("dev-qits-demo-blue").Env) || len(got.Kept) != 0 {
+	if got := h.preview("qits-demo-blue"); int(got.Unchanged) != len(h.docker.svc("dev-qits-demo-blue").Env) || len(got.Kept) != 0 {
 		t.Fatalf("%s", got.Text)
 	}
 }

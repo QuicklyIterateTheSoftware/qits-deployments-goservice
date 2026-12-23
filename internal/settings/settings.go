@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"qits.wohlben.eu/qits-deployments-goservice/internal/apigen"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 	"qits.wohlben.eu/qits-integrations-golib/db"
@@ -33,51 +34,14 @@ type Service struct {
 	OnEgressSecret func(app, env, key string)
 }
 
-// SettingDTO matches Java's PdSettingDto byte-for-byte.
-type SettingDTO struct {
-	Application string    `json:"application"`
-	Environment string    `json:"environment"`
-	Key         string    `json:"key"`
-	Value       *string   `json:"value"`
-	Secret      bool      `json:"secret"`
-	UpdatedAt   time.Time `json:"updatedAt"`
-	UpdatedBy   *string   `json:"updatedBy"`
-}
-
-// PutSettingRequest is PUT /deployments/api/settings/{application}/{environment}/{key}.
-type PutSettingRequest struct {
-	Value  *string `json:"value"`
-	Secret *bool   `json:"secret"`
-}
-
-// PreviewEntryDTO matches PdSettingsPreviewDto.Entry.
-type PreviewEntryDTO struct {
-	Key    string  `json:"key"`
-	Value  *string `json:"value"`
-	Secret bool    `json:"secret"`
-}
-
-// PreviewChangeDTO matches PdSettingsPreviewDto.Change.
-type PreviewChangeDTO struct {
-	Key    string  `json:"key"`
-	From   *string `json:"from"`
-	To     *string `json:"to"`
-	Secret bool    `json:"secret"`
-}
-
-// PreviewDTO matches Java's PdSettingsPreviewDto byte-for-byte.
-type PreviewDTO struct {
-	Application    string             `json:"application"`
-	Environment    string             `json:"environment"`
-	ExtrasIncluded bool               `json:"extrasIncluded"`
-	Added          []PreviewEntryDTO  `json:"added"`
-	Removed        []PreviewEntryDTO  `json:"removed"`
-	Changed        []PreviewChangeDTO `json:"changed"`
-	Kept           []PreviewEntryDTO  `json:"kept"`
-	Unchanged      int                `json:"unchanged"`
-	// Text is the difference as lines for a person, a secret's value as ********.
-	Text string `json:"text"`
-}
+// The shapes of the API, as docs/openapi.yml has them.
+type (
+	SettingDTO        = apigen.PdSettingDto
+	PutSettingRequest = apigen.PutSettingRequest
+	PreviewEntryDTO   = apigen.PreviewEntry
+	PreviewChangeDTO  = apigen.PreviewChange
+	PreviewDTO        = apigen.PdSettingsPreviewDto
+)
 
 func toDTO(row store.PdSetting) SettingDTO {
 	var val *string
@@ -341,7 +305,7 @@ func (s *Service) Preview(ctx context.Context, app, env, extras string) (Preview
 		Removed:        removed,
 		Changed:        changed,
 		Kept:           kept,
-		Unchanged:      unchanged,
+		Unchanged:      int32(unchanged),
 		Text:           previewText(added, removed, changed, shownKept, unchanged),
 	}, nil
 }

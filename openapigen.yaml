@@ -1,0 +1,11 @@
+# The routes that are no operation of docs/openapi.yml. openapigen check refuses any other
+# route registered by hand (qits-4859).
+exceptions:
+  - route: /deployments/q/health
+    reason: both health probes in one answer; x-qits-subtrees has it
+  - route: /deployments/q/health/
+    reason: the subtree of the health probes
+  - file: internal/apidocs/apidocs.go
+    reason: serves the OpenAPI document and swagger-ui under a prefix that main.go gives
+  - route: /
+    reason: hands every other path to the mux of the generated code

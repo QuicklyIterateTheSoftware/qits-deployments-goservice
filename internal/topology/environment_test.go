@@ -2,6 +2,7 @@ package topology
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"testing"
@@ -60,7 +61,7 @@ func TestAnExplicitNetworkWinsAndDeclaredApplicationsAreIgnored(t *testing.T) {
 	env := mustCreate(t, s, CreateEnvironmentRequest{
 		Name:         "env-explicit",
 		Network:      ptr("custom-net"),
-		Applications: []any{map[string]any{"name": "ignored"}},
+		Applications: []json.RawMessage{json.RawMessage(`{"name":"ignored"}`)},
 	})
 	if env.Network != "custom-net" {
 		t.Fatalf("network = %q, want custom-net", env.Network)
@@ -142,11 +143,11 @@ func TestTheEnvironmentReadShowsTheTiersOwnServices(t *testing.T) {
 	env := mustCreate(t, s, CreateEnvironmentRequest{Name: "env-read"})
 	other := mustCreate(t, s, CreateEnvironmentRequest{Name: "env-read-other"})
 	if _, _, err := s.UpsertService(ctx, "svc-in", UpsertServiceRequest{
-		Branch: ptr("main"), AvailableOnEnv: true, HealthPath: ptr("/in/q/health"), EnvironmentIDs: []string{env.ID},
+		Branch: ptr("main"), AvailableOnEnv: new(true), HealthPath: ptr("/in/q/health"), EnvironmentIds: []string{env.ID},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.UpsertService(ctx, "svc-elsewhere", UpsertServiceRequest{EnvironmentIDs: []string{other.ID}}); err != nil {
+	if _, _, err := s.UpsertService(ctx, "svc-elsewhere", UpsertServiceRequest{EnvironmentIds: []string{other.ID}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := s.UpsertService(ctx, "svc-nowhere", UpsertServiceRequest{}); err != nil {
@@ -222,7 +223,7 @@ func TestPatchRenamesWithoutTouchingDocker(t *testing.T) {
 	s, d, a := newService(t)
 	ctx := context.Background()
 	env := mustCreate(t, s, CreateEnvironmentRequest{Name: "env-rename"})
-	if _, _, err := s.UpsertService(ctx, "svc-rename", UpsertServiceRequest{EnvironmentIDs: []string{env.ID}}); err != nil {
+	if _, _, err := s.UpsertService(ctx, "svc-rename", UpsertServiceRequest{EnvironmentIds: []string{env.ID}}); err != nil {
 		t.Fatal(err)
 	}
 	before := len(d.snapshot())
@@ -523,7 +524,7 @@ func TestDeleteTakesTheLinksIntoItAndLeavesTheServiceItself(t *testing.T) {
 	ctx := context.Background()
 	kept := mustCreate(t, s, CreateEnvironmentRequest{Name: "env-kept"})
 	dropped := mustCreate(t, s, CreateEnvironmentRequest{Name: "env-dropped"})
-	if _, _, err := s.UpsertService(ctx, "svc-survives", UpsertServiceRequest{EnvironmentIDs: []string{kept.ID, dropped.ID}}); err != nil {
+	if _, _, err := s.UpsertService(ctx, "svc-survives", UpsertServiceRequest{EnvironmentIds: []string{kept.ID, dropped.ID}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.DeleteEnvironment(ctx, dropped.ID); err != nil {

@@ -181,7 +181,7 @@ func latest(t *testing.T, c *Checker) Result {
 	if err != nil {
 		t.Fatalf("Latest: %v", err)
 	}
-	return v.(Result)
+	return v
 }
 
 func TestCleanEstatePassesWithoutAnyPublicEdge(t *testing.T) {
@@ -189,7 +189,7 @@ func TestCleanEstatePassesWithoutAnyPublicEdge(t *testing.T) {
 	d := cleanEstate()
 	c := newChecker(d, &buf)
 	res, ok := c.Run(context.Background(), t1)
-	if !ok || !res.OK {
+	if !ok || !res.Ok {
 		t.Fatalf("run = %+v, %v", res, ok)
 	}
 	if res.CheckedAt != "2026-11-16T09:00:00Z" {
@@ -213,7 +213,7 @@ func TestBridgedOrMisplacedServiceFailsTheCheck(t *testing.T) {
 	d.attached["dev-qits-sc-stt"] = set(flat)
 	c := newChecker(d, &buf)
 	res, ok := c.Run(context.Background(), t1)
-	if !ok || res.OK {
+	if !ok || res.Ok {
 		t.Fatalf("run = %+v, %v", res, ok)
 	}
 	if want := []Bridged{{Service: "dev-qits-sc-web", Networks: []string{flat, private}}}; !reflect.DeepEqual(res.Bridged, want) {

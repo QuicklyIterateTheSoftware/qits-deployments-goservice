@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"qits.wohlben.eu/qits-deployments-goservice/internal/apigen"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/bus"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/certs"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/dbdrops"
@@ -67,18 +68,10 @@ const (
 	DoorReleaseEvent Door = "RELEASE_EVENT"
 )
 
-// SoftwareReleasedRequest matches POST /deployments/api/events/software-released.
-type SoftwareReleasedRequest struct {
-	RunID                     *string `json:"runId"`
-	RepoID                    string  `json:"repoId"`
-	ProjectID                 *string `json:"projectId"`
-	RepoName                  *string `json:"repoName"`
-	Application               *string `json:"application"`
-	Version                   string  `json:"version"`
-	Priority                  *string `json:"priority"`
-	DeployHold                *bool   `json:"deployHold"`
-	ReleaseRequestQualifiedID *string `json:"releaseRequestQualifiedId"`
-}
+// The shapes of the API, as docs/openapi.yml has them.
+type (
+	SoftwareReleasedRequest = apigen.SoftwareReleasedEvent
+)
 
 // DeploymentRequestDTO matches Java's PdDeploymentRequestDto byte-for-byte.
 type DeploymentRequestDTO struct {
@@ -590,9 +583,9 @@ func (e *Engine) processRelease(ctx context.Context, in ReleaseInput, heldRows [
 		if e.Topology != nil {
 			hp := resolveHealthPath(appName, parsed)
 			_, _, _ = e.Topology.UpsertService(ctx, appName, topology.UpsertServiceRequest{
-				AvailableOnEnv: parsed.AvailableOnEnv,
+				AvailableOnEnv: &parsed.AvailableOnEnv,
 				HealthPath:     &hp,
-				EnvironmentIDs: envIDs,
+				EnvironmentIds: envIDs,
 			})
 		}
 

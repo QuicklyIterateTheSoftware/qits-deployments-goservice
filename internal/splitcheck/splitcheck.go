@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"qits.wohlben.eu/qits-deployments-goservice/internal/apigen"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
 )
@@ -23,35 +24,13 @@ type Driver interface {
 	AttachedNetworks(ctx context.Context, services []string) map[string]map[string]bool
 }
 
-// Result matches Java's SplitCheckDto byte-for-byte.
-type Result struct {
-	CheckedAt   string       `json:"checkedAt"`
-	OK          bool         `json:"ok"`
-	Bridged     []Bridged    `json:"bridged"`
-	Misplaced   []Misplaced  `json:"misplaced"`
-	PrivateApps []PrivateApp `json:"privateApps"`
-}
-
-// Bridged matches SplitCheckDto.Bridged.
-type Bridged struct {
-	Service  string   `json:"service"`
-	Networks []string `json:"networks"`
-}
-
-// Misplaced matches SplitCheckDto.Misplaced.
-type Misplaced struct {
-	Service   string   `json:"service"`
-	Placement string   `json:"placement"`
-	Networks  []string `json:"networks"`
-}
-
-// PrivateApp matches SplitCheckDto.PrivateApp (kept empty since public edge retired).
-type PrivateApp struct {
-	Application string  `json:"application"`
-	Host        string  `json:"host"`
-	Status      *int    `json:"status"`
-	Error       *string `json:"error"`
-}
+// The shapes of the API, as docs/openapi.yml has them.
+type (
+	Result     = apigen.SplitCheckDto
+	Bridged    = apigen.Bridged
+	Misplaced  = apigen.Misplaced
+	PrivateApp = apigen.PrivateApp
+)
 
 // CheckNetworks evaluates network bridging and placement drift matching NetworkCheck.check.
 func CheckNetworks(services []domain.LabelledService, attached map[string]map[string]bool, flatNet, privateNet string) ([]Bridged, []Misplaced) {
@@ -117,11 +96,11 @@ func (c *Checker) log() *slog.Logger {
 }
 
 // Latest implements api.SplitChecker for GET /deployments/api/split-check.
-func (c *Checker) Latest() (any, error) {
+func (c *Checker) Latest() (Result, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.last == nil {
-		return nil, domain.ServiceUnavailable("No split check has run since this process started")
+		return Result{}, domain.ServiceUnavailable("No split check has run since this process started")
 	}
 	cp := *c.last
 	return cp, nil
@@ -174,7 +153,7 @@ func (c *Checker) Run(ctx context.Context, now time.Time) (Result, bool) {
 	}
 	res := Result{
 		CheckedAt:   now.UTC().Truncate(time.Millisecond).Format(time.RFC3339Nano),
-		OK:          len(bridged) == 0 && len(misplaced) == 0,
+		Ok:          len(bridged) == 0 && len(misplaced) == 0,
 		Bridged:     bridged,
 		Misplaced:   misplaced,
 		PrivateApps: []PrivateApp{},
@@ -183,7 +162,7 @@ func (c *Checker) Run(ctx context.Context, now time.Time) (Result, bool) {
 	c.last = &res
 	c.lastRun = now
 	c.mu.Unlock()
-	if res.OK {
+	if res.Ok {
 		c.log().Info("split check ok", "services", len(names))
 	} else {
 		c.log().Error("split check FAILED", "bridged", len(bridged), "misplaced", len(misplaced))

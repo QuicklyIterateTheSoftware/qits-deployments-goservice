@@ -2,12 +2,6 @@
 // (docs/name-sources.md, qits-4981), and this deployer as one source of it.
 package names
 
-import (
-	"encoding/json"
-	"net/http"
-	"strconv"
-)
-
 // Where the deployer answers. Neither takes a credential.
 const (
 	// Path is the source of the deployed services' names (Deployed).
@@ -25,26 +19,26 @@ const (
 // List is every name one source has for one project. It is always the whole list: what is not in it
 // is removed.
 type List struct {
-	Project string `json:"project"`
-	Names   []Name `json:"names"`
+	Project string
+	Names   []Name
 }
 
 // Name is one name. Name is relative to the project's own domain, which is "@".
 type Name struct {
-	Name     string `json:"name"`
-	Exposure string `json:"exposure"`
-	Target   Target `json:"target"`
+	Name     string
+	Exposure string
+	Target   Target
 }
 
 // Target is what a name answers. Exactly one member is set.
 type Target struct {
 	// Addresses are IPv4 and IPv6 literals.
-	Addresses []string `json:"addresses,omitempty"`
+	Addresses []string
 	// Service is the name of a deployed service on the private network, whose current address the
 	// name answers.
-	Service string `json:"service,omitempty"`
+	Service string
 	// CNAME is a full name without the trailing dot. It may lie outside the project.
-	CNAME string `json:"cname,omitempty"`
+	CNAME string
 }
 
 // The codes of an answer that is no list.
@@ -56,42 +50,8 @@ const (
 
 // Error is an answer that is no list. It says nothing about the names.
 type Error struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
+	Code    string
+	Message string
 }
 
 func (e *Error) Error() string { return e.Message }
-
-// WriteList answers l.
-func WriteList(w http.ResponseWriter, l List) {
-	if l.Names == nil {
-		l.Names = []Name{}
-	}
-	write(w, http.StatusOK, l)
-}
-
-// WriteError answers e with the status of its code.
-func WriteError(w http.ResponseWriter, e *Error) {
-	status := http.StatusServiceUnavailable
-	switch e.Code {
-	case CodeInvalidRequest:
-		status = http.StatusBadRequest
-	case CodeUnknownProject:
-		status = http.StatusNotFound
-	}
-	write(w, status, e)
-}
-
-// write states the length, so that an answer cut short is seen as one.
-func write(w http.ResponseWriter, status int, body any) {
-	raw, err := json.Marshal(body)
-	if err != nil {
-		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(status)
-	_, _ = w.Write(raw)
-}

@@ -52,7 +52,7 @@ func TestSplitCheckBridgedAndMisplaced(t *testing.T) {
 	if !ok {
 		t.Fatal("expected run ok")
 	}
-	if res.OK {
+	if res.Ok {
 		t.Fatal("expected split check to fail with bridged + misplaced services")
 	}
 	if len(res.Bridged) != 1 || res.Bridged[0].Service != "dev-bridge" {

@@ -18,3 +18,15 @@ the project, and reconciling the wrapper is what puts a stray one back.
   chain. It is read in-container per workspace from your branch's checkout, so editing it is an
   ordinary commit.
 - `.gitignore` — build output and local state, per language. Add yours as the component grows.
+
+## API
+
+`docs/openapi.yml` is the source. `internal/apigen`, the types and routes, is generated from it and
+committed with it (qits-4859):
+
+```bash
+go run qits.wohlben.eu/qits-integrations-golib/openapigen generate   # after a change in docs/openapi.yml
+```
+
+The release refuses stale code, and any route registered by hand that `openapigen.yaml` does not
+name with a reason.

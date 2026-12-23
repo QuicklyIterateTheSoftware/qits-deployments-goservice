@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"qits.wohlben.eu/qits-deployments-goservice/internal/apigen"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/projects"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
@@ -17,11 +18,10 @@ import (
 	"qits.wohlben.eu/qits-integrations-golib/db"
 )
 
-// CheckResponse matches Java's HostCheckResponse.
-type CheckResponse struct {
-	Application string   `json:"application"`
-	Problems    []string `json:"problems"`
-}
+// The shapes of the API, as docs/openapi.yml has them.
+type (
+	CheckResponse = apigen.HostCheckResponse
+)
 
 // LabelReader reads running services' labels from the runtime.
 type LabelReader interface {

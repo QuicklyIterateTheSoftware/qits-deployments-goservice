@@ -601,7 +601,7 @@ func TestAnActiveApplicationIsRetiredCompletely(t *testing.T) {
 	held := h.seedDeployment(depSeed{app: "qits-x", status: "SPEC_UNREADABLE", version: "1.0"})
 	active := h.seedDeployment(depSeed{app: "qits-x", status: "ACTIVE", version: "1.1", container: "dev-qits-x"})
 	h.docker.put("dev-qits-x", &fakeSvc{Tasks: "Running", Labels: map[string]string{domain.LabelExposure: "private"}})
-	if _, _, err := h.e.Topology.UpsertService(h.ctx, "qits-x", topology.UpsertServiceRequest{EnvironmentIDs: []string{h.env.ID}}); err != nil {
+	if _, _, err := h.e.Topology.UpsertService(h.ctx, "qits-x", topology.UpsertServiceRequest{EnvironmentIds: []string{h.env.ID}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := h.q.UpsertSetting(h.ctx, store.UpsertSettingParams{ID: ids.New().String(), ApplicationName: "qits-x", EnvironmentName: "dev", SettingKey: "K", Value: "v", UpdatedAt: time.Now()}); err != nil {

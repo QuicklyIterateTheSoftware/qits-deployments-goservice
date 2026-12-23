@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"qits.wohlben.eu/qits-deployments-goservice/internal/apigen"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 	"qits.wohlben.eu/qits-integrations-golib/db"
@@ -61,71 +62,16 @@ type Service struct {
 	catalogMu sync.Mutex
 }
 
-// EnvironmentDTO matches Java's PdEnvironmentDto byte-for-byte.
-type EnvironmentDTO struct {
-	ID           string            `json:"id"`
-	Name         string            `json:"name"`
-	Network      string            `json:"network"`
-	Designated   bool              `json:"designated"`
-	Platform     bool              `json:"platform"`
-	CreatedAt    time.Time         `json:"createdAt"`
-	Applications []ApplicationDTO  `json:"applications"`
-}
-
-// ApplicationDTO matches Java's PdApplicationDto byte-for-byte.
-type ApplicationDTO struct {
-	ID              string    `json:"id"`
-	RepoID          string    `json:"repoId"`
-	Name            string    `json:"name"`
-	EnvironmentID   *string   `json:"environmentId"`
-	EnvironmentName *string   `json:"environmentName"`
-	AvailableOnEnv  bool      `json:"availableOnEnv"`
-	Branch          *string   `json:"branch"`
-	HealthPath      *string   `json:"healthPath"`
-	CreatedAt       time.Time `json:"createdAt"`
-}
-
-// LinkedServiceDTO matches Java's PdLinkedServiceDto byte-for-byte.
-type LinkedServiceDTO struct {
-	Name           string  `json:"name"`
-	AvailableOnEnv bool    `json:"availableOnEnv"`
-	HealthPath     *string `json:"healthPath"`
-}
-
-// ServiceDTO matches Java's PdServiceDto byte-for-byte.
-type ServiceDTO struct {
-	Name           string    `json:"name"`
-	Branch         *string   `json:"branch"`
-	AvailableOnEnv bool      `json:"availableOnEnv"`
-	HealthPath     *string   `json:"healthPath"`
-	CreatedAt      time.Time `json:"createdAt"`
-	// EnvironmentNames are the names of the environments the service is linked into.
-	EnvironmentNames []string `json:"environmentNames"`
-}
-
-// CreateEnvironmentRequest is POST /deployments/api/environments.
-type CreateEnvironmentRequest struct {
-	Name         string `json:"name"`
-	Network      *string `json:"network"`
-	Designated   *bool  `json:"designated"`
-	Platform     *bool  `json:"platform"`
-	Applications []any  `json:"applications"`
-}
-
-// UpdateEnvironmentRequest is PATCH /deployments/api/environments/{environmentId}.
-type UpdateEnvironmentRequest struct {
-	Name       *string `json:"name"`
-	Designated *bool   `json:"designated"`
-	Platform   *bool   `json:"platform"`
-}
-
-// UpsertServiceRequest is PUT /deployments/api/services/{name}.
-type UpsertServiceRequest struct {
-	Branch         *string  `json:"branch"`
-	AvailableOnEnv bool     `json:"availableOnEnv"`
-	HealthPath     *string  `json:"healthPath"`
-	EnvironmentIDs []string `json:"environmentIds"`
-}
+// The shapes of the API, as docs/openapi.yml has them.
+type (
+	EnvironmentDTO           = apigen.PdEnvironmentDto
+	ApplicationDTO           = apigen.PdApplicationDto
+	LinkedServiceDTO         = apigen.PdLinkedServiceDto
+	ServiceDTO               = apigen.PdServiceDto
+	CreateEnvironmentRequest = apigen.CreateEnvironmentRequest
+	UpdateEnvironmentRequest = apigen.UpdateEnvironmentRequest
+	UpsertServiceRequest     = apigen.UpsertServiceRequest
+)
 
 func (s *Service) log() *slog.Logger {
 	if s.Log != nil {
@@ -547,11 +493,11 @@ func (s *Service) ListServices(ctx context.Context) ([]ServiceDTO, error) {
 	out := make([]ServiceDTO, 0, len(svcs))
 	for _, svc := range svcs {
 		out = append(out, ServiceDTO{
-			Name:           svc.Name,
-			Branch:         svc.Branch,
-			AvailableOnEnv: svc.AvailableOnEnv,
-			HealthPath:     svc.HealthPath,
-			CreatedAt:      svc.CreatedAt.UTC(),
+			Name:             svc.Name,
+			Branch:           svc.Branch,
+			AvailableOnEnv:   svc.AvailableOnEnv,
+			HealthPath:       svc.HealthPath,
+			CreatedAt:        svc.CreatedAt.UTC(),
 			EnvironmentNames: namesOf(names, bySvc[svc.ID]),
 		})
 	}
@@ -568,6 +514,7 @@ func namesOf(names map[string]string, envIDs []string) []string {
 
 // UpsertService implements PUT /deployments/api/services/{name}. Returns (dto, created, err).
 func (s *Service) UpsertService(ctx context.Context, name string, req UpsertServiceRequest) (ServiceDTO, bool, error) {
+	available := req.AvailableOnEnv != nil && *req.AvailableOnEnv
 	validName, err := domain.RequireName(name, "service name")
 	if err != nil {
 		return ServiceDTO{}, false, err
@@ -588,9 +535,9 @@ func (s *Service) UpsertService(ctx context.Context, name string, req UpsertServ
 		}
 		branch = &b
 	}
-	dedup := make([]string, 0, len(req.EnvironmentIDs))
-	seen := make(map[string]struct{}, len(req.EnvironmentIDs))
-	for _, eid := range req.EnvironmentIDs {
+	dedup := make([]string, 0, len(req.EnvironmentIds))
+	seen := make(map[string]struct{}, len(req.EnvironmentIds))
+	for _, eid := range req.EnvironmentIds {
 		if _, ok := seen[eid]; !ok {
 			seen[eid] = struct{}{}
 			dedup = append(dedup, eid)
@@ -611,7 +558,7 @@ func (s *Service) UpsertService(ctx context.Context, name string, req UpsertServ
 				ID:             ids.New().String(),
 				Name:           validName,
 				Branch:         branch,
-				AvailableOnEnv: req.AvailableOnEnv,
+				AvailableOnEnv: available,
 				HealthPath:     healthPath,
 				CreatedAt:      time.Now().UTC(),
 				CausationID:    causationFrom(ctx),
@@ -626,7 +573,7 @@ func (s *Service) UpsertService(ctx context.Context, name string, req UpsertServ
 			row, err = q.UpdateService(ctx, store.UpdateServiceParams{
 				ID:             existing.ID,
 				Branch:         branch,
-				AvailableOnEnv: req.AvailableOnEnv,
+				AvailableOnEnv: available,
 				HealthPath:     healthPath,
 			})
 			if err != nil {
@@ -662,11 +609,11 @@ func (s *Service) UpsertService(ctx context.Context, name string, req UpsertServ
 	// The service is stored; without the names the answer is right too.
 	names, _ := store.New(s.Pool).EnvironmentNames(ctx)
 	return ServiceDTO{
-		Name:           row.Name,
-		Branch:         row.Branch,
-		AvailableOnEnv: row.AvailableOnEnv,
-		HealthPath:     row.HealthPath,
-		CreatedAt:      row.CreatedAt.UTC(),
+		Name:             row.Name,
+		Branch:           row.Branch,
+		AvailableOnEnv:   row.AvailableOnEnv,
+		HealthPath:       row.HealthPath,
+		CreatedAt:        row.CreatedAt.UTC(),
 		EnvironmentNames: namesOf(names, dedup),
 	}, created, nil
 }

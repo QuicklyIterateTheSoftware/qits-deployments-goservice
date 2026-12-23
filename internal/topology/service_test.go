@@ -16,7 +16,7 @@ func TestRegisteringAServiceForTheFirstTimeIsCreatedAndASecondUpsertUpdates(t *t
 	env := mustCreate(t, s, CreateEnvironmentRequest{Name: "svc-env"})
 
 	first, created, err := s.UpsertService(ctx, "svc-new", UpsertServiceRequest{
-		Branch: ptr("feature/x"), AvailableOnEnv: true, HealthPath: ptr("/new/q/health/ready"), EnvironmentIDs: []string{env.ID},
+		Branch: ptr("feature/x"), AvailableOnEnv: new(true), HealthPath: ptr("/new/q/health/ready"), EnvironmentIds: []string{env.ID},
 	})
 	if err != nil || !created {
 		t.Fatalf("first upsert = created %v err %v", created, err)
@@ -26,7 +26,7 @@ func TestRegisteringAServiceForTheFirstTimeIsCreatedAndASecondUpsertUpdates(t *t
 		t.Fatalf("first = %+v", first)
 	}
 
-	second, created, err := s.UpsertService(ctx, "svc-new", UpsertServiceRequest{AvailableOnEnv: false, Branch: ptr("  "), HealthPath: ptr("")})
+	second, created, err := s.UpsertService(ctx, "svc-new", UpsertServiceRequest{AvailableOnEnv: new(false), Branch: ptr("  "), HealthPath: ptr("")})
 	if err != nil || created {
 		t.Fatalf("second upsert = created %v err %v", created, err)
 	}
@@ -47,14 +47,14 @@ func TestTheLinkSetIsReplacedRatherThanMergedAndDeduplicated(t *testing.T) {
 	a := mustCreate(t, s, CreateEnvironmentRequest{Name: "svc-replace-a"})
 	b := mustCreate(t, s, CreateEnvironmentRequest{Name: "svc-replace-b"})
 
-	dto, _, err := s.UpsertService(ctx, "svc-replace", UpsertServiceRequest{EnvironmentIDs: []string{a.ID, a.ID}})
+	dto, _, err := s.UpsertService(ctx, "svc-replace", UpsertServiceRequest{EnvironmentIds: []string{a.ID, a.ID}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(dto.EnvironmentNames) != 1 {
 		t.Fatalf("naming an environment twice states the link once: %v", dto.EnvironmentNames)
 	}
-	dto, _, err = s.UpsertService(ctx, "svc-replace", UpsertServiceRequest{EnvironmentIDs: []string{b.ID}})
+	dto, _, err = s.UpsertService(ctx, "svc-replace", UpsertServiceRequest{EnvironmentIds: []string{b.ID}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +79,7 @@ func TestUpsertRefusals(t *testing.T) {
 		"name outside the DNS label charset": {"Svc_Bad", UpsertServiceRequest{}, http.StatusBadRequest},
 		"health path with shell punctuation": {"svc-bad-health", UpsertServiceRequest{HealthPath: ptr("/q;curl evil")}, http.StatusBadRequest},
 		"hostile branch":                     {"svc-bad-branch", UpsertServiceRequest{Branch: ptr("../etc")}, http.StatusBadRequest},
-		"unknown environment id":             {"svc-bad-env", UpsertServiceRequest{EnvironmentIDs: []string{"no-such-id"}}, http.StatusNotFound},
+		"unknown environment id":             {"svc-bad-env", UpsertServiceRequest{EnvironmentIds: []string{"no-such-id"}}, http.StatusNotFound},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -100,7 +100,7 @@ func TestTheCatalogueIsFlatAndCarriesAServiceThatRunsNowhere(t *testing.T) {
 	s, _, _ := newService(t)
 	ctx := context.Background()
 	env := mustCreate(t, s, CreateEnvironmentRequest{Name: "svc-flat-env"})
-	if _, _, err := s.UpsertService(ctx, "svc-flat-linked", UpsertServiceRequest{EnvironmentIDs: []string{env.ID}}); err != nil {
+	if _, _, err := s.UpsertService(ctx, "svc-flat-linked", UpsertServiceRequest{EnvironmentIds: []string{env.ID}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := s.UpsertService(ctx, "svc-flat-unlinked", UpsertServiceRequest{}); err != nil {
@@ -126,7 +126,7 @@ func TestDeletingAServiceTakesItsLinksWithIt(t *testing.T) {
 	s, _, _ := newService(t)
 	ctx := context.Background()
 	env := mustCreate(t, s, CreateEnvironmentRequest{Name: "svc-del-env"})
-	if _, _, err := s.UpsertService(ctx, "svc-del", UpsertServiceRequest{EnvironmentIDs: []string{env.ID}}); err != nil {
+	if _, _, err := s.UpsertService(ctx, "svc-del", UpsertServiceRequest{EnvironmentIds: []string{env.ID}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.DeleteService(ctx, "svc-del"); err != nil {
@@ -146,7 +146,7 @@ func TestAllApplicationsListsOneRowPerLinkAndOneForAServiceLinkedNowhere(t *test
 	a := mustCreate(t, s, CreateEnvironmentRequest{Name: "apps-a"})
 	b := mustCreate(t, s, CreateEnvironmentRequest{Name: "apps-b"})
 	if _, _, err := s.UpsertService(ctx, "apps-two", UpsertServiceRequest{
-		Branch: ptr("main"), AvailableOnEnv: true, HealthPath: ptr("/two/q/health"), EnvironmentIDs: []string{a.ID, b.ID},
+		Branch: ptr("main"), AvailableOnEnv: new(true), HealthPath: ptr("/two/q/health"), EnvironmentIds: []string{a.ID, b.ID},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +226,7 @@ func TestWriteFailuresSurface(t *testing.T) {
 	t.Run("delete links", func(t *testing.T) {
 		s, _, _ := newService(t)
 		env := mustCreate(t, s, CreateEnvironmentRequest{Name: "wf-del"})
-		if _, _, err := s.UpsertService(ctx, "wf-del-svc", UpsertServiceRequest{EnvironmentIDs: []string{env.ID}}); err != nil {
+		if _, _, err := s.UpsertService(ctx, "wf-del-svc", UpsertServiceRequest{EnvironmentIds: []string{env.ID}}); err != nil {
 			t.Fatal(err)
 		}
 		failOn(t, s.Pool, "pd_service_link", "DELETE")
@@ -287,7 +287,7 @@ func TestWriteFailuresSurface(t *testing.T) {
 		s, _, _ := newService(t)
 		env := mustCreate(t, s, CreateEnvironmentRequest{Name: "wf-link-insert"})
 		failOn(t, s.Pool, "pd_service_link", "INSERT")
-		_, _, err := s.UpsertService(ctx, "wf-link-svc", UpsertServiceRequest{EnvironmentIDs: []string{env.ID}})
+		_, _, err := s.UpsertService(ctx, "wf-link-svc", UpsertServiceRequest{EnvironmentIds: []string{env.ID}})
 		wantPlainError(t, err)
 	})
 	t.Run("link environment lookup", func(t *testing.T) {
@@ -296,7 +296,7 @@ func TestWriteFailuresSurface(t *testing.T) {
 			t.Fatal(err)
 		}
 		hideTable(t, s.Pool, "pd_environment")
-		_, _, err := s.UpsertService(ctx, "wf-lookup-svc", UpsertServiceRequest{EnvironmentIDs: []string{"x"}})
+		_, _, err := s.UpsertService(ctx, "wf-lookup-svc", UpsertServiceRequest{EnvironmentIds: []string{"x"}})
 		wantPlainError(t, err)
 	})
 }

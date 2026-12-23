@@ -2,13 +2,16 @@ package api
 
 import (
 	"context"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/hostclaims"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/splitcheck"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/topology"
@@ -90,25 +93,36 @@ type failingBody struct{}
 
 func (failingBody) Read([]byte) (int, error) { return 0, errBoom }
 
-func TestDecodeJSON(t *testing.T) {
-	var dst map[string]any
-	r, _ := http.NewRequest("POST", "/", nil)
-	r.Body = nil
-	if err := decodeJSON(r, &dst, true); err != nil {
-		t.Fatalf("a nil body is allowed when empty is: %v", err)
+// Why a body could not be read, as callers know it.
+func TestABodyThatCannotBeRead(t *testing.T) {
+	hh := newHarness(t, migratedPool(t), nil, true)
+	send := func(body io.Reader) string {
+		rec := httptest.NewRecorder()
+		hh.mux.ServeHTTP(rec, httptest.NewRequest("PUT", "/deployments/api/settings/app/dev/KEY", body))
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("%d %s", rec.Code, rec.Body)
+		}
+		return message(t, rec)
 	}
-	wantHTTP(t, decodeJSON(r, &dst, false), http.StatusBadRequest)
-
-	r, _ = http.NewRequest("POST", "/", failingBody{})
-	err := decodeJSON(r, &dst, true)
-	wantHTTP(t, err, http.StatusBadRequest)
-	if !strings.Contains(err.Error(), "could not read request body") {
-		t.Fatalf("message = %q", err)
+	for want, body := range map[string]io.Reader{
+		"could not read request body: boom": failingBody{},
+		"request body is required":          strings.NewReader(" "),
+		"invalid JSON body: json: cannot unmarshal number into Go struct field PutSettingRequest.value of type string": strings.NewReader(`{"value":1}`),
+		"invalid JSON body: unexpected end of JSON input":                                                              strings.NewReader(`{`),
+	} {
+		if got := send(body); got != want {
+			t.Errorf("%q, want %q", got, want)
+		}
 	}
+}
 
-	r, _ = http.NewRequest("POST", "/", strings.NewReader(`{"a":1}`))
-	if err := decodeJSON(r, &dst, false); err != nil || dst["a"] != float64(1) {
-		t.Fatalf("decoded %v %v", dst, err)
+// A refusal whose status the operation has no answer for is a 500 that says the same.
+func TestARefusalTheDocumentLacksIsA500(t *testing.T) {
+	hh := newHarness(t, migratedPool(t), nil, true)
+	hh.hosts.err = domain.Conflict("taken")
+	rec := call(t, hh.mux, "POST", "/deployments/api/host-claims/check", []byte(`{"repository":"r","declaration":""}`), nil)
+	if rec.Code != http.StatusInternalServerError || message(t, rec) != "taken" {
+		t.Errorf("%d %s", rec.Code, rec.Body)
 	}
 }
 
@@ -233,8 +247,8 @@ func TestTheHostClaimCheckDoor(t *testing.T) {
 			t.Errorf("body %s = %d %s", body, rec.Code, rec.Body)
 		}
 	}
-	hh.hosts.err = domain.Conflict("taken")
-	if rec := call(t, hh.mux, "POST", "/deployments/api/host-claims/check", []byte(`{"repository":"r","declaration":""}`), nil); rec.Code != http.StatusConflict {
+	hh.hosts.err = domain.ServiceUnavailable("no labels")
+	if rec := call(t, hh.mux, "POST", "/deployments/api/host-claims/check", []byte(`{"repository":"r","declaration":""}`), nil); rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("a checker refusal keeps its status: %d", rec.Code)
 	}
 }
@@ -243,13 +257,13 @@ func TestTheHostClaimCheckDoor(t *testing.T) {
 // running a check itself.
 func TestTheSplitCheckDoorAnswers503BeforeTheFirstCheckAndThenTheLastResult(t *testing.T) {
 	hh := newHarness(t, migratedPool(t), nil, true)
-	hh.split.result, hh.split.err = nil, domain.ServiceUnavailable("no split check has run yet")
+	hh.split.err = domain.ServiceUnavailable("no split check has run yet")
 	if rec := call(t, hh.mux, "GET", "/deployments/api/split-check", nil, nil); rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("before the first check = %d", rec.Code)
 	}
-	hh.split.result, hh.split.err = map[string]any{"passed": false, "violations": []string{"bridged"}}, nil
+	hh.split.result, hh.split.err = splitcheck.Result{Bridged: []splitcheck.Bridged{{Service: "s"}}}, nil
 	rec := call(t, hh.mux, "GET", "/deployments/api/split-check", nil, nil)
-	if rec.Code != http.StatusOK || decode[map[string]any](t, rec)["passed"] != false {
+	if rec.Code != http.StatusOK || len(decode[splitcheck.Result](t, rec).Bridged) != 1 {
 		t.Fatalf("after = %d %s", rec.Code, rec.Body)
 	}
 	if hh.split.calls != 2 {

@@ -1,4 +1,6 @@
-# Edit by hand. internal/contracts (TestOpenAPI, TestRoles) holds it to the code.
+# Edit by hand, then run openapigen (README.md): internal/apigen, the types and routes the
+# service is made of, is generated from it. Properties stand in the order they are sent,
+# and required says that a field is always there.
 ---
 openapi: 3.1.0
 paths:
@@ -103,16 +105,32 @@ paths:
         "400":
           description: "Not an application id, or a repository that is not a repository\
             \ name"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "404":
           description: "Nothing has ever been deployed for this application, and the\
             \ body names no repository"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "409":
           description: "It is still deployed, or the deploy worker still has work\
             \ for it, or it was never deployed here but has deployments or a request\
             \ waiting for approval elsewhere"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "502":
           description: "Retired, but qits-artifacts could not purge its artifacts;\
             \ call again to retry"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "401":
           description: Not Authorized
         "403":
@@ -168,10 +186,20 @@ paths:
                 $ref: "#/components/schemas/ListDecommissionsResponse"
         "400":
           description: "Not an application id, or a name without its environment; the message says which environments have it"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "401":
           description: Not Authorized
         "403":
           description: Not Allowed
+        "404":
+          description: "The environment names no environment, or not one that has the application"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
       tags:
       - Pd Application Controller
       security:
@@ -221,12 +249,24 @@ paths:
                 $ref: "#/components/schemas/RedeployResponse"
         "400":
           description: "Not an application id, or a name without its environment; the message says which environments have it"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "404":
           description: "Nothing has ever been deployed for this application, or its\
             \ tier is gone"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "409":
           description: "A deployment of it is in flight, nothing of it is ACTIVE,\
             \ no request is on record for its version, or it is this deployer itself"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "401":
           description: Not Authorized
         "403":
@@ -255,16 +295,36 @@ paths:
       responses:
         "202":
           description: Queued on the deploy worker
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OperationResponse"
         "400":
           description: "Not an application id, or a name without its environment; the message says which environments have it"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "404":
           description: Nothing has ever been deployed for this application
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "409":
           description: "Its newest deployment never reached the orchestrator, or it\
             \ is this deployer's own service"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "502":
           description: Docker did not say which service this deployer runs as, and it
             may be this one; nothing was done
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "401":
           description: Not Authorized
         "403":
@@ -320,15 +380,31 @@ paths:
                 $ref: "#/components/schemas/RetireResponse"
         "400":
           description: "Not an application id, or a name without its environment; the message says which environments have it"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "404":
           description: "Nothing has ever been deployed for this application, or its\
             \ tier is gone"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "409":
           description: "The deploy worker still has work for it, or it is this deployer's\
             \ own service"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "502":
           description: "Docker could not say how the service is reached, or which\
             \ service this deployer runs as; nothing was retired"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "401":
           description: Not Authorized
         "403":
@@ -391,16 +467,32 @@ paths:
         "400":
           description: "Not an application id, no version or reason, or a reason over\
             \ 500 characters"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "404":
           description: "Nothing has ever been deployed for this application, or its\
             \ tier is gone"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "409":
           description: "A deployment of it is in flight, nothing\
             \ of it is ACTIVE, the version never served here or is serving now, it\
             \ is stop-first or undeclared at that version, no request is on record\
             \ for it, or it is this deployer itself"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "502":
           description: The git host could not be asked how the version is updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "401":
           description: Not Authorized
         "403":
@@ -434,17 +526,37 @@ paths:
       responses:
         "202":
           description: Queued on the deploy worker
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OperationResponse"
         "400":
           description: "No replica count, a negative one, or one above the single\
             \ task every application here is deployed as"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "404":
           description: Nothing has ever been deployed for this application
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "409":
           description: "Its newest deployment never reached the orchestrator, or 0\
             \ is asked for this deployer's own service"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "502":
           description: Docker did not say which service this deployer runs as, and it
             may be this one; nothing was done
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "401":
           description: Not Authorized
         "403":
@@ -474,14 +586,30 @@ paths:
         "202":
           description: Queued on the deploy worker; the ACTIVE deployment and the
             version it redeploys are named
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StartResponse"
         "400":
           description: "Not an application id, or a name without its environment; the message says which environments have it"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "404":
           description: "Nothing has ever been deployed for this application, or its\
             \ tier is gone"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "409":
           description: "A deployment of it is in flight, it has no ACTIVE deployment\
             \ to start, or it is this deployer itself"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "401":
           description: Not Authorized
         "403":
@@ -584,8 +712,16 @@ paths:
                 $ref: "#/components/schemas/ListDeploymentRequestsResponse"
         "400":
           description: "No filter, or half of the repoId/version pair"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "404":
           description: No such environment
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "401":
           description: Not Authorized
         "403":
@@ -645,6 +781,10 @@ paths:
                 $ref: "#/components/schemas/DeploymentRequestResponse"
         "404":
           description: No such deployment request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "401":
           description: Not Authorized
         "403":
@@ -705,16 +845,32 @@ paths:
                 $ref: "#/components/schemas/DeploymentRequestResponse"
         "404":
           description: No such deployment request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "409":
           description: "The request is not held, its gate already settled, or its\
             \ version is no longer the application's newest release (approving it\
             \ would be a rollback)"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "502":
           description: The released spec could not be read
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "401":
           description: Not Authorized
         "403":
           description: Not Allowed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
       tags:
       - Pd Deployment Request Controller
       security:
@@ -779,15 +935,31 @@ paths:
                 $ref: "#/components/schemas/DeploymentRequestResponse"
         "400":
           description: "The body is not {\"note\": string} or absent"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "404":
           description: No such deployment request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "409":
           description: "The request is not held, its gate already settled, or a deployment\
             \ request of the same release request was already approved"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "401":
           description: Not Authorized
         "403":
           description: Not Allowed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
       tags:
       - Pd Deployment Request Controller
       security:
@@ -838,8 +1010,16 @@ paths:
                 $ref: "#/components/schemas/ListDeploymentsResponse"
         "400":
           description: environmentId was not given
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "404":
           description: No such environment
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "401":
           description: Not Authorized
         "403":
@@ -907,6 +1087,10 @@ paths:
                 $ref: "#/components/schemas/EgressGrantTableDto"
         "400":
           description: Both principal and application are given
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "401":
           description: Not Authorized
         "403":
@@ -971,10 +1155,22 @@ paths:
       responses:
         "201":
           description: Created; a release may now be deployed into it
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvironmentResponse"
         "400":
           description: A name or network failed validation
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "409":
           description: An environment of that name already exists
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "401":
           description: Gate on and no machine token presented
         "403":
@@ -1000,7 +1196,7 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/UpdateEnvironmentRequest"
-        required: true
+        required: false
       responses:
         "200":
           description: The updated environment
@@ -1010,15 +1206,31 @@ paths:
                 $ref: "#/components/schemas/EnvironmentResponse"
         "400":
           description: A name failed validation
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "404":
           description: No such environment
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "409":
           description: "Another environment already has that name, something runs\
             \ in the environment to rename or is being deployed to it, or the platform\
             \ designation was cleared rather than moved"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "502":
           description: Docker did not say what runs in the environment to rename;
             nothing was changed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "401":
           description: Gate on and no machine token presented
         "403":
@@ -1047,6 +1259,10 @@ paths:
                 $ref: "#/components/schemas/EnvironmentResponse"
         "404":
           description: No such environment
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "401":
           description: Not Authorized
         "403":
@@ -1075,13 +1291,25 @@ paths:
           description: Torn down
         "404":
           description: No such environment
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "409":
           description: "This is the platform environment, or it holds this deployer's\
             \ own service"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "502":
           description: "Docker could not say whether it holds this deployer's own\
             \ service, or one of its services could not be removed: nothing else was\
             \ deleted, and the deletion can be asked for again"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "401":
           description: Gate on and no machine token presented
         "403":
@@ -1112,6 +1340,10 @@ paths:
                 $ref: "#/components/schemas/ListLinksResponse"
         "404":
           description: No such environment
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "401":
           description: Not Authorized
         "403":
@@ -1141,6 +1373,10 @@ paths:
           description: Accepted; the deployment runs on the worker
         "400":
           description: No repoId or no version
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "401":
           description: Gate on and no machine token presented
         "403":
@@ -1171,9 +1407,17 @@ paths:
                 $ref: "#/components/schemas/HostCheckResponse"
         "400":
           description: No repository or no declaration
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "503":
           description: "The running services' labels could not be read, so nothing\
             \ was checked"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "401":
           description: Not Authorized
         "403":
@@ -1343,8 +1587,16 @@ paths:
           description: "Not a person's own sign-in"
         "404":
           description: "No such endpoint, or its application no longer declares it"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "409":
           description: "The cookie names of all public hosts would be over the limit together"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
       tags:
       - Pd Endpoint Controller
       security:
@@ -1398,8 +1650,16 @@ paths:
           description: "Not a person's own sign-in"
         "404":
           description: "No such endpoint, or its application no longer declares it"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "409":
           description: "The application is deployed with this port, and a refusal does not close it"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
       tags:
       - Pd Endpoint Controller
       security:
@@ -1427,6 +1687,10 @@ paths:
                 $ref: "#/components/schemas/RepositoryActiveDeploymentsDto"
         "400":
           description: repositoryName is blank
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "401":
           description: Not Authorized
         "403":
@@ -1475,6 +1739,10 @@ paths:
                 $ref: "#/components/schemas/ResolverDriftDto"
         "503":
           description: This runtime hands out no resolvers
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "401":
           description: Not Authorized
         "403":
@@ -1524,8 +1792,16 @@ paths:
         "502":
           description: Docker did not say which service this deployer runs as; nothing
             was queued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "503":
           description: This runtime hands out no resolvers
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "401":
           description: Not Authorized
         "403":
@@ -1578,19 +1854,32 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/UpsertServiceRequest"
-        required: true
+        required: false
       responses:
         "200":
           description: The updated service
           content:
             application/json:
-              schema: {}
+              schema:
+                $ref: "#/components/schemas/ServiceResponse"
         "201":
           description: The newly registered service
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServiceResponse"
         "400":
           description: Validation failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "404":
           description: An environmentId names no environment
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "401":
           description: Gate on and no machine token presented
         "403":
@@ -1614,6 +1903,10 @@ paths:
           description: Removed
         "404":
           description: No such service
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "401":
           description: Gate on and no machine token presented
         "403":
@@ -1668,6 +1961,10 @@ paths:
                 $ref: "#/components/schemas/ListSettingsResponse"
         "400":
           description: A filter is not a valid name
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "401":
           description: Not Authorized
         "403":
@@ -1747,11 +2044,23 @@ paths:
                 $ref: "#/components/schemas/PdSettingsPreviewDto"
         "400":
           description: "A name is invalid, extras is neither include nor exclude, or includeExtras is no boolean"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "404":
           description: "No such environment, or an application the deployer does not\
             \ know"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "409":
           description: "What the next deployment states is unknown, such as when the deployments.yml of its release cannot be read"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "401":
           description: Not Authorized
         "403":
@@ -1802,6 +2111,10 @@ paths:
         "400":
           description: "The key is not an environment variable name, a name is invalid,\
             \ or no value"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "401":
           description: Not Authorized
         "403":
@@ -1852,8 +2165,16 @@ paths:
           description: Removed
         "400":
           description: The key or a name is invalid
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "404":
           description: No such setting
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "401":
           description: Not Authorized
         "403":
@@ -1968,6 +2289,10 @@ paths:
                 $ref: "#/components/schemas/SplitCheckDto"
         "503":
           description: No split check has run since this process started
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "401":
           description: Not Authorized
         "403":
@@ -2036,7 +2361,8 @@ components:
             $ref: "#/components/schemas/RefusedEndpointFile"
     DeclaredEndpoint:
       type: object
-      required: [id, environmentName, projectSlug, applicationName, kind, target, cookies, deployed, state, decidedBy, decidedAt, refused, declaredAt]
+      required: [id, environmentName, projectSlug, applicationName, kind, target, cookies,
+        deployed, state, decidedBy, decidedAt, refused, declaredAt]
       properties:
         id:
           type: string
@@ -2067,17 +2393,14 @@ components:
           enum: [waiting, approved, refused]
           description: "What a person has answered"
         decidedBy:
-          type: string
-          nullable: true
+          type: [string, "null"]
           description: "Who answered. qits-5003 for the ports of qits-public and the gateway, which\
             \ were open before"
         decidedAt:
-          type: string
+          type: [string, "null"]
           format: date-time
-          nullable: true
         refused:
-          type: string
-          nullable: true
+          type: [string, "null"]
           description: "Why the application does not have the endpoint, null when at most a person's\
             \ approval is missing"
         declaredAt:
@@ -2153,30 +2476,17 @@ components:
           type: string
     ActiveApplication:
       type: object
+      required: [applicationName, environmentName, status]
       properties:
         applicationName:
           type: string
         environmentName:
-          type: string
+          type: [string, "null"]
         status:
-          type: string
-    ApplicationSpec:
-      type: object
-      deprecated: true
-      required:
-      - repoId
-      - name
-      properties:
-        repoId:
-          type: string
-          pattern: \S
-        name:
-          type: string
-          pattern: \S
-        healthPath:
           type: string
     Bridged:
       type: object
+      required: [service, networks]
       properties:
         service:
           type: string
@@ -2186,15 +2496,16 @@ components:
             type: string
     Claim:
       type: object
+      required: [principal, application, environment, deployedVersion, prefix]
       properties:
         principal:
           type: string
         application:
-          type: string
+          type: [string, "null"]
         environment:
-          type: string
+          type: [string, "null"]
         deployedVersion:
-          type: string
+          type: [string, "null"]
         prefix:
           type: string
         cookies:
@@ -2203,14 +2514,13 @@ components:
             type: string
     CreateEnvironmentRequest:
       type: object
-      required:
-      - name
+      required: [name]
       properties:
         name:
           type: string
           pattern: \S
         network:
-          type: string
+          type: [string, "null"]
         designated:
           type: boolean
         platform:
@@ -2218,15 +2528,15 @@ components:
           deprecated: true
         applications:
           type: array
-          items:
-            $ref: "#/components/schemas/ApplicationSpec"
+          # Not read any more, so its items may be anything.
+          items: {x-qits-raw: true}
           deprecated: true
     DeclineRequest:
       type: object
       properties:
         note:
           description: "Why it is declined. Appears in the gate detail, after the person's name."
-          type: string
+          type: [string, "null"]
     DecommissionRequest:
       type: object
       properties:
@@ -2237,13 +2547,17 @@ components:
             type: string
     DeploymentRequestResponse:
       type: object
+      required: [deploymentRequest, deployment]
       properties:
         deploymentRequest:
           $ref: "#/components/schemas/PdDeploymentRequestDto"
         deployment:
-          $ref: "#/components/schemas/PdDeploymentDto"
+          oneOf:
+          - $ref: "#/components/schemas/PdDeploymentDto"
+          - type: "null"
     DriftedService:
       type: object
+      required: [service, application, live, verdict]
       properties:
         service:
           type: string
@@ -2257,6 +2571,7 @@ components:
           type: string
     EgressGrantTableDto:
       type: object
+      required: [version, routes, refused, refusedText]
       properties:
         version:
           type: integer
@@ -2271,9 +2586,10 @@ components:
             $ref: "#/components/schemas/Refused"
         refusedText:
           description: "What was refused, as lines for a person. Null when nothing is."
-          type: string
+          type: [string, "null"]
     EnvironmentResponse:
       type: object
+      required: [environment]
       properties:
         environment:
           $ref: "#/components/schemas/PdEnvironmentDto"
@@ -2281,16 +2597,17 @@ components:
       type: object
       properties:
         repository:
-          type: string
+          type: [string, "null"]
         project:
           type: string
           description: "The repository's project, by slug or id. Without it, the project\
             \ the application was deployed for before; a new application's host is then\
             \ compared with those of every project"
         declaration:
-          type: string
+          type: [string, "null"]
     HostCheckResponse:
       type: object
+      required: [application, problems]
       properties:
         application:
           type: string
@@ -2305,6 +2622,7 @@ components:
       - 2022-03-10T16:15:50Z
     ListApplicationsResponse:
       type: object
+      required: [applications]
       properties:
         applications:
           type: array
@@ -2312,6 +2630,7 @@ components:
             $ref: "#/components/schemas/PdApplicationDto"
     ListDatabaseClaimsResponse:
       type: object
+      required: [claims]
       properties:
         claims:
           type: array
@@ -2319,6 +2638,7 @@ components:
             $ref: "#/components/schemas/PdDatabaseClaimDto"
     ListDecommissionsResponse:
       type: object
+      required: [decommissions]
       properties:
         decommissions:
           type: array
@@ -2326,6 +2646,7 @@ components:
             $ref: "#/components/schemas/PdDecommissionDto"
     ListDeploymentRequestsResponse:
       type: object
+      required: [deploymentRequests]
       properties:
         deploymentRequests:
           type: array
@@ -2333,6 +2654,7 @@ components:
             $ref: "#/components/schemas/PdDeploymentRequestDto"
     ListDeploymentsResponse:
       type: object
+      required: [deployments]
       properties:
         deployments:
           type: array
@@ -2340,6 +2662,7 @@ components:
             $ref: "#/components/schemas/PdDeploymentDto"
     ListEnvironmentsResponse:
       type: object
+      required: [environments]
       properties:
         environments:
           type: array
@@ -2347,6 +2670,7 @@ components:
             $ref: "#/components/schemas/PdEnvironmentDto"
     ListIdpClientClaimsResponse:
       type: object
+      required: [claims]
       properties:
         claims:
           type: array
@@ -2354,6 +2678,7 @@ components:
             $ref: "#/components/schemas/PdIdpClientClaimDto"
     ListLinksResponse:
       type: object
+      required: [services]
       properties:
         services:
           type: array
@@ -2361,6 +2686,7 @@ components:
             $ref: "#/components/schemas/PdLinkedServiceDto"
     ListPinsResponse:
       type: object
+      required: [pins]
       properties:
         pins:
           type: array
@@ -2368,6 +2694,7 @@ components:
             $ref: "#/components/schemas/PdPinDto"
     ListServicesResponse:
       type: object
+      required: [services]
       properties:
         services:
           type: array
@@ -2375,6 +2702,7 @@ components:
             $ref: "#/components/schemas/PdServiceDto"
     ListSettingsResponse:
       type: object
+      required: [settings]
       properties:
         settings:
           type: array
@@ -2382,6 +2710,7 @@ components:
             $ref: "#/components/schemas/PdSettingDto"
     Misplaced:
       type: object
+      required: [service, placement, networks]
       properties:
         service:
           type: string
@@ -2391,8 +2720,54 @@ components:
           type: array
           items:
             type: string
+    Message:
+      type: object
+      required: [message]
+      properties:
+        message:
+          type: string
+    OperationResponse:
+      type: object
+      required: [applicationId, applicationName, environmentId, environmentName, serviceName,
+        deploymentId, replicas]
+      properties:
+        applicationId:
+          type: string
+        applicationName:
+          type: string
+        environmentId:
+          type: string
+        environmentName:
+          type: [string, "null"]
+        serviceName:
+          type: string
+        deploymentId:
+          type: string
+        replicas:
+          type: [integer, "null"]
+          format: int32
+          description: The task count asked for; null for a restart
+    StartResponse:
+      type: object
+      required: [applicationId, applicationName, environmentId, environmentName, deploymentId,
+        version]
+      properties:
+        applicationId:
+          type: string
+        applicationName:
+          type: string
+        environmentId:
+          type: string
+        environmentName:
+          type: [string, "null"]
+        deploymentId:
+          type: string
+        version:
+          type: string
     PdApplicationDto:
       type: object
+      required: [id, repoId, name, environmentId, environmentName, availableOnEnv, branch,
+        healthPath, createdAt]
       properties:
         id:
           type: string
@@ -2401,43 +2776,46 @@ components:
         name:
           type: string
         environmentId:
-          type: string
+          type: [string, "null"]
         environmentName:
-          type: string
+          type: [string, "null"]
         availableOnEnv:
           type: boolean
         branch:
-          type: string
+          type: [string, "null"]
         healthPath:
-          type: string
+          type: [string, "null"]
         createdAt:
           $ref: "#/components/schemas/Instant"
     PdDatabaseClaimDto:
       type: object
+      required: [database, applicationName, environmentName, resourceName, roleName, server]
       properties:
         database:
           type: string
         applicationName:
           type: string
         environmentName:
-          type: string
+          type: [string, "null"]
         resourceName:
           type: string
         roleName:
-          type: string
+          type: [string, "null"]
         server:
           type: string
     PdDecommissionDto:
       type: object
+      required: [id, applicationName, environmentName, actor, decommissionedAt, repositories,
+        purgeOutcome, removed, failureDetail]
       properties:
         id:
           type: string
         applicationName:
           type: string
         environmentName:
-          type: string
+          type: [string, "null"]
         actor:
-          type: string
+          type: [string, "null"]
         decommissionedAt:
           $ref: "#/components/schemas/Instant"
         repositories:
@@ -2451,9 +2829,11 @@ components:
           items:
             $ref: "#/components/schemas/RemovedArtifact"
         failureDetail:
-          type: string
+          type: [string, "null"]
     PdDeploymentDto:
       type: object
+      required: [id, applicationId, applicationName, environmentName, version, commitSha, runId,
+        status, containerName, detail, createdAt, finishedAt, retiredSettings]
       properties:
         id:
           type: string
@@ -2462,36 +2842,41 @@ components:
         applicationName:
           type: string
         environmentName:
-          type: string
+          type: [string, "null"]
         version:
-          type: string
+          type: [string, "null"]
         commitSha:
-          type: string
+          type: [string, "null"]
         runId:
-          type: string
+          type: [string, "null"]
         status:
           $ref: "#/components/schemas/PdDeploymentStatus"
         containerName:
-          type: string
+          type: [string, "null"]
         detail:
-          type: string
+          type: [string, "null"]
         createdAt:
           $ref: "#/components/schemas/Instant"
         finishedAt:
-          $ref: "#/components/schemas/Instant"
+          type: [string, "null"]
+          format: date-time
         retiredSettings:
           type: array
           items:
             type: string
     PdDeploymentRequestDto:
       type: object
+      required: [id, applicationName, variant, variants, version, environmentId, environmentName,
+        packageName, priority, repoId, repositoryName, projectSlug, qualityGate, gateDetail,
+        deploymentId, createdAt, gateSettledAt, deploymentStatus, deployHold, waitingEndpoints,
+        releaseRequestQualifiedId, approvedBy, approvedAt, declinedBy, declinedAt]
       properties:
         id:
           type: string
         applicationName:
           type: string
         variant:
-          type: string
+          type: [string, "null"]
         variants:
           type: array
           items:
@@ -2499,31 +2884,34 @@ components:
         version:
           type: string
         environmentId:
-          type: string
+          type: [string, "null"]
         environmentName:
-          type: string
+          type: [string, "null"]
         packageName:
-          type: string
+          type: [string, "null"]
         priority:
-          type: string
+          type: [string, "null"]
         repoId:
-          type: string
+          type: [string, "null"]
         repositoryName:
-          type: string
+          type: [string, "null"]
         projectSlug:
-          type: string
+          type: [string, "null"]
         qualityGate:
           $ref: "#/components/schemas/PdQualityGate"
         gateDetail:
-          type: string
+          type: [string, "null"]
         deploymentId:
-          type: string
+          type: [string, "null"]
         createdAt:
           $ref: "#/components/schemas/Instant"
         gateSettledAt:
-          $ref: "#/components/schemas/Instant"
+          type: [string, "null"]
+          format: date-time
         deploymentStatus:
-          $ref: "#/components/schemas/PdDeploymentStatus"
+          oneOf:
+          - $ref: "#/components/schemas/PdDeploymentStatus"
+          - type: "null"
         deployHold:
           type: boolean
           description: "It is, or was, held: because its release was, or for the ports in waitingEndpoints"
@@ -2534,15 +2922,17 @@ components:
           description: "The ids of the published ports it was held for. While one of them is not\
             \ approved, only a person can approve or decline the request."
         releaseRequestQualifiedId:
-          type: string
+          type: [string, "null"]
         approvedBy:
-          type: string
+          type: [string, "null"]
         approvedAt:
-          $ref: "#/components/schemas/Instant"
+          type: [string, "null"]
+          format: date-time
         declinedBy:
-          type: string
+          type: [string, "null"]
         declinedAt:
-          $ref: "#/components/schemas/Instant"
+          type: [string, "null"]
+          format: date-time
     PdDeploymentStatus:
       type: string
       enum:
@@ -2560,6 +2950,7 @@ components:
       - DECOMMISSIONED
     PdEnvironmentDto:
       type: object
+      required: [id, name, network, designated, platform, createdAt, applications]
       properties:
         id:
           type: string
@@ -2579,26 +2970,29 @@ components:
             $ref: "#/components/schemas/PdApplicationDto"
     PdIdpClientClaimDto:
       type: object
+      required: [clientId, applicationName, environmentName, createdAt]
       properties:
         clientId:
           type: string
         applicationName:
           type: string
         environmentName:
-          type: string
+          type: [string, "null"]
         createdAt:
           $ref: "#/components/schemas/Instant"
     PdLinkedServiceDto:
       type: object
+      required: [name, availableOnEnv, healthPath]
       properties:
         name:
           type: string
         availableOnEnv:
           type: boolean
         healthPath:
-          type: string
+          type: [string, "null"]
     PdPinDto:
       type: object
+      required: [applicationName, shas]
       properties:
         applicationName:
           type: string
@@ -2613,15 +3007,16 @@ components:
       - MET
     PdServiceDto:
       type: object
+      required: [name, branch, availableOnEnv, healthPath, createdAt, environmentNames]
       properties:
         name:
           type: string
         branch:
-          type: string
+          type: [string, "null"]
         availableOnEnv:
           type: boolean
         healthPath:
-          type: string
+          type: [string, "null"]
         createdAt:
           $ref: "#/components/schemas/Instant"
         environmentNames:
@@ -2631,6 +3026,7 @@ components:
             type: string
     PdSettingDto:
       type: object
+      required: [application, environment, key, value, secret, updatedAt, updatedBy]
       properties:
         application:
           type: string
@@ -2639,15 +3035,17 @@ components:
         key:
           type: string
         value:
-          type: string
+          type: [string, "null"]
         secret:
           type: boolean
         updatedAt:
           $ref: "#/components/schemas/Instant"
         updatedBy:
-          type: string
+          type: [string, "null"]
     PdSettingsPreviewDto:
       type: object
+      required: [application, environment, extrasIncluded, added, removed, changed, kept,
+        unchanged, text]
       properties:
         application:
           type: string
@@ -2679,49 +3077,54 @@ components:
           type: string
     PendingRequest:
       type: object
+      required: [id, applicationName, environmentName, status]
       properties:
         id:
           type: string
         applicationName:
           type: string
         environmentName:
-          type: string
+          type: [string, "null"]
         status:
           type: string
     PreviewChange:
       type: object
+      required: [key, from, to, secret]
       properties:
         key:
           type: string
         from:
-          type: string
+          type: [string, "null"]
         to:
-          type: string
+          type: [string, "null"]
         secret:
           type: boolean
     PreviewEntry:
       type: object
+      required: [key, value, secret]
       properties:
         key:
           type: string
         value:
-          type: string
+          type: [string, "null"]
         secret:
           type: boolean
     PrivateApp:
       type: object
+      required: [application, host, status, error]
       properties:
         application:
           type: string
         host:
           type: string
         status:
-          type: integer
+          type: [integer, "null"]
           format: int32
         error:
-          type: string
+          type: [string, "null"]
     PublicClaimTableDto:
       type: object
+      required: [version, claims, refused]
       properties:
         version:
           type: integer
@@ -2743,18 +3146,20 @@ components:
       type: object
       properties:
         value:
-          type: string
+          type: [string, "null"]
         secret:
           type: boolean
     RedeployResponse:
       type: object
+      required: [applicationName, environmentId, environmentName, deploymentId, version, services,
+        variantsNotRedeployed]
       properties:
         applicationName:
           type: string
         environmentId:
           type: string
         environmentName:
-          type: string
+          type: [string, "null"]
         deploymentId:
           type: string
         version:
@@ -2772,30 +3177,33 @@ components:
           type: string
     Refused:
       type: object
+      required: [principal, application, deployedVersion, reason]
       properties:
         principal:
           type: string
         application:
-          type: string
+          type: [string, "null"]
         deployedVersion:
-          type: string
+          type: [string, "null"]
         reason:
           type: string
     Refused1:
       type: object
+      required: [principal, application, environment, deployedVersion, reason]
       properties:
         principal:
           type: string
         application:
-          type: string
+          type: [string, "null"]
         environment:
-          type: string
+          type: [string, "null"]
         deployedVersion:
-          type: string
+          type: [string, "null"]
         reason:
           type: string
     RemovedArtifact:
       type: object
+      required: [type, repository, name, versions]
       properties:
         type:
           type: string
@@ -2809,6 +3217,7 @@ components:
             type: string
     RepositoryActiveDeploymentsDto:
       type: object
+      required: [repository, active, applications, pendingRequests]
       properties:
         repository:
           type: string
@@ -2824,6 +3233,7 @@ components:
             $ref: "#/components/schemas/PendingRequest"
     ResolverDriftDto:
       type: object
+      required: [checkedAt, resolverApplications, wanted, why, services]
       properties:
         checkedAt:
           type: string
@@ -2836,20 +3246,22 @@ components:
           items:
             type: string
         why:
-          type: string
+          type: [string, "null"]
         services:
           type: array
           items:
             $ref: "#/components/schemas/DriftedService"
     RetireResponse:
       type: object
+      required: [applicationName, environmentId, environmentName, serviceName, deploymentId,
+        previousStatus]
       properties:
         applicationName:
           type: string
         environmentId:
           type: string
         environmentName:
-          type: string
+          type: [string, "null"]
         serviceName:
           type: string
         deploymentId:
@@ -2858,17 +3270,19 @@ components:
           type: string
     RetirementResponse:
       type: object
+      required: [applicationName, environmentId, environmentName, currentDeploymentId,
+        previousStatus, decommissionedIds, removedArtifacts]
       properties:
         applicationName:
           type: string
         environmentId:
           type: string
         environmentName:
-          type: string
+          type: [string, "null"]
         currentDeploymentId:
-          type: string
+          type: [string, "null"]
         previousStatus:
-          type: string
+          type: [string, "null"]
         decommissionedIds:
           type: array
           items:
@@ -2879,9 +3293,7 @@ components:
             $ref: "#/components/schemas/RemovedArtifact"
     RollbackRequest:
       type: object
-      required:
-      - version
-      - reason
+      required: [version, reason]
       properties:
         version:
           description: "The version to put back. It must have served this application in this environment before, and must not be the one serving now."
@@ -2891,13 +3303,15 @@ components:
           type: string
     RollbackResponse:
       type: object
+      required: [applicationName, environmentId, environmentName, fromVersion, toVersion,
+        deploymentId]
       properties:
         applicationName:
           type: string
         environmentId:
           type: string
         environmentName:
-          type: string
+          type: [string, "null"]
         fromVersion:
           type: string
         toVersion:
@@ -2906,64 +3320,71 @@ components:
           type: string
     Route:
       type: object
+      required: [principal, application, environment, deployedVersion, name, target, secret,
+        inject, methods, projectSlug]
       properties:
         principal:
           type: string
-        projectSlug:
-          description: "The slug of the project, when the principal is one."
-          type: string
         application:
-          type: string
+          type: [string, "null"]
         environment:
-          type: string
+          type: [string, "null"]
         deployedVersion:
-          type: string
+          type: [string, "null"]
         name:
           type: string
         target:
           type: string
         secret:
-          type: string
+          type: [string, "null"]
         inject:
-          type: string
+          type: [string, "null"]
         methods:
           type: array
           items:
             type: string
+        projectSlug:
+          description: "The slug of the project, when the principal is one."
+          type: [string, "null"]
     ScaleRequest:
       type: object
       properties:
         replicas:
           type: integer
           format: int32
+    ServiceResponse:
+      type: object
+      required: [service]
+      properties:
+        service:
+          $ref: "#/components/schemas/PdServiceDto"
     SoftwareReleasedEvent:
       type: object
+      required: [repoId, version]
       properties:
         runId:
-          type: string
+          type: [string, "null"]
         repoId:
           type: string
           pattern: \S
         projectId:
-          type: string
+          type: [string, "null"]
         repoName:
-          type: string
+          type: [string, "null"]
         application:
-          type: string
+          type: [string, "null"]
         version:
           type: string
           pattern: \S
         priority:
-          type: string
+          type: [string, "null"]
         deployHold:
           type: boolean
         releaseRequestQualifiedId:
-          type: string
-      required:
-      - repoId
-      - version
+          type: [string, "null"]
     SplitCheckDto:
       type: object
+      required: [checkedAt, ok, bridged, misplaced, privateApps]
       properties:
         checkedAt:
           type: string
@@ -2985,7 +3406,7 @@ components:
       type: object
       properties:
         name:
-          type: string
+          type: [string, "null"]
         designated:
           type: boolean
         platform:
@@ -2995,11 +3416,11 @@ components:
       type: object
       properties:
         branch:
-          type: string
+          type: [string, "null"]
         availableOnEnv:
           type: boolean
         healthPath:
-          type: string
+          type: [string, "null"]
         environmentIds:
           type: array
           items:

@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"qits.wohlben.eu/qits-deployments-goservice/internal/apigen"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
@@ -23,64 +24,15 @@ const maxScaleReplicas = 1
 
 var stampPrefixes = []string{"[scaled to ", "[restarted by ", "[decommissioned by "}
 
-// OperationResponse is returned by POST /scale and POST /restart.
-type OperationResponse struct {
-	ApplicationID   string  `json:"applicationId"`
-	ApplicationName string  `json:"applicationName"`
-	EnvironmentID   string  `json:"environmentId"`
-	EnvironmentName *string `json:"environmentName"`
-	ServiceName     string  `json:"serviceName"`
-	DeploymentID    string  `json:"deploymentId"`
-	Replicas        *int    `json:"replicas"`
-}
-
-// StartResponse is returned by POST /start.
-type StartResponse struct {
-	ApplicationID   string  `json:"applicationId"`
-	ApplicationName string  `json:"applicationName"`
-	EnvironmentID   string  `json:"environmentId"`
-	EnvironmentName *string `json:"environmentName"`
-	DeploymentID    string  `json:"deploymentId"`
-	Version         string  `json:"version"`
-}
-
-// RedeployResponse is returned by POST /redeploy.
-type RedeployResponse struct {
-	ApplicationName       string   `json:"applicationName"`
-	EnvironmentID         string   `json:"environmentId"`
-	EnvironmentName       *string  `json:"environmentName"`
-	DeploymentID          string   `json:"deploymentId"`
-	Version               string   `json:"version"`
-	Services              []string `json:"services"`
-	VariantsNotRedeployed []string `json:"variantsNotRedeployed"`
-	Note                  string   `json:"note,omitempty"` // selfNote
-}
-
-// RollbackRequest is POST /rollback body.
-type RollbackRequest struct {
-	Version string `json:"version"`
-	Reason  string `json:"reason"`
-}
-
-// RollbackResponse is returned by POST /rollback.
-type RollbackResponse struct {
-	ApplicationName string  `json:"applicationName"`
-	EnvironmentID   string  `json:"environmentId"`
-	EnvironmentName *string `json:"environmentName"`
-	FromVersion     string  `json:"fromVersion"`
-	ToVersion       string  `json:"toVersion"`
-	DeploymentID    string  `json:"deploymentId"`
-}
-
-// RetireResponse is returned by POST /retire.
-type RetireResponse struct {
-	ApplicationName string  `json:"applicationName"`
-	EnvironmentID   string  `json:"environmentId"`
-	EnvironmentName *string `json:"environmentName"`
-	ServiceName     string  `json:"serviceName"`
-	DeploymentID    string  `json:"deploymentId"`
-	PreviousStatus  string  `json:"previousStatus"`
-}
+// The shapes of the API, as docs/openapi.yml has them.
+type (
+	OperationResponse = apigen.OperationResponse
+	StartResponse     = apigen.StartResponse
+	RedeployResponse  = apigen.RedeployResponse
+	RollbackRequest   = apigen.RollbackRequest
+	RollbackResponse  = apigen.RollbackResponse
+	RetireResponse    = apigen.RetireResponse
+)
 
 // DecommissionResponse is returned by POST /decommission.
 type DecommissionResponse struct {
@@ -186,6 +138,7 @@ func (e *Engine) Scale(ctx context.Context, applicationID string, replicas *int,
 			})
 		}
 	})
+	shown := int32(n) // 0 or 1
 	return OperationResponse{
 		ApplicationID:   applicationID,
 		ApplicationName: appName,
@@ -193,7 +146,7 @@ func (e *Engine) Scale(ctx context.Context, applicationID string, replicas *int,
 		EnvironmentName: e.environmentName(ctx, envID),
 		ServiceName:     svcName,
 		DeploymentID:    depID,
-		Replicas:        &n,
+		Replicas:        &shown,
 	}, nil
 }
 

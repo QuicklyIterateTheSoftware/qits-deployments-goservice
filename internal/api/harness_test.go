@@ -26,6 +26,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/reads"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/settings"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/splitcheck"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/topology"
 	"qits.wohlben.eu/qits-deployments-goservice/migrations"
@@ -94,12 +95,12 @@ func (f *fakeIdp) mintAs(t *testing.T, claims auth.Claims) string {
 // --- fakes for the api's own interfaces ------------------------------------------------------
 
 type fakeSplitChecker struct {
-	result any
+	result splitcheck.Result
 	err    error
 	calls  int
 }
 
-func (f *fakeSplitChecker) Latest() (any, error) {
+func (f *fakeSplitChecker) Latest() (splitcheck.Result, error) {
 	f.calls++
 	return f.result, f.err
 }
@@ -193,7 +194,7 @@ func newHarness(t *testing.T, pool *db.Pool, validator *auth.Validator, disableA
 	t.Helper()
 	runner := &scriptedRunner{answers: map[string]swarm.CmdResult{"service ls": {ExitCode: 0}, selfInspect: {Stdout: "dev-qits-deployments-goservice"}}}
 	driver := swarm.NewDriver(swarm.Config{}, runner)
-	split := &fakeSplitChecker{result: map[string]any{"passed": true}}
+	split := &fakeSplitChecker{result: splitcheck.Result{Ok: true}}
 	hosts := &fakeHostChecker{}
 	endpointsSvc := &endpoints.Service{Pool: pool}
 	h := &Handlers{

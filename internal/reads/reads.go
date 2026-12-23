@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"qits.wohlben.eu/qits-deployments-goservice/internal/apigen"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 	"qits.wohlben.eu/qits-integrations-golib/db"
@@ -60,52 +61,15 @@ type DecommissionDTO struct {
 	FailureDetail    *string              `json:"failureDetail"`
 }
 
-// DatabaseClaimDTO matches Java's PdDatabaseClaimDto.
-type DatabaseClaimDTO struct {
-	Database        string  `json:"database"`
-	ApplicationName string  `json:"applicationName"`
-	EnvironmentName *string `json:"environmentName"`
-	ResourceName    string  `json:"resourceName"`
-	RoleName        *string `json:"roleName"`
-	Server          string  `json:"server"`
-}
-
-// IdpClientClaimDTO matches Java's PdIdpClientClaimDto.
-type IdpClientClaimDTO struct {
-	ClientID        string    `json:"clientId"`
-	ApplicationName string    `json:"applicationName"`
-	EnvironmentName *string   `json:"environmentName"`
-	CreatedAt       time.Time `json:"createdAt"`
-}
-
-// PinDTO matches Java's PdPinDto.
-type PinDTO struct {
-	ApplicationName string   `json:"applicationName"`
-	Shas            []string `json:"shas"`
-}
-
-// ActiveApplicationDTO matches RepositoryActiveDeploymentsDto.ActiveApplication.
-type ActiveApplicationDTO struct {
-	ApplicationName string  `json:"applicationName"`
-	EnvironmentName *string `json:"environmentName"`
-	Status          string  `json:"status"`
-}
-
-// PendingRequestDTO matches RepositoryActiveDeploymentsDto.PendingRequest.
-type PendingRequestDTO struct {
-	ID              string  `json:"id"`
-	ApplicationName string  `json:"applicationName"`
-	EnvironmentName *string `json:"environmentName"`
-	Status          string  `json:"status"`
-}
-
-// RepositoryActiveDTO matches Java's RepositoryActiveDeploymentsDto.
-type RepositoryActiveDTO struct {
-	Repository      string                 `json:"repository"`
-	Active          bool                   `json:"active"`
-	Applications    []ActiveApplicationDTO `json:"applications"`
-	PendingRequests []PendingRequestDTO    `json:"pendingRequests"`
-}
+// The shapes of the API, as docs/openapi.yml has them.
+type (
+	DatabaseClaimDTO     = apigen.PdDatabaseClaimDto
+	IdpClientClaimDTO    = apigen.PdIdpClientClaimDto
+	PinDTO               = apigen.PdPinDto
+	ActiveApplicationDTO = apigen.ActiveApplication
+	PendingRequestDTO    = apigen.PendingRequest
+	RepositoryActiveDTO  = apigen.RepositoryActiveDeploymentsDto
+)
 
 func deploymentToDTO(d store.PdDeployment) DeploymentDTO {
 	var finished *time.Time

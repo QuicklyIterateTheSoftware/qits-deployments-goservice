@@ -51,7 +51,7 @@ func newPlaces(t *testing.T, validator *auth.Validator) places {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := p.hh.h.Topology.UpsertService(ctx, "listed", topology.UpsertServiceRequest{EnvironmentIDs: []string{p.dev}}); err != nil {
+	if _, _, err := p.hh.h.Topology.UpsertService(ctx, "listed", topology.UpsertServiceRequest{EnvironmentIds: []string{p.dev}}); err != nil {
 		t.Fatal(err)
 	}
 	return p
@@ -88,12 +88,7 @@ func TestAnApplicationIsNamedByItsNameAndItsEnvironment(t *testing.T) {
 		{ref: p.dev + ":both", environment: "live", status: 400, says: []string{"leave environment out"}},
 		{ref: p.dev + ":both", environment: "dev", status: 400},
 	} {
-		req, err := http.NewRequest("GET", "/?"+url.Values{"environment": {c.environment}}.Encode(), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		req.SetPathValue("applicationId", c.ref)
-		got, err := p.hh.h.applicationID(req)
+		got, err := p.hh.h.applicationID(in(c.environment), c.ref)
 		if c.status == 0 {
 			if err != nil || got != c.want {
 				t.Errorf("%s in %q: %q, %v", c.ref, c.environment, got, err)
@@ -108,9 +103,7 @@ func TestAnApplicationIsNamedByItsNameAndItsEnvironment(t *testing.T) {
 		}
 	}
 
-	req, _ := http.NewRequest("GET", "/?environment=dev&environment=live", nil)
-	req.SetPathValue("applicationId", "both")
-	_, err := p.hh.h.applicationID(req)
+	_, err := p.hh.h.applicationID(in("dev", "live"), "both")
 	wantHTTP(t, err, 400)
 }
 
@@ -122,15 +115,13 @@ func TestANameNeverStandsForAnId(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := p.hh.h.Topology.UpsertService(ctx, "both", topology.UpsertServiceRequest{EnvironmentIDs: []string{impostor.ID, p.live, p.dev}}); err != nil {
+	if _, _, err := p.hh.h.Topology.UpsertService(ctx, "both", topology.UpsertServiceRequest{EnvironmentIds: []string{impostor.ID, p.live, p.dev}}); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := p.hh.h.environmentID(ctx, p.live); err != nil || got != p.live {
 		t.Errorf("environment: %q, %v", got, err)
 	}
-	req, _ := http.NewRequest("GET", "/?environment="+p.live, nil)
-	req.SetPathValue("applicationId", "both")
-	if got, err := p.hh.h.applicationID(req); err != nil || got != p.live+":both" {
+	if got, err := p.hh.h.applicationID(in(p.live), "both"); err != nil || got != p.live+":both" {
 		t.Errorf("application: %q, %v", got, err)
 	}
 }
@@ -243,4 +234,9 @@ func TestGrantsAndPreviewParameters(t *testing.T) {
 			t.Errorf("%s: %d %s", c.path, rec.Code, rec.Body)
 		}
 	}
+}
+
+// in is the context of a call that gives these environments.
+func in(environments ...string) context.Context {
+	return context.WithValue(context.Background(), queryKey{}, url.Values{"environment": environments})
 }

@@ -10,9 +10,10 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"strconv"
+	"net/url"
 	"strings"
 
+	"qits.wohlben.eu/qits-deployments-goservice/internal/apigen"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/deploy"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/egress"
@@ -23,10 +24,11 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicingress"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/reads"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/settings"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/splitcheck"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/topology"
+	"qits.wohlben.eu/qits-integrations-golib/apicall"
 	"qits.wohlben.eu/qits-integrations-golib/auth"
-	"qits.wohlben.eu/qits-integrations-golib/httpx"
 )
 
 // Role groups matching qits-deployments-service's @RolesAllowed annotations.
@@ -50,7 +52,7 @@ type HostChecker interface {
 
 // SplitChecker returns the latest cached split check result for GET /deployments/api/split-check.
 type SplitChecker interface {
-	Latest() (any, error)
+	Latest() (splitcheck.Result, error)
 }
 
 // Handlers groups all service dependencies for the REST surface.
@@ -91,620 +93,184 @@ func (h *Handlers) RouteSet() (http.Handler, func(*http.Request) bool) {
 	return mux, isImplemented
 }
 
-// Register mounts all currently implemented Go routes onto mux and returns the set of patterns.
+// Register mounts the operations of docs/openapi.yml and returns the patterns of those h serves: an
+// operation whose dependency h lacks is a 404.
 func (h *Handlers) Register(mux RouteMux) map[string]bool {
 	implemented := map[string]bool{}
-
-	reg := func(pattern string, roles []string, machineOnly bool, fn func(http.ResponseWriter, *http.Request) error) {
-		implemented[pattern] = true
-		if strings.HasPrefix(pattern, "GET ") {
-			fn = h.patient(fn)
+	gate := func(op apicall.Operation, next http.Handler) http.Handler {
+		if h.lacks(op) {
+			return http.NotFoundHandler()
 		}
-		var handler http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if err := h.checkRoles(r, roles, machineOnly); err != nil {
-				domain.WriteError(w, err)
-				return
-			}
-			if err := fn(w, r); err != nil {
-				domain.WriteError(w, err)
-			}
-		})
-		if !h.DisableAuth && h.Validator != nil {
-			handler = h.Validator.Middleware(roles...)(handler)
-		}
-		mux.Handle(pattern, handler)
+		implemented[op.Pattern] = true
+		return h.gate(op, next)
 	}
-
-	// --- Name source: open, see ingress.OpenPaths ---
-	if h.Names != nil {
-		implemented["GET "+names.Path] = true
-		mux.Handle("GET "+names.Path, h.listNames(h.Names.List))
-	}
-	if h.PublicNames != nil {
-		implemented["GET "+names.PublicPath] = true
-		mux.Handle("GET "+names.PublicPath, h.listNames(h.PublicNames.List))
-	}
-
-	// --- Environments (6 ops) ---
-	reg("GET /deployments/api/environments", RolesOpsAgent, false, func(w http.ResponseWriter, r *http.Request) error {
-		envs, err := h.Topology.ListEnvironments(r.Context())
-		if err != nil {
-			return err
-		}
-		domain.WriteJSON(w, http.StatusOK, map[string]any{"environments": envs})
-		return nil
-	})
-
-	reg("POST /deployments/api/environments", RolesSystemOnly, true, func(w http.ResponseWriter, r *http.Request) error {
-		var req topology.CreateEnvironmentRequest
-		if err := decodeJSON(r, &req, false); err != nil {
-			return err
-		}
-		env, err := h.Topology.CreateEnvironment(r.Context(), req)
-		if err != nil {
-			return err
-		}
-		domain.WriteJSON(w, http.StatusCreated, map[string]any{"environment": env})
-		return nil
-	})
-
-	reg("GET /deployments/api/environments/{environmentId}", RolesOpsAgent, false, func(w http.ResponseWriter, r *http.Request) error {
-		id, err := h.environmentID(r.Context(), r.PathValue("environmentId"))
-		if err != nil {
-			return err
-		}
-		env, err := h.Topology.GetEnvironment(r.Context(), id)
-		if err != nil {
-			return err
-		}
-		domain.WriteJSON(w, http.StatusOK, map[string]any{"environment": env})
-		return nil
-	})
-
-	reg("PATCH /deployments/api/environments/{environmentId}", RolesSystemOnly, true, func(w http.ResponseWriter, r *http.Request) error {
-		var req topology.UpdateEnvironmentRequest
-		if err := decodeJSON(r, &req, true); err != nil {
-			return err
-		}
-		id, err := h.environmentID(r.Context(), r.PathValue("environmentId"))
-		if err != nil {
-			return err
-		}
-		env, err := h.Topology.UpdateEnvironment(r.Context(), id, req)
-		if err != nil {
-			return err
-		}
-		domain.WriteJSON(w, http.StatusOK, map[string]any{"environment": env})
-		return nil
-	})
-
-	reg("DELETE /deployments/api/environments/{environmentId}", RolesSystemOnly, true, func(w http.ResponseWriter, r *http.Request) error {
-		id, err := h.environmentID(r.Context(), r.PathValue("environmentId"))
-		if err != nil {
-			return err
-		}
-		if err := h.Topology.DeleteEnvironment(r.Context(), id); err != nil {
-			return err
-		}
-		w.WriteHeader(http.StatusNoContent)
-		return nil
-	})
-
-	reg("GET /deployments/api/environments/{environmentId}/links", RolesOpsAgent, false, func(w http.ResponseWriter, r *http.Request) error {
-		id, err := h.environmentID(r.Context(), r.PathValue("environmentId"))
-		if err != nil {
-			return err
-		}
-		links, err := h.Topology.ListEnvironmentLinks(r.Context(), id)
-		if err != nil {
-			return err
-		}
-		domain.WriteJSON(w, http.StatusOK, map[string]any{"services": links})
-		return nil
-	})
-
-	// --- Services (3 ops) ---
-	reg("GET /deployments/api/services", RolesOpsAgent, false, func(w http.ResponseWriter, r *http.Request) error {
-		svcs, err := h.Topology.ListServices(r.Context())
-		if err != nil {
-			return err
-		}
-		domain.WriteJSON(w, http.StatusOK, map[string]any{"services": svcs})
-		return nil
-	})
-
-	reg("PUT /deployments/api/services/{name}", RolesSystemOnly, true, func(w http.ResponseWriter, r *http.Request) error {
-		var req topology.UpsertServiceRequest
-		if err := decodeJSON(r, &req, true); err != nil {
-			return err
-		}
-		svc, created, err := h.Topology.UpsertService(r.Context(), r.PathValue("name"), req)
-		if err != nil {
-			return err
-		}
-		status := http.StatusOK
-		if created {
-			status = http.StatusCreated
-		}
-		domain.WriteJSON(w, status, map[string]any{"service": svc})
-		return nil
-	})
-
-	reg("DELETE /deployments/api/services/{name}", RolesSystemOnly, true, func(w http.ResponseWriter, r *http.Request) error {
-		if err := h.Topology.DeleteService(r.Context(), r.PathValue("name")); err != nil {
-			return err
-		}
-		w.WriteHeader(http.StatusNoContent)
-		return nil
-	})
-
-	// --- Settings (4 ops) ---
-	reg("GET /deployments/api/settings", RolesSettingsRd, false, func(w http.ResponseWriter, r *http.Request) error {
-		q := r.URL.Query()
-		list, err := h.Settings.List(r.Context(), q.Get("application"), q.Get("environment"))
-		if err != nil {
-			return err
-		}
-		domain.WriteJSON(w, http.StatusOK, map[string]any{"settings": list})
-		return nil
-	})
-
-	reg("PUT /deployments/api/settings/{application}/{environment}/{key}", RolesSettingsWr, false, func(w http.ResponseWriter, r *http.Request) error {
-		var req settings.PutSettingRequest
-		if err := decodeJSON(r, &req, false); err != nil {
-			return err
-		}
-		dto, err := h.Settings.Put(r.Context(), r.PathValue("application"), r.PathValue("environment"), r.PathValue("key"), &req, actorFrom(r.Context()))
-		if err != nil {
-			return err
-		}
-		domain.WriteJSON(w, http.StatusOK, dto)
-		return nil
-	})
-
-	reg("DELETE /deployments/api/settings/{application}/{environment}/{key}", RolesSettingsWr, false, func(w http.ResponseWriter, r *http.Request) error {
-		if err := h.Settings.Delete(r.Context(), r.PathValue("application"), r.PathValue("environment"), r.PathValue("key")); err != nil {
-			return err
-		}
-		w.WriteHeader(http.StatusNoContent)
-		return nil
-	})
-
-	reg("GET /deployments/api/settings/preview/{application}/{environment}", RolesSettingsRd, false, func(w http.ResponseWriter, r *http.Request) error {
-		q := r.URL.Query()
-		extras := q.Get("extras")
-		if raw := q.Get("includeExtras"); raw != "" {
-			include, err := strconv.ParseBool(raw)
-			if err != nil {
-				return domain.BadRequestf("includeExtras is true or false, not '%s'", raw)
-			}
-			if include {
-				extras = "include"
-			}
-		}
-		dto, err := h.Settings.Preview(r.Context(), r.PathValue("application"), r.PathValue("environment"), extras)
-		if err != nil {
-			return err
-		}
-		domain.WriteJSON(w, http.StatusOK, dto)
-		return nil
-	})
-
-	// --- Applications, Deployments, Decommissions, Claims, Pins, Repo Active ---
-	reg("GET /deployments/api/applications", RolesOpsAgent, false, func(w http.ResponseWriter, r *http.Request) error {
-		apps, err := h.Topology.AllApplications(r.Context())
-		if err != nil {
-			return err
-		}
-		domain.WriteJSON(w, http.StatusOK, map[string]any{"applications": apps})
-		return nil
-	})
-
-	reg("GET /deployments/api/deployments", RolesOpsAgent, false, func(w http.ResponseWriter, r *http.Request) error {
-		id, err := h.environmentID(r.Context(), strings.TrimSpace(r.URL.Query().Get("environmentId")))
-		if err != nil {
-			return err
-		}
-		deps, err := h.Reads.ListDeployments(r.Context(), id)
-		if err != nil {
-			return err
-		}
-		domain.WriteJSON(w, http.StatusOK, map[string]any{"deployments": deps})
-		return nil
-	})
-
-	reg("GET /deployments/api/applications/{applicationId}/decommissions", RolesOpsAgent, false, func(w http.ResponseWriter, r *http.Request) error {
-		id, err := h.applicationID(r)
-		if err != nil {
-			return err
-		}
-		list, err := h.Reads.ListDecommissions(r.Context(), id)
-		if err != nil {
-			return err
-		}
-		domain.WriteJSON(w, http.StatusOK, map[string]any{"decommissions": list})
-		return nil
-	})
-
-	reg("GET /deployments/api/claims/databases", RolesClaims, false, func(w http.ResponseWriter, r *http.Request) error {
-		claims, err := h.Reads.ListDatabaseClaims(r.Context())
-		if err != nil {
-			return err
-		}
-		domain.WriteJSON(w, http.StatusOK, map[string]any{"claims": claims})
-		return nil
-	})
-
-	reg("GET /deployments/api/claims/idp-clients", RolesClaims, false, func(w http.ResponseWriter, r *http.Request) error {
-		claims, err := h.Reads.ListIdpClientClaims(r.Context())
-		if err != nil {
-			return err
-		}
-		domain.WriteJSON(w, http.StatusOK, map[string]any{"claims": claims})
-		return nil
-	})
-
-	reg("GET /deployments/api/pins", RolesClaims, false, func(w http.ResponseWriter, r *http.Request) error {
-		pins, err := h.Reads.ListPins(r.Context())
-		if err != nil {
-			return err
-		}
-		domain.WriteJSON(w, http.StatusOK, map[string]any{"pins": pins})
-		return nil
-	})
-
-	reg("GET /deployments/api/repositories/{repositoryName}/active", RolesOpsAgentSy, false, func(w http.ResponseWriter, r *http.Request) error {
-		dto, err := h.Reads.GetRepositoryActiveDeployments(r.Context(), r.PathValue("repositoryName"))
-		if err != nil {
-			return err
-		}
-		domain.WriteJSON(w, http.StatusOK, dto)
-		return nil
-	})
-
-	if h.HostChecker != nil {
-		reg("POST /deployments/api/host-claims/check", RolesOpsAgentSy, false, func(w http.ResponseWriter, r *http.Request) error {
-			var req struct {
-				Repository  *string `json:"repository"`
-				Project     string  `json:"project"`
-				Declaration *string `json:"declaration"`
-			}
-			if err := decodeJSON(r, &req, false); err != nil {
-				return domain.BadRequest(`the body must be {"repository":"<name>","declaration":"<deployments.yml>"}`)
-			}
-			if req.Repository == nil || strings.TrimSpace(*req.Repository) == "" || req.Declaration == nil {
-				return domain.BadRequest(`the body must be {"repository":"<name>","declaration":"<deployments.yml>"}`)
-			}
-			resp, err := h.HostChecker.Check(r.Context(), strings.TrimSpace(*req.Repository), strings.TrimSpace(req.Project), *req.Declaration)
-			if err != nil {
-				return err
-			}
-			domain.WriteJSON(w, http.StatusOK, resp)
-			return nil
-		})
-	}
-
-	if h.SplitChecker != nil {
-		reg("GET /deployments/api/split-check", RolesOpsAgent, false, func(w http.ResponseWriter, r *http.Request) error {
-			dto, err := h.SplitChecker.Latest()
-			if err != nil {
-				return err
-			}
-			domain.WriteJSON(w, http.StatusOK, dto)
-			return nil
-		})
-	}
-
-	// --- Feature 4: Deployments Intake, Deployment Requests, Operator Levers (12 ops) ---
-	if h.Deploy != nil {
-		reg("POST /deployments/api/events/software-released", RolesSystemOnly, true, func(w http.ResponseWriter, r *http.Request) error {
-			var req deploy.SoftwareReleasedRequest
-			if err := decodeJSON(r, &req, false); err != nil {
-				return err
-			}
-			in, err := deploy.ValidateSoftwareReleased(req)
-			if err != nil {
-				return err
-			}
-			if c := strings.TrimSpace(httpx.From(r.Context()).CausationID); c != "" {
-				in.CausationID = &c
-			}
-			h.Deploy.Announce(r.Context(), in)
-			w.WriteHeader(http.StatusAccepted)
-			return nil
-		})
-
-		reg("GET /deployments/api/deployment-requests", RolesOpsAgentSy, false, func(w http.ResponseWriter, r *http.Request) error {
-			q := r.URL.Query()
-			incVar := strings.EqualFold(q.Get("includeVariants"), "true")
-			environmentID, err := h.environmentID(r.Context(), strings.TrimSpace(q.Get("environmentId")))
-			if err != nil {
-				return err
-			}
-			list, err := h.Deploy.ListRequests(r.Context(), environmentID, q.Get("applicationName"), q.Get("projectId"), q.Get("repoId"), q.Get("version"), incVar)
-			if err != nil {
-				return err
-			}
-			domain.WriteJSON(w, http.StatusOK, map[string]any{"deploymentRequests": list})
-			return nil
-		})
-
-		reg("GET /deployments/api/deployment-requests/{id}", RolesOpsAgentSy, false, func(w http.ResponseWriter, r *http.Request) error {
-			res, err := h.Deploy.GetRequest(r.Context(), r.PathValue("id"))
-			if err != nil {
-				return err
-			}
-			domain.WriteJSON(w, http.StatusOK, res)
-			return nil
-		})
-
-		reg("POST /deployments/api/deployment-requests/{id}/approve", RolesOpsAgent, false, func(w http.ResponseWriter, r *http.Request) error {
-			res, err := h.Deploy.ApproveRequest(r.Context(), r.PathValue("id"), deciderFrom(r.Context()))
-			if err != nil {
-				return err
-			}
-			domain.WriteJSON(w, http.StatusOK, res)
-			return nil
-		})
-
-		reg("POST /deployments/api/deployment-requests/{id}/decline", RolesOpsAgent, false, func(w http.ResponseWriter, r *http.Request) error {
-			var body struct {
-				Note *string `json:"note"`
-			}
-			if err := decodeJSON(r, &body, true); err != nil {
-				return domain.BadRequest(`the decline body must be {"note":"<text>"} or absent: ` + err.Error())
-			}
-			note := ""
-			if body.Note != nil {
-				note = *body.Note
-			}
-			res, err := h.Deploy.DeclineRequest(r.Context(), r.PathValue("id"), note, deciderFrom(r.Context()))
-			if err != nil {
-				return err
-			}
-			domain.WriteJSON(w, http.StatusOK, res)
-			return nil
-		})
-
-		reg("POST /deployments/api/applications/{applicationId}/scale", RolesOps, false, func(w http.ResponseWriter, r *http.Request) error {
-			var body struct {
-				Replicas *int `json:"replicas"`
-			}
-			if err := decodeJSON(r, &body, false); err != nil {
-				return domain.BadRequest("replicas is required")
-			}
-			id, err := h.applicationID(r)
-			if err != nil {
-				return err
-			}
-			res, err := h.Deploy.Scale(r.Context(), id, body.Replicas, actorStr(r.Context()))
-			if err != nil {
-				return err
-			}
-			domain.WriteJSON(w, http.StatusAccepted, res)
-			return nil
-		})
-
-		reg("POST /deployments/api/applications/{applicationId}/restart", RolesOps, false, func(w http.ResponseWriter, r *http.Request) error {
-			id, err := h.applicationID(r)
-			if err != nil {
-				return err
-			}
-			res, err := h.Deploy.Restart(r.Context(), id, actorStr(r.Context()))
-			if err != nil {
-				return err
-			}
-			domain.WriteJSON(w, http.StatusAccepted, res)
-			return nil
-		})
-
-		reg("POST /deployments/api/applications/{applicationId}/start", RolesOps, false, func(w http.ResponseWriter, r *http.Request) error {
-			id, err := h.applicationID(r)
-			if err != nil {
-				return err
-			}
-			res, err := h.Deploy.Start(r.Context(), id)
-			if err != nil {
-				return err
-			}
-			domain.WriteJSON(w, http.StatusAccepted, res)
-			return nil
-		})
-
-		reg("POST /deployments/api/applications/{applicationId}/redeploy", RolesOps, false, func(w http.ResponseWriter, r *http.Request) error {
-			id, err := h.applicationID(r)
-			if err != nil {
-				return err
-			}
-			res, err := h.Deploy.Redeploy(r.Context(), id)
-			if err != nil {
-				return err
-			}
-			domain.WriteJSON(w, http.StatusAccepted, res)
-			return nil
-		})
-
-		reg("POST /deployments/api/applications/{applicationId}/rollback", RolesOps, false, func(w http.ResponseWriter, r *http.Request) error {
-			var body deploy.RollbackRequest
-			if err := decodeJSON(r, &body, false); err != nil {
-				return domain.BadRequest(`the rollback body must be {"version":"<version>","reason":"<why>"}`)
-			}
-			id, err := h.applicationID(r)
-			if err != nil {
-				return err
-			}
-			res, err := h.Deploy.Rollback(r.Context(), id, &body, actorStr(r.Context()))
-			if err != nil {
-				return err
-			}
-			domain.WriteJSON(w, http.StatusAccepted, res)
-			return nil
-		})
-
-		reg("POST /deployments/api/applications/{applicationId}/retire", RolesOps, false, func(w http.ResponseWriter, r *http.Request) error {
-			id, err := h.applicationID(r)
-			if err != nil {
-				return err
-			}
-			res, err := h.Deploy.Retire(r.Context(), id, actorStr(r.Context()))
-			if err != nil {
-				return err
-			}
-			domain.WriteJSON(w, http.StatusAccepted, res)
-			return nil
-		})
-
-		reg("POST /deployments/api/applications/{applicationId}/decommission", RolesOps, false, func(w http.ResponseWriter, r *http.Request) error {
-			var body struct {
-				Repositories []string `json:"repositories"`
-			}
-			if err := decodeJSON(r, &body, true); err != nil {
-				return domain.BadRequest(`the decommission body must be {"repositories":["<repository>",…]} or absent: ` + err.Error())
-			}
-			// An empty list is a name that got lost on the way. What a decommission deletes is gone for good.
-			if body.Repositories != nil && len(body.Repositories) == 0 {
-				return domain.BadRequest("repositories is empty: name a repository, or leave the field out")
-			}
-			id, err := h.applicationID(r)
-			if err != nil {
-				return err
-			}
-			res, err := h.Deploy.Decommission(r.Context(), id, body.Repositories, actorStr(r.Context()))
-			if err != nil {
-				return err
-			}
-			domain.WriteJSON(w, http.StatusOK, res)
-			return nil
-		})
-	}
-
-	// --- Feature 6: Egress Grants, Public Claims, Resolver Drift (4 ops) ---
-	if h.Egress != nil {
-		reg("GET /deployments/api/egress-grants", RolesTables, false, func(w http.ResponseWriter, r *http.Request) error {
-			q := r.URL.Query()
-			principal, err := grantPrincipal(q.Get("principal"), q.Get("application"))
-			if err != nil {
-				return err
-			}
-			tbl, err := h.Egress.Shown(r.Context(), principal)
-			if err != nil {
-				return err
-			}
-			domain.WriteJSON(w, http.StatusOK, tbl)
-			return nil
-		})
-	}
-
-	if h.PublicClaims != nil {
-		reg("GET /deployments/api/public-claims", RolesTables, false, func(w http.ResponseWriter, r *http.Request) error {
-			tbl, err := h.PublicClaims.Current(r.Context())
-			if err != nil {
-				return err
-			}
-			etag := strconv.FormatInt(tbl.Version, 10)
-			w.Header().Set("ETag", `"`+etag+`"`)
-			if ifNoneMatchMatches(r.Header.Get("If-None-Match"), etag) {
-				w.WriteHeader(http.StatusNotModified)
-				return nil
-			}
-			domain.WriteJSON(w, http.StatusOK, tbl)
-			return nil
-		})
-	}
-
-	if h.Endpoints != nil {
-		reg("GET /deployments/api/endpoints", RolesOpsAgentSy, false, func(w http.ResponseWriter, r *http.Request) error {
-			list, err := h.Endpoints.List(r.Context())
-			if err != nil {
-				return err
-			}
-			domain.WriteJSON(w, http.StatusOK, list)
-			return nil
-		})
-
-		for verb, approve := range map[string]bool{"approve": true, "refuse": false} {
-			reg("POST /deployments/api/endpoints/{id}/"+verb, RolesPerson, false, func(w http.ResponseWriter, r *http.Request) error {
-				if err := requirePerson(r.Context()); err != nil {
-					return err
-				}
-				res, err := h.Endpoints.Decide(r.Context(), r.PathValue("id"), approve, actorStr(r.Context()))
-				if err != nil {
-					return err
-				}
-				if h.Deploy != nil {
-					h.Deploy.Enqueue(h.Deploy.SettlePortHolds)
-				}
-				domain.WriteJSON(w, http.StatusOK, res)
-				return nil
-			})
-		}
-	}
-
-	if h.Driver != nil {
-		reg("GET /deployments/api/resolver-drift", RolesOpsAgent, false, func(w http.ResponseWriter, r *http.Request) error {
-			dto, ok := h.Driver.ResolverDrift(r.Context())
-			if !ok {
-				return domain.ServiceUnavailable("This runtime hands out no resolvers to compare")
-			}
-			domain.WriteJSON(w, http.StatusOK, dto)
-			return nil
-		})
-
-		reg("POST /deployments/api/resolver-drift/align", RolesOpsSy, false, func(w http.ResponseWriter, r *http.Request) error {
-			dto, ok := h.Driver.ResolverDrift(r.Context())
-			if !ok {
-				return domain.ServiceUnavailable("This runtime hands out no resolvers to align")
-			}
-			if _, err := h.Driver.SelfServiceName(r.Context()); err != nil {
-				return domain.BadGateway("One of the services may be this deployer's own, so none is aligned: " + err.Error() + "; try again")
-			}
-			if h.Deploy != nil {
-				h.Deploy.Enqueue(func(wctx context.Context) {
-					h.Driver.AlignResolvers(wctx)
-				})
-			}
-			domain.WriteJSON(w, http.StatusAccepted, dto)
-			return nil
-		})
-	}
-
+	apigen.RegisterPdApplicationController(mux, h, gate, h.failed)
+	apigen.RegisterPdDatabaseClaimController(mux, h, gate, h.failed)
+	apigen.RegisterPdDeploymentController(mux, h, gate, h.failed)
+	apigen.RegisterPdDeploymentRequestController(mux, h, gate, h.failed)
+	apigen.RegisterPdEgressGrantController(mux, h, gate, h.failed)
+	apigen.RegisterPdEndpointController(mux, h, gate, h.failed)
+	apigen.RegisterPdEnvironmentController(mux, h, gate, h.failed)
+	apigen.RegisterPdEventController(mux, h, gate, h.failed)
+	apigen.RegisterPdHostClaimController(mux, h, gate, h.failed)
+	apigen.RegisterPdIdpClientClaimController(mux, h, gate, h.failed)
+	apigen.RegisterPdPinController(mux, h, gate, h.failed)
+	apigen.RegisterPdPublicClaimController(mux, h, gate, h.failed)
+	apigen.RegisterPdRepositoryController(mux, h, gate, h.failed)
+	apigen.RegisterPdResolverDriftController(mux, h, gate, h.failed)
+	apigen.RegisterPdServiceController(mux, h, gate, h.failed)
+	apigen.RegisterPdSettingController(mux, h, gate, h.failed)
+	apigen.RegisterPdSplitCheckController(mux, h, gate, h.failed)
+	// The name sources end their answers with the JSON.
+	apigen.RegisterPdNameSource(mux, h, gate, h.failed, apicall.Options{NoNewline: true})
 	return implemented
 }
 
-// listNames answers the format of docs/name-sources.md, errors included: a caller keeps the names it
-// has on every answer that is not a whole list.
-func (h *Handlers) listNames(source func(ctx context.Context, project string) (names.List, error)) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) { h.answerNames(w, r, source) }
+// lacks reports whether the operation needs a dependency that h does not have.
+func (h *Handlers) lacks(op apicall.Operation) bool {
+	switch op {
+	case apigen.OpListNames:
+		return h.Names == nil
+	case apigen.OpListPublicNames:
+		return h.PublicNames == nil
+	case apigen.OpCheckHostClaims:
+		return h.HostChecker == nil
+	case apigen.OpGetSplitCheck:
+		return h.SplitChecker == nil
+	case apigen.OpGetEgressGrants:
+		return h.Egress == nil
+	case apigen.OpGetPublicClaims:
+		return h.PublicClaims == nil
+	case apigen.OpListEndpoints, apigen.OpApproveEndpoint, apigen.OpRefuseEndpoint:
+		return h.Endpoints == nil
+	case apigen.OpGetResolverDrift, apigen.OpAlignResolvers:
+		return h.Driver == nil
+	case apigen.OpSoftwareReleased, apigen.OpListDeploymentRequests, apigen.OpGetDeploymentRequest,
+		apigen.OpApproveDeploymentRequest, apigen.OpDeclineDeploymentRequest,
+		apigen.OpScaleApplication, apigen.OpRestartApplication, apigen.OpStartApplication,
+		apigen.OpRedeployApplication, apigen.OpRollbackApplication, apigen.OpRetireApplication,
+		apigen.OpDecommissionApplication:
+		return h.Deploy == nil
+	}
+	return false
 }
 
-func (h *Handlers) answerNames(w http.ResponseWriter, r *http.Request, source func(ctx context.Context, project string) (names.List, error)) {
-	err := h.patient(func(w http.ResponseWriter, r *http.Request) error {
-		asked := r.URL.Query()["project"]
-		if len(asked) != 1 {
-			return &names.Error{Code: names.CodeInvalidRequest, Message: "give one project, by its slug: ?project=qits"}
+// rule is who may call an operation.
+type rule struct {
+	roles []string
+	// machine asks for qits:system itself, and person for a person's own sign-in (person.go).
+	machine, person bool
+}
+
+var rules = map[apicall.Operation]rule{
+	apigen.OpListEnvironments:     {roles: RolesOpsAgent},
+	apigen.OpCreateEnvironment:    {roles: RolesSystemOnly, machine: true},
+	apigen.OpGetEnvironment:       {roles: RolesOpsAgent},
+	apigen.OpUpdateEnvironment:    {roles: RolesSystemOnly, machine: true},
+	apigen.OpDeleteEnvironment:    {roles: RolesSystemOnly, machine: true},
+	apigen.OpListEnvironmentLinks: {roles: RolesOpsAgent},
+
+	apigen.OpListServices:  {roles: RolesOpsAgent},
+	apigen.OpUpsertService: {roles: RolesSystemOnly, machine: true},
+	apigen.OpDeleteService: {roles: RolesSystemOnly, machine: true},
+
+	apigen.OpListSettings:    {roles: RolesSettingsRd},
+	apigen.OpPutSetting:      {roles: RolesSettingsWr},
+	apigen.OpDeleteSetting:   {roles: RolesSettingsWr},
+	apigen.OpPreviewSettings: {roles: RolesSettingsRd},
+
+	apigen.OpListApplications:               {roles: RolesOpsAgent},
+	apigen.OpListDeployments:                {roles: RolesOpsAgent},
+	apigen.OpListDecommissions:              {roles: RolesOpsAgent},
+	apigen.OpListDatabaseClaims:             {roles: RolesClaims},
+	apigen.OpListIdpClientClaims:            {roles: RolesClaims},
+	apigen.OpListPins:                       {roles: RolesClaims},
+	apigen.OpGetRepositoryActiveDeployments: {roles: RolesOpsAgentSy},
+	apigen.OpCheckHostClaims:                {roles: RolesOpsAgentSy},
+	apigen.OpGetSplitCheck:                  {roles: RolesOpsAgent},
+
+	apigen.OpSoftwareReleased:         {roles: RolesSystemOnly, machine: true},
+	apigen.OpListDeploymentRequests:   {roles: RolesOpsAgentSy},
+	apigen.OpGetDeploymentRequest:     {roles: RolesOpsAgentSy},
+	apigen.OpApproveDeploymentRequest: {roles: RolesOpsAgent},
+	apigen.OpDeclineDeploymentRequest: {roles: RolesOpsAgent},
+
+	apigen.OpScaleApplication:        {roles: RolesOps},
+	apigen.OpRestartApplication:      {roles: RolesOps},
+	apigen.OpStartApplication:        {roles: RolesOps},
+	apigen.OpRedeployApplication:     {roles: RolesOps},
+	apigen.OpRollbackApplication:     {roles: RolesOps},
+	apigen.OpRetireApplication:       {roles: RolesOps},
+	apigen.OpDecommissionApplication: {roles: RolesOps},
+
+	apigen.OpGetEgressGrants:  {roles: RolesTables},
+	apigen.OpGetPublicClaims:  {roles: RolesTables},
+	apigen.OpListEndpoints:    {roles: RolesOpsAgentSy},
+	apigen.OpApproveEndpoint:  {roles: RolesPerson, person: true},
+	apigen.OpRefuseEndpoint:   {roles: RolesPerson, person: true},
+	apigen.OpGetResolverDrift: {roles: RolesOpsAgent},
+	apigen.OpAlignResolvers:   {roles: RolesOpsSy},
+}
+
+// gate is the token check, unless it is off, and the rule of the operation. The name sources are
+// open, see ingress.OpenPaths.
+func (h *Handlers) gate(op apicall.Operation, next http.Handler) http.Handler {
+	next = withQuery(next)
+	if op == apigen.OpListNames || op == apigen.OpListPublicNames {
+		return next
+	}
+	rule, ok := rules[op]
+	if !ok {
+		panic("the operation " + op.ID + " has no roles")
+	}
+	var handler http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		err := h.checkRoles(r, rule.roles, rule.machine)
+		if err == nil && rule.person {
+			err = requirePerson(r.Context())
 		}
-		list, err := source(r.Context(), asked[0])
 		if err != nil {
-			return err
+			domain.WriteError(w, err)
+			return
 		}
-		names.WriteList(w, list)
-		return nil
-	})(w, r)
-	if err == nil {
-		return
+		next.ServeHTTP(w, r)
+	})
+	if !h.DisableAuth && h.Validator != nil {
+		handler = h.Validator.Middleware(rule.roles...)(handler)
 	}
-	var answer *names.Error
-	if !errors.As(err, &answer) {
-		answer = &names.Error{Code: names.CodeUnavailable, Message: "the names could not be read"}
+	return handler
+}
+
+type queryKey struct{}
+
+// withQuery keeps the query as it was sent: a parameter given twice is refused, which a typed call
+// does not show.
+func withQuery(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), queryKey{}, r.URL.Query())))
+	})
+}
+
+func queryOf(ctx context.Context) url.Values {
+	q, _ := ctx.Value(queryKey{}).(url.Values)
+	return q
+}
+
+// failed is the body of a 500. It says the error, as callers are used to.
+func (h *Handlers) failed(_ *http.Request, err error) any {
+	return apigen.Message{Message: domain.FormatError(err.Error(), http.StatusText(http.StatusInternalServerError))}
+}
+
+// refusals are an operation's answers to what the services refuse, by status.
+type refusals[A any] map[int]func(apigen.Message) A
+
+// refuse is the answer to err. An error that is no refusal of the operation is a 500.
+func refuse[A any](err error, answers refusals[A]) (A, error) {
+	var none A
+	var he *domain.HTTPError
+	if errors.As(err, &he) && answers[he.Status] != nil {
+		return answers[he.Status](apigen.Message{Message: domain.FormatError(he.Message, http.StatusText(he.Status))}), nil
 	}
-	if answer.Code == names.CodeUnavailable {
-		log := h.Log
-		if log == nil {
-			log = slog.Default()
-		}
-		log.Warn("the names of a project cannot be answered; qits-dns keeps the ones it has", "error", err)
-	}
-	names.WriteError(w, answer)
+	return none, err
 }
 
 func (h *Handlers) checkRoles(r *http.Request, allowed []string, machineOnly bool) error {
@@ -764,25 +330,25 @@ func ifNoneMatchMatches(header, version string) bool {
 	return false
 }
 
-func decodeJSON(r *http.Request, dst any, allowEmpty bool) error {
-	if r.Body == nil {
-		if allowEmpty {
-			return nil
-		}
+// maxBody bounds a request's body; the largest is a deployments.yml.
+const maxBody = 16 << 20
+
+// unreadable says why a body could not be read. was is the type that the text has always named.
+func unreadable(err error, was string) error {
+	var wrong *json.UnmarshalTypeError
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, io.EOF):
 		return domain.BadRequest("request body is required")
-	}
-	raw, err := io.ReadAll(r.Body)
-	if err != nil {
-		return domain.BadRequest("could not read request body: " + err.Error())
-	}
-	if len(strings.TrimSpace(string(raw))) == 0 {
-		if allowEmpty {
-			return nil
-		}
-		return domain.BadRequest("request body is required")
-	}
-	if err := json.Unmarshal(raw, dst); err != nil {
+	case errors.As(err, &wrong) && wrong.Field == "":
+		return domain.BadRequest("invalid JSON body: json: cannot unmarshal " + wrong.Value + " into Go value of type " + was)
+	case errors.As(err, &wrong):
+		renamed := *wrong
+		_, renamed.Struct, _ = strings.Cut(was, ".") // an anonymous struct has no name
+		return domain.BadRequest("invalid JSON body: " + renamed.Error())
+	case errors.As(err, new(*json.SyntaxError)):
 		return domain.BadRequest("invalid JSON body: " + err.Error())
 	}
-	return nil
+	return domain.BadRequest("could not read request body: " + err.Error())
 }

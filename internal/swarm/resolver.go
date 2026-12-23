@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"qits.wohlben.eu/qits-deployments-goservice/internal/apigen"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
 )
@@ -29,22 +30,11 @@ type ResolverMovePlan struct {
 	Additions []string
 }
 
-// ResolverDriftDTO matches Java's ResolverDriftDto byte-for-byte.
-type ResolverDriftDTO struct {
-	CheckedAt            string                `json:"checkedAt"`
-	ResolverApplications []string              `json:"resolverApplications"`
-	Wanted               []string              `json:"wanted"`
-	Why                  *string               `json:"why"`
-	Services             []ResolverServiceItem `json:"services"`
-}
-
-// ResolverServiceItem is one service's resolver drift verdict.
-type ResolverServiceItem struct {
-	Service     string   `json:"service"`
-	Application string   `json:"application"`
-	Live        []string `json:"live"`
-	Verdict     string   `json:"verdict"` // unreadable|none|unknown|match|rolling|recreate
-}
+// The shapes of the API, as docs/openapi.yml has them.
+type (
+	ResolverDriftDTO    = apigen.ResolverDriftDto
+	ResolverServiceItem = apigen.DriftedService
+)
 
 // CanonicalSerial lowercases a hex serial, strips non-hex chars, and strips leading zeros.
 func CanonicalSerial(serial string) string {

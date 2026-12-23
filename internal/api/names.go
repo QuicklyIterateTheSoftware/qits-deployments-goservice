@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"regexp"
 	"strings"
 
@@ -37,9 +36,8 @@ func (h *Handlers) environmentID(ctx context.Context, ref string) (string, error
 // applicationID is the id <environmentId>:<name> of the application that a request names: by its
 // name with the query parameter environment, or by the id alone. A name stands for one application
 // that the deployer has or had, or the request is refused: retire and decommission delete for good.
-func (h *Handlers) applicationID(r *http.Request) (string, error) {
-	ref := r.PathValue("applicationId")
-	given := r.URL.Query()["environment"]
+func (h *Handlers) applicationID(ctx context.Context, ref string) (string, error) {
+	given := queryOf(ctx)["environment"]
 	if len(given) > 1 {
 		return "", domain.BadRequest("environment is given more than once")
 	}
@@ -62,7 +60,7 @@ func (h *Handlers) applicationID(r *http.Request) (string, error) {
 			return "", domain.NotFound("No such environment: " + environment)
 		}
 	}
-	in, err := store.New(h.Topology.Pool).ListEnvironmentsOfApplication(r.Context(), name)
+	in, err := store.New(h.Topology.Pool).ListEnvironmentsOfApplication(ctx, name)
 	if err != nil {
 		return "", err
 	}

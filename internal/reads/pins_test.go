@@ -50,7 +50,7 @@ func TestPins(t *testing.T) {
 		{
 			name: "the serving sha is pinned even when it is the only deployment",
 			rows: []pinRow{{"e1", "qits-artifacts", shaA, "ACTIVE"}},
-			want: []PinDTO{{"qits-artifacts", []string{shaA}}},
+			want: []PinDTO{{ApplicationName: "qits-artifacts", Shas: []string{shaA}}},
 		},
 		{
 			name: "the rollback target is the newest distinct sha; a redeploy of the same sha is not one",
@@ -60,7 +60,7 @@ func TestPins(t *testing.T) {
 				{"e1", "qits-deployments", shaB, "DECOMMISSIONED"},
 				{"e1", "qits-deployments", shaC, "DECOMMISSIONED"},
 			},
-			want: []PinDTO{{"qits-deployments", []string{shaA, shaB}}},
+			want: []PinDTO{{ApplicationName: "qits-deployments", Shas: []string{shaA, shaB}}},
 		},
 		{
 			name: "an application with no active row pins nothing",
@@ -78,7 +78,7 @@ func TestPins(t *testing.T) {
 				{"live", "qits-events", shaB, "ACTIVE"},
 				{"live", "qits-events", shaA, "DECOMMISSIONED"},
 			},
-			want: []PinDTO{{"qits-events", []string{shaB, shaD, shaA, shaC}}},
+			want: []PinDTO{{ApplicationName: "qits-events", Shas: []string{shaB, shaD, shaA, shaC}}},
 		},
 		{
 			name: "an attempt that never served is not a rollback target",
@@ -88,7 +88,7 @@ func TestPins(t *testing.T) {
 				{"e1", "qits-projects", shaD, "IMAGE_MISSING"},
 				{"e1", "qits-projects", shaB, "DECOMMISSIONED"},
 			},
-			want: []PinDTO{{"qits-projects", []string{shaA, shaB}}},
+			want: []PinDTO{{ApplicationName: "qits-projects", Shas: []string{shaA, shaB}}},
 		},
 		{
 			name: "an in-flight row neither pins nor hides the serving one",
@@ -97,7 +97,7 @@ func TestPins(t *testing.T) {
 				{"e1", "qits-workspaces", shaA, "ACTIVE"},
 				{"e1", "qits-workspaces", shaB, "DECOMMISSIONED"},
 			},
-			want: []PinDTO{{"qits-workspaces", []string{shaA, shaB}}},
+			want: []PinDTO{{ApplicationName: "qits-workspaces", Shas: []string{shaA, shaB}}},
 		},
 		{
 			name: "the answer is ordered by application name",
@@ -106,7 +106,7 @@ func TestPins(t *testing.T) {
 				{"e1", "qits-artifacts", shaA, "ACTIVE"},
 				{"e3", "qits-ci", shaC, "ACTIVE"},
 			},
-			want: []PinDTO{{"qits-artifacts", []string{shaA}}, {"qits-ci", []string{shaC}}, {"qits-stt", []string{shaB}}},
+			want: []PinDTO{{ApplicationName: "qits-artifacts", Shas: []string{shaA}}, {ApplicationName: "qits-ci", Shas: []string{shaC}}, {ApplicationName: "qits-stt", Shas: []string{shaB}}},
 		},
 		{
 			name: "a sha serving one environment and rolling back another is reported once",
@@ -115,7 +115,7 @@ func TestPins(t *testing.T) {
 				{"staging", "qits-gateway", shaA, "DECOMMISSIONED"},
 				{"live", "qits-gateway", shaA, "ACTIVE"},
 			},
-			want: []PinDTO{{"qits-gateway", []string{shaA, shaB}}},
+			want: []PinDTO{{ApplicationName: "qits-gateway", Shas: []string{shaA, shaB}}},
 		},
 	}
 	for _, c := range cases {
@@ -138,7 +138,7 @@ func TestPinsNameTheReleasedVersionOverTheSha(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []PinDTO{{"qits-demo", []string{"2026.1220.100000", "2026.1219.110000"}}}
+	want := []PinDTO{{ApplicationName: "qits-demo", Shas: []string{"2026.1220.100000", "2026.1219.110000"}}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("a cutover moves the pins exactly one step: %+v", got)
 	}
@@ -156,7 +156,7 @@ func TestPinsSkipRowsWithoutATag(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []PinDTO{{"qits-old", []string{shaC}}}
+	want := []PinDTO{{ApplicationName: "qits-old", Shas: []string{shaC}}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("pins = %+v, want %+v", got, want)
 	}
@@ -262,7 +262,7 @@ func TestPinsStopAtARetirement(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := []PinDTO{{"qits-stt", c.want}}
+			want := []PinDTO{{ApplicationName: "qits-stt", Shas: c.want}}
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("pins = %+v, want %+v", got, want)
 			}
