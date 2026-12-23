@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -32,9 +33,9 @@ const (
 
 // ClaimTableDTO matches Java's PublicClaimTableDto byte-for-byte.
 type ClaimTableDTO struct {
-	Version int64           `json:"version"`
-	Claims  []GrantedClaim  `json:"claims"`
-	Refused []RefusedClaim  `json:"refused"`
+	Version int64          `json:"version"`
+	Claims  []GrantedClaim `json:"claims"`
+	Refused []RefusedClaim `json:"refused"`
 }
 
 // GrantedClaim matches PublicClaimTableDto.Claim (cookies omitted when empty via omitempty!).
@@ -532,9 +533,15 @@ func ForEnvironment(table ClaimTableDTO, envName string) ClaimTableDTO {
 	return out
 }
 
-// Digest computes lowercase hex SHA-256 of {"claims":[...],"refused":[...]}.
+// Digest fingerprints what qits-public decides by: principal, prefix and cookie names of the
+// granted claims. The deployed versions and the refusals change with releases that change no path,
+// and a new digest restarts qits-public (qits-5001).
 func Digest(table ClaimTableDTO) string {
-	return ContentHash(table.Claims, table.Refused)
+	claims := make([]GrantedClaim, len(table.Claims))
+	for i, c := range table.Claims {
+		claims[i] = GrantedClaim{Principal: c.Principal, Prefix: c.Prefix, Cookies: slices.Sorted(slices.Values(c.Cookies))}
+	}
+	return ContentHash(claims, nil)
 }
 
 // ContentHash hashes claims and refused arrays matching PublicClaimTables.digest.
@@ -604,11 +611,18 @@ func (s *Service) CheckRollout(ctx context.Context) {
 		if targetAnchors != "" && svc.Label(domain.LabelTrustAnchors) != targetAnchors {
 			why = append(why, "the trust-anchor bundle changed")
 		}
+		place := envID + "|" + app + "|"
+		dedupeKey := place + claimsDigest + "|" + targetAnchors
+		s.mu.Lock()
+		// Only the last rollout asked for, and not yet seen live, is held back: a table can return
+		// to an earlier content within the window.
+		maps.DeleteFunc(s.rolloutLog, func(k string, _ time.Time) bool {
+			return strings.HasPrefix(k, place) && (len(why) == 0 || k != dedupeKey)
+		})
 		if len(why) == 0 {
+			s.mu.Unlock()
 			continue
 		}
-		dedupeKey := envID + "|" + app + "|" + claimsDigest + "|" + targetAnchors
-		s.mu.Lock()
 		if s.rolloutLog == nil {
 			s.rolloutLog = map[string]time.Time{}
 		}

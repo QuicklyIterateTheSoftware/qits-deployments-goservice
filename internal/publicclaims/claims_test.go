@@ -299,8 +299,8 @@ func TestAnUnchangedTableKeepsItsVersionAndAChangedOneMovesOn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if stored.Version != changed.Version || stored.ContentHash != Digest(changed) {
-		t.Fatalf("stored %d/%s, served %d/%s", stored.Version, stored.ContentHash, changed.Version, Digest(changed))
+	if stored.Version != changed.Version || stored.ContentHash != ContentHash(changed.Claims, changed.Refused) {
+		t.Fatalf("stored %d/%s, served %d/%s", stored.Version, stored.ContentHash, changed.Version, ContentHash(changed.Claims, changed.Refused))
 	}
 }
 
@@ -334,7 +334,7 @@ func TestTheTableIsWrittenInTheFormQitsPublicParses(t *testing.T) {
 }
 
 // PublicClaimTablesTest.aTableWithoutCookiesKeepsItsBytesAndDigest
-func TestATableWithoutCookiesKeepsItsBytesAndDigest(t *testing.T) {
+func TestATableWithoutCookiesKeepsItsBytesAndHash(t *testing.T) {
 	claims := `[{"principal":"application:qits-docs","application":"qits-docs","environment":"dev",` +
 		`"deployedVersion":"2026.1208.1","prefix":"/docs"}]`
 	before := `{"version":7,"claims":` + claims + `,"refused":[]}`
@@ -347,16 +347,37 @@ func TestATableWithoutCookiesKeepsItsBytesAndDigest(t *testing.T) {
 		t.Fatalf("body %s", body)
 	}
 	sum := sha256.Sum256([]byte(`{"claims":` + claims + `,"refused":[]}`))
-	if got := Digest(table); got != hex.EncodeToString(sum[:]) {
-		t.Fatalf("digest %s", got)
+	if got := ContentHash(table.Claims, table.Refused); got != hex.EncodeToString(sum[:]) {
+		t.Fatalf("hash %s", got)
 	}
-	if ContentHash(table.Claims, table.Refused) != Digest(table) {
-		t.Fatal("ContentHash and Digest disagree")
+}
+
+func TestTheDigestCoversWhatQitsPublicDecidesByAndNothingElse(t *testing.T) {
+	table := func() ClaimTableDTO {
+		return ClaimTableDTO{Version: 7, Claims: []GrantedClaim{{
+			Principal: "application:a", Application: strPtr("a"), Environment: strPtr("dev"),
+			DeployedVersion: strPtr("1"), Prefix: "/a", Cookies: []string{"x", "y"},
+		}}, Refused: []RefusedClaim{}}
 	}
-	// The version is not part of the digest.
-	table.Version = 8
-	if Digest(table) != hex.EncodeToString(sum[:]) {
-		t.Fatal("the digest moved with the version")
+	base := Digest(table())
+	for name, c := range map[string]struct {
+		change func(*ClaimTableDTO)
+		moves  bool
+	}{
+		"the version":           {func(d *ClaimTableDTO) { d.Version = 8 }, false},
+		"a deployed version":    {func(d *ClaimTableDTO) { d.Claims[0].DeployedVersion = strPtr("2") }, false},
+		"a refusal":             {func(d *ClaimTableDTO) { d.Refused = []RefusedClaim{{Principal: "application:b", Reason: "bad"}} }, false},
+		"the order of cookies":  {func(d *ClaimTableDTO) { d.Claims[0].Cookies = []string{"y", "x"} }, false},
+		"a prefix":              {func(d *ClaimTableDTO) { d.Claims[0].Prefix = "/b" }, true},
+		"a renamed application": {func(d *ClaimTableDTO) { d.Claims[0].Principal = "application:b" }, true},
+		"a cookie":              {func(d *ClaimTableDTO) { d.Claims[0].Cookies = []string{"x", "z"} }, true},
+		"a removed claim":       {func(d *ClaimTableDTO) { d.Claims = nil }, true},
+	} {
+		d := table()
+		c.change(&d)
+		if (Digest(d) != base) != c.moves {
+			t.Errorf("%s: digest moved=%v, want %v", name, !c.moves, c.moves)
+		}
 	}
 }
 
@@ -828,6 +849,105 @@ func TestARolloutRedeploysAgainOnceTheDedupeWindowHasPassed(t *testing.T) {
 	if len(rf.redeploys) != 2 {
 		t.Fatalf("redeployed %v", rf.redeploys)
 	}
+}
+
+// live lets every queued redeploy hand qits-public the table in force, as the engine does.
+func (rf *rolloutFixture) live() {
+	rf.runner.services = []domain.LabelledService{rf.publicName(rf.inForce(), "")}
+	queue := rf.svc.QueueRedeploy
+	rf.svc.QueueRedeploy = func(ctx context.Context, app, envName, why string) error {
+		rf.runner.services = []domain.LabelledService{rf.publicName(rf.inForce(), "")}
+		return queue(ctx, app, envName, why)
+	}
+}
+
+func (rf *rolloutFixture) status(app, version, status string) {
+	rf.t.Helper()
+	if _, err := rf.pool.Exec(rf.ctx, `UPDATE pd_deployment SET status = $3 WHERE application_name = $1 AND version = $2`,
+		app, version, status); err != nil {
+		rf.t.Fatal(err)
+	}
+}
+
+// expect checks the rollout after a change: n redeploys in all, and none more on the next tick.
+func (rf *rolloutFixture) expect(step string, n int) {
+	rf.t.Helper()
+	rf.svc.CheckRollout(rf.ctx)
+	rf.svc.CheckRollout(rf.ctx)
+	if len(rf.redeploys) != n {
+		rf.t.Fatalf("%s: %d redeploys, want %d: %v", step, len(rf.redeploys), n, rf.redeploys)
+	}
+}
+
+func TestAReleaseThatChangesNoPublicPathRedeploysNothing(t *testing.T) {
+	rf := newRolloutFixture(t)
+	rf.declare("a", "1", DeclaredClaim{Prefix: "/a", Cookies: []string{"x"}})
+	rf.declare("a", "2", DeclaredClaim{Prefix: "/a", Cookies: []string{"x"}})
+	rf.deploy("a", "1", rf.envID, "ACTIVE")
+	rf.live()
+
+	rf.deploy("a", "2", rf.envID, "STARTING")
+	rf.expect("while it deploys", 0)
+	rf.status("a", "1", "DECOMMISSIONED")
+	rf.status("a", "2", "ACTIVE")
+	if got := *rf.current().Claims[0].DeployedVersion; got != "2" {
+		t.Fatalf("the table names version %s", got)
+	}
+	rf.expect("once it is live", 0)
+	rf.svc.rolloutLog = nil
+	rf.expect("after a restart of the deployer", 0)
+}
+
+func TestEveryChangeOfAPublicPathReachesQitsPublic(t *testing.T) {
+	rf := newRolloutFixture(t)
+	rf.declare("a", "1", DeclaredClaim{Prefix: "/a"})
+	rf.declare("a", "2", DeclaredClaim{Prefix: "/a"}, DeclaredClaim{Prefix: "/new"})
+	rf.declare("b", "1", DeclaredClaim{Prefix: "/b"})
+	rf.declare("renamed", "1", DeclaredClaim{Prefix: "/b"})
+	rf.deploy("a", "1", rf.envID, "ACTIVE")
+	rf.live()
+
+	rf.deploy("a", "2", rf.envID, "STARTING")
+	rf.expect("a new path", 1)
+	rf.status("a", "2", "FAILED")
+	rf.expect("its release failed", 2)
+	rf.status("a", "2", "ACTIVE")
+	rf.expect("the same path again, within the window", 3)
+	rf.deploy("b", "1", rf.envID, "ACTIVE")
+	rf.expect("another application's path", 4)
+	rf.status("b", "1", "DECOMMISSIONED")
+	rf.deploy("renamed", "1", rf.envID, "ACTIVE")
+	rf.expect("a rename", 5)
+	rf.status("renamed", "1", "DECOMMISSIONED")
+	rf.expect("a removal", 6)
+}
+
+// The table moves on, and back, while the redeploy it asked for has not run: that redeploy hands
+// over the table of its own time.
+func TestATableThatReturnsBeforeItsRedeployRanIsRolledOutTheNextTime(t *testing.T) {
+	rf := newRolloutFixture(t)
+	rf.declare("a", "1", DeclaredClaim{Prefix: "/a"})
+	rf.runner.services = []domain.LabelledService{rf.publicName(rf.inForce(), "")}
+	rf.deploy("a", "1", rf.envID, "STARTING")
+	rf.expect("a new path", 1)
+	rf.status("a", "1", "FAILED")
+	rf.expect("back to what is live", 1)
+	rf.status("a", "1", "ACTIVE")
+	rf.expect("the path again", 2)
+}
+
+func TestARedeployThatFailedIsQueuedAgainAfterTheWindowOrARestart(t *testing.T) {
+	rf := newRolloutFixture(t)
+	rf.declare("a", "1", DeclaredClaim{Prefix: "/a"})
+	rf.runner.services = []domain.LabelledService{rf.publicName(rf.inForce(), "")} // stays: swarm rolled back
+	rf.deploy("a", "1", rf.envID, "ACTIVE")
+	rf.expect("a new path", 1)
+	for k := range rf.svc.rolloutLog {
+		rf.svc.rolloutLog[k] = time.Now().Add(-RolloutDedupeWindow - time.Second)
+	}
+	rf.expect("the window has passed", 2)
+	rf.svc.rolloutLog = nil
+	rf.expect("the deployer restarted", 3)
 }
 
 func TestARolloutRedeploysOnAChangedBundle(t *testing.T) {
