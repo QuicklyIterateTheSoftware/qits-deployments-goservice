@@ -6,11 +6,14 @@
   "kind": "port",
   "target": "27812/udp",
   "cookies": [],
+  "containerPort": null,
   "deployed": false,
   "open": null,
+  "stillServed": null,
   "state": "refused",
   "decidedBy": "a-person",
   "decidedAt": "2026-01-01T00:00:00Z",
   "refused": "27812/udp was refused by a-person at 2026-01-01T00:00:00Z",
+  "note": null,
   "declaredAt": "2026-01-01T00:00:00Z"
 }

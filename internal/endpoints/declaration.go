@@ -37,6 +37,9 @@ type Endpoint struct {
 	Target string `json:"target"`
 	// Cookies are the cookies the endpoint may use, sorted. They are part of what a person approves.
 	Cookies []string `json:"cookies,omitempty"`
+	// ContainerPort is where a port leads, 0 while it is not known. It is not part of what a person
+	// approves, only shown to them.
+	ContainerPort int `json:"containerPort,omitempty"`
 	// Refused is why this endpoint cannot be, whatever other applications declare.
 	Refused string `json:"refused,omitempty"`
 }

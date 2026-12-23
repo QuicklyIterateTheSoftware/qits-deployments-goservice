@@ -11,6 +11,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
 	"regexp"
 	"slices"
@@ -69,8 +71,26 @@ func (t Table) Encode() (body, digest string) {
 	return string(raw), hex.EncodeToString(sum[:])
 }
 
+// maxTable is what Linux takes as one string of an environment, 128 KiB with its name and the byte
+// that ends it. A container with a longer one does not start.
+const maxTable = 128<<10 - len(domain.EnvPublicEndpointTable+"=") - 1
+
+// Check is why the ingress cannot be handed t, nil when it can.
+func (t Table) Check() error {
+	body, _ := t.Encode()
+	if len(body) > maxTable {
+		return fmt.Errorf("the table of the public ingress would be too large: %d bytes, at most %d. Shorter paths, or fewer approved ones, make it fit", len(body), maxTable)
+	}
+	return nil
+}
+
+// CheckServed is Check of the table with served, whatever their environment is.
+func (s *Service) CheckServed(served []endpoints.Shown) error {
+	return tableOf(served, s.Domain).Check()
+}
+
 // How long a change waits for further ones before the ingress is deployed again, and at most. Each
-// deployment is dark for seconds.
+// deployment is dark for seconds. What is taken away does not wait.
 const (
 	quietFor = time.Minute
 	waitMost = 5 * time.Minute
@@ -109,10 +129,15 @@ func (s *Service) Table(ctx context.Context) (Table, error) {
 	if err != nil {
 		return Table{}, err
 	}
+	return tableOf(slices.DeleteFunc(slices.Clone(served), func(e endpoints.Shown) bool {
+		return !slices.ContainsFunc(envs, func(env store.PdEnvironment) bool { return env.Designated && env.Name == e.EnvironmentName })
+	}), s.Domain), nil
+}
+
+func tableOf(served []endpoints.Shown, platformDomain string) Table {
 	byProject := map[string][]Entry{}
 	for _, e := range served {
-		designated := slices.ContainsFunc(envs, func(env store.PdEnvironment) bool { return env.Designated && env.Name == e.EnvironmentName })
-		if !designated || !hostLabel.MatchString(e.ProjectSlug) {
+		if !hostLabel.MatchString(e.ProjectSlug) {
 			continue
 		}
 		byProject[e.ProjectSlug] = append(byProject[e.ProjectSlug], Entry{
@@ -123,10 +148,79 @@ func (s *Service) Table(ctx context.Context) (Table, error) {
 	out := Table{Version: 1, Hosts: []HostEntries{}}
 	for project, entries := range byProject {
 		slices.SortFunc(entries, func(a, b Entry) int { return cmp.Compare(a.Path, b.Path) })
-		out.Hosts = append(out.Hosts, HostEntries{Host: Host(project, s.Domain), Project: project, Endpoints: entries})
+		out.Hosts = append(out.Hosts, HostEntries{Host: Host(project, platformDomain), Project: project, Endpoints: entries})
 	}
 	slices.SortFunc(out.Hosts, func(a, b HostEntries) int { return cmp.Compare(a.Host, b.Host) })
+	return out
+}
+
+func (s *Service) ingresses(ctx context.Context) ([]domain.LabelledService, bool) {
+	services, ok := s.Driver.LabelledServices(ctx)
+	return slices.DeleteFunc(slices.Clone(services), func(l domain.LabelledService) bool { return l.Label(domain.LabelPublicIngress) != "true" }), ok
+}
+
+// tableIn is the table that a running ingress was handed.
+func (s *Service) tableIn(ctx context.Context, service string) (Table, error) {
+	env, ok := s.Driver.InspectEnv(ctx, service)
+	if !ok {
+		return Table{}, fmt.Errorf("the environment of %s could not be read", service)
+	}
+	var t Table
+	if err := json.Unmarshal([]byte(env[domain.EnvPublicEndpointTable]), &t); err != nil {
+		return Table{}, fmt.Errorf("the table of %s could not be read: %w", service, err)
+	}
+	return t, nil
+}
+
+// Handed is every path that a running ingress serves. After an error it is not known.
+func (s *Service) Handed(ctx context.Context) ([]endpoints.HandedPath, error) {
+	if s.Driver == nil {
+		return nil, nil
+	}
+	services, ok := s.ingresses(ctx)
+	if !ok {
+		return nil, errors.New("docker did not list the services")
+	}
+	var out []endpoints.HandedPath
+	for _, svc := range services {
+		t, err := s.tableIn(ctx, svc.Service)
+		if err != nil {
+			return nil, err
+		}
+		for _, h := range t.Hosts {
+			for _, e := range h.Endpoints {
+				out = append(out, endpoints.HandedPath{Environment: e.Environment, Project: h.Project, Application: e.Application, Path: e.Path, Cookies: e.Cookies})
+			}
+		}
+	}
 	return out, nil
+}
+
+// HandedPaths is Handed for the list of endpoints.
+func (s *Service) HandedPaths(ctx context.Context) ([]endpoints.HandedPath, bool) {
+	out, err := s.Handed(ctx)
+	return out, err == nil
+}
+
+// takesAway reports whether have serves something that want does not. An endpoint with other cookies
+// is another one.
+func takesAway(have, want Table) bool {
+	keys := func(t Table) map[string]bool {
+		out := map[string]bool{}
+		for _, h := range t.Hosts {
+			for _, e := range h.Endpoints {
+				out[strings.Join([]string{h.Host, e.Path, e.Principal, e.Environment, strings.Join(e.Cookies, ",")}, "|")] = true
+			}
+		}
+		return out
+	}
+	wanted := keys(want)
+	for k := range keys(have) {
+		if !wanted[k] {
+			return true
+		}
+	}
+	return false
 }
 
 // List is the name source of the public hosts: in the project `public` one name for each project
@@ -158,26 +252,29 @@ type rollout struct {
 	want           string
 	first, changed time.Time
 	next           time.Time // no redeploy for want before this
+	tries          int       // how often want was deployed
 }
 
 // CheckRollout deploys the ingress again when it runs with another table or other trust anchors than
 // it would be handed now. A new certificate does so on its own (certs.Manager). Changes that come
-// close together are one deployment, and any deployment of the ingress takes all of them.
+// close together are one deployment, and any deployment of the ingress takes all of them. One that
+// takes an endpoint away does not wait, and is tried again after a minute if it fails, then after two,
+// four and so on.
 func (s *Service) CheckRollout(ctx context.Context) {
 	if s.Driver == nil || s.QueueRedeploy == nil {
 		return
 	}
-	services, ok := s.Driver.LabelledServices(ctx)
-	if !ok {
-		return
-	}
-	services = slices.DeleteFunc(slices.Clone(services), func(l domain.LabelledService) bool { return l.Label(domain.LabelPublicIngress) != "true" })
-	if len(services) == 0 {
+	services, ok := s.ingresses(ctx)
+	if !ok || len(services) == 0 {
 		return
 	}
 	table, err := s.Table(ctx)
 	if err != nil {
 		s.log().Warn("the table of the public ingress is not known, so the ingress keeps the one it has", "error", err)
+		return
+	}
+	if err := table.Check(); err != nil {
+		s.log().Error("the public ingress keeps the table it has", "error", err)
 		return
 	}
 	_, digest := table.Encode()
@@ -205,8 +302,12 @@ func (s *Service) CheckRollout(ctx context.Context) {
 			continue
 		}
 		var why []string
+		removal := false
 		if svc.Label(domain.LabelPublicEndpoints) != digest {
 			why = append(why, "the public endpoints changed")
+			// One that cannot be read may serve what it should not.
+			has, err := s.tableIn(ctx, svc.Service)
+			removal = err != nil || takesAway(has, table)
 		}
 		if anchors != "" && svc.Label(domain.LabelTrustAnchors) != anchors {
 			why = append(why, "the trust anchors changed")
@@ -223,9 +324,9 @@ func (s *Service) CheckRollout(ctx context.Context) {
 			s.rollouts[key] = r
 		}
 		if r.want != want {
-			r.want, r.changed, r.next = want, now, time.Time{}
+			r.want, r.changed, r.next, r.tries = want, now, time.Time{}, 0
 		}
-		if now.Sub(r.changed) < quietFor && now.Sub(r.first) < waitMost || now.Before(r.next) {
+		if !removal && now.Sub(r.changed) < quietFor && now.Sub(r.first) < waitMost || now.Before(r.next) {
 			continue
 		}
 		if err := s.QueueRedeploy(ctx, app, envs[i].Name, strings.Join(why, " and ")); err != nil {
@@ -233,7 +334,11 @@ func (s *Service) CheckRollout(ctx context.Context) {
 			s.log().Warn("the public ingress could not be deployed again; it is tried again", "application", app, "error", err)
 			continue
 		}
-		r.first, r.changed, r.next = now, now, now.Add(publicclaims.RolloutDedupeWindow)
+		again := time.Duration(publicclaims.RolloutDedupeWindow)
+		if removal && r.tries < 5 {
+			again = quietFor << r.tries
+		}
+		r.first, r.changed, r.next, r.tries = now, now, now.Add(again), r.tries+1
 	}
 }
 

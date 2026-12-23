@@ -77,10 +77,12 @@ type Undecided struct {
 // does not make it less public.
 func withPublished(eps []Endpoint, publishes []spec.PublishSpec) []Endpoint {
 	for _, p := range publishes {
-		ep := Endpoint{Kind: Port, Target: p.PortKey()}
-		if !slices.ContainsFunc(eps, ep.overlaps) {
-			eps = append(eps, ep)
+		ep := Endpoint{Kind: Port, Target: p.PortKey(), ContainerPort: p.Target}
+		if i := slices.IndexFunc(eps, ep.overlaps); i >= 0 {
+			eps[i].ContainerPort = p.Target
+			continue
 		}
+		eps = append(eps, ep)
 	}
 	return eps
 }
@@ -101,12 +103,17 @@ func (s *Service) Decide(ctx context.Context, id string, approve bool, by string
 		if err != nil {
 			return err
 		}
-		if approve && r.Kind == HTTPS && stateOf(r) != Approved && len(r.Cookies) > 0 {
+		if approve && r.Kind == HTTPS && stateOf(r) != Approved {
 			rows, err := q.ListEndpoints(ctx)
 			if err != nil {
 				return err
 			}
-			if n := oldHost + approvedCookies(rows, r.EnvironmentID) + len(r.Cookies); n > publicclaims.MaxCookiesTotal {
+			if s.CheckTable != nil {
+				if err := s.CheckTable(approvedPaths(rows, r)); err != nil {
+					return domain.Conflictf("%s of %s cannot be approved: %s", r.Target, r.ApplicationName, err)
+				}
+			}
+			if n := oldHost + approvedCookies(rows, r.EnvironmentID) + len(r.Cookies); len(r.Cookies) > 0 && n > publicclaims.MaxCookiesTotal {
 				return domain.Conflictf("public cookies over the limit: with %s of %s the old public host and the new ones would have %d cookie names together, at most %d. A browser sends them to all of them.",
 					r.Target, r.ApplicationName, n, publicclaims.MaxCookiesTotal)
 			}
@@ -131,6 +138,18 @@ func (s *Service) Decide(ctx context.Context, id string, approve bool, by string
 		}
 	}
 	return Shown{}, noSuchEndpoint(id)
+}
+
+// approvedPaths are all approved HTTPS endpoints, deployed or not, with next as another one: no later
+// deployment adds to them.
+func approvedPaths(rows []store.ListEndpointsRow, next store.ListEndpointsRow) []Shown {
+	out := []Shown{shownOf(next)}
+	for _, r := range rows {
+		if r.Kind == HTTPS && stateOf(r) == Approved {
+			out = append(out, shownOf(r))
+		}
+	}
+	return out
 }
 
 // oldHostCookies is how many cookie names public.qits.<domain> has beside the endpoint id, asked only
@@ -271,8 +290,12 @@ func (s *Service) Served(ctx context.Context) ([]Shown, error) {
 		return nil, err
 	}
 	return slices.DeleteFunc(list.Endpoints, func(e Shown) bool {
-		return e.Kind != HTTPS || !e.Deployed || e.State != Approved || e.Refused != nil
+		return !e.served()
 	}), nil
+}
+
+func (e Shown) served() bool {
+	return e.Kind == HTTPS && e.Deployed && e.State == Approved && e.Refused == nil
 }
 
 // RefusedPorts are those of ports, what docker reports as published, that a person refused. ports is

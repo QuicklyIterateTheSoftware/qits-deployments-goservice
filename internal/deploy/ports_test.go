@@ -238,3 +238,21 @@ func TestTheDeployersOwnPortsFollowItsRelease(t *testing.T) {
 	h.announce(rel{app: "qits-deployments-goservice", version: "1.0.1"})
 	h.wantPorts(h.docker.self)
 }
+
+// Refused after the last check, while the service is being created, a port is closed when the
+// deployment is done.
+func TestAPortRefusedWhileItsServiceIsCreatedIsClosed(t *testing.T) {
+	h := newHarness(t)
+	h.ships("one", "1.0.0", "proj-1", opens, "")
+	id := h.endpoint("one", "27812/udp").ID
+	h.docker.setScript(func(args []string) (swarmRes, bool) {
+		if len(args) > 1 && args[1] == "create" {
+			if _, err := h.e.Endpoints.Decide(h.ctx, id, false, "alice"); err != nil {
+				t.Error(err)
+			}
+		}
+		return swarmRes{}, false
+	})
+	h.answer("one", "27812/udp", true)
+	h.wantPorts("dev-one")
+}

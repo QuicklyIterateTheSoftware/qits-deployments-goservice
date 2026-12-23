@@ -1191,6 +1191,13 @@ func parseBind(item, source string, lineNo int) (BindSpec, error) {
 	return BindSpec{Source: src, Target: dst, ReadOnly: ro}, nil
 }
 
+// portNumber is a port as docker prints it. Another spelling of the same number, 0443 or +443, would
+// be another port to everything that compares or approves one.
+func portNumber(s string) (int, bool) {
+	n, err := strconv.Atoi(s)
+	return n, err == nil && n >= 1 && n <= 65535 && strconv.Itoa(n) == s
+}
+
 func parsePublish(item, source string, lineNo int) (PublishSpec, error) {
 	raw := item
 	proto := "tcp"
@@ -1222,13 +1229,12 @@ func parsePublish(item, source string, lineNo int) (PublishSpec, error) {
 		if strings.Contains(pub, "$") {
 			return PublishSpec{}, fmt.Errorf("%s:%d: only `${QITS_PORT}` placeholder is allowed in publish `%s`", source, lineNo, raw)
 		}
-		p, err := strconv.Atoi(pub)
-		if err != nil || p < 1 || p > 65535 {
+		if _, ok := portNumber(pub); !ok {
 			return PublishSpec{}, fmt.Errorf("%s:%d: invalid published port `%s`", source, lineNo, pub)
 		}
 	}
-	tgt, err := strconv.Atoi(tgtStr)
-	if err != nil || tgt < 1 || tgt > 65535 {
+	tgt, ok := portNumber(tgtStr)
+	if !ok {
 		return PublishSpec{}, fmt.Errorf("%s:%d: invalid target port `%s`", source, lineNo, tgtStr)
 	}
 	return PublishSpec{Raw: raw, IP: ip, Published: pub, Target: tgt, Protocol: proto}, nil

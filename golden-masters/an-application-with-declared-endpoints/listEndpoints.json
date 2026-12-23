@@ -10,12 +10,15 @@
       "cookies": [
         "state"
       ],
+      "containerPort": null,
       "deployed": true,
       "open": null,
+      "stillServed": null,
       "state": "approved",
       "decidedBy": "a-person",
       "decidedAt": "2026-01-01T00:00:00Z",
       "refused": null,
+      "note": null,
       "declaredAt": "2026-01-01T00:00:00Z"
     },
     {
@@ -26,12 +29,15 @@
       "kind": "port",
       "target": "27812/udp",
       "cookies": [],
+      "containerPort": null,
       "deployed": false,
       "open": null,
+      "stillServed": null,
       "state": "waiting",
       "decidedBy": null,
       "decidedAt": null,
       "refused": "27812/udp is already published by the service dev-another-app, and a port has one service",
+      "note": null,
       "declaredAt": "2026-01-01T00:00:00Z"
     }
   ],

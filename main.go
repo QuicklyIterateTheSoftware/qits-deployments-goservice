@@ -215,6 +215,7 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 		TrustAnchors: func() string { return os.Getenv(domain.EnvTrustAnchors) },
 		Log:          log,
 	}
+	endpointsSvc.Handed, endpointsSvc.CheckTable = publicIngress.HandedPaths, publicIngress.CheckServed
 	certMgr := &certs.Manager{
 		Pool: pool, Client: certsClient, Driver: driver, PlatformDomain: cfg.Domain,
 		CertificatesApp: strings.TrimSpace(os.Getenv("QITS_DEPLOYMENTS_CERTIFICATES_APPLICATION")),

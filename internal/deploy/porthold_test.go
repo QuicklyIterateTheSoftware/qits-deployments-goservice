@@ -45,7 +45,7 @@ func (h *harness) answer(app, target string, approve bool) {
 	if _, err := h.e.Endpoints.Decide(h.ctx, h.endpoint(app, target).ID, approve, alice.Name); err != nil {
 		h.t.Fatal(err)
 	}
-	h.e.Enqueue(h.e.SettlePortHolds)
+	h.e.Enqueue(h.e.SettleAnswer)
 	h.drain()
 }
 

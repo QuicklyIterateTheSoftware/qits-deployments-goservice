@@ -36,6 +36,7 @@ func newIngressHarness(t *testing.T) *harness {
 		Pool: h.pool, Served: h.e.Endpoints.Served, Projects: h.e.ProjectDirectory, Domain: "wohlben.eu",
 		Driver: h.driver, TrustAnchors: func() string { return "ANCHORS" }, QueueRedeploy: h.e.QueueRedeployLive, Log: discardLog,
 	}
+	h.e.Endpoints.Handed, h.e.Endpoints.CheckTable = h.e.PublicIngress.HandedPaths, h.e.PublicIngress.CheckServed
 	return h
 }
 
@@ -303,9 +304,10 @@ func TestTheIngressIsDeployedAgainOnlyWhenAnEndpointChanges(t *testing.T) {
 	}
 	h.ingressIsActive()
 
-	// An endpoint that is gone leaves the table.
+	// An endpoint that is gone leaves the table with the deployment that drops it.
+	before := len(h.deployments(ingressApp))
 	h.ships("a", "1.2.0", "proj-1", "", "")
-	if n := h.ticks(&at, 10*time.Minute); n != 1 || strings.Contains(h.handed(ingressService, domain.EnvPublicEndpointTable), `"/a"`) {
+	if n := len(h.deployments(ingressApp)) - before + h.ticks(&at, 10*time.Minute); n != 1 || strings.Contains(h.handed(ingressService, domain.EnvPublicEndpointTable), `"/a"`) {
 		t.Fatalf("%d deployments for a removed endpoint", n)
 	}
 	h.ingressIsActive()
@@ -323,14 +325,14 @@ func TestChangesThatNeverEndDoNotHoldTheIngressBack(t *testing.T) {
 	at := time.Now()
 	h.e.PublicIngress.SetClock(func() time.Time { return at })
 	h.runsIngress("1.0.0")
-	n := 0
+	before := len(h.deployments(ingressApp))
 	for i := range 11 {
 		app := "app-" + string(rune('a'+i))
 		h.ships(app, "1.1."+string(rune('a'+i)), "proj-1", "", "  - https: /"+app+"\n")
 		h.answer(app, "/"+app, true)
-		n += h.ticks(&at, 30*time.Second)
+		h.ticks(&at, 30*time.Second)
 	}
-	if n != 1 {
+	if n := len(h.deployments(ingressApp)) - before; n != 1 {
 		t.Fatalf("%d deployments in five minutes of changes", n)
 	}
 }
