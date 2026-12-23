@@ -90,7 +90,7 @@ type DeploymentRequestDTO struct {
 	Priority                  *string    `json:"priority"`
 	RepoID                    *string    `json:"repoId"`
 	RepositoryName            *string    `json:"repositoryName"`
-	ProjectID                 *string    `json:"projectId"`
+	ProjectID                 *string    `json:"-"` // finds the slug
 	ProjectSlug               *string    `json:"projectSlug"`
 	QualityGate               string     `json:"qualityGate"`
 	GateDetail                *string    `json:"gateDetail"`

@@ -87,7 +87,6 @@ type ApplicationDTO struct {
 
 // LinkedServiceDTO matches Java's PdLinkedServiceDto byte-for-byte.
 type LinkedServiceDTO struct {
-	ID             string  `json:"id"`
 	Name           string  `json:"name"`
 	AvailableOnEnv bool    `json:"availableOnEnv"`
 	HealthPath     *string `json:"healthPath"`
@@ -95,14 +94,12 @@ type LinkedServiceDTO struct {
 
 // ServiceDTO matches Java's PdServiceDto byte-for-byte.
 type ServiceDTO struct {
-	ID             string    `json:"id"`
 	Name           string    `json:"name"`
 	Branch         *string   `json:"branch"`
 	AvailableOnEnv bool      `json:"availableOnEnv"`
 	HealthPath     *string   `json:"healthPath"`
 	CreatedAt      time.Time `json:"createdAt"`
-	EnvironmentIDs []string  `json:"environmentIds"`
-	// EnvironmentNames are the names of EnvironmentIDs, in the same order.
+	// EnvironmentNames are the names of the environments the service is linked into.
 	EnvironmentNames []string `json:"environmentNames"`
 }
 
@@ -520,7 +517,6 @@ func (s *Service) ListEnvironmentLinks(ctx context.Context, envID string) ([]Lin
 	out := make([]LinkedServiceDTO, 0, len(links))
 	for _, l := range links {
 		out = append(out, LinkedServiceDTO{
-			ID:             l.ServiceID,
 			Name:           l.ServiceName,
 			AvailableOnEnv: l.ServiceAvailableOnEnv,
 			HealthPath:     l.ServiceHealthPath,
@@ -550,20 +546,13 @@ func (s *Service) ListServices(ctx context.Context) ([]ServiceDTO, error) {
 	}
 	out := make([]ServiceDTO, 0, len(svcs))
 	for _, svc := range svcs {
-		envIDs := bySvc[svc.ID]
-		if envIDs == nil {
-			envIDs = []string{}
-		}
 		out = append(out, ServiceDTO{
-			ID:             svc.ID,
 			Name:           svc.Name,
 			Branch:         svc.Branch,
 			AvailableOnEnv: svc.AvailableOnEnv,
 			HealthPath:     svc.HealthPath,
 			CreatedAt:      svc.CreatedAt.UTC(),
-			EnvironmentIDs: envIDs,
-
-			EnvironmentNames: namesOf(names, envIDs),
+			EnvironmentNames: namesOf(names, bySvc[svc.ID]),
 		})
 	}
 	return out, nil
@@ -673,14 +662,11 @@ func (s *Service) UpsertService(ctx context.Context, name string, req UpsertServ
 	// The service is stored; without the names the answer is right too.
 	names, _ := store.New(s.Pool).EnvironmentNames(ctx)
 	return ServiceDTO{
-		ID:             row.ID,
 		Name:           row.Name,
 		Branch:         row.Branch,
 		AvailableOnEnv: row.AvailableOnEnv,
 		HealthPath:     row.HealthPath,
 		CreatedAt:      row.CreatedAt.UTC(),
-		EnvironmentIDs: dedup,
-
 		EnvironmentNames: namesOf(names, dedup),
 	}, created, nil
 }

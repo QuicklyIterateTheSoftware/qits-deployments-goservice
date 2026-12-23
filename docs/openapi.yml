@@ -2035,8 +2035,6 @@ components:
           type: string
         applicationName:
           type: string
-        environmentId:
-          type: string
         environmentName:
           type: string
         actor:
@@ -2113,8 +2111,6 @@ components:
           type: string
         repositoryName:
           type: string
-        projectId:
-          type: string
         projectSlug:
           type: string
         qualityGate:
@@ -2189,8 +2185,6 @@ components:
     PdLinkedServiceDto:
       type: object
       properties:
-        id:
-          type: string
         name:
           type: string
         availableOnEnv:
@@ -2214,8 +2208,6 @@ components:
     PdServiceDto:
       type: object
       properties:
-        id:
-          type: string
         name:
           type: string
         branch:
@@ -2226,12 +2218,8 @@ components:
           type: string
         createdAt:
           $ref: "#/components/schemas/Instant"
-        environmentIds:
-          type: array
-          items:
-            type: string
         environmentNames:
-          description: "The names of environmentIds, in the same order."
+          description: "The environments the service is linked into."
           type: array
           items:
             type: string
@@ -2355,8 +2343,6 @@ components:
     RedeployResponse:
       type: object
       properties:
-        applicationId:
-          type: string
         applicationName:
           type: string
         environmentId:
@@ -2452,8 +2438,6 @@ components:
     RetireResponse:
       type: object
       properties:
-        applicationId:
-          type: string
         applicationName:
           type: string
         environmentId:
@@ -2469,8 +2453,6 @@ components:
     RetirementResponse:
       type: object
       properties:
-        applicationId:
-          type: string
         applicationName:
           type: string
         environmentId:
@@ -2504,8 +2486,6 @@ components:
     RollbackResponse:
       type: object
       properties:
-        applicationId:
-          type: string
         applicationName:
           type: string
         environmentId:

@@ -51,7 +51,6 @@ type RemovedArtifactDTO struct {
 type DecommissionDTO struct {
 	ID               string               `json:"id"`
 	ApplicationName  string               `json:"applicationName"`
-	EnvironmentID    *string              `json:"environmentId"`
 	EnvironmentName  *string              `json:"environmentName"`
 	Actor            *string              `json:"actor"`
 	DecommissionedAt time.Time            `json:"decommissionedAt"`
@@ -199,7 +198,6 @@ func (s *Service) ListDecommissions(ctx context.Context, applicationID string) (
 		out = append(out, DecommissionDTO{
 			ID:               r.ID,
 			ApplicationName:  r.ApplicationName,
-			EnvironmentID:    r.EnvironmentID,
 			EnvironmentName:  store.NameOf(names, r.EnvironmentID),
 			Actor:            r.Actor,
 			DecommissionedAt: r.DecommissionedAt.UTC(),

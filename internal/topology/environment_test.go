@@ -533,7 +533,7 @@ func TestDeleteTakesTheLinksIntoItAndLeavesTheServiceItself(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(svcs) != 1 || len(svcs[0].EnvironmentIDs) != 1 || svcs[0].EnvironmentIDs[0] != kept.ID {
+	if len(svcs) != 1 || len(svcs[0].EnvironmentNames) != 1 || svcs[0].EnvironmentNames[0] != kept.Name {
 		t.Fatalf("services = %+v", svcs)
 	}
 }

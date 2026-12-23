@@ -46,7 +46,6 @@ type StartResponse struct {
 
 // RedeployResponse is returned by POST /redeploy.
 type RedeployResponse struct {
-	ApplicationID         string   `json:"applicationId"`
 	ApplicationName       string   `json:"applicationName"`
 	EnvironmentID         string   `json:"environmentId"`
 	EnvironmentName       *string  `json:"environmentName"`
@@ -65,7 +64,6 @@ type RollbackRequest struct {
 
 // RollbackResponse is returned by POST /rollback.
 type RollbackResponse struct {
-	ApplicationID   string  `json:"applicationId"`
 	ApplicationName string  `json:"applicationName"`
 	EnvironmentID   string  `json:"environmentId"`
 	EnvironmentName *string `json:"environmentName"`
@@ -76,7 +74,6 @@ type RollbackResponse struct {
 
 // RetireResponse is returned by POST /retire.
 type RetireResponse struct {
-	ApplicationID   string  `json:"applicationId"`
 	ApplicationName string  `json:"applicationName"`
 	EnvironmentID   string  `json:"environmentId"`
 	EnvironmentName *string `json:"environmentName"`
@@ -87,7 +84,6 @@ type RetireResponse struct {
 
 // DecommissionResponse is returned by POST /decommission.
 type DecommissionResponse struct {
-	ApplicationID       string                  `json:"applicationId"`
 	ApplicationName     string                  `json:"applicationName"`
 	EnvironmentID       string                  `json:"environmentId"`
 	EnvironmentName     *string                 `json:"environmentName"`
@@ -312,7 +308,6 @@ func (e *Engine) Redeploy(ctx context.Context, applicationID string) (RedeployRe
 		})
 	})
 	return RedeployResponse{
-		ApplicationID:         applicationID,
 		ApplicationName:       appName,
 		EnvironmentID:         *envID,
 		EnvironmentName:       &tier.Name,
@@ -437,7 +432,6 @@ func (e *Engine) Rollback(ctx context.Context, applicationID string, req *Rollba
 		})
 	}
 	return RollbackResponse{
-		ApplicationID:   applicationID,
 		ApplicationName: appName,
 		EnvironmentID:   tier.ID,
 		EnvironmentName: &tier.Name,
@@ -507,7 +501,6 @@ func (e *Engine) Retire(ctx context.Context, applicationID, actor string) (Retir
 		e.executeRetire(wctx, appName, tier, svcName, depID, actor, access)
 	})
 	return RetireResponse{
-		ApplicationID:   applicationID,
 		ApplicationName: appName,
 		EnvironmentID:   tier.ID,
 		EnvironmentName: &tier.Name,
@@ -747,7 +740,6 @@ func (e *Engine) Decommission(ctx context.Context, applicationID string, askedRe
 	})
 
 	return DecommissionResponse{
-		ApplicationID:       applicationID,
 		ApplicationName:     appName,
 		EnvironmentID:       deref(envID),
 		EnvironmentName:     e.environmentName(ctx, envID),

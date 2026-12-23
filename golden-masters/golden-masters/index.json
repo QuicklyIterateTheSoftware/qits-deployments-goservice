@@ -345,7 +345,6 @@
             "ids": [
               "$.deploymentRequests[*].id",
               "$.deploymentRequests[*].environmentId",
-              "$.deploymentRequests[*].projectId",
               "$.deploymentRequests[*].deploymentId"
             ],
             "instants": [
@@ -609,7 +608,6 @@
             ],
             "instants": [],
             "strings": [
-              "$.applicationId",
               "$.applicationName",
               "$.removedArtifacts[*].name",
               "$.environmentName"
@@ -628,8 +626,7 @@
           "file": "a-retired-application-asked-for-by-its-name/listDecommissions.json",
           "frozen": {
             "ids": [
-              "$.decommissions[*].id",
-              "$.decommissions[*].environmentId"
+              "$.decommissions[*].id"
             ],
             "instants": [
               "$.decommissions[*].decommissionedAt"
@@ -673,9 +670,7 @@
           "status": 200,
           "file": "a-service-linked-into-an-environment/listEnvironmentLinks.json",
           "frozen": {
-            "ids": [
-              "$.services[*].id"
-            ],
+            "ids": [],
             "instants": [],
             "strings": [
               "$.services[*].name"
@@ -690,10 +685,7 @@
           "status": 200,
           "file": "a-service-linked-into-an-environment/listServices.json",
           "frozen": {
-            "ids": [
-              "$.services[*].id",
-              "$.services[*].environmentIds[*]"
-            ],
+            "ids": [],
             "instants": [
               "$.services[*].createdAt"
             ],
@@ -718,10 +710,7 @@
           "status": 200,
           "file": "a-service-linked-into-an-environment/upsertService.json",
           "frozen": {
-            "ids": [
-              "$.service.id",
-              "$.service.environmentIds[*]"
-            ],
+            "ids": [],
             "instants": [
               "$.service.createdAt"
             ],
@@ -759,7 +748,6 @@
             ],
             "instants": [],
             "strings": [
-              "$.applicationId",
               "$.applicationName",
               "$.services[*]",
               "$.environmentName"
@@ -786,7 +774,6 @@
             ],
             "instants": [],
             "strings": [
-              "$.applicationId",
               "$.applicationName",
               "$.serviceName",
               "$.environmentName"
@@ -814,8 +801,7 @@
           "file": "an-application-decommissioned-with-its-artifacts-purged/listDecommissions.json",
           "frozen": {
             "ids": [
-              "$.decommissions[*].id",
-              "$.decommissions[*].environmentId"
+              "$.decommissions[*].id"
             ],
             "instants": [
               "$.decommissions[*].decommissionedAt"
@@ -1059,7 +1045,6 @@
             ],
             "instants": [],
             "strings": [
-              "$.applicationId",
               "$.applicationName",
               "$.services[*]",
               "$.environmentName"
@@ -1104,7 +1089,6 @@
             ],
             "instants": [],
             "strings": [
-              "$.applicationId",
               "$.applicationName",
               "$.serviceName",
               "$.environmentName"
@@ -1204,7 +1188,6 @@
             ],
             "instants": [],
             "strings": [
-              "$.applicationId",
               "$.applicationName",
               "$.environmentName"
             ],
@@ -1245,7 +1228,6 @@
             ],
             "instants": [],
             "strings": [
-              "$.applicationId",
               "$.applicationName",
               "$.removedArtifacts[*].name",
               "$.environmentName"
@@ -1280,7 +1262,6 @@
             ],
             "instants": [],
             "strings": [
-              "$.applicationId",
               "$.applicationName",
               "$.removedArtifacts[*].name",
               "$.environmentName"

@@ -22,7 +22,7 @@ func TestRegisteringAServiceForTheFirstTimeIsCreatedAndASecondUpsertUpdates(t *t
 		t.Fatalf("first upsert = created %v err %v", created, err)
 	}
 	if first.Name != "svc-new" || *first.Branch != "feature/x" || !first.AvailableOnEnv || *first.HealthPath != "/new/q/health/ready" ||
-		len(first.EnvironmentIDs) != 1 || first.EnvironmentIDs[0] != env.ID || first.CreatedAt.Location().String() != "UTC" {
+		len(first.EnvironmentNames) != 1 || first.EnvironmentNames[0] != env.Name || first.CreatedAt.Location().String() != "UTC" {
 		t.Fatalf("first = %+v", first)
 	}
 
@@ -30,14 +30,14 @@ func TestRegisteringAServiceForTheFirstTimeIsCreatedAndASecondUpsertUpdates(t *t
 	if err != nil || created {
 		t.Fatalf("second upsert = created %v err %v", created, err)
 	}
-	if second.ID != first.ID {
-		t.Fatalf("the same name updates the same row: %s != %s", second.ID, first.ID)
+	if !second.CreatedAt.Equal(first.CreatedAt) {
+		t.Fatalf("the same name updates the same row: %s != %s", second.CreatedAt, first.CreatedAt)
 	}
 	if second.Branch != nil || second.HealthPath != nil || second.AvailableOnEnv {
 		t.Fatalf("blank branch and health path clear them: %+v", second)
 	}
-	if second.EnvironmentIDs == nil || len(second.EnvironmentIDs) != 0 {
-		t.Fatalf("an empty link set unlinks everywhere: %#v", second.EnvironmentIDs)
+	if second.EnvironmentNames == nil || len(second.EnvironmentNames) != 0 {
+		t.Fatalf("an empty link set unlinks everywhere: %#v", second.EnvironmentNames)
 	}
 }
 
@@ -51,19 +51,19 @@ func TestTheLinkSetIsReplacedRatherThanMergedAndDeduplicated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(dto.EnvironmentIDs) != 1 {
-		t.Fatalf("naming an environment twice states the link once: %v", dto.EnvironmentIDs)
+	if len(dto.EnvironmentNames) != 1 {
+		t.Fatalf("naming an environment twice states the link once: %v", dto.EnvironmentNames)
 	}
 	dto, _, err = s.UpsertService(ctx, "svc-replace", UpsertServiceRequest{EnvironmentIDs: []string{b.ID}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(dto.EnvironmentIDs) != 1 || dto.EnvironmentIDs[0] != b.ID {
-		t.Fatalf("links = %v", dto.EnvironmentIDs)
+	if len(dto.EnvironmentNames) != 1 || dto.EnvironmentNames[0] != b.Name {
+		t.Fatalf("links = %v", dto.EnvironmentNames)
 	}
 	linksA, _ := s.ListEnvironmentLinks(ctx, a.ID)
 	linksB, _ := s.ListEnvironmentLinks(ctx, b.ID)
-	if len(linksA) != 0 || len(linksB) != 1 || linksB[0].ID != dto.ID {
+	if len(linksA) != 0 || len(linksB) != 1 || linksB[0].Name != dto.Name {
 		t.Fatalf("links a=%+v b=%+v", linksA, linksB)
 	}
 }
@@ -114,10 +114,10 @@ func TestTheCatalogueIsFlatAndCarriesAServiceThatRunsNowhere(t *testing.T) {
 	for _, svc := range svcs {
 		byName[svc.Name] = svc
 	}
-	if l := byName["svc-flat-linked"].EnvironmentIDs; len(l) != 1 || l[0] != env.ID {
+	if l := byName["svc-flat-linked"].EnvironmentNames; len(l) != 1 || l[0] != env.Name {
 		t.Fatalf("linked = %+v", byName["svc-flat-linked"])
 	}
-	if l := byName["svc-flat-unlinked"].EnvironmentIDs; l == nil || len(l) != 0 {
+	if l := byName["svc-flat-unlinked"].EnvironmentNames; l == nil || len(l) != 0 {
 		t.Fatalf("unlinked carries [] not null: %#v", l)
 	}
 }

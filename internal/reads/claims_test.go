@@ -130,7 +130,7 @@ func TestAFailedPurgeAndItsRetryReadBackAsTwoRunsOldestFirst(t *testing.T) {
 		t.Fatalf("got %+v", got)
 	}
 	for _, d := range got {
-		if d.ApplicationName != "history-a" || *d.EnvironmentID != tier || *d.Actor != "operator" || d.ID == "" || d.DecommissionedAt.Location() != time.UTC {
+		if d.ApplicationName != "history-a" || *d.Actor != "operator" || d.ID == "" || d.DecommissionedAt.Location() != time.UTC {
 			t.Fatalf("row = %+v", d)
 		}
 	}
@@ -175,7 +175,7 @@ func TestARunOfTheSameNameOnAnotherTierIsNotListed(t *testing.T) {
 		t.Fatalf("tier = %+v %v", got, err)
 	}
 	got, err = s.ListDecommissions(context.Background(), other+":history-tiers")
-	if err != nil || len(got) != 1 || *got[0].EnvironmentID != other {
+	if err != nil || len(got) != 1 {
 		t.Fatalf("other = %+v %v", got, err)
 	}
 }
