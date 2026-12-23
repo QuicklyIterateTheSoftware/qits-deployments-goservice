@@ -285,6 +285,7 @@ func allStateNames() map[string]bool {
 		"an application name without its environment":                true,
 		"the egress grants of one application":                       true,
 		"an application with declared endpoints":                     true,
+		"a published port waiting for a person":                      true,
 	}
 }
 
@@ -743,6 +744,11 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 			if err := q.UpsertEndpoint(ctx, ep); err != nil {
 				t.Fatal(err)
 			}
+			if ep.Deployed {
+				if err := q.DecideEndpoint(ctx, store.DecideEndpointParams{EndpointID: ep.ID, Approved: true, DecidedBy: "a-person", DecidedAt: now}); err != nil {
+					t.Fatal(err)
+				}
+			}
 		}
 		if err := q.UpsertEndpointDeclaration(ctx, store.UpsertEndpointDeclarationParams{
 			ApplicationName: "contract-other", Version: "2026.1.1", Endpoints: []byte("[]"), ReadAt: now,
@@ -751,6 +757,15 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 			t.Fatal(err)
 		}
 		return map[string]string{}, false
+
+	case "a published port waiting for a person":
+		envID := seedEnv("dev", true)
+		id := ids.New().String()
+		if err := q.UpsertEndpoint(ctx, store.UpsertEndpointParams{ID: id, EnvironmentID: envID, ProjectSlug: "contract", ApplicationName: "contract-app",
+			Kind: "port", Target: "27812/udp", Cookies: []string{}, DeclaredAt: now}); err != nil {
+			t.Fatal(err)
+		}
+		return map[string]string{"id": id}, false
 
 	case "a public claim table with one claim":
 		envID := seedEnv("dev", true)

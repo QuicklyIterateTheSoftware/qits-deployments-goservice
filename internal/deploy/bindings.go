@@ -165,7 +165,7 @@ func (e *Engine) refuseInTiers(ctx context.Context, in ReleaseInput, appName str
 	ctx, done := outlivingStop(ctx)
 	defer done()
 	for _, tier := range tiers {
-		depID, queued := e.queueForTier(ctx, unheld, appName, tier, s, commitSha, variant)
+		depID, queued := e.queueForTier(ctx, unheld, appName, tier, s, commitSha, variant, nil)
 		if !queued || depID == "" {
 			continue
 		}

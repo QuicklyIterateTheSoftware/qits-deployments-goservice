@@ -73,16 +73,15 @@ func (f *fakeIdp) validator() *auth.Validator {
 // mint signs a token for subject with groups, addressed to audience.
 func (f *fakeIdp) mint(t *testing.T, subject, audience string, groups ...string) string {
 	t.Helper()
-	claims := auth.Claims{
-		RegisteredClaims: jwt.RegisteredClaims{
-			Subject:   subject,
-			Issuer:    f.issuer,
-			Audience:  jwt.ClaimStrings{audience},
-			ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
-			IssuedAt:  jwt.NewNumericDate(time.Now()),
-		},
-		Groups: groups,
-	}
+	return f.mintAs(t, auth.Claims{RegisteredClaims: jwt.RegisteredClaims{Subject: subject, Audience: jwt.ClaimStrings{audience}}, Groups: groups})
+}
+
+// mintAs signs a token with these claims. The issuer and the times are its own.
+func (f *fakeIdp) mintAs(t *testing.T, claims auth.Claims) string {
+	t.Helper()
+	claims.Issuer = f.issuer
+	claims.IssuedAt = jwt.NewNumericDate(time.Now())
+	claims.ExpiresAt = jwt.NewNumericDate(time.Now().Add(time.Hour))
 	tok := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
 	tok.Header["kid"] = "k1"
 	s, err := tok.SignedString(f.key)
@@ -196,6 +195,7 @@ func newHarness(t *testing.T, pool *db.Pool, validator *auth.Validator, disableA
 	driver := swarm.NewDriver(swarm.Config{}, runner)
 	split := &fakeSplitChecker{result: map[string]any{"passed": true}}
 	hosts := &fakeHostChecker{}
+	endpointsSvc := &endpoints.Service{Pool: pool}
 	h := &Handlers{
 		Validator:    validator,
 		DisableAuth:  disableAuth,
@@ -204,10 +204,10 @@ func newHarness(t *testing.T, pool *db.Pool, validator *auth.Validator, disableA
 		Reads:        &reads.Service{Pool: pool},
 		HostChecker:  hosts,
 		SplitChecker: split,
-		Deploy:       deploy.NewEngine(&deploy.Engine{Pool: pool, PlatformDomain: "example.test"}),
+		Deploy:       deploy.NewEngine(&deploy.Engine{Pool: pool, Endpoints: endpointsSvc, PlatformDomain: "example.test"}),
 		Egress:       &egress.Service{Pool: pool},
 		PublicClaims: &publicclaims.Service{Pool: pool},
-		Endpoints:    &endpoints.Service{Pool: pool},
+		Endpoints:    endpointsSvc,
 		Driver:       driver,
 	}
 	mux, _ := h.RouteSet()

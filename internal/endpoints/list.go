@@ -23,13 +23,17 @@ type Shown struct {
 	Target          string   `json:"target"`
 	Cookies         []string `json:"cookies"`
 	Deployed        bool     `json:"deployed"`
-	// Refused is why the application does not have it, null when it does or will once deployed.
+	// State is a person's answer: Waiting, Approved or Refused.
+	State     string     `json:"state"`
+	DecidedBy *string    `json:"decidedBy"`
+	DecidedAt *time.Time `json:"decidedAt"`
+	// Refused is why the application does not have it, null when nothing but the approval is missing.
 	Refused    *string   `json:"refused"`
 	DeclaredAt time.Time `json:"declaredAt"`
 }
 
-// RefusedFile is an application whose last release has an endpoints.yml that declares nothing,
-// since it is invalid or could not be read.
+// RefusedFile is an application whose last release has an endpoints.yml that is invalid or could not
+// be read. The application keeps the endpoints it had.
 type RefusedFile struct {
 	ApplicationName string    `json:"applicationName"`
 	Version         string    `json:"version"`
@@ -46,9 +50,15 @@ func (s *Service) List(ctx context.Context) (List, error) {
 		return List{}, err
 	}
 	for _, r := range rows {
+		decidedAt := r.DecidedAt
+		if decidedAt != nil {
+			utc := decidedAt.UTC()
+			decidedAt = &utc
+		}
 		out.Endpoints = append(out.Endpoints, Shown{
 			ID: r.ID, EnvironmentName: r.EnvironmentName, ProjectSlug: r.ProjectSlug, ApplicationName: r.ApplicationName,
-			Kind: r.Kind, Target: r.Target, Cookies: r.Cookies, Deployed: r.Deployed, Refused: r.Refused, DeclaredAt: r.DeclaredAt.UTC(),
+			Kind: r.Kind, Target: r.Target, Cookies: r.Cookies, Deployed: r.Deployed,
+			State: stateOf(r), DecidedBy: r.DecidedBy, DecidedAt: decidedAt, Refused: r.Refused, DeclaredAt: r.DeclaredAt.UTC(),
 		})
 	}
 	refused, err := q.ListRefusedEndpointDeclarations(ctx)

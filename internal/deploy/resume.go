@@ -217,11 +217,11 @@ func (e *Engine) deployAgain(ctx context.Context, r store.PdDeployment) {
 		return
 	}
 	e.log().Info("deploying again what a restart interrupted before it reached swarm", "application", r.ApplicationName, "version", job.version, "deployment", r.ID)
-	if deref(job.reqRow.DeclaredVariants) != "" && deref(job.reqRow.DeploymentID) == r.ID && !job.reqRow.DeployHold {
+	if deref(job.reqRow.DeclaredVariants) != "" && deref(job.reqRow.DeploymentID) == r.ID && !job.reqRow.DeployHold && job.reqRow.WaitingEndpoints == nil {
 		// Its variants come after it and have no rows yet, so the whole release runs again, on new
 		// rows. Nothing is announced: the new rows speak for the release. Not so for a release that
-		// is held for approval: each of its variants has a request of its own, which a person
-		// approves, so only the approved row is deployed again.
+		// was held, for approval or for a port: each of its variants has a request of its own by
+		// then, so only the approved row is deployed again.
 		now, detail := time.Now().UTC(), interruptedBecause("its release is deployed again with its variants")
 		if err := q.UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{ID: r.ID, Status: "FAILED", Detail: &detail, FinishedAt: &now, Interrupted: true}); err != nil {
 			return
@@ -243,9 +243,10 @@ func (e *Engine) deployAgain(ctx context.Context, r store.PdDeployment) {
 }
 
 // replacesActive reports whether a row is a redeploy or rollback of what is live: it has no request
-// of its own, and the live deployment is the older row. Its version may be the older one on purpose.
+// of its own, except one it was held under, and the live deployment is the older row. Its version may
+// be the older one on purpose.
 func (e *Engine) replacesActive(ctx context.Context, r store.PdDeployment) bool {
-	if _, err := store.New(e.Pool).FindDeploymentRequestByDeploymentID(ctx, &r.ID); !errors.Is(err, pgx.ErrNoRows) {
+	if req, err := store.New(e.Pool).FindDeploymentRequestByDeploymentID(ctx, &r.ID); !errors.Is(err, pgx.ErrNoRows) && req.ReplacesDeploymentID == nil {
 		return false
 	}
 	active, err := e.lastActive(ctx, r.ApplicationName, deref(r.EnvironmentID), r.ID)

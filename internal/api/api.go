@@ -35,6 +35,7 @@ var (
 	RolesOpsSy      = []string{"qits:admin", "qits:admin-agent", "qits:desk-admin", "qits:desk", "qits:system"}
 	RolesOpsAgent   = []string{"qits:admin", "qits:admin-agent", "qits:desk-admin", "qits:desk", "qits:agent"}
 	RolesOpsAgentSy = []string{"qits:admin", "qits:admin-agent", "qits:desk-admin", "qits:desk", "qits:agent", "qits:system"}
+	RolesPerson     = []string{"qits:admin", "qits:admin-agent"} // and requirePerson
 	RolesSettingsRd = []string{"qits:admin", "qits:admin-agent", "qits:desk-admin", "qits:system", "qits:agent"}
 	RolesSettingsWr = []string{"qits:admin", "qits:system"}
 	RolesClaims     = []string{"qits:system", "qits:agent"}
@@ -432,7 +433,7 @@ func (h *Handlers) Register(mux RouteMux) map[string]bool {
 		})
 
 		reg("POST /deployments/api/deployment-requests/{id}/approve", RolesOpsAgent, false, func(w http.ResponseWriter, r *http.Request) error {
-			res, err := h.Deploy.ApproveRequest(r.Context(), r.PathValue("id"), actorStr(r.Context()))
+			res, err := h.Deploy.ApproveRequest(r.Context(), r.PathValue("id"), deciderFrom(r.Context()))
 			if err != nil {
 				return err
 			}
@@ -451,7 +452,7 @@ func (h *Handlers) Register(mux RouteMux) map[string]bool {
 			if body.Note != nil {
 				note = *body.Note
 			}
-			res, err := h.Deploy.DeclineRequest(r.Context(), r.PathValue("id"), note, actorStr(r.Context()))
+			res, err := h.Deploy.DeclineRequest(r.Context(), r.PathValue("id"), note, deciderFrom(r.Context()))
 			if err != nil {
 				return err
 			}
@@ -614,6 +615,23 @@ func (h *Handlers) Register(mux RouteMux) map[string]bool {
 			domain.WriteJSON(w, http.StatusOK, list)
 			return nil
 		})
+
+		for verb, approve := range map[string]bool{"approve": true, "refuse": false} {
+			reg("POST /deployments/api/endpoints/{id}/"+verb, RolesPerson, false, func(w http.ResponseWriter, r *http.Request) error {
+				if err := requirePerson(r.Context()); err != nil {
+					return err
+				}
+				res, err := h.Endpoints.Decide(r.Context(), r.PathValue("id"), approve, actorStr(r.Context()))
+				if err != nil {
+					return err
+				}
+				if h.Deploy != nil {
+					h.Deploy.Enqueue(h.Deploy.SettlePortHolds)
+				}
+				domain.WriteJSON(w, http.StatusOK, res)
+				return nil
+			})
+		}
 	}
 
 	if h.Driver != nil {

@@ -8,6 +8,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -60,6 +61,11 @@ func newRoleIdp(t testing.TB) (*auth.Validator, func(t *testing.T, roles ...stri
 	})
 	return &auth.Validator{IdpURL: srv.URL}, func(t *testing.T, roles ...string) string {
 		t.Helper()
+		// The roles of a person come with a person's sign-in, which some operations ask for.
+		credential := ""
+		if !slices.ContainsFunc(roles, func(r string) bool { return r != "qits:admin" && r != "qits:admin-agent" }) {
+			credential = "cli"
+		}
 		token := jwt.NewWithClaims(jwt.SigningMethodRS256, auth.Claims{
 			RegisteredClaims: jwt.RegisteredClaims{
 				Subject:   "caller",
@@ -67,7 +73,8 @@ func newRoleIdp(t testing.TB) (*auth.Validator, func(t *testing.T, roles ...stri
 				Audience:  jwt.ClaimStrings{auth.Audience},
 				ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
 			},
-			Groups: roles,
+			Groups:         roles,
+			CredentialType: credential,
 		})
 		token.Header["kid"] = "k1"
 		signed, err := token.SignedString(key)

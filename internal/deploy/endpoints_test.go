@@ -16,8 +16,20 @@ import (
 
 const endpointsPath = ".config/qits/endpoints.yml"
 
-// declares ships app@version of project. entries are the lines of endpoints.yml, "" for no file.
+// declares ships app@version of project, and a person approves its ports. entries are the lines of
+// endpoints.yml, "" for no file.
 func (h *harness) declares(app, version, project, deployment, entries string) {
+	h.t.Helper()
+	h.ships(app, version, project, deployment, entries)
+	for _, e := range h.listed().Endpoints {
+		if e.ApplicationName == app && e.Kind == endpoints.Port && e.State == endpoints.Waiting {
+			h.answer(app, e.Target, true)
+		}
+	}
+}
+
+// ships is declares without anybody who approves.
+func (h *harness) ships(app, version, project, deployment, entries string) {
 	h.t.Helper()
 	h.spec(version, "routes: /"+app+"\n"+deployment)
 	if entries == "" {
@@ -56,10 +68,12 @@ func (h *harness) wantHas(want string) {
 	}
 }
 
+// wantActive wants app live with inDetail reported, or nothing but what waits for a person.
 func (h *harness) wantActive(app, inDetail string) {
 	h.t.Helper()
 	d := h.deployments(app)[0]
-	if d.Status != "ACTIVE" || inDetail == "" && d.Detail != nil || !strings.Contains(deref(d.Detail), inDetail) {
+	nothing := d.Detail == nil || strings.HasPrefix(*d.Detail, "[endpoints waiting for")
+	if d.Status != "ACTIVE" || inDetail == "" && !nothing || !strings.Contains(deref(d.Detail), inDetail) {
 		h.t.Fatalf("%s: %s %q, want ACTIVE with %q", app, d.Status, deref(d.Detail), inDetail)
 	}
 }
@@ -143,17 +157,18 @@ func TestAPortAServicePublishesWithoutDeclaringItIsTaken(t *testing.T) {
 	})
 	h.declares("two", "1.0.1", "proj-1", "publishes: 47812:1/udp\n", "  - port: 47812/udp\n")
 	d := h.deployments("two")[0]
-	const reason = "47812/udp is already published by the service dev-gateway, and a port has one service"
+	const reason = "47812/udp is already published by gateway of the project qits in dev, and a port has one service"
 	if d.Status != "FAILED" || !strings.Contains(deref(d.Detail), reason) || !strings.Contains(deref(d.Detail), "already in use") {
 		t.Fatalf("%s %s", d.Status, deref(d.Detail))
 	}
 	h.docker.setScript(nil)
 	h.e.Endpoints.Reconcile(h.ctx)
+	h.wantHas("gateway 47812/udp")
 	list := h.listed().Endpoints
-	if len(list) != 1 || list[0].Deployed || deref(list[0].Refused) != reason {
-		t.Fatalf("%+v", list)
+	if two := list[slices.IndexFunc(list, func(e endpoints.Shown) bool { return e.ApplicationName == "two" })]; two.Deployed || two.Refused == nil {
+		t.Fatalf("%+v", two)
 	}
-	// The service that publishes it can declare it.
+	// The service that publishes it can declare it, which is no other endpoint.
 	h.declares("gateway", "1.0.2", "qits", "publishes: 47812:47812/udp\n", "  - port: 47812/udp\n")
 	h.wantHas("gateway 47812/udp")
 }
@@ -162,7 +177,7 @@ func TestAPortThatIsNotPublishedIsRefusedAlone(t *testing.T) {
 	h := newHarness(t)
 	h.declares("one", "1.0.0", "proj-1", "publishes: 27812:1/tcp\n", "  - port: 27812/udp\n"+joinPath)
 	h.wantActive("one", "27812/udp matches no `publishes:` entry of the same release's deployments.yml: it publishes 27812/tcp")
-	h.wantHas("one /join")
+	h.wantHas("one /join, one 27812/tcp") // the published port is an endpoint without the file saying so
 }
 
 func TestAnInvalidFileIsReportedAndDeploysAllTheSame(t *testing.T) {
@@ -293,14 +308,6 @@ func TestTheFileChangesNothingOfTheDeployedService(t *testing.T) {
 		h.wantActive("one", "")
 		got = append(got, h.withoutIDs("one"))
 		if entries == "" {
-			if l := h.listed(); len(l.Endpoints)+len(l.Refused) != 0 {
-				t.Fatalf("%+v", l)
-			}
-			for _, c := range h.docker.callsLike("service", "inspect") {
-				if strings.Contains(strings.Join(c, " "), "EndpointSpec") {
-					t.Fatal("docker was asked for the ports of a service without the file")
-				}
-			}
 			// The same first deployment again, in the same environment.
 			if _, err := h.pool.Exec(h.ctx, "TRUNCATE pd_deployment, pd_deployment_request, pd_deployment_access"); err != nil {
 				t.Fatal(err)

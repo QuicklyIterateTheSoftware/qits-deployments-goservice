@@ -10,6 +10,30 @@ import (
 	"time"
 )
 
+const decideEndpoint = `-- name: DecideEndpoint :exec
+INSERT INTO pd_endpoint_decision (endpoint_id, approved, decided_by, decided_at)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT (endpoint_id) DO UPDATE
+    SET approved = excluded.approved, decided_by = excluded.decided_by, decided_at = excluded.decided_at
+`
+
+type DecideEndpointParams struct {
+	EndpointID string
+	Approved   bool
+	DecidedBy  string
+	DecidedAt  time.Time
+}
+
+func (q *Queries) DecideEndpoint(ctx context.Context, arg DecideEndpointParams) error {
+	_, err := q.db.Exec(ctx, decideEndpoint,
+		arg.EndpointID,
+		arg.Approved,
+		arg.DecidedBy,
+		arg.DecidedAt,
+	)
+	return err
+}
+
 const deleteEndpoints = `-- name: DeleteEndpoints :exec
 DELETE FROM pd_endpoint WHERE id = ANY($1::text[])
 `
@@ -124,6 +148,7 @@ func (q *Queries) ListEndpointPlaces(ctx context.Context) ([]ListEndpointPlacesR
 const listEndpoints = `-- name: ListEndpoints :many
 SELECT p.id, p.environment_id, e.name AS environment_name, p.project_slug, p.application_name, p.kind,
        p.target, p.cookies, p.deployed, p.refused, p.declared_at,
+       d.approved, d.decided_by, d.decided_at,
        EXISTS (
            SELECT 1
            FROM (SELECT status, finished_at FROM pd_deployment n
@@ -132,6 +157,7 @@ SELECT p.id, p.environment_id, e.name AS environment_name, p.project_slug, p.app
            WHERE newest.status = 'DECOMMISSIONED' AND newest.finished_at > p.declared_at) AS retired
 FROM pd_endpoint p
 JOIN pd_environment e ON e.id = p.environment_id
+LEFT JOIN pd_endpoint_decision d ON d.endpoint_id = p.id
 ORDER BY e.name, p.project_slug, p.application_name, p.kind, p.target, p.cookies, p.id
 `
 
@@ -147,6 +173,9 @@ type ListEndpointsRow struct {
 	Deployed        bool
 	Refused         *string
 	DeclaredAt      time.Time
+	Approved        *bool
+	DecidedBy       *string
+	DecidedAt       *time.Time
 	Retired         bool
 }
 
@@ -172,6 +201,9 @@ func (q *Queries) ListEndpoints(ctx context.Context) ([]ListEndpointsRow, error)
 			&i.Deployed,
 			&i.Refused,
 			&i.DeclaredAt,
+			&i.Approved,
+			&i.DecidedBy,
+			&i.DecidedAt,
 			&i.Retired,
 		); err != nil {
 			return nil, err

@@ -148,7 +148,8 @@ INSERT INTO pd_deployment_request (
     deployment_id, created_at, gate_settled_at, priority, variant,
     deploy_hold, release_request_qualified_id, approved_by, approved_at,
     declined_by, declined_at, declared_variants, hold_issue,
-    hold_issue_resolved_at, repo_name, refusal_announced_at
+    hold_issue_resolved_at, repo_name, refusal_announced_at,
+    waiting_endpoints, replaces_deployment_id
 )
 VALUES (
     $1, $2, $3, $4, $5,
@@ -156,14 +157,15 @@ VALUES (
     $11, $12, $13, $14, $15,
     $16, $17, $18, $19,
     $20, $21, $22, $23,
-    $24, $25, $26
+    $24, $25, $26,
+    $27, $28
 )
 RETURNING id, causation_id, application_name, version, environment_id,
           package_name, repo_id, project_id, quality_gate, gate_detail,
           deployment_id, created_at, gate_settled_at, seq, priority, variant,
           deploy_hold, release_request_qualified_id, approved_by, approved_at,
           declined_by, declined_at, declared_variants, hold_issue,
-          hold_issue_resolved_at, repo_name, refusal_announced_at;
+          hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id;
 
 -- name: GetDeploymentRequestByID :one
 SELECT id, causation_id, application_name, version, environment_id,
@@ -171,7 +173,7 @@ SELECT id, causation_id, application_name, version, environment_id,
        deployment_id, created_at, gate_settled_at, seq, priority, variant,
        deploy_hold, release_request_qualified_id, approved_by, approved_at,
        declined_by, declined_at, declared_variants, hold_issue,
-       hold_issue_resolved_at, repo_name, refusal_announced_at
+       hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id
 FROM pd_deployment_request
 WHERE id = $1;
 
@@ -181,7 +183,7 @@ SELECT id, causation_id, application_name, version, environment_id,
        deployment_id, created_at, gate_settled_at, seq, priority, variant,
        deploy_hold, release_request_qualified_id, approved_by, approved_at,
        declined_by, declined_at, declared_variants, hold_issue,
-       hold_issue_resolved_at, repo_name, refusal_announced_at
+       hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id
 FROM pd_deployment_request
 WHERE id = $1
 FOR UPDATE;
@@ -192,7 +194,7 @@ SELECT id, causation_id, application_name, version, environment_id,
        deployment_id, created_at, gate_settled_at, seq, priority, variant,
        deploy_hold, release_request_qualified_id, approved_by, approved_at,
        declined_by, declined_at, declared_variants, hold_issue,
-       hold_issue_resolved_at, repo_name, refusal_announced_at
+       hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id
 FROM pd_deployment_request
 WHERE environment_id = $1
   AND ($2::text = '' OR application_name = $2)
@@ -204,7 +206,7 @@ SELECT id, causation_id, application_name, version, environment_id,
        deployment_id, created_at, gate_settled_at, seq, priority, variant,
        deploy_hold, release_request_qualified_id, approved_by, approved_at,
        declined_by, declined_at, declared_variants, hold_issue,
-       hold_issue_resolved_at, repo_name, refusal_announced_at
+       hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id
 FROM pd_deployment_request
 WHERE project_id = ANY($1::text[])
 ORDER BY seq DESC;
@@ -215,7 +217,7 @@ SELECT id, causation_id, application_name, version, environment_id,
        deployment_id, created_at, gate_settled_at, seq, priority, variant,
        deploy_hold, release_request_qualified_id, approved_by, approved_at,
        declined_by, declined_at, declared_variants, hold_issue,
-       hold_issue_resolved_at, repo_name, refusal_announced_at
+       hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id
 FROM pd_deployment_request
 WHERE repo_id = $1 AND version = $2
   AND ($3::bool OR variant IS NULL)
@@ -227,7 +229,7 @@ SELECT id, causation_id, application_name, version, environment_id,
        deployment_id, created_at, gate_settled_at, seq, priority, variant,
        deploy_hold, release_request_qualified_id, approved_by, approved_at,
        declined_by, declined_at, declared_variants, hold_issue,
-       hold_issue_resolved_at, repo_name, refusal_announced_at
+       hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id
 FROM pd_deployment_request
 WHERE release_request_qualified_id = $1
 ORDER BY seq ASC
@@ -254,7 +256,7 @@ SELECT id, causation_id, application_name, version, environment_id,
        deployment_id, created_at, gate_settled_at, seq, priority, variant,
        deploy_hold, release_request_qualified_id, approved_by, approved_at,
        declined_by, declined_at, declared_variants, hold_issue,
-       hold_issue_resolved_at, repo_name, refusal_announced_at
+       hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id
 FROM pd_deployment_request
 WHERE deployment_id = $1
 LIMIT 1;
@@ -265,7 +267,7 @@ SELECT id, causation_id, application_name, version, environment_id,
        deployment_id, created_at, gate_settled_at, seq, priority, variant,
        deploy_hold, release_request_qualified_id, approved_by, approved_at,
        declined_by, declined_at, declared_variants, hold_issue,
-       hold_issue_resolved_at, repo_name, refusal_announced_at
+       hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id
 FROM pd_deployment_request
 WHERE application_name = $1 AND version = $2
 ORDER BY seq DESC
@@ -313,9 +315,9 @@ SELECT id, causation_id, application_name, version, environment_id,
        deployment_id, created_at, gate_settled_at, seq, priority, variant,
        deploy_hold, release_request_qualified_id, approved_by, approved_at,
        declined_by, declined_at, declared_variants, hold_issue,
-       hold_issue_resolved_at, repo_name, refusal_announced_at
+       hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id
 FROM pd_deployment_request
-WHERE deploy_hold = true AND gate_settled_at IS NULL AND quality_gate <> 'MET' AND hold_issue IS NULL
+WHERE (deploy_hold OR waiting_endpoints IS NOT NULL) AND gate_settled_at IS NULL AND quality_gate <> 'MET' AND hold_issue IS NULL
 ORDER BY seq ASC;
 
 -- name: ListOpenHoldIssues :many
@@ -324,7 +326,7 @@ SELECT id, causation_id, application_name, version, environment_id,
        deployment_id, created_at, gate_settled_at, seq, priority, variant,
        deploy_hold, release_request_qualified_id, approved_by, approved_at,
        declined_by, declined_at, declared_variants, hold_issue,
-       hold_issue_resolved_at, repo_name, refusal_announced_at
+       hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id
 FROM pd_deployment_request
 WHERE hold_issue IS NOT NULL AND hold_issue_resolved_at IS NULL
 ORDER BY seq ASC;
@@ -417,3 +419,20 @@ LIMIT 1;
 SELECT count(*)
 FROM pd_decommission
 WHERE application_name = $1 AND decommissioned_at > $2;
+
+-- name: ListRequestsWaitingForEndpoints :many
+-- What is held for a port that nobody has approved, newest first (qits-5003).
+SELECT id, application_name, version, environment_id, deploy_hold, waiting_endpoints, replaces_deployment_id
+FROM pd_deployment_request
+WHERE waiting_endpoints IS NOT NULL AND gate_settled_at IS NULL AND quality_gate <> 'MET'
+ORDER BY seq DESC;
+
+-- name: HoldAgainForEndpoints :many
+-- The same release or redeploy asked for again while it is held keeps its request.
+UPDATE pd_deployment_request
+SET waiting_endpoints = sqlc.arg(waiting_endpoints), gate_detail = sqlc.arg(gate_detail)
+WHERE application_name = sqlc.arg(application_name) AND environment_id = sqlc.arg(environment_id) AND version = sqlc.arg(version)
+  AND replaces_deployment_id IS NOT DISTINCT FROM sqlc.narg(replaces_deployment_id)::varchar
+  AND deploy_hold = sqlc.arg(deploy_hold)
+  AND waiting_endpoints IS NOT NULL AND gate_settled_at IS NULL AND quality_gate <> 'MET'
+RETURNING id;

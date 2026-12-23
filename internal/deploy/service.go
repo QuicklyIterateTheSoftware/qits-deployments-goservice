@@ -100,7 +100,8 @@ type DeploymentRequestDTO struct {
 	CreatedAt                 time.Time  `json:"createdAt"`
 	GateSettledAt             *time.Time `json:"gateSettledAt"`
 	DeploymentStatus          *string    `json:"deploymentStatus"`
-	DeployHold                bool       `json:"deployHold"`
+	DeployHold                bool       `json:"deployHold"`       // held, for whatever reason
+	WaitingEndpoints          []string   `json:"waitingEndpoints"` // the published ports it was held for
 	ReleaseRequestQualifiedID *string    `json:"releaseRequestQualifiedId"`
 	ApprovedBy                *string    `json:"approvedBy"`
 	ApprovedAt                *time.Time `json:"approvedAt"`
@@ -293,6 +294,7 @@ func (e *Engine) Run(ctx context.Context) {
 							defer e.obsPending.Store(false)
 							e.RetrySpecReads(wctx)
 							e.RetryRedeploys(wctx)
+							e.SettlePortHolds(wctx)
 							e.Observer.ObserveOnce(wctx)
 							e.RetryRetirements(wctx)
 							if e.Egress != nil {
@@ -586,10 +588,7 @@ func (e *Engine) processRelease(ctx context.Context, in ReleaseInput, heldRows [
 		}
 
 		for _, tier := range tiers {
-			depID, queued := e.queueForTier(ctx, in, appName, tier, parsed, commitSha, "")
-			if queued && depID != "" {
-				e.executeDeployment(ctx, depID, appName, tier, in.Repo.ProjectID, parsed, in.Version, commitSha, "")
-			}
+			e.deployInTier(ctx, in, appName, tier, parsed, commitSha, "")
 		}
 	}
 	// Process declared variants after main.
@@ -623,10 +622,7 @@ func (e *Engine) processRelease(ctx context.Context, in ReleaseInput, heldRows [
 		}
 		e.recordEndpoints(ctx, in.Repo, vApp, in.Version, variant, vSpec)
 		for _, tier := range tiers {
-			depID, queued := e.queueForTier(ctx, in, vApp, tier, vSpec, vBlob.CommitSha, variant)
-			if queued && depID != "" {
-				e.executeDeployment(ctx, depID, vApp, tier, in.Repo.ProjectID, vSpec, in.Version, vBlob.CommitSha, variant)
-			}
+			e.deployInTier(ctx, in, vApp, tier, vSpec, vBlob.CommitSha, variant)
 		}
 	}
 }
@@ -638,7 +634,9 @@ func (e *Engine) recordEndpoints(ctx context.Context, repo peers.RepositoryRef, 
 	}
 }
 
-func (e *Engine) queueForTier(ctx context.Context, in ReleaseInput, appName string, tier store.PdEnvironment, s spec.Spec, commitSha, variant string) (string, bool) {
+// queueForTier records the request of a release, and its deployment unless it is held: because the
+// release asked for it, or for the ports, which no person has approved.
+func (e *Engine) queueForTier(ctx context.Context, in ReleaseInput, appName string, tier store.PdEnvironment, s spec.Spec, commitSha, variant string, ports []endpoints.Undecided) (string, bool) {
 	now := time.Now().UTC()
 	storedProject := e.storedProjectID(ctx, in.Repo.ProjectID)
 	var depID string
@@ -650,6 +648,7 @@ func (e *Engine) queueForTier(ctx context.Context, in ReleaseInput, appName stri
 		var gateDetail *string
 		var settledAt *time.Time
 		pendingHold := false
+		deployHold := in.DeployHold
 
 		if in.DeployHold {
 			if approved, err := q.FindApprovedDeploymentRequest(ctx, store.FindApprovedDeploymentRequestParams{
@@ -664,6 +663,7 @@ func (e *Engine) queueForTier(ctx context.Context, in ReleaseInput, appName stri
 				d := fmt.Sprintf("approved by %s on the earlier request %s", by, approved.ID)
 				gateDetail = &d
 				settledAt = &now
+				deployHold = len(ports) == 0 // else only the ports are left to approve
 			} else {
 				gate = "UNMET"
 				d := "held for manual approval"
@@ -678,7 +678,7 @@ func (e *Engine) queueForTier(ctx context.Context, in ReleaseInput, appName stri
 		}
 
 		var depIDPtr *string
-		if !pendingHold && gate == "MET" {
+		if !pendingHold && gate == "MET" && len(ports) == 0 {
 			depID = ids.New().String()
 			depIDPtr = &depID
 			queued = true
@@ -727,7 +727,7 @@ func (e *Engine) queueForTier(ctx context.Context, in ReleaseInput, appName stri
 			dv := strings.Join(s.Variants, ",")
 			declVariants = &dv
 		}
-		_, err := q.InsertDeploymentRequest(ctx, store.InsertDeploymentRequestParams{
+		request := store.InsertDeploymentRequestParams{
 			ID:                        ids.New().String(),
 			CausationID:               in.CausationID,
 			ApplicationName:           appName,
@@ -743,11 +743,16 @@ func (e *Engine) queueForTier(ctx context.Context, in ReleaseInput, appName stri
 			GateSettledAt:             settledAt,
 			Priority:                  in.Priority,
 			Variant:                   strPtrOrNil(variant),
-			DeployHold:                in.DeployHold,
+			DeployHold:                deployHold,
 			ReleaseRequestQualifiedID: in.ReleaseRequestQualifiedID,
 			DeclaredVariants:          declVariants,
 			RepoName:                  strPtrOrNil(in.Repo.RepoName),
-		})
+		}
+		if len(ports) > 0 {
+			_, err := holdRequest(ctx, q, request, ports)
+			return err
+		}
+		_, err := q.InsertDeploymentRequest(ctx, request)
 		return err
 	})
 	if err != nil {
@@ -770,7 +775,7 @@ func (e *Engine) queueForTier(ctx context.Context, in ReleaseInput, appName stri
 			Version:         in.Version,
 		})
 	}
-	if in.DeployHold || queued {
+	if in.DeployHold || queued || len(ports) > 0 {
 		e.HoldIssues.Nudge()
 	}
 	return depID, queued
@@ -820,7 +825,7 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 	serviceName := domain.WireAlias(tier.Name, appName)
 	// failWith settles the row with everything known of the failure and publishes eventDetail,
 	// which leaves the log tails out. It does neither once this process is being stopped.
-	// It ends with what is wrong with the declared endpoints, which fails nothing itself: a port that
+	// It ends with what is to say of the declared endpoints, which fails nothing itself: a port that
 	// another service has is why swarm cannot start the task.
 	endpointsReport := ""
 	failWith := func(status, detail, eventDetail string) {
@@ -893,15 +898,26 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 	if rename != nil {
 		rename.project = project
 	}
-	if e.Endpoints != nil {
-		d := endpoints.Deploying{EnvironmentID: tier.ID, Application: appName, Version: version, Project: project.Slug}
-		if rename != nil {
-			d.Predecessor = predecessor
-		}
-		if problems := e.Endpoints.Declare(ctx, d); problems != "" {
-			endpointsReport = "[endpoints refused: " + problems + "]"
-		}
+	deploying := endpoints.Deploying{EnvironmentID: tier.ID, Application: appName, Version: version, Project: project.Slug, Publishes: s.Publishes}
+	if rename != nil {
+		deploying.Predecessor = predecessor
 	}
+	declared, err := e.declareEndpoints(ctx, deploying)
+	if err != nil {
+		fail("FAILED", portsUnknown(err))
+		return
+	}
+	// Every path to a deployment comes by here, and nothing has been changed yet: a port that no
+	// person has approved is not opened.
+	if len(declared.Ports) > 0 {
+		held := portRefusal(declared.Ports)
+		if held == "" {
+			held = e.holdForPorts(ctx, row, declared.Ports)
+		}
+		fail("FAILED", held)
+		return
+	}
+	endpointsReport = declared.Report
 
 	var resolved []resources.Resolved
 	if len(s.Resources) > 0 && e.Resources != nil {
@@ -1715,10 +1731,8 @@ func (e *Engine) GetRequest(ctx context.Context, id string) (DeploymentRequestDe
 }
 
 // ApproveRequest implements POST /deployments/api/deployment-requests/{id}/approve.
-func (e *Engine) ApproveRequest(ctx context.Context, id, actor string) (DeploymentRequestDetailResponse, error) {
-	if strings.TrimSpace(actor) == "" {
-		actor = "an operator"
-	}
+func (e *Engine) ApproveRequest(ctx context.Context, id string, by Decider) (DeploymentRequestDetailResponse, error) {
+	actor := by.name()
 	q := store.New(e.Pool)
 	r, err := q.GetDeploymentRequestByID(ctx, id)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -1730,8 +1744,19 @@ func (e *Engine) ApproveRequest(ctx context.Context, id, actor string) (Deployme
 	if err := requireHeld(r, "approve"); err != nil {
 		return DeploymentRequestDetailResponse{}, err
 	}
-	isTip, err := e.Tips.IsTip(ctx, r.ApplicationName, r.Version)
-	if err != nil {
+	if err := e.requirePerson(ctx, r, by, "approve"); err != nil {
+		return DeploymentRequestDetailResponse{}, err
+	}
+	isTip := true
+	if r.ReplacesDeploymentID != nil { // a held redeploy or rollback, whose version may be an older one
+		replaced, err := q.GetDeploymentByID(ctx, *r.ReplacesDeploymentID)
+		if err != nil {
+			return DeploymentRequestDetailResponse{}, err
+		}
+		if replaced.Status != "ACTIVE" {
+			return DeploymentRequestDetailResponse{}, domain.Conflict(fmt.Sprintf("The deployment %s, which the request %s was to replace, is %s by now: ask for the redeploy or rollback again", replaced.ID, id, replaced.Status))
+		}
+	} else if isTip, err = e.Tips.IsTip(ctx, r.ApplicationName, r.Version); err != nil {
 		return DeploymentRequestDetailResponse{}, err
 	}
 	if !isTip {
@@ -1781,6 +1806,12 @@ func (e *Engine) ApproveRequest(ctx context.Context, id, actor string) (Deployme
 		}
 		if err := requireHeld(locked, "approve"); err != nil {
 			return err
+		}
+		if by.Person {
+			// The ports the request names and no other: what else the deployment would open holds it again.
+			if err := endpoints.Approve(ctx, tq, locked.WaitingEndpoints, actor); err != nil {
+				return err
+			}
 		}
 		port := int32(parsed.UpstreamPort)
 		if port <= 0 {
@@ -1843,10 +1874,11 @@ func (e *Engine) ApproveRequest(ctx context.Context, id, actor string) (Deployme
 }
 
 // DeclineRequest implements POST /deployments/api/deployment-requests/{id}/decline.
-func (e *Engine) DeclineRequest(ctx context.Context, id, note, actor string) (DeploymentRequestDetailResponse, error) {
-	if strings.TrimSpace(actor) == "" {
-		actor = "an operator"
-	}
+//
+// It says no to the deployment, not to a port the request waits for: the next release that publishes
+// the port waits for a person again. Refusing the endpoint is the lasting answer.
+func (e *Engine) DeclineRequest(ctx context.Context, id, note string, by Decider) (DeploymentRequestDetailResponse, error) {
+	actor := by.name()
 	note = strings.TrimSpace(note)
 	now := time.Now().UTC()
 	var declined []store.PdDeploymentRequest
@@ -1863,8 +1895,12 @@ func (e *Engine) DeclineRequest(ctx context.Context, id, note, actor string) (De
 		if err := requireHeld(target, "decline"); err != nil {
 			return err
 		}
+		if err := e.requirePerson(ctx, target, by, "decline"); err != nil {
+			return err
+		}
 		toSettle := []store.PdDeploymentRequest{target}
-		if target.ReleaseRequestQualifiedID != nil && *target.ReleaseRequestQualifiedID != "" {
+		// The other applications of a release that was not held for approval are deployed already.
+		if target.DeployHold && target.ReleaseRequestQualifiedID != nil && *target.ReleaseRequestQualifiedID != "" {
 			sibs, err := tq.ListDeploymentRequestsByReleaseQualifiedIDForUpdate(ctx, target.ReleaseRequestQualifiedID)
 			if err != nil {
 				return err
@@ -1904,33 +1940,32 @@ func (e *Engine) DeclineRequest(ctx context.Context, id, note, actor string) (De
 		return DeploymentRequestDetailResponse{}, err
 	}
 
-	if e.Announcer != nil {
-		for _, row := range declined {
-			envName := ""
-			if row.EnvironmentID != nil {
-				if env, err := store.New(e.Pool).GetEnvironmentByID(ctx, *row.EnvironmentID); err == nil {
-					envName = env.Name
-				}
-			}
-			_ = e.Announcer.DeploymentRequestDeclined(ctx, domain.DeploymentRequestDeclinedEvent{
-				AppName:                   row.ApplicationName,
-				DeclinedAt:                now,
-				DeclinedBy:                &actor,
-				DeploymentRequestID:       row.ID,
-				Environment:               envName,
-				Note:                      strPtrOrNil(note),
-				ProjectID:                 row.ProjectID,
-				ReleaseRequestQualifiedID: deref(row.ReleaseRequestQualifiedID),
-				Version:                   row.Version,
-			})
-		}
+	for _, row := range declined {
+		e.announceDeclined(ctx, row, &actor, note, now)
 	}
 	e.HoldIssues.Nudge()
 	return e.GetRequest(ctx, id)
 }
 
+func (e *Engine) announceDeclined(ctx context.Context, row store.PdDeploymentRequest, by *string, note string, at time.Time) {
+	if e.Announcer == nil {
+		return
+	}
+	_ = e.Announcer.DeploymentRequestDeclined(ctx, domain.DeploymentRequestDeclinedEvent{
+		AppName:                   row.ApplicationName,
+		DeclinedAt:                at,
+		DeclinedBy:                by,
+		DeploymentRequestID:       row.ID,
+		Environment:               deref(e.environmentName(ctx, row.EnvironmentID)),
+		Note:                      strPtrOrNil(note),
+		ProjectID:                 row.ProjectID,
+		ReleaseRequestQualifiedID: deref(row.ReleaseRequestQualifiedID),
+		Version:                   row.Version,
+	})
+}
+
 func requireHeld(r store.PdDeploymentRequest, verb string) error {
-	if !r.DeployHold {
+	if !r.DeployHold && r.WaitingEndpoints == nil {
 		return domain.Conflict(fmt.Sprintf("The deployment request %s was not held, so there is nothing to %s", r.ID, verb))
 	}
 	if r.QualityGate == "MET" || r.GateSettledAt != nil {
@@ -2094,7 +2129,8 @@ func toRequestDTO(r store.PdDeploymentRequest, depStatus *string) DeploymentRequ
 		CreatedAt:                 r.CreatedAt.UTC(),
 		GateSettledAt:             r.GateSettledAt,
 		DeploymentStatus:          depStatus,
-		DeployHold:                r.DeployHold,
+		DeployHold:                r.DeployHold || r.WaitingEndpoints != nil,
+		WaitingEndpoints:          append([]string{}, r.WaitingEndpoints...),
 		ReleaseRequestQualifiedID: r.ReleaseRequestQualifiedID,
 		ApprovedBy:                r.ApprovedBy,
 		ApprovedAt:                r.ApprovedAt,

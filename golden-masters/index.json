@@ -493,6 +493,54 @@
       ]
     },
     {
+      "name": "a published port waiting for a person",
+      "slug": "a-published-port-waiting-for-a-person",
+      "params": {
+        "id": "00000000-0000-4000-8000-000000000001"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "approveEndpoint",
+          "method": "POST",
+          "path": "/deployments/api/endpoints/{id}/approve",
+          "status": 200,
+          "file": "a-published-port-waiting-for-a-person/approveEndpoint.json",
+          "frozen": {
+            "ids": [
+              "$.id"
+            ],
+            "instants": [
+              "$.declaredAt",
+              "$.decidedAt"
+            ],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "refuseEndpoint",
+          "method": "POST",
+          "path": "/deployments/api/endpoints/{id}/refuse",
+          "status": 200,
+          "file": "a-published-port-waiting-for-a-person/refuseEndpoint.json",
+          "frozen": {
+            "ids": [
+              "$.id"
+            ],
+            "instants": [
+              "$.declaredAt",
+              "$.decidedAt"
+            ],
+            "strings": [
+              "$.refused"
+            ],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
       "name": "a release with a variant deployed",
       "slug": "a-release-with-a-variant-deployed",
       "params": {
@@ -1395,6 +1443,7 @@
             ],
             "instants": [
               "$.endpoints[0].declaredAt",
+              "$.endpoints[0].decidedAt",
               "$.endpoints[1].declaredAt",
               "$.refusedFiles[0].readAt"
             ],

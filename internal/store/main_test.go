@@ -20,7 +20,7 @@ func TestMain(m *testing.M) { os.Exit(pgtest.Run(m)) }
 const tables = "pd_environment, pd_service, pd_service_link, pd_deployment, pd_resource, " +
 	"pd_deployment_request, pd_owed_release, pd_setting, pd_decommission, " +
 	"pd_egress_declaration, pd_egress_grant_table, pd_publish_owner, pd_public_declaration, " +
-	"pd_public_claim_table, pd_resource_drop, pd_endpoint, pd_endpoint_declaration"
+	"pd_public_claim_table, pd_resource_drop, pd_endpoint, pd_endpoint_declaration, pd_endpoint_decision"
 
 // open returns a migrated pool onto the package's shared database.
 func open(t *testing.T) *pgxpool.Pool {

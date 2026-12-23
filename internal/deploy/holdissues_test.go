@@ -99,7 +99,7 @@ func TestAHeldDeployFilesOneIssueNamingTheRequestTheHolderAndTheApproveCommand(t
 	}
 
 	// An approval resolves the issue.
-	if _, err := h.e.ApproveRequest(h.ctx, held.ID, "alice"); err != nil {
+	if _, err := h.e.ApproveRequest(h.ctx, held.ID, Decider{Name: "alice"}); err != nil {
 		t.Fatal(err)
 	}
 	h.e.HoldIssues.Sweep(h.ctx)
@@ -135,7 +135,7 @@ func TestADeclineResolvesTheIssueWithTheNote(t *testing.T) {
 	h.spec("1.0.0", "routes: /x\n")
 	heldBusRelease(h, "qits-x", "1.0.0", "")
 	h.e.HoldIssues.Sweep(h.ctx)
-	if _, err := h.e.DeclineRequest(h.ctx, h.requests("qits-x")[0].ID, "not now", "bob"); err != nil {
+	if _, err := h.e.DeclineRequest(h.ctx, h.requests("qits-x")[0].ID, "not now", Decider{Name: "bob"}); err != nil {
 		t.Fatal(err)
 	}
 	h.e.HoldIssues.Sweep(h.ctx)
@@ -195,7 +195,7 @@ func TestAProjectsOutageFilesNothingAndTheNextPassCatchesUp(t *testing.T) {
 		t.Fatal("caught up")
 	}
 	// A resolution the desk cannot take is tried again on the next pass.
-	if _, err := h.e.DeclineRequest(h.ctx, r.ID, "", "bob"); err != nil {
+	if _, err := h.e.DeclineRequest(h.ctx, r.ID, "", Decider{Name: "bob"}); err != nil {
 		t.Fatal(err)
 	}
 	desk.down.Store(true)

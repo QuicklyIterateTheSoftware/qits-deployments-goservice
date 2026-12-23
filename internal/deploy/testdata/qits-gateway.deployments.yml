@@ -1,0 +1,37 @@
+# How qits-deployments deploys this repository. It reads this file from the git host at the built
+# sha, so the answer travels with the commit.
+#
+# HOLDS THE TUNNEL, always: it is the only holder since the private edge is retired (qits-3261). It
+# publishes 47812/udp on the host and reports itself to network-access, which renders every peer
+# config with its key. The key is in its own state volume (README.md, "The key").
+application: qits-gateway
+
+exposure: private
+
+health_path: /gateway/q/health/ready
+
+# STOP-FIRST: two tasks with one key would fight over every peer's endpoint. A release resets every
+# flow through the tunnel. A release that ships the image already running keeps the task: the
+# platform builds with a fixed timestamp and the deployer compares digest and spec (qits-4730).
+update_order: stop-first
+stop_grace_period: 5s
+
+# private.key, key.json and peers.json (the peers with their last endpoints). A private volume is
+# named `<application>-<name>`: `qits-gateway-state`. The key there is the tunnel's identity: never
+# move or delete this volume.
+volumes: private:state:/state
+
+# THE TUNNEL PORT, in host mode: WireGuard needs the peer's real source address.
+publish_mode: host
+publishes: 47812:47812/udp
+
+# One Go process; WireGuard and the TCP/IP stack run in it. wireguard-go and
+# the gVisor netstack end every peer flow in this process: steady load is
+# ~145 MiB, and 125 MiB within 15 s of the home nodes reconnecting. 128m was
+# OOM-killed 32 times on 2026-12-07/08 (qits-3554). The gateway reads this
+# limit and keeps its heap below it: it sheds flows rather than grow past it
+# (README.md, "Memory").
+memory: 512m
+
+# Its own idp client: the bearer for network-access and for the log export.
+resources: idp:client

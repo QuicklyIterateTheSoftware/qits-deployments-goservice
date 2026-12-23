@@ -11,6 +11,9 @@
         "state"
       ],
       "deployed": true,
+      "state": "approved",
+      "decidedBy": "a-person",
+      "decidedAt": "2026-01-01T00:00:00Z",
       "refused": null,
       "declaredAt": "2026-01-01T00:00:00Z"
     },
@@ -23,6 +26,9 @@
       "target": "27812/udp",
       "cookies": [],
       "deployed": false,
+      "state": "waiting",
+      "decidedBy": null,
+      "decidedAt": null,
       "refused": "27812/udp is already published by the service dev-another-app, and a port has one service",
       "declaredAt": "2026-01-01T00:00:00Z"
     }

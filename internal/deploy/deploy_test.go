@@ -83,7 +83,7 @@ func TestHeldRequestApproveAndDeclineFlow(t *testing.T) {
 	}
 
 	// Approve creates a QUEUED deployment and settles gate to MET.
-	approved, err := eng.ApproveRequest(ctx, reqID, "alice")
+	approved, err := eng.ApproveRequest(ctx, reqID, Decider{Name: "alice"})
 	if err != nil {
 		t.Fatalf("ApproveRequest failed: %v", err)
 	}
@@ -92,7 +92,7 @@ func TestHeldRequestApproveAndDeclineFlow(t *testing.T) {
 	}
 
 	// Second approve fails with 409.
-	if _, err := eng.ApproveRequest(ctx, reqID, "alice"); err == nil {
+	if _, err := eng.ApproveRequest(ctx, reqID, Decider{Name: "alice"}); err == nil {
 		t.Fatal("expected 409 on double approve")
 	}
 
@@ -112,7 +112,7 @@ func TestHeldRequestApproveAndDeclineFlow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := eng.DeclineRequest(ctx, sibID, "too late", "bob"); err == nil {
+	if _, err := eng.DeclineRequest(ctx, sibID, "too late", Decider{Name: "bob"}); err == nil {
 		t.Fatal("expected 409 declining sibling after approval on same release request")
 	}
 }

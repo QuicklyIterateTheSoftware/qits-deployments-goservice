@@ -69,6 +69,14 @@ func routes() []route {
 	}
 }
 
+// personDoors ask for more than a role (person_test.go).
+func personDoors() []route {
+	return []route{
+		{"POST", "/deployments/api/endpoints/none/approve", "", RolesPerson, false},
+		{"POST", "/deployments/api/endpoints/none/refuse", "", RolesPerson, false},
+	}
+}
+
 func (r route) send(t *testing.T, h http.Handler, header http.Header) int {
 	t.Helper()
 	var body []byte
@@ -84,7 +92,7 @@ func TestTheRouteTableCoversEveryRegisteredDoor(t *testing.T) {
 	mux := http.NewServeMux()
 	implemented := h.Register(mux)
 	covered := map[string]bool{"GET /deployments/api/names": true} // the one open door (listnames_test.go)
-	for _, r := range routes() {
+	for _, r := range append(routes(), personDoors()...) {
 		req, _ := http.NewRequest(r.method, r.path, nil)
 		_, pat := mux.Handler(req)
 		if !implemented[pat] {
@@ -119,6 +127,8 @@ func TestOptionalDoorsAreOnlyRegisteredWithTheirDependency(t *testing.T) {
 		"GET /deployments/api/egress-grants",
 		"GET /deployments/api/public-claims",
 		"GET /deployments/api/endpoints",
+		"POST /deployments/api/endpoints/{id}/approve",
+		"POST /deployments/api/endpoints/{id}/refuse",
 		"GET /deployments/api/resolver-drift",
 		"GET /deployments/api/names",
 	} {
@@ -141,7 +151,7 @@ func enforced(t *testing.T) (*harness, *fakeIdp) {
 
 func TestEveryDoorWithNoTokenIsRefused401(t *testing.T) {
 	hh, _ := enforced(t)
-	for _, r := range routes() {
+	for _, r := range append(routes(), personDoors()...) {
 		if got := r.send(t, hh.mux, nil); got != http.StatusUnauthorized {
 			t.Errorf("%s %s with no token = %d, want 401", r.method, r.path, got)
 		}
@@ -169,7 +179,7 @@ func TestATokenMintedForAnotherAudienceIsRefused401OnEveryWrite(t *testing.T) {
 func TestATokenGrantedNoRolesIsRefused403OnEveryGuardedDoor(t *testing.T) {
 	hh, idp := enforced(t)
 	roleless := bearer(idp.mint(t, "qits-ci", auth.Audience))
-	for _, r := range routes() {
+	for _, r := range append(routes(), personDoors()...) {
 		if got := r.send(t, hh.mux, roleless); got != http.StatusForbidden {
 			t.Errorf("%s %s with a roleless token = %d, want 403", r.method, r.path, got)
 		}

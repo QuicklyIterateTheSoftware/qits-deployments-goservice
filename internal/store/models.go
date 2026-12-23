@@ -81,6 +81,8 @@ type PdDeploymentRequest struct {
 	HoldIssueResolvedAt       *time.Time
 	RepoName                  *string
 	RefusalAnnouncedAt        *time.Time
+	WaitingEndpoints          []string
+	ReplacesDeploymentID      *string
 }
 
 type PdEgressDeclaration struct {
@@ -111,6 +113,13 @@ type PdEndpoint struct {
 	Deployed        bool
 	Refused         *string
 	DeclaredAt      time.Time
+}
+
+type PdEndpointDecision struct {
+	EndpointID string
+	Approved   bool
+	DecidedBy  string
+	DecidedAt  time.Time
 }
 
 type PdEndpointDeclaration struct {

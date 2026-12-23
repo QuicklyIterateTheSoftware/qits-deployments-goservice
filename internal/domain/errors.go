@@ -19,6 +19,7 @@ func BadRequest(msg string) error          { return &HTTPError{Status: http.Stat
 func BadRequestf(f string, a ...any) error { return BadRequest(fmt.Sprintf(f, a...)) }
 func NotFound(msg string) error            { return &HTTPError{Status: http.StatusNotFound, Message: msg} }
 func NotFoundf(f string, a ...any) error   { return NotFound(fmt.Sprintf(f, a...)) }
+func Forbidden(msg string) error           { return &HTTPError{Status: http.StatusForbidden, Message: msg} }
 func Conflict(msg string) error            { return &HTTPError{Status: http.StatusConflict, Message: msg} }
 func Conflictf(f string, a ...any) error   { return Conflict(fmt.Sprintf(f, a...)) }
 func BadGateway(msg string) error          { return &HTTPError{Status: http.StatusBadGateway, Message: msg} }

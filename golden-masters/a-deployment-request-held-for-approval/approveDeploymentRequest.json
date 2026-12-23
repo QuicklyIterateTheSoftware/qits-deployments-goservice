@@ -19,6 +19,7 @@
     "gateSettledAt": "2026-01-01T00:00:00Z",
     "deploymentStatus": "QUEUED",
     "deployHold": true,
+    "waitingEndpoints": [],
     "releaseRequestQualifiedId": "contract-app-rr-1",
     "approvedBy": "an-operator",
     "approvedAt": "2026-01-01T00:00:00Z",

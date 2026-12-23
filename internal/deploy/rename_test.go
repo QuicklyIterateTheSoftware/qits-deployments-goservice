@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"qits.wohlben.eu/qits-deployments-goservice/internal/endpoints"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/settings"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
@@ -121,11 +122,16 @@ func (h *renameHarness) deployPredecessor(body string) store.PdDeployment {
 	return d
 }
 
-// deploySuccessor releases qits-new at version with renamed_from: qits-old.
+// deploySuccessor releases qits-new at version with renamed_from: qits-old. A person approves its ports.
 func (h *renameHarness) deploySuccessor(version, body string) store.PdDeployment {
 	h.t.Helper()
 	h.spec(version, "application: "+newApp+"\nrenamed_from: "+oldApp+"\n"+body)
 	h.announce(rel{app: newApp, version: version})
+	for _, e := range h.listed().Endpoints {
+		if e.ApplicationName == newApp && e.State == endpoints.Waiting {
+			h.answer(newApp, e.Target, true)
+		}
+	}
 	return h.deployments(newApp)[0]
 }
 

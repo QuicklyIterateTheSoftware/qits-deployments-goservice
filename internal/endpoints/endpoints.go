@@ -31,7 +31,9 @@ import (
 // everywhere: every service publishes on the same host. The one that has an endpoint deployed keeps
 // it, and the other's is refused until it is free.
 //
-// Nothing here fails a deployment: what goes wrong is logged and reported.
+// Each needs a person's approval as well (approval.go). An HTTPS endpoint waits beside its deployed
+// service. A published port waits together with the deployment, which would open it: nothing else
+// here holds or fails a deployment, what goes wrong is logged and reported.
 type Service struct {
 	Pool     *db.Pool
 	GitHost  *peers.GitHostClient
@@ -73,7 +75,8 @@ func (s *Service) Record(ctx context.Context, r Release) {
 
 	source := PathOf(r.Variant) + " of " + key
 	q := store.New(s.Pool)
-	row := store.UpsertEndpointDeclarationParams{ApplicationName: r.Application, Version: r.Version, Endpoints: []byte("[]"), ReadAt: time.Now().UTC()}
+	row := store.UpsertEndpointDeclarationParams{ApplicationName: r.Application, Version: r.Version, ReadAt: time.Now().UTC()}
+	var eps []Endpoint
 	refuse := func(why string) {
 		row.Refused = &why
 		s.log().Warn("the endpoints of a release are not known", "application", r.Application, "version", r.Version, "reason", why)
@@ -101,14 +104,13 @@ func (s *Service) Record(ctx context.Context, r Release) {
 	case err != nil:
 		refuse(source + " could not be read: " + err.Error())
 	case blob.Found:
-		eps, err := Parse(blob.Content, source)
-		if err != nil {
+		if eps, err = Parse(blob.Content, source); err != nil {
 			refuse(err.Error())
 			break
 		}
 		matchPublishes(eps, r.Publishes)
-		row.Endpoints, _ = json.Marshal(eps)
 	}
+	row.Endpoints, _ = json.Marshal(append([]Endpoint{}, withPublished(eps, r.Publishes)...))
 	if err := q.UpsertEndpointDeclaration(ctx, row); err != nil {
 		s.log().Warn("the endpoints of a release could not be stored", "application", r.Application, "version", r.Version, "error", err)
 	}
@@ -131,39 +133,55 @@ type Deploying struct {
 	EnvironmentID, Application, Version, Project string
 	// Predecessor is the application this deployment takes over from by a rename, or "".
 	Predecessor string
+	// Publishes are the ports the deployment opens.
+	Publishes []spec.PublishSpec
+}
+
+// Declared is what is known of a release's endpoints before it is deployed.
+type Declared struct {
+	// Report says which endpoints are refused, and why, or that the file is, and which wait for a
+	// person; "" for nothing to say.
+	Report string
+	// Ports are the published ports that no person has approved. While there is one, the release must
+	// not be deployed.
+	Ports []Undecided
 }
 
 // Declare stores the endpoints of a release before it is deployed, those that its application does
-// not have yet as not deployed. The answer says which of them are refused, and why, or that the file
-// is; "" for nothing to say.
-func (s *Service) Declare(ctx context.Context, d Deploying) (report string) {
-	report, err := s.declare(ctx, d)
+// not have yet as not deployed. After an error the ports are not known to be approved.
+func (s *Service) Declare(ctx context.Context, d Deploying) (Declared, error) {
+	out, err := s.declare(ctx, d)
 	if err != nil {
 		s.log().Warn("the endpoints of a release could not be declared", "application", d.Application, "version", d.Version, "error", err)
 	}
-	return report
+	return out, err
 }
 
-func (s *Service) declare(ctx context.Context, d Deploying) (string, error) {
+func (s *Service) declare(ctx context.Context, d Deploying) (Declared, error) {
 	decl, err := store.New(s.Pool).GetEndpointDeclaration(ctx, store.GetEndpointDeclarationParams{ApplicationName: d.Application, Version: d.Version})
+	known := err == nil && decl.Refused == nil // else the application keeps what it has
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
+		if len(d.Publishes) == 0 {
+			return Declared{}, nil
+		}
+		err = nil
 	}
 	if err != nil {
-		return "", err
-	}
-	if decl.Unread {
-		return deref(decl.Refused), nil // what is known of the application stays
+		return Declared{}, err
 	}
 	eps, err := decode(decl.Endpoints)
 	if err != nil {
-		return "", err
+		return Declared{}, err
 	}
+	// What the deployment opens is what counts, whatever was read of the file.
+	eps = withPublished(eps, d.Publishes)
+	opened := withPublished(nil, d.Publishes)
 	holders := s.publishers(ctx, d, eps)
 
-	var problems []string
+	var out Declared
 	err = domain.InTx(ctx, s.Pool, func(tx pgx.Tx) error {
-		problems = nil
+		out = Declared{}
+		var problems, paths []string
 		if decl.Refused != nil {
 			problems = append(problems, *decl.Refused)
 		}
@@ -190,22 +208,47 @@ func (s *Service) declare(ctx context.Context, d Deploying) (string, error) {
 		declared := map[string]bool{}
 		for _, ep := range eps {
 			c := claim{Endpoint: ep, environmentID: d.EnvironmentID, project: d.Project, application: d.Application}
-			why := cmp.Or(ep.Refused, c.refusedBy(others), holders[ep.Target])
+			id := c.identity()
+			declared[id] = true
+			row, had := own[id]
+			why := cmp.Or(refusalOf(row), ep.Refused, c.refusedBy(others), holders[ep.Target])
 			if why != "" {
 				problems = append(problems, why)
 			}
-			id := c.identity()
-			declared[id] = true
-			row, known := own[id]
-			if known && row.Deployed {
-				continue // Reconcile decides it
-			}
-			if !known {
+			if !had {
 				row.ID, row.DeclaredAt = ids.New().String(), now
 			}
-			if err := q.UpsertEndpoint(ctx, c.params(row.ID, false, why, row.DeclaredAt)); err != nil {
-				return err
+			if !row.Deployed { // else Reconcile decides it
+				if err := q.UpsertEndpoint(ctx, c.params(row.ID, false, why, row.DeclaredAt)); err != nil {
+					return err
+				}
 			}
+			state := stateOf(row)
+			if state == Waiting {
+				approved, err := c.approveByRule(ctx, q, row.ID, now)
+				if err != nil {
+					return err
+				}
+				if approved {
+					state = Approved
+				}
+			}
+			switch {
+			case state == Approved:
+			case slices.ContainsFunc(opened, ep.overlaps):
+				out.Ports = append(out.Ports, Undecided{ID: row.ID, Target: ep.Target, Refused: refusalOf(row)})
+			case ep.Kind == HTTPS && why == "":
+				paths = append(paths, ep.Target)
+			}
+		}
+		if len(problems) > 0 {
+			out.Report = "[endpoints refused: " + strings.Join(problems, "; ") + "]"
+		}
+		if w := waitingPaths(paths); w != "" {
+			out.Report = strings.TrimPrefix(out.Report+"\n"+w, "\n")
+		}
+		if !known {
+			return nil
 		}
 		var gone []string
 		for id, r := range own {
@@ -215,7 +258,7 @@ func (s *Service) declare(ctx context.Context, d Deploying) (string, error) {
 		}
 		return deleteEndpoints(ctx, q, gone)
 	})
-	return strings.Join(problems, "; "), err
+	return out, err
 }
 
 // publishers is why a port of d cannot be: another service publishes it, whether it declares it as
@@ -261,7 +304,7 @@ func (s *Service) reconcile(ctx context.Context) error {
 	type place struct{ environmentID, application string }
 	deployed := map[place]bool{}
 	successors := map[place]string{}
-	unknown := map[place]bool{} // what they declare is not known: they keep what they have
+	unknown := map[place]bool{} // their file was not read or is invalid: they keep what they have
 	var claims []claim
 	for _, p := range places {
 		at := place{p.EnvironmentID, p.ApplicationName}
@@ -269,9 +312,8 @@ func (s *Service) reconcile(ctx context.Context) error {
 		if p.Replaces != nil {
 			successors[place{p.EnvironmentID, *p.Replaces}] = p.ApplicationName
 		}
-		if p.Unread == nil || *p.Unread {
-			unknown[at] = true
-			continue
+		if p.Unread == nil || p.Refused != nil {
+			unknown[at] = true // the ports it publishes are known all the same
 		}
 		eps, err := decode(p.Endpoints)
 		if err != nil {
@@ -305,13 +347,17 @@ func (s *Service) reconcile(ctx context.Context) error {
 		known := map[string]store.ListEndpointsRow{}
 		for _, r := range rows {
 			c := claimOf(r)
-			known[c.identity()] = r
+			id := c.identity()
+			known[id] = r
 			if !r.Deployed {
 				continue
 			}
 			at := place{r.EnvironmentID, r.ApplicationName}
-			if unknown[at] {
-				claims = append(claims, c) // with its refusal, if it has one
+			if unknown[at] && !slices.ContainsFunc(claims, func(o claim) bool { return o.identity() == id }) {
+				if c.Kind == HTTPS || stateOf(r) == Refused {
+					c.Refused = "" // decided again below; a port keeps why its release does not publish it
+				}
+				claims = append(claims, c)
 			}
 			if to := successors[at]; to != "" && !deployed[at] {
 				c.application = to
@@ -340,20 +386,28 @@ func (s *Service) reconcile(ctx context.Context) error {
 		})
 		var granted []claim
 		var writes []store.UpsertEndpointParams
+		type ruled struct {
+			claim
+			id string
+		}
+		var byRule []ruled
 		wanted := map[string]bool{}
 		for _, c := range claims {
-			why := cmp.Or(c.Refused, c.refusedBy(granted))
+			id := c.identity()
+			r, ok := known[id]
+			why := cmp.Or(refusalOf(r), c.Refused, c.refusedBy(granted))
 			if why == "" {
 				granted = append(granted, c)
 			}
-			id := c.identity()
 			wanted[id] = true
-			r, ok := known[id]
 			if ok && r.Deployed && deref(r.Refused) == why {
 				continue
 			}
 			if !ok {
 				r.ID = ids.New().String()
+			}
+			if stateOf(r) == Waiting {
+				byRule = append(byRule, ruled{c, r.ID})
 			}
 			writes = append(writes, c.params(r.ID, true, why, c.since))
 		}
@@ -378,6 +432,11 @@ func (s *Service) reconcile(ctx context.Context) error {
 		})
 		for _, w := range writes {
 			if err := q.UpsertEndpoint(ctx, w); err != nil {
+				return err
+			}
+		}
+		for _, c := range byRule {
+			if _, err := c.approveByRule(ctx, q, c.id, now); err != nil {
 				return err
 			}
 		}
