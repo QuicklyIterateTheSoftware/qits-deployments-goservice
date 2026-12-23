@@ -149,9 +149,9 @@ type ServiceSpec struct {
 	PublicEndpointTableJSON, PublicEndpointDigest string
 	// PublicEndpointHost is where the service registers its https endpoints, "" when it has none.
 	PublicEndpointHost string
-	TrustAnchorsPEM      string
-	TrustAnchorsDigest   string
-	CertificateSerial    string
+	TrustAnchorsPEM    string
+	TrustAnchorsDigest string
+	CertificateSerial  string
 	// Undoes is the failed release this spec restores a service from. An update keeps a memory
 	// limit or a mount nobody states any more, so what only the failed release declared is removed.
 	Undoes *ServiceSpec
