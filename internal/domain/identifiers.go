@@ -158,6 +158,14 @@ func KeptByDeployer(key string) bool {
 	return strings.HasPrefix(key, "QITS_RESOURCE_") && !strings.HasSuffix(key, "_MOVE")
 }
 
+// LeavesWithItsResource is whether a resource key no binding states any more is removed by an
+// update whose bindings are every resource the deployment declares (qits-5000): every
+// QITS_RESOURCE_* key but the certificate's, whose retired PEM and KEY are removed regardless and
+// whose serial stays.
+func LeavesWithItsResource(key string) bool {
+	return strings.HasPrefix(key, EnvResourcePrefix) && !strings.HasPrefix(key, EnvResourcePrefix+"CERTIFICATE_")
+}
+
 // ImageTag matches PdDeployment.imageTag().
 func ImageTag(version, commitSha *string) string {
 	if version != nil && *version != "" {

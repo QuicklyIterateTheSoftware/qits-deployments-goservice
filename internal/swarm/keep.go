@@ -103,6 +103,14 @@ func (d *Driver) KeepRunning(ctx context.Context, s ServiceSpec) (string, bool) 
 	if live.specHash != d.SpecHash(s, wanted) {
 		return "", false
 	}
+	// A resource key the deployment no longer declares is not in the fingerprint, so a service
+	// that still carries one is applied to lose it (qits-5000).
+	if s.ResourcesComplete {
+		liveEnv, ok := d.InspectEnv(ctx, target)
+		if !ok || len(d.leftoverResourceKeys(s, liveEnv)) > 0 {
+			return "", false
+		}
+	}
 	want := d.imageContentKey(ctx, s.ImageRef)
 	if want == "" || want != d.imageContentKey(ctx, live.image) {
 		return "", false

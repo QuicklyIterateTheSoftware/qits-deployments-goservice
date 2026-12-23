@@ -180,6 +180,38 @@ func TestAnyDifferenceAppliesTheRelease(t *testing.T) {
 	}
 }
 
+func TestAServiceCarryingAResourceTheReleaseNoLongerDeclaresIsAppliedToLoseIt(t *testing.T) {
+	const envQuery = "service inspect --format {{range .Spec.TaskTemplate.ContainerSpec.Env}}{{println .}}{{end}} dev-qits-gateway"
+	for name, c := range map[string]struct {
+		env  scriptResult
+		kept bool
+	}{
+		"a leftover idp client":            {ok("QITS_APPLICATION=qits-gateway\nQITS_RESOURCE_IDP_CLIENT_ID=c\n"), false},
+		"an environment it cannot read":    {fail("No such service"), false},
+		"only the certificate's serial":    {ok("QITS_APPLICATION=qits-gateway\nQITS_RESOURCE_CERTIFICATE_SERIAL=0a\n"), true},
+		"nothing but what the spec states": {ok("QITS_APPLICATION=qits-gateway\n"), true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, d, s := keptService(t, runningDigest, "current", "completed", same, same)
+			r.rules = append([]*scriptRule{{prefix: envQuery, results: []scriptResult{c.env}}}, r.rules...)
+			s.ResourcesComplete = true
+			if _, kept := d.KeepRunning(context.Background(), s); kept != c.kept {
+				t.Fatalf("kept=%v, want %v", kept, c.kept)
+			}
+		})
+	}
+}
+
+func TestARestoreDoesNotReadTheEnvironmentToKeepATask(t *testing.T) {
+	r, d, s := keptService(t, runningDigest, "current", "completed", same, same)
+	if _, kept := d.KeepRunning(context.Background(), s); !kept {
+		t.Fatal("not kept")
+	}
+	if n := r.count("service inspect --format {{range .Spec.TaskTemplate.ContainerSpec.Env}}"); n != 0 {
+		t.Fatalf("%d environment reads", n)
+	}
+}
+
 func TestATaskThatIsNotRunningIsNotKept(t *testing.T) {
 	r, d, s := keptService(t, runningDigest, "current", "", same, same)
 	r.rules = append([]*scriptRule{{prefix: "inspect --type task", results: []scriptResult{ok("starting|old-dep\n")}}}, r.rules...)

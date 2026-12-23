@@ -1028,6 +1028,9 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 	}
 	svcSpec.Access.ServedHosts = servedHosts
 	svcSpec.Resources = resBindings
+	// Every declared resource was provisioned and the certificate fetched, so a resource key the
+	// service still carries beyond these is a leftover the update removes (qits-5000).
+	svcSpec.ResourcesComplete = e.Resources != nil || len(s.Resources) == 0
 	svcSpec.ExtraEnv = extraEnv
 	svcSpec.SecretEnvKeys = secretKeys
 	svcSpec.TrustAnchorsPEM = trustAnchorsPEM
@@ -1172,10 +1175,45 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 	if e.Certs != nil && s.TLS != spec.TLSOwn {
 		e.Certs.AfterDeploy(ctx, appName, serviceName, replacesOwn)
 	}
+	// Only now, once live: a rollback to the previous version must still find its client.
+	if e.Resources != nil && !declaresIdpClient(resolved) {
+		e.retireUndeclaredIdpClient(ctx, appName, tier.Name)
+	}
 	// ...and then the predecessor itself, every step after the frames.
 	e.retireAfterCutover(ctx, tier, appName, predecessor, serviceName, rename)
 	if e.Egress != nil {
 		e.Egress.Reconcile(ctx)
+	}
+}
+
+// declaresIdpClient is whether the declared resources hold an idp client.
+func declaresIdpClient(resolved []resources.Resolved) bool {
+	for _, r := range resolved {
+		if r.Type == spec.ResourceIdpClient {
+			return true
+		}
+	}
+	return false
+}
+
+// retireUndeclaredIdpClient retires the idp client appName holds in envName although its live
+// deployment no longer declares one (qits-5000). A client a non-secret setting names, and the
+// deployer's own, are kept, as by every retirement.
+func (e *Engine) retireUndeclaredIdpClient(ctx context.Context, appName, envName string) {
+	owed, err := e.Resources.IdpClientOwed(ctx, appName, envName)
+	if err != nil {
+		e.log().Warn("could not tell whether an application holds an idp client it no longer declares", "application", appName, "environment", envName, "error", err)
+		return
+	}
+	if !owed {
+		return
+	}
+	if err := e.Resources.RetireIdpClientUnlessReferenced(ctx, appName, envName); err != nil {
+		e.log().Warn("could not retire the idp client the deployment no longer declares", "application", appName, "environment", envName, "error", err)
+		return
+	}
+	if still, err := e.Resources.IdpClientOwed(ctx, appName, envName); err == nil && !still {
+		e.log().Info("retired the idp client the deployment no longer declares", "application", appName, "environment", envName)
 	}
 }
 

@@ -322,7 +322,8 @@ func (s *Service) Preview(ctx context.Context, app, env, extras string) (Preview
 		switch {
 		case inNext && !inRun:
 			added = append(added, PreviewEntryDTO{Key: k, Value: mask(nextVal), Secret: sec})
-		case !inNext && domain.KeptByDeployer(k):
+		// A resource key the claims no longer state leaves with the next update (qits-5000).
+		case !inNext && domain.KeptByDeployer(k) && !domain.LeavesWithItsResource(k):
 			kept = append(kept, PreviewEntryDTO{Key: k, Value: mask(runVal), Secret: sec})
 		case !inNext:
 			removed = append(removed, PreviewEntryDTO{Key: k, Value: mask(runVal), Secret: sec})

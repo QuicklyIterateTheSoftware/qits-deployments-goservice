@@ -282,7 +282,7 @@ func scriptPreviewPlace(t *testing.T, env, app string) (*Service, *fakePreview, 
 		live: map[string][]string{domain.WireAlias(env, app): {
 			"QITS_APPLICATION=" + app,
 			"QITS_RESOURCE_DB_PASSWORD=stale",
-			"QITS_RESOURCE_DB_URL=jdbc:postgresql://db/app",
+			"QITS_RESOURCE_CERTIFICATE_SERIAL=0a1b",
 			"FROM_EXTRAS=extras",
 			"OVERRIDDEN=extras-value",
 			"HAND_ADDED=by-an-operator",
@@ -335,13 +335,13 @@ func TestTheDefaultPreviewIsTheDeployersOwnVariablesWithTheSettingsOverlaid(t *t
 				t.Fatalf("a secret is masked on both sides: %+v", sc)
 			}
 		}
-		if len(got.Kept) != 1 || got.Kept[0].Key != "QITS_RESOURCE_DB_URL" || *got.Kept[0].Value != "jdbc:postgresql://db/app" {
+		if len(got.Kept) != 1 || got.Kept[0].Key != "QITS_RESOURCE_CERTIFICATE_SERIAL" || *got.Kept[0].Value != "0a1b" {
 			t.Fatalf("kept = %+v", got.Kept)
 		}
 		text := "+ NEW_SETTING=new\n- FROM_EXTRAS=extras\n- HAND_ADDED=by-an-operator\n~ OVERRIDDEN extras-value -> setting-value\n" +
 			"~ QITS_RESOURCE_DB_PASSWORD ******** -> ********\n~ SIGNING_KEY ******** -> ********\n"
 		if extras == "include" {
-			text += "= QITS_RESOURCE_DB_URL=jdbc:postgresql://db/app\n"
+			text += "= QITS_RESOURCE_CERTIFICATE_SERIAL=0a1b\n"
 		}
 		if got.Text != text+"1 unchanged." {
 			t.Fatalf("text of %q = %q", extras, got.Text)
@@ -482,13 +482,27 @@ func diffOf(t *testing.T, next, running map[string]string, secret ...string) Pre
 func TestALiveKeyTheUpdateKeepsIsKeptNotRemoved(t *testing.T) {
 	got := diffOf(t,
 		map[string]string{"QITS_APPLICATION": "app"},
-		map[string]string{"QITS_APPLICATION": "app", "QITS_RESOURCE_DB_URL": "jdbc:postgresql://h/db", "QITS_RESOURCE_DB_PASSWORD": "p", "FROM_EXTRAS": "x"})
+		map[string]string{"QITS_APPLICATION": "app", "QITS_ENVIRONMENT": "dev", "QITS_RESOURCE_CERTIFICATE_SERIAL": "0a", "FROM_EXTRAS": "x"})
 	if !reflect.DeepEqual(got.Removed, []PreviewEntryDTO{{Key: "FROM_EXTRAS", Value: ptr("x")}}) {
 		t.Fatalf("removed = %+v", got.Removed)
 	}
-	want := []PreviewEntryDTO{{Key: "QITS_RESOURCE_DB_PASSWORD", Secret: true}, {Key: "QITS_RESOURCE_DB_URL", Value: ptr("jdbc:postgresql://h/db")}}
+	want := []PreviewEntryDTO{{Key: "QITS_ENVIRONMENT", Value: ptr("dev")}, {Key: "QITS_RESOURCE_CERTIFICATE_SERIAL", Value: ptr("0a")}}
 	if !reflect.DeepEqual(got.Kept, want) || got.Unchanged != 1 {
 		t.Fatalf("kept = %+v unchanged = %d", got.Kept, got.Unchanged)
+	}
+}
+
+func TestAResourceKeyTheClaimsNoLongerStateIsRemoved(t *testing.T) {
+	got := diffOf(t,
+		map[string]string{"QITS_APPLICATION": "app"},
+		map[string]string{"QITS_APPLICATION": "app", "QITS_RESOURCE_DB_URL": "jdbc:postgresql://h/db", "QITS_RESOURCE_IDP_CLIENT_SECRET": "s", "QITS_RESOURCE_IDP_URL": "u"})
+	want := []PreviewEntryDTO{
+		{Key: "QITS_RESOURCE_DB_URL", Value: ptr("jdbc:postgresql://h/db")},
+		{Key: "QITS_RESOURCE_IDP_CLIENT_SECRET", Secret: true},
+		{Key: "QITS_RESOURCE_IDP_URL", Value: ptr("u")},
+	}
+	if !reflect.DeepEqual(got.Removed, want) || len(got.Kept) != 0 {
+		t.Fatalf("removed = %+v kept = %+v", got.Removed, got.Kept)
 	}
 }
 

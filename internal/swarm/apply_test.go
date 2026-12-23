@@ -690,25 +690,71 @@ func TestThePrivateEdgeIsMonitoredForAtLeastItsStartPeriod(t *testing.T) {
 
 // --- the update's environment ----------------------------------------------------------------------
 
+// leftoverLive is a live environment holding extras, the deployer's own keys, a resource the
+// deployment no longer declares, a certificate and a declared database.
+func leftoverLive() map[string]string {
+	return map[string]string{
+		"KEEP": "0", "GONE": "x", "ALSO_GONE": "y",
+		"QITS_RESOURCE_DB_URL": "jdbc", "QITS_RESOURCE_DB_MOVE": "m",
+		"QITS_RESOURCE_IDP_CLIENT_SECRET": "s", "QITS_RESOURCE_IDP_URL": "u",
+		"OTEL_SERVICE_NAME": "x", "QITS_DOMAIN": "d", "QITS_ENVIRONMENT": "dev",
+		"QITS_RESOURCE_CERTIFICATE_PEM": "p", "QITS_RESOURCE_CERTIFICATE_KEY": "k", "QITS_RESOURCE_CERTIFICATE_SERIAL": "0a",
+	}
+}
+
 func TestAnUpdateRemovesAnEnvKeyTheExtrasNoLongerStateButNeverTheDeployersOwn(t *testing.T) {
 	d := newTestDriver(t, newScript())
 	s := baseSpec()
 	s.ExtraEnv = map[string]string{"KEEP": "1"}
-	live := map[string]string{
-		"KEEP": "0", "GONE": "x", "ALSO_GONE": "y",
-		"QITS_RESOURCE_DB_URL": "jdbc", "QITS_RESOURCE_DB_MOVE": "m",
-		"OTEL_SERVICE_NAME": "x", "QITS_DOMAIN": "d",
-		"QITS_RESOURCE_CERTIFICATE_PEM": "p", "QITS_RESOURCE_CERTIFICATE_KEY": "k",
-	}
-	argv := updateArgv(d, s, live)
+	s.ResourcesComplete = true
+	argv := updateArgv(d, s, leftoverLive())
 	if got := valuesOf(argv, "--env-rm"); !slices.Equal(got, []string{
-		"QITS_RESOURCE_CERTIFICATE_PEM", "QITS_RESOURCE_CERTIFICATE_KEY", "ALSO_GONE", "GONE", "QITS_RESOURCE_DB_MOVE",
+		"QITS_RESOURCE_CERTIFICATE_PEM", "QITS_RESOURCE_CERTIFICATE_KEY", "ALSO_GONE", "GONE",
+		"QITS_RESOURCE_DB_MOVE", "QITS_RESOURCE_DB_URL", "QITS_RESOURCE_IDP_CLIENT_SECRET", "QITS_RESOURCE_IDP_URL",
 	}) {
 		t.Fatalf("env-rm %q", got)
 	}
 	adds := valuesOf(argv, "--env-add")
 	if adds[len(adds)-1] != "KEEP=1" {
 		t.Fatalf("extras last: %q", adds)
+	}
+}
+
+func TestARestoreWhoseResourcesMayBePartialKeepsEveryResourceKey(t *testing.T) {
+	d := newTestDriver(t, newScript())
+	s := baseSpec()
+	s.ExtraEnv = map[string]string{"KEEP": "1"}
+	if got := valuesOf(updateArgv(d, s, leftoverLive()), "--env-rm"); !slices.Equal(got, []string{
+		"QITS_RESOURCE_CERTIFICATE_PEM", "QITS_RESOURCE_CERTIFICATE_KEY", "ALSO_GONE", "GONE", "QITS_RESOURCE_DB_MOVE",
+	}) {
+		t.Fatalf("env-rm %q", got)
+	}
+}
+
+func TestADeclaredResourceKeepsItsKeys(t *testing.T) {
+	d := newTestDriver(t, newScript())
+	s := baseSpec()
+	s.ResourcesComplete = true
+	s.Resources = []ResourceBinding{{Name: "db", Values: map[string]string{"URL": "jdbc2", "PASSWORD": "p"}}}
+	live := leftoverLive()
+	live["QITS_RESOURCE_DB_PASSWORD"] = "old"
+	argv := updateArgv(d, s, live)
+	rm := valuesOf(argv, "--env-rm")
+	for _, k := range []string{"QITS_RESOURCE_DB_URL", "QITS_RESOURCE_DB_PASSWORD"} {
+		if slices.Contains(rm, k) {
+			t.Errorf("a declared resource's %s is removed: %q", k, rm)
+		}
+	}
+	if !slices.Contains(rm, "QITS_RESOURCE_IDP_URL") {
+		t.Errorf("the undeclared resource beside it stays: %q", rm)
+	}
+	if got := d.leftoverResourceKeys(s, live); !slices.Equal(got, []string{"QITS_RESOURCE_DB_MOVE", "QITS_RESOURCE_IDP_CLIENT_SECRET", "QITS_RESOURCE_IDP_URL"}) {
+		t.Errorf("leftovers %q", got)
+	}
+	for _, k := range d.leftoverResourceKeys(s, live) {
+		if !slices.Contains(rm, k) {
+			t.Errorf("a leftover the fingerprint check names is not removed: %s", k)
+		}
 	}
 }
 

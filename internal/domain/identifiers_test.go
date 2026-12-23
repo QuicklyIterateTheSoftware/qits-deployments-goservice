@@ -213,6 +213,19 @@ func TestKeptByDeployer(t *testing.T) {
 	}
 }
 
+func TestEveryResourceKeyButTheCertificatesLeavesWithItsResource(t *testing.T) {
+	for _, k := range []string{"QITS_RESOURCE_DB_URL", "QITS_RESOURCE_IDP_CLIENT_SECRET", "QITS_RESOURCE_STATS_MOVE"} {
+		if !LeavesWithItsResource(k) {
+			t.Fatalf("%q leaves with its resource", k)
+		}
+	}
+	for _, k := range []string{"QITS_RESOURCE_CERTIFICATE_SERIAL", "QITS_RESOURCE_CERTIFICATE_PEM", "QITS_ENVIRONMENT", "OTEL_SERVICE_NAME", "LOG_LEVEL"} {
+		if LeavesWithItsResource(k) {
+			t.Fatalf("%q does not", k)
+		}
+	}
+}
+
 func TestFormatError(t *testing.T) {
 	if got := FormatError("boom", "Internal Server Error"); got != "boom" {
 		t.Fatalf("got %q", got)

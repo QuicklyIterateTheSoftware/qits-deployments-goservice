@@ -136,6 +136,10 @@ type ServiceSpec struct {
 	Routing              RouteLabels
 	Access               AccessShape
 	Resources            []ResourceBinding
+	// ResourcesComplete states that Resources are every resource the deployment declares, so a
+	// live QITS_RESOURCE_* key no binding states is a leftover an update removes (qits-5000). A
+	// restore, whose bindings are read back and may be partial, leaves it false and keeps them.
+	ResourcesComplete    bool
 	ExtraEnv             map[string]string // from settings + inherited settings
 	SecretEnvKeys        []string          // the ExtraEnv keys whose setting is flagged secret
 	PublicClaimTableJSON string

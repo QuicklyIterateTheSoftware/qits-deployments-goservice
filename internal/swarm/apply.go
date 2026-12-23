@@ -604,7 +604,10 @@ func (d *Driver) buildUpdateCommon(s ServiceSpec, target string, isSelf bool, li
 		}
 	}
 	for _, k := range sortedKeys(liveEnv) {
-		if stated[k] || KeptByDeployer(k) {
+		if stated[k] {
+			continue
+		}
+		if KeptByDeployer(k) && !(s.ResourcesComplete && domain.LeavesWithItsResource(k)) {
 			continue
 		}
 		if k == "QITS_RESOURCE_CERTIFICATE_PEM" || k == "QITS_RESOURCE_CERTIFICATE_KEY" {
@@ -824,6 +827,26 @@ func serviceOnlyLabels(s ServiceSpec) (add []string, rm []string) {
 		rm = append(rm, domain.LabelTakesHostFrom)
 	}
 	return add, rm
+}
+
+// leftoverResourceKeys are the live resource keys an update of s removes because no binding of s
+// states them: none unless s.ResourcesComplete. Sorted.
+func (d *Driver) leftoverResourceKeys(s ServiceSpec, liveEnv map[string]string) []string {
+	if !s.ResourcesComplete {
+		return nil
+	}
+	stated := map[string]bool{}
+	for _, kv := range d.deployerEnvVars(s, true) {
+		k, _, _ := strings.Cut(kv, "=")
+		stated[k] = true
+	}
+	var out []string
+	for _, k := range sortedKeys(liveEnv) {
+		if _, extra := s.ExtraEnv[k]; !stated[k] && !extra && domain.LeavesWithItsResource(k) {
+			out = append(out, k)
+		}
+	}
+	return out
 }
 
 // StagedEnvVars renders the deployer-owned environment variables for a service spec
