@@ -119,7 +119,8 @@ func (h *Handlers) Register(mux RouteMux) map[string]bool {
 	apigen.RegisterPdRepositoryController(mux, h, gate, h.failed)
 	apigen.RegisterPdResolverDriftController(mux, h, gate, h.failed)
 	apigen.RegisterPdServiceController(mux, h, gate, h.failed)
-	apigen.RegisterPdSettingController(mux, h, gate, h.failed)
+	// includeExtras has always taken 1 and 0 too.
+	apigen.RegisterPdSettingController(mux, h, gate, h.failed, apicall.Options{ShortBooleans: true})
 	apigen.RegisterPdSplitCheckController(mux, h, gate, h.failed)
 	// The name sources end their answers with the JSON.
 	apigen.RegisterPdNameSource(mux, h, gate, h.failed, apicall.Options{NoNewline: true})
