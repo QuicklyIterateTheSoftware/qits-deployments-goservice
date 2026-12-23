@@ -44,6 +44,7 @@ type Slugs struct {
 	mu       sync.Mutex
 	known    *listing
 	lastRead time.Time
+	answered bool // the last read succeeded
 }
 
 func (s *Slugs) now() time.Time {
@@ -105,12 +106,28 @@ func (s *Slugs) Canonical(ctx context.Context, project string) string {
 	return project
 }
 
+// Lacks reports whether the listing, as it was last read, does not have the project. False when that
+// read failed or there was none: nothing is known then.
+func (s *Slugs) Lacks(project string) bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.answered || s.known == nil {
+		return false
+	}
+	_, ok := s.known.slugs[project]
+	return !ok
+}
+
 // Reset forgets the listing.
 func (s *Slugs) Reset() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.known = nil
 	s.lastRead = time.Time{}
+	s.answered = false
 }
 
 func (s *Slugs) lookup(ctx context.Context, project string) *listing {
@@ -133,6 +150,7 @@ func (s *Slugs) lookup(ctx context.Context, project string) *listing {
 		return s.known
 	}
 	projects, err := s.Directory.ListProjects(ctx)
+	s.answered = err == nil
 	if err != nil {
 		log := s.Log
 		if log == nil {

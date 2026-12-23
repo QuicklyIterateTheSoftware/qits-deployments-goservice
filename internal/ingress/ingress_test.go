@@ -131,15 +131,15 @@ const (
 	deadCook = "qits-session=dead"
 )
 
-// Port of IngressCallersTest.onlyHealthIsAnonymous.
-func TestOnlyHealthIsAnonymous(t *testing.T) {
+// Port of IngressCallersTest.onlyHealthIsAnonymous; the name source is open too (qits-4992).
+func TestOnlyHealthAndTheNamesAreAnonymous(t *testing.T) {
 	h := gated(t, newIdp(t), true, false)
-	for _, p := range HealthPaths {
+	for _, p := range append([]string{"/deployments/api/names", "/deployments/api/names?project=qits"}, HealthPaths...) {
 		if rec := do(h, req{path: p}); rec.Code != 200 {
 			t.Errorf("%s: %d", p, rec.Code)
 		}
 	}
-	for _, p := range []string{api, "/deployments/api/pins", "/deployments/api/edge-routes/public", "/deployments/q/health/other"} {
+	for _, p := range []string{api, "/deployments/api/names/x", "/deployments/api/names%2Fx", "/deployments/api/pins", "/deployments/api/edge-routes/public", "/deployments/q/health/other"} {
 		if rec := do(h, req{path: p, header: map[string]string{"Accept": "application/json"}}); rec.Code != 401 {
 			t.Errorf("%s: %d, want 401", p, rec.Code)
 		}

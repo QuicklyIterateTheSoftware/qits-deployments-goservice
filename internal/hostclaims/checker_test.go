@@ -460,7 +460,7 @@ func TestCheckAHostIsComparedWithinItsProject(t *testing.T) {
 		"acme":   clash,
 		"p-acme": clash,
 		"":       clash, // a new application whose project nobody named
-		"nobody": {"the project of this deployment cannot be determined: no project nobody is known"},
+		"nobody": {"the project of this deployment cannot be determined: no project nobody is known, and qits-projects could not be asked"},
 	} {
 		res, err := c.Check(ctx, "new-site", project, p.declaration(""))
 		if err != nil {

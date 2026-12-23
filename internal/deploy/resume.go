@@ -366,6 +366,9 @@ func (e *Engine) settleAdopted(ctx context.Context, a adoptedRow, conv swarm.Con
 			}); err != nil {
 				return err
 			}
+			if err := access.record(wctx, tq, r.ID); err != nil {
+				return err
+			}
 			return tq.UpdateDeploymentStatus(wctx, store.UpdateDeploymentStatusParams{
 				ID: r.ID, Status: "ACTIVE", Detail: &detail, FinishedAt: &now,
 			})

@@ -1,0 +1,26 @@
+{
+  "project": "contract",
+  "names": [
+    {
+      "name": "@",
+      "exposure": "private",
+      "target": {
+        "service": "dev-contract-landing"
+      }
+    },
+    {
+      "name": "app",
+      "exposure": "private",
+      "target": {
+        "service": "dev-contract-app"
+      }
+    },
+    {
+      "name": "public",
+      "exposure": "public",
+      "target": {
+        "cname": "node.wohlben.eu"
+      }
+    }
+  ]
+}

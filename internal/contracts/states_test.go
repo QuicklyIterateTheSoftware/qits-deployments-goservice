@@ -18,6 +18,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/egress"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/hostclaims"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/names"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/reads"
@@ -143,7 +144,7 @@ func newStateBackend(t testing.TB, validator *auth.Validator) *stateBackend {
 		pd_service_link, pd_service, pd_environment, pd_deployment, pd_deployment_request,
 		pd_owed_release, pd_setting, pd_resource, pd_decommission,
 		pd_egress_declaration, pd_egress_grant_table, pd_publish_owner,
-		pd_public_declaration, pd_public_claim_table CASCADE`); err != nil {
+		pd_public_declaration, pd_public_claim_table, pd_project CASCADE`); err != nil {
 		t.Fatal(err)
 	}
 
@@ -215,6 +216,7 @@ func newStateBackend(t testing.TB, validator *auth.Validator) *stateBackend {
 		Egress:       egressSvc,
 		PublicClaims: publicSvc,
 		Driver:       driver,
+		Names:        &names.Deployed{Pool: pool, Projects: eng.ProjectDirectory, Domain: "wohlben.eu"},
 	}
 	mux, _ := handlers.RouteSet()
 	if validator != nil {
@@ -272,6 +274,10 @@ func allStateNames() map[string]bool {
 		"an application asked for by its name":                       true,
 		"a retired application asked for by its name":                true,
 		"no application of that name":                                true,
+		"a project with names":                                       true,
+		"a project with no names":                                    true,
+		"a project whose names are not all known":                    true,
+		"no project of that slug":                                    true,
 		"an application name without its environment":                true,
 		"the egress grants of one application":                       true,
 	}
@@ -325,7 +331,64 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 		return depID, reqID
 	}
 
+	seedProject := func(slug string, present bool) {
+		if _, err := q.UpsertProject(ctx, store.UpsertProjectParams{
+			Slug: slug, ProjectID: ids.New().String(), Present: present, SupportsEnvironments: false, EventID: ids.New().String(), OccurredAt: now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// seedNamed deploys an application of a project, as its release did.
+	seedNamed := func(envID, project, app, host, exposure string, publicName bool) {
+		depID, cname := ids.New().String(), "dev-"+app
+		if _, err := q.InsertDeployment(ctx, store.InsertDeploymentParams{
+			ID: depID, ApplicationName: app, EnvironmentID: &envID, Status: "ACTIVE", ContainerName: &cname,
+			CreatedAt: now, FinishedAt: &now, Routes: str("/"), BrowserHost: &host, Version: str("2026.1.1"),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := q.InsertDeploymentRequest(ctx, store.InsertDeploymentRequestParams{
+			ID: ids.New().String(), ApplicationName: app, Version: "2026.1.1", EnvironmentID: &envID,
+			ProjectID: &project, QualityGate: "MET", DeploymentID: &depID, CreatedAt: now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if exposure == "" {
+			return
+		}
+		if err := q.RecordDeploymentAccess(ctx, store.RecordDeploymentAccessParams{DeploymentID: depID, Exposure: exposure, PublicName: publicName}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	switch state {
+	case "a project with names":
+		envID := seedEnv("dev", true)
+		seedProject("contract", true)
+		seedProject("another", true)
+		seedNamed(envID, "contract", "contract-landing", "landing", "private", false)
+		seedNamed(envID, "contract", "contract-app", "app", "private", false)
+		seedNamed(envID, "contract", "contract-public", "public", "isolated", true)
+		seedNamed(envID, "another", "another-app", "other", "private", false)
+		return map[string]string{"project": "contract"}, false
+
+	case "a project with no names":
+		seedEnv("dev", true)
+		seedProject("contract", true)
+		return map[string]string{"project": "contract"}, false
+
+	case "a project whose names are not all known":
+		envID := seedEnv("dev", true)
+		seedProject("contract", true)
+		seedNamed(envID, "contract", "contract-landing", "landing", "private", false)
+		seedNamed(envID, "contract", "contract-app", "app", "", false)
+		return map[string]string{"project": "contract"}, false
+
+	case "no project of that slug":
+		seedEnv("dev", true)
+		seedProject("contract", false)
+		return map[string]string{"project": "contract"}, false
+
 	case "an environment":
 		envID := seedEnv("contract-env", false)
 		return map[string]string{"environmentId": envID}, false

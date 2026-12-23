@@ -325,6 +325,32 @@
       ]
     },
     {
+      "name": "a project whose names are not all known",
+      "slug": "a-project-whose-names-are-not-all-known",
+      "params": {
+        "project": "contract"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "listNames",
+          "method": "GET",
+          "path": "/deployments/api/names",
+          "query": {
+            "project": "{project}"
+          },
+          "status": 503,
+          "file": "a-project-whose-names-are-not-all-known/listNames.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
       "name": "a project with deployment requests",
       "slug": "a-project-with-deployment-requests",
       "params": {
@@ -363,6 +389,32 @@
       ]
     },
     {
+      "name": "a project with names",
+      "slug": "a-project-with-names",
+      "params": {
+        "project": "contract"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "listNames",
+          "method": "GET",
+          "path": "/deployments/api/names",
+          "query": {
+            "project": "{project}"
+          },
+          "status": 200,
+          "file": "a-project-with-names/listNames.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
       "name": "a project with no deployment requests",
       "slug": "a-project-with-no-deployment-requests",
       "params": {
@@ -386,6 +438,32 @@
               "$.deploymentRequests[*].environmentName",
               "$.deploymentRequests[*].repositoryName"
             ],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a project with no names",
+      "slug": "a-project-with-no-names",
+      "params": {
+        "project": "contract"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "listNames",
+          "method": "GET",
+          "path": "/deployments/api/names",
+          "query": {
+            "project": "{project}"
+          },
+          "status": 200,
+          "file": "a-project-with-no-names/listNames.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
             "listFilteredTo": null
           }
         }
@@ -1592,6 +1670,32 @@
           "publishes": [
             "EnvironmentCreated"
           ]
+        }
+      ]
+    },
+    {
+      "name": "no project of that slug",
+      "slug": "no-project-of-that-slug",
+      "params": {
+        "project": "contract"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "listNames",
+          "method": "GET",
+          "path": "/deployments/api/names",
+          "query": {
+            "project": "{project}"
+          },
+          "status": 404,
+          "file": "no-project-of-that-slug/listNames.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
         }
       ]
     },

@@ -22,8 +22,8 @@ func (q *Queries) ClearDesignatedEnvironments(ctx context.Context, id string) er
 }
 
 const deleteDeploymentsByEnvironment = `-- name: DeleteDeploymentsByEnvironment :exec
-DELETE FROM pd_deployment
-WHERE environment_id = $1
+WITH deleted AS (DELETE FROM pd_deployment WHERE environment_id = $1 RETURNING id)
+DELETE FROM pd_deployment_access WHERE deployment_id IN (SELECT id FROM deleted)
 `
 
 func (q *Queries) DeleteDeploymentsByEnvironment(ctx context.Context, environmentID *string) error {

@@ -46,6 +46,13 @@ type PdDeployment struct {
 	RetiredSettings    *string
 }
 
+type PdDeploymentAccess struct {
+	DeploymentID string
+	Exposure     string
+	PublicName   bool
+	Replaces     *string
+}
+
 type PdDeploymentRequest struct {
 	ID                        string
 	CausationID               *string

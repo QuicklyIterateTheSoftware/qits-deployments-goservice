@@ -29,6 +29,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/config"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
 	"qits.wohlben.eu/qits-integrations-golib/auth"
 	"qits.wohlben.eu/qits-integrations-golib/health"
 	"qits.wohlben.eu/qits-integrations-golib/ids"
@@ -184,6 +185,21 @@ func get(h http.Handler, path string) *httptest.ResponseRecorder {
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
 	return rec
+}
+
+// The names answer without a token because only the private network reaches this service.
+func TestTheServiceIsPrivate(t *testing.T) {
+	raw, err := os.ReadFile(".config/qits/deployments.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := spec.Parse(string(raw), "deployments.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Exposure != spec.ExposurePrivate || s.PublicName || len(s.Publishes) != 0 {
+		t.Fatalf("exposure %s, public name %v, published ports %v", s.Exposure, s.PublicName, s.Publishes)
+	}
 }
 
 func TestMux(t *testing.T) {

@@ -6,6 +6,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/egress"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/hostclaims"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/names"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/reads"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/settings"
@@ -61,6 +63,7 @@ type Handlers struct {
 	Egress       *egress.Service
 	PublicClaims *publicclaims.Service
 	Driver       *swarm.Driver
+	Names        *names.Deployed
 	// ReadPatience bounds how long a GET route repeats a read that lost its database connection.
 	ReadPatience ReadPatience
 	Log          *slog.Logger
@@ -105,6 +108,12 @@ func (h *Handlers) Register(mux RouteMux) map[string]bool {
 			handler = h.Validator.Middleware(roles...)(handler)
 		}
 		mux.Handle(pattern, handler)
+	}
+
+	// --- Name source: open, see ingress.OpenPaths ---
+	if h.Names != nil {
+		implemented["GET "+names.Path] = true
+		mux.Handle("GET "+names.Path, http.HandlerFunc(h.listNames))
 	}
 
 	// --- Environments (6 ops) ---
@@ -623,6 +632,38 @@ func (h *Handlers) Register(mux RouteMux) map[string]bool {
 	}
 
 	return implemented
+}
+
+// listNames answers the format of docs/name-sources.md, errors included: a caller keeps the names it
+// has on every answer that is not a whole list.
+func (h *Handlers) listNames(w http.ResponseWriter, r *http.Request) {
+	err := h.patient(func(w http.ResponseWriter, r *http.Request) error {
+		asked := r.URL.Query()["project"]
+		if len(asked) != 1 {
+			return &names.Error{Code: names.CodeInvalidRequest, Message: "give one project, by its slug: ?project=qits"}
+		}
+		list, err := h.Names.List(r.Context(), asked[0])
+		if err != nil {
+			return err
+		}
+		names.WriteList(w, list)
+		return nil
+	})(w, r)
+	if err == nil {
+		return
+	}
+	var answer *names.Error
+	if !errors.As(err, &answer) {
+		answer = &names.Error{Code: names.CodeUnavailable, Message: "the names could not be read"}
+	}
+	if answer.Code == names.CodeUnavailable {
+		log := h.Log
+		if log == nil {
+			log = slog.Default()
+		}
+		log.Warn("the names of a project cannot be answered; qits-dns keeps the ones it has", "error", err)
+	}
+	names.WriteError(w, answer)
 }
 
 func (h *Handlers) checkRoles(r *http.Request, allowed []string, machineOnly bool) error {
