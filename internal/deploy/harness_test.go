@@ -623,6 +623,7 @@ type eventsRecorder struct {
 	*httptest.Server
 	mu     sync.Mutex
 	events []sentEvent
+	heard  func(sentEvent) // called with each event before it is answered
 }
 
 func newEventsRecorder(t *testing.T) *eventsRecorder {
@@ -643,7 +644,11 @@ func newEventsRecorder(t *testing.T) *eventsRecorder {
 		}
 		rec.mu.Lock()
 		rec.events = append(rec.events, ev)
+		heard := rec.heard
 		rec.mu.Unlock()
+		if heard != nil {
+			heard(ev)
+		}
 		w.WriteHeader(http.StatusCreated)
 	}))
 	t.Cleanup(rec.Close)

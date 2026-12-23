@@ -1693,6 +1693,50 @@ paths:
       - SecurityScheme:
         - qits:admin
         - qits:system
+  /deployments/api/names:
+    get:
+      summary: "The DNS names of one project's deployed services, for qits-dns"
+      description: "The format of every name source, docs/name-sources.md. A 200 is always the\
+        \ whole list, so a name that is not in it is removed. Any other answer says nothing about\
+        \ the names, and the caller keeps the ones it has."
+      operationId: listNames
+      x-qits-open: "qits-dns reads it without a token. The names and their addresses are written\
+        \ into the public DNS zone. The service is exposure private, so only the private network\
+        \ reaches it."
+      parameters:
+      - name: project
+        description: "The project's slug: qits."
+        in: query
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          description: "Every name of the project here. An empty list says that it has none."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NameList"
+        "400":
+          description: "invalid-request: not one slug in project"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NameSourceError"
+        "404":
+          description: "unknown-project: there is no such project"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NameSourceError"
+        "503":
+          description: "unavailable: the names cannot be read, or not all of them are known"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NameSourceError"
+      tags:
+      - Pd Name Source
   /deployments/api/split-check:
     get:
       summary: "The last check that public and private are split: networks and the\
@@ -1757,6 +1801,59 @@ components:
       schema:
         type: string
   schemas:
+    NameList:
+      type: object
+      required: [project, names]
+      properties:
+        project:
+          type: string
+          description: The slug that was asked for
+        names:
+          type: array
+          description: "Each name once"
+          items:
+            $ref: "#/components/schemas/SourcedName"
+    SourcedName:
+      type: object
+      required: [name, exposure, target]
+      properties:
+        name:
+          type: string
+          description: "Relative to the project's own domain, which is \"@\": api, api.dev"
+        exposure:
+          type: string
+          enum: [public, private]
+        target:
+          $ref: "#/components/schemas/NameTarget"
+    NameTarget:
+      type: object
+      description: "What the name answers: exactly one of the three"
+      minProperties: 1
+      maxProperties: 1
+      properties:
+        addresses:
+          type: array
+          minItems: 1
+          description: IPv4 and IPv6 addresses
+          items:
+            type: string
+        service:
+          type: string
+          description: "A deployed service by its name on the private network; the name answers its\
+            \ current address"
+        cname:
+          type: string
+          description: "Another name, full and without the trailing dot. It may lie outside the\
+            \ project"
+    NameSourceError:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          enum: [invalid-request, unknown-project, unavailable]
+        message:
+          type: string
     ActiveApplication:
       type: object
       properties:

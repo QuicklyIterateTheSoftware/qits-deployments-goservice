@@ -5,8 +5,10 @@ package ingress
 import (
 	"bytes"
 	"net/http"
+	"slices"
 	"strings"
 
+	"qits.wohlben.eu/qits-deployments-goservice/internal/names"
 	"qits.wohlben.eu/qits-integrations-golib/auth"
 	"qits.wohlben.eu/qits-integrations-golib/cors"
 )
@@ -18,6 +20,10 @@ var HealthPaths = []string{
 	"/deployments/q/health/ready",
 	"/deployments/q/health/started",
 }
+
+// OpenPaths answer without a credential, on exact match: what they say is written into the public DNS
+// zone. The service is exposure private, so only the private network reaches them.
+var OpenPaths = []string{names.Path}
 
 // SessionPaths are the paths a live browser session opens for a read without a bearer token
 // (the landing app's API Docs viewer framing swagger-ui and reading openapi).
@@ -42,7 +48,7 @@ type Options struct {
 func Wrap(h http.Handler, o Options) http.Handler {
 	out := h
 	if o.Gate != nil {
-		o.Gate.HealthPaths = append([]string{}, HealthPaths...)
+		o.Gate.HealthPaths = slices.Concat(HealthPaths, OpenPaths)
 		checked := o.Gate.Middleware(h)
 		if o.Sessions != nil {
 			o.Sessions.Paths = nil
@@ -50,7 +56,7 @@ func Wrap(h http.Handler, o Options) http.Handler {
 				w.(*sessionProbe).admitted = r
 			}))
 			out = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if carriesCredential(r) || matchesAny(r.URL.Path, HealthPaths) {
+				if carriesCredential(r) || matchesAny(r.URL.Path, o.Gate.HealthPaths) {
 					checked.ServeHTTP(w, r)
 					return
 				}

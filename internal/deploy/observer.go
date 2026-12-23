@@ -103,6 +103,11 @@ func (o *Observer) ObserveOnce(ctx context.Context) {
 					if cur.Detail != nil && *cur.Detail != "" {
 						detail = stamp + "\n" + *cur.Detail
 					}
+					if announce {
+						if err := access.record(ctx, tq, cur.ID); err != nil {
+							return err
+						}
+					}
 					flipped = true
 					return tq.UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
 						ID: cur.ID, Status: "ACTIVE", Detail: &detail, FinishedAt: &at,
@@ -144,6 +149,8 @@ func (o *Observer) ObserveOnce(ctx context.Context) {
 			}
 		}
 	}
+
+	o.Engine.RecordMissingAccess(ctx)
 
 	// Prune strike map.
 	o.mu.Lock()

@@ -36,6 +36,10 @@ var Events = []string{"ProjectCreated", "ProjectChanged", deleted}
 // failed read.
 var ErrUndetermined = errors.New("the project of this deployment cannot be determined")
 
+// ErrNotAProject is the ErrUndetermined of a name that is known to be no project: one that was
+// deleted, or one that qits-projects' listing does not have.
+var ErrNotAProject = fmt.Errorf("%w", ErrUndetermined)
+
 var slugLabel = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
 // lifecycle is the part of the three events that is read. supportsEnvironments null reads as true,
@@ -98,14 +102,17 @@ func (d *Directory) Resolve(ctx context.Context, named string) (domain.Project, 
 		case domain.PlatformProject:
 			return platform, nil
 		case "":
-			return domain.Project{}, fmt.Errorf("%w: no project %s is known", ErrUndetermined, named)
+			if d.Slugs.Lacks(named) {
+				return domain.Project{}, fmt.Errorf("%w: no project %s is known", ErrNotAProject, named)
+			}
+			return domain.Project{}, fmt.Errorf("%w: no project %s is known, and qits-projects could not be asked", ErrUndetermined, named)
 		default:
 			return domain.Project{}, fmt.Errorf("%w: no event of the project %s was read yet, so whether its names carry the environment is unknown", ErrUndetermined, slug)
 		}
 	case err != nil:
 		return domain.Project{}, fmt.Errorf("the project %s could not be read: %w", named, err)
 	case !row.Present:
-		return domain.Project{}, fmt.Errorf("%w: the project %s was deleted", ErrUndetermined, row.Slug)
+		return domain.Project{}, fmt.Errorf("%w: the project %s was deleted", ErrNotAProject, row.Slug)
 	case row.Slug == domain.PlatformProject:
 		return platform, nil
 	}

@@ -1136,6 +1136,11 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 		}); err != nil {
 			return err
 		}
+		if err := tq.RecordDeploymentAccess(wctx, store.RecordDeploymentAccessParams{
+			DeploymentID: depID, Exposure: string(s.Exposure), PublicName: s.PublicName, Replaces: strPtrOrNil(s.RenamedFrom),
+		}); err != nil {
+			return err
+		}
 		return tq.UpdateDeploymentStatus(wctx, store.UpdateDeploymentStatusParams{
 			ID: depID, Status: "ACTIVE", Detail: strPtrOrNil(keptDetail), FinishedAt: &fin,
 		})
@@ -1416,6 +1421,43 @@ func accessOf(ls domain.LabelledService) liveAccess {
 		access.publicName = &t
 	}
 	return access
+}
+
+// record keeps the access of a deployment that becomes ACTIVE by observation or adoption.
+func (a liveAccess) record(ctx context.Context, q *store.Queries, deploymentID string) error {
+	return q.RecordDeploymentAccess(ctx, store.RecordDeploymentAccessParams{
+		DeploymentID: deploymentID, Exposure: a.exposure, PublicName: a.publicName != nil && *a.publicName,
+	})
+}
+
+// RecordMissingAccess keeps, off its service's labels, the access of each deployment that has a name
+// and was deployed before pd_deployment_access was. A service whose label names another deployment,
+// such as one being updated, waits for the next pass.
+func (e *Engine) RecordMissingAccess(ctx context.Context) {
+	q := store.New(e.Pool)
+	rows, err := q.ListNamedDeployments(ctx)
+	if err != nil {
+		e.log().Warn("the deployments without a recorded access could not be read", "error", err)
+		return
+	}
+	rows = slices.DeleteFunc(rows, func(r store.ListNamedDeploymentsRow) bool { return r.Exposure != nil || deref(r.BrowserHost) == "" })
+	if len(rows) == 0 || e.Driver == nil {
+		return
+	}
+	services, ok := e.Driver.LabelledServices(ctx)
+	if !ok {
+		return
+	}
+	for _, s := range services {
+		for _, r := range rows {
+			if s.Label(domain.LabelDeployment) != r.ID {
+				continue
+			}
+			if err := accessOf(s).record(ctx, q, r.ID); err != nil {
+				e.log().Warn("the access of a deployment could not be recorded", "application", r.ApplicationName, "error", err)
+			}
+		}
+	}
 }
 
 // AnnounceAdopted emits DeploymentActive from a deployment row's stored routing snapshot and the

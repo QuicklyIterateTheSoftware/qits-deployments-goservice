@@ -111,5 +111,5 @@ DELETE FROM pd_service_link
 WHERE environment_id = $1;
 
 -- name: DeleteDeploymentsByEnvironment :exec
-DELETE FROM pd_deployment
-WHERE environment_id = $1;
+WITH deleted AS (DELETE FROM pd_deployment WHERE environment_id = $1 RETURNING id)
+DELETE FROM pd_deployment_access WHERE deployment_id IN (SELECT id FROM deleted);

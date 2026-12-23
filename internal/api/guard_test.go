@@ -8,6 +8,7 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 
+	"qits.wohlben.eu/qits-deployments-goservice/internal/names"
 	"qits.wohlben.eu/qits-integrations-golib/auth"
 )
 
@@ -78,9 +79,10 @@ func (r route) send(t *testing.T, h http.Handler, header http.Header) int {
 
 func TestTheRouteTableCoversEveryRegisteredDoor(t *testing.T) {
 	h := newHarness(t, closedPool(t), nil, true).h
+	h.Names = &names.Deployed{}
 	mux := http.NewServeMux()
 	implemented := h.Register(mux)
-	covered := map[string]bool{}
+	covered := map[string]bool{"GET /deployments/api/names": true} // the one open door (listnames_test.go)
 	for _, r := range routes() {
 		req, _ := http.NewRequest(r.method, r.path, nil)
 		_, pat := mux.Handler(req)
@@ -116,6 +118,7 @@ func TestOptionalDoorsAreOnlyRegisteredWithTheirDependency(t *testing.T) {
 		"GET /deployments/api/egress-grants",
 		"GET /deployments/api/public-claims",
 		"GET /deployments/api/resolver-drift",
+		"GET /deployments/api/names",
 	} {
 		if implemented[p] {
 			t.Errorf("%s is registered without its dependency", p)

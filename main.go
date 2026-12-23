@@ -26,6 +26,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/egress"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/hostclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/ingress"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/names"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/reads"
@@ -276,6 +277,7 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 		Egress:       egressSvc,
 		PublicClaims: publicSvc,
 		Driver:       driver,
+		Names:        &names.Deployed{Pool: pool, Projects: engine.ProjectDirectory, Domain: cfg.Domain},
 		ReadPatience: api.ReadPatience{Deadline: cfg.DBRetryDeadline},
 		Log:          log,
 	}

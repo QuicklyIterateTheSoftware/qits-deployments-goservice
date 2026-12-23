@@ -21,16 +21,35 @@ type Project struct {
 // qits-dns does (internal/records): <label>.[<env>.]<project>.<domain>, and the project's own
 // [<env>.]<project>.<domain> for the label `landing`. "" when any part is missing.
 func (p Project) Host(env, label, domain string) string {
-	env, label, domain = strings.TrimSpace(env), strings.TrimSpace(label), strings.TrimSpace(domain)
-	if p.Slug == "" || label == "" || domain == "" || p.Environments && env == "" {
+	name, domain := p.Name(env, label), strings.TrimSpace(domain)
+	switch {
+	case p.Slug == "" || name == "" || domain == "":
+		return ""
+	case name == OwnDomain:
+		return p.Slug + "." + domain
+	}
+	return name + "." + p.Slug + "." + domain
+}
+
+// OwnDomain is the project's own domain as a name relative to the project.
+const OwnDomain = "@"
+
+// Name is Host relative to the project's domain: api, api.dev, or OwnDomain. "" when a part is
+// missing.
+func (p Project) Name(env, label string) string {
+	env, label = strings.TrimSpace(env), strings.TrimSpace(label)
+	var parts []string
+	if label == "" || p.Environments && env == "" {
 		return ""
 	}
-	name := p.Slug + "." + domain
-	if p.Environments {
-		name = env + "." + name
-	}
 	if label != LandingHost {
-		name = label + "." + name
+		parts = append(parts, label)
 	}
-	return name
+	if p.Environments {
+		parts = append(parts, env)
+	}
+	if len(parts) == 0 {
+		return OwnDomain
+	}
+	return strings.Join(parts, ".")
 }
