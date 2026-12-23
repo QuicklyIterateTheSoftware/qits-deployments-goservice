@@ -36,6 +36,8 @@ type Driver interface {
 	OwnServiceIn(ctx context.Context, environmentID string) (string, error)
 	// LabelledServices are the services that exist. False when docker did not answer.
 	LabelledServices(ctx context.Context) ([]domain.LabelledService, bool)
+	// RemoveEnvironmentContainers removes the services of the environment. An error means that one of
+	// them may still run.
 	RemoveEnvironmentContainers(ctx context.Context, environmentID string) error
 	DetachPlatformPlane(ctx context.Context, networks []string) error
 	RemoveNetwork(ctx context.Context, name string) error
@@ -429,14 +431,24 @@ func (s *Service) DeleteEnvironment(ctx context.Context, envID string) error {
 		}
 	}
 
-	// 1. Collect networks (excluding configured legacy network).
+	// 1. Remove the services. While one runs, or docker does not say, everything else stays, so that
+	// the platform still knows it and the deletion can be asked for again (qits-4799).
+	if s.Driver != nil {
+		if err := s.Driver.RemoveEnvironmentContainers(ctx, envID); err != nil {
+			return domain.BadGateway("Not every service of environment " + env.Name + " could be removed, so nothing else of it was deleted: " + err.Error() + "; try again")
+		}
+	}
+
+	// 2. Collect networks (excluding configured legacy network).
 	netSet := map[string]struct{}{env.Network: {}}
 	if s.Driver != nil {
-		if nets, err := s.Driver.Networks(ctx); err == nil {
-			for _, n := range nets {
-				if n.EnvironmentID == envID {
-					netSet[n.Name] = struct{}{}
-				}
+		nets, err := s.Driver.Networks(ctx)
+		if err != nil {
+			s.log().Warn("failed listing networks, so only the bundle network is removed", "environmentId", envID, "error", err)
+		}
+		for _, n := range nets {
+			if n.EnvironmentID == envID {
+				netSet[n.Name] = struct{}{}
 			}
 		}
 	}
@@ -448,16 +460,8 @@ func (s *Service) DeleteEnvironment(ctx context.Context, envID string) error {
 		networks = append(networks, n)
 	}
 
-	// 2. Delete deployment rows for this environment.
-	if err := store.New(s.Pool).DeleteDeploymentsByEnvironment(ctx, &envID); err != nil {
-		return err
-	}
-
-	// 3-5. Tear down containers and networks via driver.
+	// 3-4. Remove the networks. One that is left over runs nothing, so it does not stop the deletion.
 	if s.Driver != nil {
-		if err := s.Driver.RemoveEnvironmentContainers(ctx, envID); err != nil {
-			s.log().Warn("failed removing environment containers", "environmentId", envID, "error", err)
-		}
 		if err := s.Driver.DetachPlatformPlane(ctx, networks); err != nil {
 			s.log().Warn("failed detaching platform plane from networks", "environmentId", envID, "error", err)
 		}
@@ -468,12 +472,15 @@ func (s *Service) DeleteEnvironment(ctx context.Context, envID string) error {
 		}
 	}
 
-	// 6. Delete links and environment row.
+	// 5. Delete the deployment rows, the links and the environment row, all or none.
 	err = domain.InTx(ctx, s.Pool, func(tx pgx.Tx) error {
 		q := store.New(tx)
 		if _, err := q.GetEnvironmentByID(ctx, envID); errors.Is(err, pgx.ErrNoRows) {
 			return domain.NotFound("No such environment: " + envID)
 		} else if err != nil {
+			return err
+		}
+		if err := q.DeleteDeploymentsByEnvironment(ctx, &envID); err != nil {
 			return err
 		}
 		if err := q.DeleteServiceLinksByEnvironment(ctx, envID); err != nil {
@@ -485,7 +492,7 @@ func (s *Service) DeleteEnvironment(ctx context.Context, envID string) error {
 		return err
 	}
 
-	// 7. Publish EnvironmentDeleted.
+	// 6. Publish EnvironmentDeleted.
 	if s.Announcer != nil {
 		if err := s.Announcer.EnvironmentDeleted(ctx, domain.EnvironmentDeletedEvent{
 			DeletedAt:       time.Now().UTC(),

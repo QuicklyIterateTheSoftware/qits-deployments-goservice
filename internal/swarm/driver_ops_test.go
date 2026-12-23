@@ -874,6 +874,10 @@ func TestANetworkThatNeverFreesFailsAfterFiveAttempts(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "has active endpoints") || r.count("network rm") != 5 {
 		t.Fatalf("got %v after %d", err, r.count("network rm"))
 	}
+	d = newTestDriver(t, newScript().on("network rm", fail("dial tcp: lookup docker: no such host")))
+	if err := d.RemoveNetwork(context.Background(), "qits-x"); err == nil {
+		t.Fatal("a docker that cannot be reached does not say that the network is gone")
+	}
 	r = newScript().on("network rm", runErr("exec"))
 	d = newTestDriver(t, r)
 	if err := d.RemoveNetwork(context.Background(), "qits-x"); err == nil || err.Error() != "exec" {
@@ -898,8 +902,9 @@ func TestAnEnvironmentTeardownReapsByTheEnvironmentLabelAndNothingElse(t *testin
 		t.Fatal(err)
 	}
 	if !slices.Equal(r.joined(), []string{
-		"service ls -q --filter label=" + domain.LabelEnvironment + "=env-1",
-		"service rm s1 s2",
+		"service ls --filter label=" + domain.LabelEnvironment + "=env-1 --format {{.Name}}",
+		"service rm s1",
+		"service rm s2",
 	}) {
 		t.Fatalf("calls %v", r.joined())
 	}
@@ -920,6 +925,10 @@ func TestAnEnvironmentTeardownToleratesNothingToReapAndReportsFailures(t *testin
 		{newScript().on("service ls", ok("s1")).on("service rm", runErr("exec")), true},
 		{newScript().on("service ls", ok("s1")).on("service rm", fail("rpc error")), true},
 		{newScript().on("service ls", ok("s1")).on("service rm", fail("no such service: s1")), false},
+		// qits-4799: a docker that cannot be reached does not say that the service is gone, and one
+		// service that is gone says nothing about the next.
+		{newScript().on("service ls", ok("s1")).on("service rm", fail("dial tcp: lookup docker: no such host")), true},
+		{newScript().on("service ls", ok("s1\ns2")).on("service rm", fail("no such service: s1"), fail("rpc error")), true},
 	}
 	for i, c := range cases {
 		d := newTestDriver(t, c.r)

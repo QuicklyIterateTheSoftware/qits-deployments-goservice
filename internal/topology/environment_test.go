@@ -377,8 +377,17 @@ func TestTeardownRemovesContainersAndNetworkAndThenTheTier(t *testing.T) {
 	if _, err := s.Pool.Exec(ctx, `INSERT INTO pd_deployment (id, application_name, environment_id, status, created_at) VALUES ('dep-td', 'svc', $1, 'ACTIVE', now())`, env.ID); err != nil {
 		t.Fatal(err)
 	}
+	rows := func() (n int) {
+		if err := s.Pool.QueryRow(ctx, `SELECT count(*) FROM pd_deployment WHERE environment_id = $1`, env.ID).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
 	statusDuringReap := 0
 	d.duringReap = func() {
+		if rows() != 1 || len(d.removedNetworks()) != 0 {
+			t.Error("the services go before the rows and the networks")
+		}
 		if _, err := s.GetEnvironment(ctx, env.ID); err == nil {
 			statusDuringReap = http.StatusOK
 		}
@@ -398,9 +407,8 @@ func TestTeardownRemovesContainersAndNetworkAndThenTheTier(t *testing.T) {
 	}
 	_, err := s.GetEnvironment(ctx, env.ID)
 	wantStatus(t, err, http.StatusNotFound)
-	var n int
-	if err := s.Pool.QueryRow(ctx, `SELECT count(*) FROM pd_deployment WHERE environment_id = $1`, env.ID).Scan(&n); err != nil || n != 0 {
-		t.Fatalf("deployment rows of the tier go: n=%d err=%v", n, err)
+	if n := rows(); n != 0 {
+		t.Fatalf("deployment rows of the tier go: n=%d", n)
 	}
 	if len(a.deleted) != 1 || a.deleted[0].EnvironmentID != env.ID || a.deleted[0].EnvironmentName != "env-teardown" {
 		t.Fatalf("EnvironmentDeleted = %+v", a.deleted)
@@ -487,7 +495,7 @@ func TestAnEmptyLegacyNetworkSparesNothing(t *testing.T) {
 	}
 }
 
-func TestTeardownToleratesAFailingDriverAndBus(t *testing.T) {
+func TestTeardownToleratesFailingNetworksAndBus(t *testing.T) {
 	s, d, a := newService(t)
 	env := mustCreate(t, s, CreateEnvironmentRequest{Name: "env-teardown-flaky"})
 	d.networkErr = errors.New("cannot list")
@@ -623,6 +631,22 @@ func TestEnvironmentLinkTableErrorsSurface(t *testing.T) {
 	wantPlainError(t, err)
 	_, _, err = s.UpsertService(ctx, "svc-links-gone", UpsertServiceRequest{})
 	wantPlainError(t, err)
+}
+
+// The deployment rows go with the environment or not at all.
+func TestAFailedDeleteKeepsTheDeploymentRows(t *testing.T) {
+	s, _, _ := newService(t)
+	ctx := context.Background()
+	env := mustCreate(t, s, CreateEnvironmentRequest{Name: "env-all-or-none"})
+	if _, err := s.Pool.Exec(ctx, `INSERT INTO pd_deployment (id, application_name, environment_id, status, created_at) VALUES ('dep-aon', 'svc', $1, 'ACTIVE', now())`, env.ID); err != nil {
+		t.Fatal(err)
+	}
+	failOn(t, s.Pool, "pd_environment", "DELETE")
+	wantPlainError(t, s.DeleteEnvironment(ctx, env.ID))
+	var n int
+	if err := s.Pool.QueryRow(ctx, `SELECT count(*) FROM pd_deployment WHERE environment_id = $1`, env.ID).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("n=%d err=%v", n, err)
+	}
 }
 
 func TestDeleteEnvironmentDeploymentTableErrorSurfaces(t *testing.T) {

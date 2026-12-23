@@ -102,7 +102,8 @@ type fakeDriver struct {
 	calls      []string
 	existing   []NetworkInfo
 	networkErr error
-	failAll    error
+	failAll    error // of the network calls
+	reapErr    error // a service could not be removed
 	duringReap func()
 	own        string // the deployer's own service, when the environment holds it
 	ownErr     error
@@ -139,7 +140,7 @@ func (d *fakeDriver) RemoveEnvironmentContainers(_ context.Context, envID string
 	if d.duringReap != nil {
 		d.duringReap()
 	}
-	return d.failAll
+	return d.reapErr
 }
 
 func (d *fakeDriver) DetachPlatformPlane(_ context.Context, networks []string) error {

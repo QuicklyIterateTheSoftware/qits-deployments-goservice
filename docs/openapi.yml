@@ -1077,8 +1077,9 @@ paths:
           description: "This is the platform environment, or it holds this deployer's\
             \ own service"
         "502":
-          description: Docker could not say whether it holds this deployer's own
-            service; nothing was deleted
+          description: "Docker could not say whether it holds this deployer's own\
+            \ service, or one of its services could not be removed: nothing else was\
+            \ deleted, and the deletion can be asked for again"
         "401":
           description: Gate on and no machine token presented
         "403":

@@ -286,8 +286,11 @@ func (f *fakeDocker) answer(args []string) swarm.CmdResult {
 		return okRes
 	case "ls":
 		names := make([]string, 0, len(f.services))
-		for n := range f.services {
-			names = append(names, n)
+		label, value, filtered := strings.Cut(strings.TrimPrefix(argAfter(args, "--filter"), "label="), "=")
+		for n, svc := range f.services {
+			if !filtered || svc.Labels[label] == value {
+				names = append(names, n)
+			}
 		}
 		return outRes(strings.Join(names, "\n"))
 	case "ps":

@@ -758,30 +758,25 @@ func (d *Driver) Networks(ctx context.Context) ([]topology.NetworkInfo, error) {
 }
 
 // RemoveEnvironmentContainers implements topology.Driver (refusing an environment that holds self).
+// It stops at the first service that could not be removed, and names it.
 func (d *Driver) RemoveEnvironmentContainers(ctx context.Context, environmentID string) error {
 	if own, err := d.OwnServiceIn(ctx, environmentID); err != nil {
 		return err
 	} else if own != "" {
 		return fmt.Errorf("refusing to remove the services of environment %s: own service %s is one of them", environmentID, own)
 	}
-	res, err := d.docker(ctx, "service", "ls", "-q", "--filter", "label="+domain.LabelEnvironment+"="+environmentID)
+	res, err := d.docker(ctx, "service", "ls", "--filter", "label="+domain.LabelEnvironment+"="+environmentID, "--format", "{{.Name}}")
 	if err != nil {
 		return err
 	}
 	if res.ExitCode != 0 {
 		return fmt.Errorf("docker service ls failed: %s", res.Combined())
 	}
-	ids := strings.Fields(res.Stdout)
-	if len(ids) == 0 {
-		return nil
-	}
-	args := append([]string{"service", "rm"}, ids...)
-	rmRes, err := d.docker(ctx, args...)
-	if err != nil {
-		return err
-	}
-	if rmRes.ExitCode != 0 && !isNotFound(rmRes.Combined()) {
-		return fmt.Errorf("docker service rm failed: %s", rmRes.Combined())
+	// One by one: in a common answer, one service that is gone already would hide another's failure.
+	for _, name := range strings.Fields(res.Stdout) {
+		if err := d.RemoveService(ctx, name); err != nil {
+			return fmt.Errorf("service %s was not removed: %w", name, err)
+		}
 	}
 	return nil
 }
@@ -794,7 +789,7 @@ func (d *Driver) RemoveNetwork(ctx context.Context, name string) error {
 	var lastErr error
 	for attempt := 0; attempt < 5; attempt++ {
 		res, err := d.docker(ctx, "network", "rm", name)
-		if err == nil && (res.ExitCode == 0 || isNotFound(res.Combined())) {
+		if err == nil && (res.ExitCode == 0 || noSuchNetwork(res, nil, name)) {
 			return nil
 		}
 		if err != nil {
@@ -971,11 +966,6 @@ func socketGID(path string) (string, bool) {
 		return "", false
 	}
 	return strconv.FormatUint(uint64(st.Gid), 10), true
-}
-
-func isNotFound(msg string) bool {
-	l := strings.ToLower(msg)
-	return strings.Contains(l, "not found") || strings.Contains(l, "no such")
 }
 
 // KeptByDeployer matches DeploymentDriver.keptByTheDeployer.

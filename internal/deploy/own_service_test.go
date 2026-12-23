@@ -176,10 +176,11 @@ func TestDeletingAnEnvironmentNeverRemovesTheDeployer(t *testing.T) {
 				return swarmRes{}, false
 			})
 			h.docker.put("dev-self", &fakeSvc{Tasks: "Running"})
+			h.docker.put("gone-qits-x", &fakeSvc{Tasks: "Running", Labels: map[string]string{domain.LabelEnvironment: gone.ID}})
 			row := h.seedDeployment(depSeed{app: "qits-x", status: "ACTIVE", version: "1", container: "gone-qits-x", env: &gone.ID})
 			err := h.e.Topology.DeleteEnvironment(h.ctx, gone.ID)
 			if c.status == 0 {
-				if err != nil || len(h.docker.callsLike("service", "rm")) != 1 {
+				if err != nil || len(h.docker.callsLike("service", "rm")) != 1 || h.docker.svc("gone-qits-x") != nil {
 					t.Fatalf("%v, calls %v", err, h.docker.calls)
 				}
 				return
@@ -192,6 +193,83 @@ func TestDeletingAnEnvironmentNeverRemovesTheDeployer(t *testing.T) {
 			}
 			if h.deployment(row.ID).Status != "ACTIVE" {
 				t.Fatal("its rows were touched")
+			}
+		})
+	}
+}
+
+// qits-4799: while a service of it may run, everything of the environment stays, and the deletion can
+// be asked for again.
+func TestDeletingAnEnvironmentDeletesNothingWhileAServiceMayRun(t *testing.T) {
+	isService := func(verb, name string) func([]string) bool {
+		return func(args []string) bool {
+			return len(args) > 1 && args[0] == "service" && args[1] == verb && (name == "" || args[len(args)-1] == name)
+		}
+	}
+	for _, c := range []struct {
+		name  string
+		fails func([]string) bool
+		says  string
+		gone  bool // the other service was removed before
+	}{
+		{"docker does not remove one", isService("rm", "gone-qits-y"), "rpc error: code = Unavailable", true},
+		{"docker cannot be reached for one", isService("rm", "gone-qits-y"), "dial tcp: lookup docker: no such host", true},
+		{"docker does not list them", isService("ls", ""), "Cannot connect to the Docker daemon", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.docker.self = "dev-self"
+			gone := h.seedEnv("gone", false)
+			labels := map[string]string{domain.LabelEnvironment: gone.ID}
+			h.docker.put("dev-self", &fakeSvc{Tasks: "Running"})
+			h.docker.put("gone-qits-x", &fakeSvc{Tasks: "Running", Labels: labels})
+			h.docker.put("gone-qits-y", &fakeSvc{Tasks: "Running", Labels: labels})
+			var rows []string
+			for _, app := range []string{"qits-x", "qits-y"} {
+				rows = append(rows, h.seedDeployment(depSeed{app: app, status: "ACTIVE", version: "1", container: "gone-" + app, env: &gone.ID}).ID)
+			}
+			broken := true
+			h.docker.setScript(func(args []string) (swarmRes, bool) {
+				// The listing has no order of its own: qits-x is always asked for first.
+				if broken && len(args) > 1 && args[0] == "service" && args[1] == "ls" && !c.fails(args) {
+					return outRes("gone-qits-x\ngone-qits-y"), true
+				}
+				if broken && c.fails(args) {
+					return failRes(c.says), true
+				}
+				return swarmRes{}, false
+			})
+
+			err := h.e.Topology.DeleteEnvironment(h.ctx, gone.ID)
+			if got := statusOf(t, err); got != http.StatusBadGateway {
+				t.Fatalf("status %d: %v", got, err)
+			}
+			mustContain(t, err.Error(), c.says)
+			if c.gone {
+				mustContain(t, err.Error(), "gone-qits-y")
+			}
+			if (h.docker.svc("gone-qits-x") == nil) != c.gone || h.docker.svc("gone-qits-y") == nil {
+				t.Fatalf("calls %v", h.docker.calls)
+			}
+			for _, id := range rows {
+				if h.deployment(id).Status != "ACTIVE" {
+					t.Fatal("its rows were touched")
+				}
+			}
+			if _, err := h.e.Topology.GetEnvironment(h.ctx, gone.ID); err != nil || len(h.docker.callsLike("network", "rm")) != 0 {
+				t.Fatalf("more than services was deleted: %v, calls %v", err, h.docker.calls)
+			}
+
+			broken = false
+			if err := h.e.Topology.DeleteEnvironment(h.ctx, gone.ID); err != nil {
+				t.Fatal(err)
+			}
+			var left int
+			if err := h.pool.QueryRow(h.ctx, `SELECT count(*) FROM pd_deployment WHERE environment_id = $1`, gone.ID).Scan(&left); err != nil || left != 0 {
+				t.Fatalf("%d rows are left, %v", left, err)
+			}
+			if _, err := h.e.Topology.GetEnvironment(h.ctx, gone.ID); err == nil || h.docker.svc("gone-qits-y") != nil || h.docker.svc("dev-self") == nil {
+				t.Fatalf("%v, calls %v", err, h.docker.calls)
 			}
 		})
 	}

@@ -10,6 +10,8 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/hostclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/topology"
 	"qits.wohlben.eu/qits-integrations-golib/httpx"
 	"qits.wohlben.eu/qits-integrations-golib/ids"
 )
@@ -422,6 +424,31 @@ func TestAnEnvironmentInUseIsNotRenamedThroughTheDoor(t *testing.T) {
 	rec := call(t, hh.mux, "PATCH", "/deployments/api/environments/"+s.envID, []byte(`{"name":"lev-renamed"}`), nil)
 	if rec.Code != 409 || !strings.Contains(message(t, rec), "is in use") {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestAnEnvironmentWhoseServiceStaysIsNotDeletedThroughTheDoor(t *testing.T) {
+	hh := newHarness(t, migratedPool(t), nil, true)
+	env, err := hh.h.Topology.CreateEnvironment(context.Background(), topology.CreateEnvironmentRequest{Name: "lev"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hh.h.Topology.Driver = hh.h.Driver
+	hh.runner.answers["service inspect"] = swarm.CmdResult{Stdout: "another-environment"}
+	hh.runner.answers["service ls"] = swarm.CmdResult{Stdout: "lev-svc"}
+	hh.runner.answers["service rm lev-svc"] = swarm.CmdResult{ExitCode: 1, Stderr: "rpc error"}
+	hh.runner.answers["network"] = swarm.CmdResult{}
+	path := "/deployments/api/environments/" + env.ID
+	rec := call(t, hh.mux, "DELETE", path, nil, nil)
+	if says := message(t, rec); rec.Code != 502 || !strings.Contains(says, "lev-svc") || !strings.Contains(says, "rpc error") {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	if rec := call(t, hh.mux, "GET", path, nil, nil); rec.Code != 200 {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	hh.runner.answers["service rm lev-svc"] = swarm.CmdResult{}
+	if rec := call(t, hh.mux, "DELETE", path, nil, nil); rec.Code != 204 {
+		t.Fatalf("asked again: %d %s", rec.Code, rec.Body)
 	}
 }
 
