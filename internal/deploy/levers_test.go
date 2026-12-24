@@ -853,7 +853,7 @@ func TestDecommissionRefusals(t *testing.T) {
 		{h.appID("qits-stopped"), nil, 409, "is SCALED_TO_ZERO"},
 		{h.appID("qits-busy"), nil, 409, "is QUEUED, so the deploy worker still has work"},
 		{h.appID("qits-elsewhere"), []string{"qits-elsewhere"}, 409, "has deployments in other tiers"},
-		{h.appID("qits-waiting"), []string{"qits-waiting"}, 409, "has a deployment request waiting for approval"},
+		{h.appID("qits-waiting"), []string{"qits-waiting"}, 409, "has a deployment request held for manual deployment"},
 	}
 	for _, c := range cases {
 		_, err := h.e.Decommission(h.ctx, c.id, nil, c.repos, "a")
