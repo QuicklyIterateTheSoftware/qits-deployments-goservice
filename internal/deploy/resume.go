@@ -285,6 +285,16 @@ func (e *Engine) variantOf(ctx context.Context, r store.PdDeployment) string {
 	return deref(req.Variant)
 }
 
+// repositoryOf is the repository a deployment's request was released from, "" when no request
+// is on record for it.
+func (e *Engine) repositoryOf(ctx context.Context, depID string) string {
+	req, err := store.New(e.Pool).FindDeploymentRequestByDeploymentID(ctx, &depID)
+	if err != nil {
+		return ""
+	}
+	return deref(req.RepoID)
+}
+
 // rowSpec is what the tables know of a row's service: its place, its settings and its claims.
 func (e *Engine) rowSpec(ctx context.Context, r store.PdDeployment) adoptedRow {
 	a := adoptedRow{row: r}
@@ -295,7 +305,7 @@ func (e *Engine) rowSpec(ctx context.Context, r store.PdDeployment) adoptedRow {
 	a.spec = swarm.ServiceSpec{
 		ServiceName: deref(r.ContainerName), EnvironmentID: deref(r.EnvironmentID), EnvironmentName: a.tier.Name,
 		ApplicationID: domain.ApplicationKeyOf(r.EnvironmentID, r.ApplicationName), ApplicationName: r.ApplicationName,
-		DeploymentID: r.ID, CommitSha: deref(r.CommitSha),
+		DeploymentID: r.ID, CommitSha: deref(r.CommitSha), RepositoryID: e.repositoryOf(ctx, r.ID),
 	}
 	a.spec.ExtraEnv, a.spec.SecretEnvKeys = e.settingsFor(ctx, r.ApplicationName, a.tier.Name)
 	a.spec.TrustAnchorsPEM, a.spec.TrustAnchorsDigest = trustAnchors()
@@ -411,6 +421,7 @@ func (e *Engine) restoreResolverOf(ctx context.Context, a adoptedRow) string {
 	if err == nil {
 		failed = declaredSpec(a.row.ApplicationName, a.spec.ServiceName, a.tier, declared)
 		failed.DeploymentID, failed.CommitSha, failed.ImageRef = a.spec.DeploymentID, a.spec.CommitSha, a.spec.ImageRef
+		failed.RepositoryID = a.spec.RepositoryID
 		failed.ExtraEnv, failed.SecretEnvKeys, failed.Resources = a.spec.ExtraEnv, a.spec.SecretEnvKeys, a.spec.Resources
 		failed.TrustAnchorsPEM, failed.TrustAnchorsDigest = a.spec.TrustAnchorsPEM, a.spec.TrustAnchorsDigest
 		if e.Certs != nil && declared.TLS != "" {

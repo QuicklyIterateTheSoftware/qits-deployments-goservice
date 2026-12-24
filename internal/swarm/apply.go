@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -921,6 +922,11 @@ func (d *Driver) deployerEnvVars(s ServiceSpec, hasCert bool) []string {
 	}
 	otelAttrs := fmt.Sprintf("service.version=%s,deployment.environment.name=%s,service.instance.id=%s",
 		s.CommitSha, envAttr, s.ServiceName)
+	// The value is percent-encoded, as the OTel list's values are, so a comma or an equals sign
+	// cannot add an attribute; a uuid passes unchanged.
+	if repo := strings.TrimSpace(s.RepositoryID); repo != "" {
+		otelAttrs += ",qits.repository.id=" + strings.ReplaceAll(url.QueryEscape(repo), "+", "%20")
+	}
 	out = append(out,
 		"OTEL_RESOURCE_ATTRIBUTES="+otelAttrs,
 		"QUARKUS_OTEL_RESOURCE_ATTRIBUTES="+otelAttrs,

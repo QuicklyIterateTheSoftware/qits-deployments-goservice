@@ -90,9 +90,9 @@ QITS_TRUST_ANCHORS=ANCHORS
 --env
 QITS_PUBLIC_CLAIM_TABLE={"version":<time>,"claims":[{"principal":"application:shop","application":"shop","environment":"dev","deployedVersion":"1.0.0","prefix":"/shop","cookies":["cart"]}],"refused":[]}
 --env
-OTEL_RESOURCE_ATTRIBUTES=service.version=sha-1.0.1,deployment.environment.name=dev,service.instance.id=dev-qits-public
+OTEL_RESOURCE_ATTRIBUTES=service.version=sha-1.0.1,deployment.environment.name=dev,service.instance.id=dev-qits-public,qits.repository.id=repo-qits-public
 --env
-QUARKUS_OTEL_RESOURCE_ATTRIBUTES=service.version=sha-1.0.1,deployment.environment.name=dev,service.instance.id=dev-qits-public
+QUARKUS_OTEL_RESOURCE_ATTRIBUTES=service.version=sha-1.0.1,deployment.environment.name=dev,service.instance.id=dev-qits-public,qits.repository.id=repo-qits-public
 --env
 OTEL_SERVICE_NAME=qits-public
 --env
@@ -211,9 +211,9 @@ QITS_TRUST_ANCHORS=ANCHORS
 --env-add
 QITS_PUBLIC_CLAIM_TABLE={"version":<time>,"claims":[{"principal":"application:shop","application":"shop","environment":"dev","deployedVersion":"1.0.0","prefix":"/shop","cookies":["cart"]}],"refused":[]}
 --env-add
-OTEL_RESOURCE_ATTRIBUTES=service.version=sha-1.0.2,deployment.environment.name=dev,service.instance.id=dev-qits-public
+OTEL_RESOURCE_ATTRIBUTES=service.version=sha-1.0.2,deployment.environment.name=dev,service.instance.id=dev-qits-public,qits.repository.id=repo-qits-public
 --env-add
-QUARKUS_OTEL_RESOURCE_ATTRIBUTES=service.version=sha-1.0.2,deployment.environment.name=dev,service.instance.id=dev-qits-public
+QUARKUS_OTEL_RESOURCE_ATTRIBUTES=service.version=sha-1.0.2,deployment.environment.name=dev,service.instance.id=dev-qits-public,qits.repository.id=repo-qits-public
 --env-add
 OTEL_SERVICE_NAME=qits-public
 --env-add

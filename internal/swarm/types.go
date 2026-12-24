@@ -109,6 +109,7 @@ type ServiceSpec struct {
 	ApplicationName  string
 	Variant          string
 	DeploymentID     string
+	RepositoryID     string // the qits.repository.id resource attribute; "" leaves it out
 	CommitSha        string
 	ImageRef         string
 	AvailableOnEnv   bool

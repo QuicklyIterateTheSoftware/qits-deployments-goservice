@@ -563,7 +563,7 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 		if _, err := b.pool.Exec(ctx, "UPDATE pd_deployment_request SET project_id = 'qits'"); err != nil {
 			t.Fatal(err)
 		}
-		otelAttrs := "service.version=0123456789abcdef0123456789abcdef01234567,deployment.environment.name=dev,service.instance.id=dev-contract-app"
+		otelAttrs := "service.version=0123456789abcdef0123456789abcdef01234567,deployment.environment.name=dev,service.instance.id=dev-contract-app,qits.repository.id=contract-repo-id"
 		b.runner.liveEnv["dev-contract-app"] = []string{
 			"QITS_APPLICATION=contract-app",
 			"QITS_ENVIRONMENT=dev",

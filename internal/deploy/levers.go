@@ -892,7 +892,7 @@ func (e *Engine) redeployOne(ctx context.Context, job redeployJob) {
 	}
 	req := job.reqRow
 	e.recordEndpoints(ctx, peers.RepositoryRef{RepoID: deref(req.RepoID), ProjectID: deref(req.ProjectID), RepoName: deref(req.RepoName)}, job.appName, job.version, deref(req.Variant), parsed)
-	e.executeDeployment(ctx, job.depID, job.appName, job.tier, deref(job.reqRow.ProjectID), parsed, job.version, commitSha, deref(job.reqRow.Variant))
+	e.executeDeployment(ctx, job.depID, job.appName, job.tier, deref(job.reqRow.ProjectID), deref(job.reqRow.RepoID), parsed, job.version, commitSha, deref(job.reqRow.Variant))
 }
 
 func (e *Engine) holdRedeploy(job redeployJob) {

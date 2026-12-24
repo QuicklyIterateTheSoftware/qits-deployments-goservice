@@ -72,9 +72,9 @@ QITS_APPLICATION=qits-gateway
 --env
 QITS_TRUST_ANCHORS=ANCHORS
 --env
-OTEL_RESOURCE_ATTRIBUTES=service.version=sha-1.0.1,deployment.environment.name=dev,service.instance.id=dev-qits-gateway
+OTEL_RESOURCE_ATTRIBUTES=service.version=sha-1.0.1,deployment.environment.name=dev,service.instance.id=dev-qits-gateway,qits.repository.id=repo-qits-gateway
 --env
-QUARKUS_OTEL_RESOURCE_ATTRIBUTES=service.version=sha-1.0.1,deployment.environment.name=dev,service.instance.id=dev-qits-gateway
+QUARKUS_OTEL_RESOURCE_ATTRIBUTES=service.version=sha-1.0.1,deployment.environment.name=dev,service.instance.id=dev-qits-gateway,qits.repository.id=repo-qits-gateway
 --env
 OTEL_SERVICE_NAME=qits-gateway
 --env
@@ -185,9 +185,9 @@ QITS_APPLICATION=qits-gateway
 --env-add
 QITS_TRUST_ANCHORS=ANCHORS
 --env-add
-OTEL_RESOURCE_ATTRIBUTES=service.version=sha-1.0.2,deployment.environment.name=dev,service.instance.id=dev-qits-gateway
+OTEL_RESOURCE_ATTRIBUTES=service.version=sha-1.0.2,deployment.environment.name=dev,service.instance.id=dev-qits-gateway,qits.repository.id=repo-qits-gateway
 --env-add
-QUARKUS_OTEL_RESOURCE_ATTRIBUTES=service.version=sha-1.0.2,deployment.environment.name=dev,service.instance.id=dev-qits-gateway
+QUARKUS_OTEL_RESOURCE_ATTRIBUTES=service.version=sha-1.0.2,deployment.environment.name=dev,service.instance.id=dev-qits-gateway,qits.repository.id=repo-qits-gateway
 --env-add
 OTEL_SERVICE_NAME=qits-gateway
 --env-add
@@ -294,9 +294,9 @@ QITS_APPLICATION=qits-gateway
 --env-add
 QITS_TRUST_ANCHORS=ANCHORS
 --env-add
-OTEL_RESOURCE_ATTRIBUTES=service.version=sha-1.0.3,deployment.environment.name=dev,service.instance.id=dev-qits-gateway
+OTEL_RESOURCE_ATTRIBUTES=service.version=sha-1.0.3,deployment.environment.name=dev,service.instance.id=dev-qits-gateway,qits.repository.id=repo-qits-gateway
 --env-add
-QUARKUS_OTEL_RESOURCE_ATTRIBUTES=service.version=sha-1.0.3,deployment.environment.name=dev,service.instance.id=dev-qits-gateway
+QUARKUS_OTEL_RESOURCE_ATTRIBUTES=service.version=sha-1.0.3,deployment.environment.name=dev,service.instance.id=dev-qits-gateway,qits.repository.id=repo-qits-gateway
 --env-add
 OTEL_SERVICE_NAME=qits-gateway
 --env-add

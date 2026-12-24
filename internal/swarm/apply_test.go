@@ -1378,3 +1378,34 @@ func TestARecreateNeverTakesALiveBindForTheVolume(t *testing.T) {
 		t.Fatalf("mounts %v, want %v", got, want)
 	}
 }
+
+func TestTheRepositoryIsAResourceAttributeOnlyWhenItIsKnown(t *testing.T) {
+	d := newTestDriver(t, newScript())
+	otelOf := func(s ServiceSpec) []string {
+		var got []string
+		for _, kv := range d.StagedEnvVars(s, false) {
+			if k, v, _ := strings.Cut(kv, "="); k == "OTEL_RESOURCE_ATTRIBUTES" || k == "QUARKUS_OTEL_RESOURCE_ATTRIBUTES" {
+				got = append(got, v)
+			}
+		}
+		if len(got) != 2 || got[0] != got[1] {
+			t.Fatalf("both resource attribute variables, alike: %q", got)
+		}
+		return got
+	}
+	s := baseSpec()
+	s.RepositoryID = " 0b7c4f9e-2d1a-4c3b-9e8f-1a2b3c4d5e6f "
+	if got := otelOf(s)[0]; !strings.HasSuffix(got, ",qits.repository.id=0b7c4f9e-2d1a-4c3b-9e8f-1a2b3c4d5e6f") {
+		t.Errorf("a uuid is stated unchanged: %q", got)
+	}
+	s.RepositoryID = "a,b=c d"
+	if got := otelOf(s)[0]; !strings.HasSuffix(got, ",qits.repository.id=a%2Cb%3Dc%20d") || strings.Count(got, ",") != 3 {
+		t.Errorf("a comma or an equals sign cannot add an attribute: %q", got)
+	}
+	for _, empty := range []string{"", "   "} {
+		s.RepositoryID = empty
+		if got := otelOf(s)[0]; strings.Contains(got, "qits.repository.id") {
+			t.Errorf("an unknown repository is left out, never stated empty: %q", got)
+		}
+	}
+}

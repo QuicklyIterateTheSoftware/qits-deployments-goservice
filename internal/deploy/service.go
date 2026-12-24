@@ -792,7 +792,7 @@ func causedBy(ctx context.Context, cause *string) context.Context {
 }
 
 // executeDeployment deploys one row. projectNamed is the project its release names, by id or slug.
-func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, tier store.PdEnvironment, projectNamed string, s spec.Spec, version, commitSha, variant string) {
+func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, tier store.PdEnvironment, projectNamed, repoID string, s spec.Spec, version, commitSha, variant string) {
 	q := store.New(e.Pool)
 	row, err := q.GetDeploymentByID(ctx, depID)
 	if err != nil || row.Status != "QUEUED" {
@@ -1045,7 +1045,7 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 	}
 
 	// 4. Settings, names and claims, then the TLS certificate fetch.
-	svcSpec := e.specToDeploy(ctx, appName, tier, project, s, variant, commitSha)
+	svcSpec := e.specToDeploy(ctx, appName, tier, project, s, variant, commitSha, repoID)
 	if err := e.handPublicEndpoints(ctx, &svcSpec, tier, project, s, version); err != nil {
 		fail("FAILED", "[the public endpoints could not be read: "+err.Error()+"; nothing was changed]")
 		return
@@ -1251,10 +1251,11 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 // specToDeploy is the service a deployment of s runs, as far as it is known without changing or
 // asking for anything: the preview states its environment too (qits-5031). A deployment adds the
 // resources, the certificate and the public claim table.
-func (e *Engine) specToDeploy(ctx context.Context, appName string, tier store.PdEnvironment, project domain.Project, s spec.Spec, variant, commitSha string) swarm.ServiceSpec {
+func (e *Engine) specToDeploy(ctx context.Context, appName string, tier store.PdEnvironment, project domain.Project, s spec.Spec, variant, commitSha, repoID string) swarm.ServiceSpec {
 	svcSpec := declaredSpec(appName, domain.WireAlias(tier.Name, appName), tier, s)
 	svcSpec.Variant = variant
 	svcSpec.CommitSha = commitSha
+	svcSpec.RepositoryID = repoID
 	if e.Certs != nil && s.TLS != spec.TLSNone {
 		svcSpec.Access.ServedHosts = e.Certs.ServedHosts(project, tier.Name, browserHostOf(appName, s))
 		if s.PublicIngress {
@@ -1974,7 +1975,7 @@ func (e *Engine) ApproveRequest(ctx context.Context, id string, by Decider) (Dep
 	}
 	e.Enqueue(func(wctx context.Context) {
 		e.recordEndpoints(wctx, peers.RepositoryRef{RepoID: deref(r.RepoID), ProjectID: deref(r.ProjectID), RepoName: deref(r.RepoName)}, r.ApplicationName, r.Version, deref(r.Variant), parsed)
-		e.executeDeployment(wctx, depID, r.ApplicationName, tier, deref(r.ProjectID), parsed, r.Version, commitSha, deref(r.Variant))
+		e.executeDeployment(wctx, depID, r.ApplicationName, tier, deref(r.ProjectID), deref(r.RepoID), parsed, r.Version, commitSha, deref(r.Variant))
 	})
 	e.HoldIssues.Nudge()
 	_ = depRow

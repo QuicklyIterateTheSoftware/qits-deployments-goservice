@@ -53,7 +53,7 @@ func (e *Engine) deployInTier(ctx context.Context, in ReleaseInput, appName stri
 	}
 	depID, queued := e.queueForTier(ctx, in, appName, tier, s, commitSha, variant, ports)
 	if queued && depID != "" {
-		e.executeDeployment(ctx, depID, appName, tier, in.Repo.ProjectID, s, in.Version, commitSha, variant)
+		e.executeDeployment(ctx, depID, appName, tier, in.Repo.ProjectID, in.Repo.RepoID, s, in.Version, commitSha, variant)
 	}
 }
 

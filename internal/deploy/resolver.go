@@ -254,6 +254,12 @@ func (e *Engine) restoredSpec(ctx context.Context, tier store.PdEnvironment, fai
 	}
 	restored.DeploymentID = previous.ID
 	restored.CommitSha = deref(previous.CommitSha)
+	// The previous deployment's repository; the failed one's when no request is on record for it.
+	if repo := e.repositoryOf(ctx, previous.ID); repo != "" {
+		restored.RepositoryID = repo
+	} else {
+		restored.RepositoryID = failed.RepositoryID
+	}
 	restored.ImageRef = fmt.Sprintf("registry.qits.%s/%s/%s:%s", e.PlatformDomain, e.ImageRepository, imageName, tagOfRow(previous))
 	restored.Routing = routingOfRow(previous)
 	restored.TakesOverPredecessor = false

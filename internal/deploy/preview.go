@@ -39,7 +39,7 @@ func (e *Engine) StagedEnvironment(ctx context.Context, app string, tier store.P
 		return nil, nil
 	}
 	var project domain.Project
-	s, commitSha, variant := spec.Defaults(), "", ""
+	s, commitSha, variant, repoID := spec.Defaults(), "", "", ""
 	if dep != nil {
 		var release store.PdDeploymentRequest
 		var err error
@@ -49,9 +49,9 @@ func (e *Engine) StagedEnvironment(ctx context.Context, app string, tier store.P
 		if err != nil {
 			return nil, domain.Conflict("what the next deployment of " + app + "@" + tagOfRow(*dep) + " states is unknown: " + err.Error())
 		}
-		variant = deref(release.Variant)
+		variant, repoID = deref(release.Variant), deref(release.RepoID)
 	}
-	next := e.specToDeploy(ctx, app, tier, project, s, variant, commitSha)
+	next := e.specToDeploy(ctx, app, tier, project, s, variant, commitSha, repoID)
 	if dep != nil {
 		if err := e.handPublicEndpoints(ctx, &next, tier, project, s, tagOfRow(*dep)); err != nil {
 			return nil, err
