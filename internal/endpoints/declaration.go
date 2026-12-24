@@ -35,10 +35,10 @@ type Endpoint struct {
 	Kind string `json:"kind"`
 	// Target is the path prefix, /join, or the port with its protocol, 27812/udp.
 	Target string `json:"target"`
-	// Cookies are the cookies the endpoint may use, sorted. They are part of what a person approves.
+	// Cookies are the cookies the endpoint may use, sorted. Other ones make it another endpoint.
 	Cookies []string `json:"cookies,omitempty"`
-	// ContainerPort is where a port leads, 0 while it is not known. It is not part of what a person
-	// approves, only shown to them.
+	// ContainerPort is where a port leads, 0 while it is not known. Another one is the same
+	// endpoint.
 	ContainerPort int `json:"containerPort,omitempty"`
 	// Refused is why this endpoint cannot be, whatever other applications declare.
 	Refused string `json:"refused,omitempty"`

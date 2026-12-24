@@ -10,7 +10,7 @@
   "deployed": false,
   "open": null,
   "stillServed": null,
-  "state": "approved",
+  "state": "allowed",
   "decidedBy": "a-person",
   "decidedAt": "2026-01-01T00:00:00Z",
   "refused": null,

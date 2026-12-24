@@ -59,25 +59,27 @@ func (e *DeclaredEndpointKind) UnmarshalText(text []byte) (err error) {
 	return err
 }
 
-// DeclaredEndpointState: What a person has answered
+// DeclaredEndpointState: refused: a person closed it. undeclared: open or still served
+// although no deployed release declares it. allowed: everything else; `refused` says why the
+// application may not have it all the same
 type DeclaredEndpointState struct{ isDeclaredEndpointState string }
 
 // The values of DeclaredEndpointState. There are no others: the zero DeclaredEndpointState is no value, and is not written.
 var (
-	DeclaredEndpointStateWaiting  = DeclaredEndpointState{"waiting"}
-	DeclaredEndpointStateApproved = DeclaredEndpointState{"approved"}
-	DeclaredEndpointStateRefused  = DeclaredEndpointState{"refused"}
+	DeclaredEndpointStateAllowed    = DeclaredEndpointState{"allowed"}
+	DeclaredEndpointStateRefused    = DeclaredEndpointState{"refused"}
+	DeclaredEndpointStateUndeclared = DeclaredEndpointState{"undeclared"}
 )
 
 // ParseDeclaredEndpointState is the DeclaredEndpointState that s names, or an *apicall.EnumError.
 func ParseDeclaredEndpointState(s string) (DeclaredEndpointState, error) {
 	switch s {
-	case "waiting":
-		return DeclaredEndpointStateWaiting, nil
-	case "approved":
-		return DeclaredEndpointStateApproved, nil
+	case "allowed":
+		return DeclaredEndpointStateAllowed, nil
 	case "refused":
 		return DeclaredEndpointStateRefused, nil
+	case "undeclared":
+		return DeclaredEndpointStateUndeclared, nil
 	}
 	return DeclaredEndpointState{}, &apicall.EnumError{Enum: "DeclaredEndpointState", Value: s}
 }
@@ -105,8 +107,9 @@ func (e *DeclaredEndpointState) UnmarshalText(text []byte) (err error) {
 // DeclaredEndpoint is the document's schema.
 type DeclaredEndpoint struct {
 	// The same across the versions of the application, for as long as it declares this endpoint
-	// unchanged. undeclared:<service>:<port> for an open port that no deployed release publishes,
-	// served:<project>:<path> for a path that is still served and declared no more
+	// unchanged, and longer for a refused one. undeclared:<service>:<port> for an open port that
+	// no deployed release publishes, served:<project>:<path> for a path that is still served and
+	// declared no more
 	ID              string `json:"id"`
 	EnvironmentName string `json:"environmentName"`
 	// Empty for an open port that no release declares
@@ -116,11 +119,11 @@ type DeclaredEndpoint struct {
 	// https: the path prefix, /join. port: the published port and its protocol, 27812/udp
 	Target  string   `json:"target"`
 	Cookies []string `json:"cookies"`
-	// Where the published port leads. Not part of the endpoint: it may change without another
-	// approval. Null for a path, and until the next deployment of an application that was
-	// deployed before this was kept
+	// Where the published port leads. Not part of the endpoint: another one is the same endpoint.
+	// Null for a path, and until the next deployment of an application that was deployed before
+	// this was kept
 	ContainerPort *int32 `json:"containerPort"`
-	// False: declared by a release that is not deployed
+	// False: no deployed release declares it
 	Deployed bool `json:"deployed"`
 	// Docker reports the port as published by the application's service. Null for a path, and
 	// when docker did not say
@@ -128,17 +131,17 @@ type DeclaredEndpoint struct {
 	// The running public ingress serves the path although it should not any more, until it has
 	// its new table. Null for a port, and when docker did not say
 	StillServed *bool `json:"stillServed"`
-	// What a person has answered
+	// refused: a person closed it. undeclared: open or still served although no deployed release
+	// declares it. allowed: everything else; `refused` says why the application may not have it
+	// all the same
 	State DeclaredEndpointState `json:"state"`
-	// Who answered. qits-5003 for the ports of qits-public and the gateway, which were open
-	// before
+	// Who refused it or opened it again, null when nobody did
 	DecidedBy *string    `json:"decidedBy"`
 	DecidedAt *time.Time `json:"decidedAt"`
-	// Why the application does not have the endpoint, null when at most a person's approval is
-	// missing
+	// Why the application does not have the endpoint, null when it does, once it is deployed
 	Refused *string `json:"refused"`
-	// What else to know of the answer: an approved path serves every longer one of the same
-	// application, also a refused one
+	// What else to know: a public path serves every longer one of the same application, also a
+	// refused one
 	Note *string `json:"note"`
 	// Null for an open port that no release declares, and for a path that is still served and
 	// declared no more
@@ -303,7 +306,7 @@ type CreateEnvironmentRequest struct {
 
 // DeclineRequest is the document's schema.
 type DeclineRequest struct {
-	// Why it is declined. Appears in the gate detail, after the person's name.
+	// Why it is declined. Appears in the gate detail, after the name of whoever declines it.
 	Note *string `json:"note"`
 }
 
@@ -538,11 +541,8 @@ type PdDeploymentRequestDto struct {
 	CreatedAt        Instant             `json:"createdAt"`
 	GateSettledAt    *time.Time          `json:"gateSettledAt"`
 	DeploymentStatus *PdDeploymentStatus `json:"deploymentStatus"`
-	// It is, or was, held: because its release was, or for the ports in waitingEndpoints
-	DeployHold bool `json:"deployHold"`
-	// The ids of the published ports it was held for. While one of them is not approved, only a
-	// person can approve or decline the request.
-	WaitingEndpoints          []string   `json:"waitingEndpoints"`
+	// It is, or was, held for manual deployment
+	DeployHold                bool       `json:"deployHold"`
 	ReleaseRequestQualifiedID *string    `json:"releaseRequestQualifiedId"`
 	ApprovedBy                *string    `json:"approvedBy"`
 	ApprovedAt                *time.Time `json:"approvedAt"`
@@ -1063,9 +1063,9 @@ func DecommissionApplication404(body Message) DecommissionApplicationAnswer {
 }
 
 // DecommissionApplication409 answers 409. It is still deployed, or the deploy worker still
-// has work for it, or it was never deployed here but has deployments or a request waiting for
-// approval elsewhere, or its project cannot be determined and the body names none, or the
-// body names another project than the one on record. Nothing was retired or purged
+// has work for it, or it was never deployed here but has deployments or a held request
+// elsewhere, or its project cannot be determined and the body names none, or the body names
+// another project than the one on record. Nothing was retired or purged
 func DecommissionApplication409(body Message) DecommissionApplicationAnswer {
 	return DecommissionApplicationAnswer{apicall.JSON(409, body)}
 }
@@ -3162,11 +3162,11 @@ type PdDeploymentRequestControllerEndpoints interface {
 	// One deployment request, with the deployment it produced
 	GetDeploymentRequest(ctx context.Context, call GetDeploymentRequestCall) (GetDeploymentRequestAnswer, error)
 	// ApproveDeploymentRequest answers POST /deployments/api/deployment-requests/{id}/approve.
-	// Approve a deployment request held for manual approval — its deployment is queued and runs
-	// on the worker
+	// Deploy a deployment request held for manual deployment — its deployment is queued and
+	// runs on the worker
 	ApproveDeploymentRequest(ctx context.Context, call ApproveDeploymentRequestCall) (ApproveDeploymentRequestAnswer, error)
 	// DeclineDeploymentRequest answers POST /deployments/api/deployment-requests/{id}/decline.
-	// Decline a deployment request held for manual approval — nothing deploys
+	// Decline a deployment request held for manual deployment — nothing deploys
 	DeclineDeploymentRequest(ctx context.Context, call DeclineDeploymentRequestCall) (DeclineDeploymentRequestAnswer, error)
 }
 
@@ -3345,7 +3345,7 @@ type PdEndpointControllerEndpoints interface {
 	// The public endpoints that applications declare in .config/qits/endpoints.yml
 	ListEndpoints(ctx context.Context, call ListEndpointsCall) (ListEndpointsAnswer, error)
 	// ApproveEndpoint answers POST /deployments/api/endpoints/{id}/approve.
-	// Approve a public endpoint, as a person
+	// Open a refused public endpoint again, as a person
 	ApproveEndpoint(ctx context.Context, call ApproveEndpointCall) (ApproveEndpointAnswer, error)
 	// RefuseEndpoint answers POST /deployments/api/endpoints/{id}/refuse.
 	// Refuse a public endpoint, as a person

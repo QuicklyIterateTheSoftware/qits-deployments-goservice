@@ -4,7 +4,6 @@ import (
 	"context"
 	"strings"
 
-	"qits.wohlben.eu/qits-deployments-goservice/internal/deploy"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-integrations-golib/auth"
 )
@@ -34,10 +33,6 @@ func hasClientGroup(c *auth.Claims) bool {
 		}
 	}
 	return false
-}
-
-func deciderFrom(ctx context.Context) deploy.Decider {
-	return deploy.Decider{Name: actorStr(ctx), Person: isPerson(auth.ClaimsFrom(ctx))}
 }
 
 // requirePerson also refuses where the token check is off: without a token nobody is a person.

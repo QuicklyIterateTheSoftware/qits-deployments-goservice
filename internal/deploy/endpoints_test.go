@@ -11,24 +11,11 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/endpoints"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
 )
 
 const endpointsPath = ".config/qits/endpoints.yml"
 
-// declares ships app@version of project, and a person approves its ports. entries are the lines of
-// endpoints.yml, "" for no file.
-func (h *harness) declares(app, version, project, deployment, entries string) {
-	h.t.Helper()
-	h.ships(app, version, project, deployment, entries)
-	for _, e := range h.listed().Endpoints {
-		if e.ApplicationName == app && e.Kind == endpoints.Port && e.State == endpoints.Waiting {
-			h.answer(app, e.Target, true)
-		}
-	}
-}
-
-// ships is declares without anybody who approves.
+// ships announces app@version of project. entries are the lines of endpoints.yml, "" for no file.
 func (h *harness) ships(app, version, project, deployment, entries string) {
 	h.t.Helper()
 	h.spec(version, "routes: /"+app+"\n"+deployment)
@@ -68,12 +55,11 @@ func (h *harness) wantHas(want string) {
 	}
 }
 
-// wantActive wants app live with inDetail reported, or nothing but what waits for a person.
+// wantActive wants app live with inDetail reported, or nothing.
 func (h *harness) wantActive(app, inDetail string) {
 	h.t.Helper()
 	d := h.deployments(app)[0]
-	nothing := d.Detail == nil || strings.HasPrefix(*d.Detail, "[endpoints waiting for")
-	if d.Status != "ACTIVE" || inDetail == "" && !nothing || !strings.Contains(deref(d.Detail), inDetail) {
+	if d.Status != "ACTIVE" || inDetail == "" && d.Detail != nil || !strings.Contains(deref(d.Detail), inDetail) {
 		h.t.Fatalf("%s: %s %q, want ACTIVE with %q", app, d.Status, deref(d.Detail), inDetail)
 	}
 }
@@ -83,8 +69,8 @@ const joinPath = "  - https: /join\n"
 func TestThePathsOfTwoProjectsDoNotClash(t *testing.T) {
 	h := newHarness(t)
 	h.seedProject("proj-2", "proj-2", false)
-	h.declares("one", "1.0.0", "proj-1", "", joinPath)
-	h.declares("two", "1.0.1", "proj-2", "", joinPath)
+	h.ships("one", "1.0.0", "proj-1", "", joinPath)
+	h.ships("two", "1.0.1", "proj-2", "", joinPath)
 	h.wantActive("one", "")
 	h.wantActive("two", "")
 	h.wantHas("one /join, two /join")
@@ -97,71 +83,67 @@ func TestThePathsOfTwoProjectsDoNotClash(t *testing.T) {
 
 func TestAPathWithinOneProjectStaysWithTheServiceThatHasIt(t *testing.T) {
 	h := newHarness(t)
-	h.declares("one", "1.0.0", "proj-1", "", joinPath)
-	h.declares("a-two", "1.0.1", "proj-1", "", "  - https: /join/x\n  - https: /other\n")
+	h.ships("one", "1.0.0", "proj-1", "", joinPath)
+	h.ships("a-two", "1.0.1", "proj-1", "", "  - https: /join/x\n  - https: /other\n")
 	h.wantActive("a-two", "/join/x overlaps /join, which one of the same project proj-1 already has")
 	h.wantHas("a-two /other, one /join")
 
 	// Every further release of either changes nothing.
-	h.declares("one", "1.0.2", "proj-1", "", joinPath+"    cookies: [state]\n")
-	h.declares("a-two", "1.0.3", "proj-1", "", "  - https: /join/x\n  - https: /other\n")
+	h.ships("one", "1.0.2", "proj-1", "", joinPath+"    cookies: [state]\n")
+	h.ships("a-two", "1.0.3", "proj-1", "", "  - https: /join/x\n  - https: /other\n")
 	h.wantHas("a-two /other, one /join")
 
 	// It moves once it is free.
-	h.declares("one", "1.0.4", "proj-1", "", "")
+	h.ships("one", "1.0.4", "proj-1", "", "")
 	h.wantHas("a-two /join/x, a-two /other")
-	h.declares("one", "1.0.5", "proj-1", "", joinPath)
+	h.ships("one", "1.0.5", "proj-1", "", joinPath)
 	h.wantActive("one", "a-two of the same project proj-1 already has")
 	h.wantHas("a-two /join/x, a-two /other")
 }
 
 func TestAServiceMayNarrowAPathThatAnotherWaitsFor(t *testing.T) {
 	h := newHarness(t)
-	h.declares("one", "1.0.0", "proj-1", "", joinPath)
-	h.declares("two", "1.0.1", "proj-1", "", joinPath)
-	h.declares("one", "1.0.2", "proj-1", "", "  - https: /join/x\n")
+	h.ships("one", "1.0.0", "proj-1", "", joinPath)
+	h.ships("two", "1.0.1", "proj-1", "", joinPath)
+	h.ships("one", "1.0.2", "proj-1", "", "  - https: /join/x\n")
 	h.wantHas("one /join/x")
 }
 
 func TestAFreedPathDoesNotReplaceWhatWasGrantedMeanwhile(t *testing.T) {
 	h := newHarness(t)
-	h.declares("one", "1.0.0", "proj-1", "", "  - https: /x/y\n")
-	h.declares("two", "1.0.1", "proj-1", "", "  - https: /x\n")
-	h.declares("three", "1.0.2", "proj-1", "", "  - https: /x/z\n")
+	h.ships("one", "1.0.0", "proj-1", "", "  - https: /x/y\n")
+	h.ships("two", "1.0.1", "proj-1", "", "  - https: /x\n")
+	h.ships("three", "1.0.2", "proj-1", "", "  - https: /x/z\n")
 	h.wantHas("one /x/y, three /x/z")
-	h.declares("one", "1.0.3", "proj-1", "", "")
+	h.ships("one", "1.0.3", "proj-1", "", "")
 	h.wantHas("three /x/z")
 }
 
 func TestAPortHasOneServiceInAllProjects(t *testing.T) {
 	const port, publishes = "  - port: 27812/udp\n", "publishes: 27812:51820/udp\n"
 	h := newHarness(t)
-	h.declares("one", "1.0.0", "proj-1", publishes, port)
-	h.declares("two", "1.0.1", "qits", publishes, port)
-	h.wantActive("two", "27812/udp is already published by one of the project proj-1 in dev, and a port has one service")
+	h.ships("one", "1.0.0", "proj-1", publishes, port)
+	h.ships("two", "1.0.1", "qits", publishes, port)
+	if d := h.deployments("two")[0]; d.Status != "FAILED" || h.docker.svc("dev-two") != nil ||
+		!strings.Contains(deref(d.Detail), "a port that another service has: 27812/udp is already published by one of the project proj-1 in dev, and a port has one service; nothing was changed") {
+		t.Fatalf("%s %s", d.Status, deref(d.Detail))
+	}
 	h.wantHas("one 27812/udp")
-	h.declares("three", "1.0.2", "qits", "publishes: 27812:1/tcp\n", "  - port: 27812/tcp\n") // another protocol
+	h.ships("three", "1.0.2", "qits", "publishes: 27812:1/tcp\n", "  - port: 27812/tcp\n") // another protocol
 	h.wantHas("one 27812/udp, three 27812/tcp")
-	h.declares("one", "1.0.3", "proj-1", publishes, port)
+	h.ships("one", "1.0.3", "proj-1", publishes, port)
 	h.wantHas("one 27812/udp, three 27812/tcp")
 }
 
 func TestAPortAServicePublishesWithoutDeclaringItIsTaken(t *testing.T) {
 	h := newHarness(t)
-	h.declares("gateway", "1.0.0", "qits", "publishes: 47812:47812/udp\n", "")
-	h.docker.setScript(func(args []string) (swarm.CmdResult, bool) { // swarm refuses the port
-		if len(args) > 1 && args[1] == "create" {
-			return failRes("port '47812' is already in use"), true
-		}
-		return okRes, false
-	})
-	h.declares("two", "1.0.1", "proj-1", "publishes: 47812:1/udp\n", "  - port: 47812/udp\n")
+	h.ships("gateway", "1.0.0", "qits", "publishes: 47812:47812/udp\n", "")
+	h.ships("two", "1.0.1", "proj-1", "publishes: 47812:1/udp\n", "  - port: 47812/udp\n")
 	d := h.deployments("two")[0]
 	const reason = "47812/udp is already published by gateway of the project qits in dev, and a port has one service"
-	if d.Status != "FAILED" || !strings.Contains(deref(d.Detail), reason) || !strings.Contains(deref(d.Detail), "already in use") {
+	if d.Status != "FAILED" || !strings.Contains(deref(d.Detail), reason) || h.docker.svc("dev-two") != nil {
 		t.Fatalf("%s %s", d.Status, deref(d.Detail))
 	}
-	h.docker.setScript(nil)
 	h.e.Endpoints.Reconcile(h.ctx)
 	h.wantHas("gateway 47812/udp")
 	list := h.listed().Endpoints
@@ -169,27 +151,27 @@ func TestAPortAServicePublishesWithoutDeclaringItIsTaken(t *testing.T) {
 		t.Fatalf("%+v", two)
 	}
 	// The service that publishes it can declare it, which is no other endpoint.
-	h.declares("gateway", "1.0.2", "qits", "publishes: 47812:47812/udp\n", "  - port: 47812/udp\n")
+	h.ships("gateway", "1.0.2", "qits", "publishes: 47812:47812/udp\n", "  - port: 47812/udp\n")
 	h.wantHas("gateway 47812/udp")
 }
 
 func TestAPortThatIsNotPublishedIsRefusedAlone(t *testing.T) {
 	h := newHarness(t)
-	h.declares("one", "1.0.0", "proj-1", "publishes: 27812:1/tcp\n", "  - port: 27812/udp\n"+joinPath)
+	h.ships("one", "1.0.0", "proj-1", "publishes: 27812:1/tcp\n", "  - port: 27812/udp\n"+joinPath)
 	h.wantActive("one", "27812/udp matches no `publishes:` entry of the same release's deployments.yml: it publishes 27812/tcp")
 	h.wantHas("one /join, one 27812/tcp") // the published port is an endpoint without the file saying so
 }
 
 func TestAnInvalidFileIsReportedAndDeploysAllTheSame(t *testing.T) {
 	h := newHarness(t)
-	h.declares("one", "1.0.0", "proj-1", "", "  - https: join\n")
+	h.ships("one", "1.0.0", "proj-1", "", "  - https: join\n")
 	h.wantActive("one", "[endpoints refused: .config/qits/endpoints.yml of one@1.0.0: invalid public prefix")
 	files := h.listed().Refused
 	if len(files) != 1 || files[0].ApplicationName != "one" || files[0].Version != "1.0.0" || !strings.Contains(files[0].Reason, "invalid public prefix") {
 		t.Fatalf("%+v", files)
 	}
 	h.wantHas("")
-	h.declares("one", "1.0.1", "proj-1", "", joinPath)
+	h.ships("one", "1.0.1", "proj-1", "", joinPath)
 	h.wantActive("one", "")
 	h.wantHas("one /join")
 	if files := h.listed().Refused; len(files) != 0 {
@@ -199,13 +181,13 @@ func TestAnInvalidFileIsReportedAndDeploysAllTheSame(t *testing.T) {
 
 func TestAVersionIsNotPartOfAnEndpoint(t *testing.T) {
 	h := newHarness(t)
-	h.declares("one", "1.0.0", "proj-1", "", joinPath)
+	h.ships("one", "1.0.0", "proj-1", "", joinPath)
 	first := h.listed().Endpoints
-	h.declares("one", "1.0.1", "proj-1", "", joinPath)
+	h.ships("one", "1.0.1", "proj-1", "", joinPath)
 	if second := h.listed().Endpoints; len(first) != 1 || len(second) != 1 || first[0].ID != second[0].ID || !first[0].DeclaredAt.Equal(*second[0].DeclaredAt) {
 		t.Fatalf("%+v, then %+v", first, second)
 	}
-	h.declares("one", "1.0.2", "proj-1", "", joinPath+"    cookies: [state]\n")
+	h.ships("one", "1.0.2", "proj-1", "", joinPath+"    cookies: [state]\n")
 	if third := h.listed().Endpoints; len(third) != 1 || third[0].ID == first[0].ID {
 		t.Fatalf("other cookies are another endpoint: %+v", third)
 	}
@@ -213,18 +195,18 @@ func TestAVersionIsNotPartOfAnEndpoint(t *testing.T) {
 
 func TestAFailedReleaseTakesNothingAndLosesNothing(t *testing.T) {
 	h := newHarness(t)
-	h.declares("one", "1.0.0", "proj-1", "", joinPath)
+	h.ships("one", "1.0.0", "proj-1", "", joinPath)
 	h.docker.outcome = func(string) (string, string) { return "rollback_completed", "unhealthy" }
-	h.declares("one", "1.0.1", "proj-1", "", "  - https: /new\n")
+	h.ships("one", "1.0.1", "proj-1", "", "  - https: /new\n")
 	h.wantHas("one /join")
 	h.docker.outcome = nil
-	h.declares("two", "1.0.2", "proj-1", "", "  - https: /new\n") // declared by one, but never deployed
+	h.ships("two", "1.0.2", "proj-1", "", "  - https: /new\n") // declared by one, but never deployed
 	h.wantHas("one /join, two /new")
 }
 
 func TestAFileThatCannotBeReadKeepsWhatIsKnownAndIsReadAgain(t *testing.T) {
 	h := newHarness(t)
-	h.declares("one", "1.0.0", "proj-1", "", joinPath)
+	h.ships("one", "1.0.0", "proj-1", "", joinPath)
 	h.spec("1.0.1", "routes: /one\n")
 	h.git.answer("1.0.1", endpointsPath, 503, "")
 	h.announce(rel{app: "one", version: "1.0.1", project: "proj-1"})
@@ -240,8 +222,8 @@ func TestAFileThatCannotBeReadKeepsWhatIsKnownAndIsReadAgain(t *testing.T) {
 
 func TestTheEndpointsOfARetiredServiceAreFree(t *testing.T) {
 	h := newHarness(t)
-	h.declares("one", "1.0.0", "proj-1", "", joinPath)
-	h.declares("two", "1.0.1", "proj-1", "", joinPath)
+	h.ships("one", "1.0.0", "proj-1", "", joinPath)
+	h.ships("two", "1.0.1", "proj-1", "", joinPath)
 	if _, err := h.e.Retire(h.ctx, h.env.ID+":one", "somebody"); err != nil {
 		t.Fatal(err)
 	}
@@ -255,8 +237,8 @@ func TestTheEndpointsOfARetiredServiceAreFree(t *testing.T) {
 
 func TestARenamedServiceKeepsItsEndpoints(t *testing.T) {
 	h := newHarness(t)
-	h.declares("one", "1.0.0", "proj-1", "", joinPath)
-	h.declares("two", "1.0.1", "proj-1", "", joinPath)
+	h.ships("one", "1.0.0", "proj-1", "", joinPath)
+	h.ships("two", "1.0.1", "proj-1", "", joinPath)
 	h.spec("1.0.2", "application: successor\nrenamed_from: one\nroutes: /one\n")
 	h.git.file("1.0.2", endpointsPath, "version: 1\nendpoints:\n"+joinPath, "")
 	h.announce(rel{app: "one", version: "1.0.2", project: "proj-1"})
@@ -266,8 +248,8 @@ func TestARenamedServiceKeepsItsEndpoints(t *testing.T) {
 
 func TestARollbackAndARedeployDeclareWhatTheirVersionDoes(t *testing.T) {
 	h := newHarness(t)
-	h.declares("one", "1.0.0", "proj-1", "", joinPath)
-	h.declares("one", "1.0.1", "proj-1", "", "  - https: /new\n")
+	h.ships("one", "1.0.0", "proj-1", "", joinPath)
+	h.ships("one", "1.0.1", "proj-1", "", "  - https: /new\n")
 	if _, err := h.e.Rollback(h.ctx, h.env.ID+":one", &RollbackRequest{Version: "1.0.0", Reason: "test"}, "somebody"); err != nil {
 		t.Fatal(err)
 	}
@@ -304,7 +286,7 @@ func TestTheFileChangesNothingOfTheDeployedService(t *testing.T) {
 	var got []string
 	h := newHarness(t)
 	for _, entries := range []string{"", joinPath + "  - port: 27812/udp\n"} {
-		h.declares("one", "1.0.0", "proj-1", "publishes: 27812:1/udp\n", entries)
+		h.ships("one", "1.0.0", "proj-1", "publishes: 27812:1/udp\n", entries)
 		h.wantActive("one", "")
 		got = append(got, h.withoutIDs("one"))
 		if entries == "" {
@@ -327,7 +309,7 @@ func TestTheTableHandedToQitsPublicIsUnchanged(t *testing.T) {
 	h := newHarness(t)
 	h.certificates()
 	h.git.file("1.0.0", ".config/qits/public.yml", "version: 1\nclaims:\n  - prefix: /shop\n    cookies: [cart]\n", "")
-	h.declares("shop", "1.0.0", "qits", "", "")
+	h.ships("shop", "1.0.0", "qits", "", "")
 	table := func() string {
 		tbl, err := h.e.PublicClaims.Current(h.ctx)
 		if err != nil {
@@ -359,9 +341,9 @@ func TestTheTableHandedToQitsPublicIsUnchanged(t *testing.T) {
 	mustContain(t, before, `"prefix":"/shop"`)
 
 	// The same path in endpoints.yml, of this project and another, a new one, and an invalid file.
-	h.declares("other", "1.0.2", "proj-1", "", "  - https: /shop\n    cookies: [cart]\n")
-	h.declares("third", "1.0.3", "qits", "", "  - https: /shop/x\n  - https: /new\n")
-	h.declares("fourth", "1.0.4", "qits", "", "  - nothing: 1\n")
+	h.ships("other", "1.0.2", "proj-1", "", "  - https: /shop\n    cookies: [cart]\n")
+	h.ships("third", "1.0.3", "qits", "", "  - https: /shop/x\n  - https: /new\n")
+	h.ships("fourth", "1.0.4", "qits", "", "  - nothing: 1\n")
 	if got := table(); got != beforeTable {
 		t.Fatalf("the table was\n%s\nand is\n%s", beforeTable, got)
 	}
@@ -375,7 +357,7 @@ func TestTheTableHandedToQitsPublicIsUnchanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.git.file("1.0.6", ".config/qits/public.yml", "version: 1\nclaims:\n  - prefix: /shop\n    cookies: [cart]\n", "")
-	h.declares("shop", "1.0.6", "qits", "", joinPath)
+	h.ships("shop", "1.0.6", "qits", "", joinPath)
 	both, err := h.e.PublicClaims.Current(h.ctx)
 	if err != nil || len(both.Claims) != 1 || publicclaims.Digest(both) != publicclaims.Digest(tbl) {
 		t.Fatalf("%+v, %v", both, err)

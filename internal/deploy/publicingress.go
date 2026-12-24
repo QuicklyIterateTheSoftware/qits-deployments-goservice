@@ -61,7 +61,7 @@ func (e *Engine) requestOfRow(ctx context.Context, row store.PdDeployment) (stor
 }
 
 // handPublicEndpoints completes svc with the table, for the ingress, and with the place where its
-// https endpoints are registered, for a service that has one, approved or not: an approval then
+// https endpoints are registered, for a service that has one, refused or not: opening it again then
 // needs no other deployment than the ingress's. After an error neither is known, and svc must not be
 // deployed.
 func (e *Engine) handPublicEndpoints(ctx context.Context, svc *swarm.ServiceSpec, tier store.PdEnvironment, project domain.Project, s spec.Spec, version string) error {
@@ -148,7 +148,7 @@ func (e *Engine) settleEndpoints(ctx context.Context) {
 
 // SettleAnswer goes on with a person's answer to an endpoint.
 func (e *Engine) SettleAnswer(ctx context.Context) {
-	e.SettlePortHolds(ctx)
+	e.CloseRefusedPorts(ctx)
 	e.settleEndpoints(ctx)
 }
 

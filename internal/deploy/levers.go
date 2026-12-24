@@ -722,7 +722,7 @@ func (e *Engine) refuseIfInUse(ctx context.Context, applicationID, appName strin
 		return err
 	}
 	if len(unsettled) > 0 {
-		return domain.Conflict(fmt.Sprintf("%s has a deployment request waiting for approval: its artifacts are about to be deployed, so they are not purged; approve or decline that request first", appName))
+		return domain.Conflict(fmt.Sprintf("%s has a deployment request held for manual deployment: its artifacts are about to be deployed, so they are not purged; approve or decline that request first", appName))
 	}
 	return nil
 }

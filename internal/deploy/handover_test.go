@@ -161,7 +161,7 @@ func TestAnInterruptedApprovedReleaseLeavesItsVariantsHeld(t *testing.T) {
 	h.spec(vNew, "routes: /x\nvariants: blue\n")
 	h.git.file(vNew, ".config/qits/deployments.blue.yml", "routes: /blue\n", "sha")
 	h.e.processRelease(h.ctx, h.input(rel{app: "qits-x", version: vNew, hold: true}))
-	if _, err := h.e.ApproveRequest(h.ctx, h.requests("qits-x")[0].ID, Decider{Name: "alice"}); err != nil {
+	if _, err := h.e.ApproveRequest(h.ctx, h.requests("qits-x")[0].ID, "alice"); err != nil {
 		t.Fatal(err)
 	}
 	h.newProcess() // stopped before its worker began the approved deployment

@@ -1192,7 +1192,7 @@ func parseBind(item, source string, lineNo int) (BindSpec, error) {
 }
 
 // portNumber is a port as docker prints it. Another spelling of the same number, 0443 or +443, would
-// be another port to everything that compares or approves one.
+// be another port to everything that compares one.
 func portNumber(s string) (int, bool) {
 	n, err := strconv.Atoi(s)
 	return n, err == nil && n >= 1 && n <= 65535 && strconv.Itoa(n) == s

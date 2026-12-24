@@ -30,3 +30,15 @@ go run qits.wohlben.eu/qits-integrations-golib/openapigen generate   # after a c
 
 The release refuses stale code, and any route registered by hand that `openapigen.yaml` does not
 name with a reason.
+
+## Manual deployment
+
+A release request can hold its deployment (`qits release-request hold-deploy`). Agents, the desk or
+people then choose when the release deploys, to coordinate it with other work:
+`qits deployments requests approve`, or `decline`. It is not a review; that happens on the release
+request.
+
+## Public endpoints
+
+The paths and ports a release declares are public with its deployment, without another answer. A person
+can close one: [docs/endpoints.md](docs/endpoints.md).

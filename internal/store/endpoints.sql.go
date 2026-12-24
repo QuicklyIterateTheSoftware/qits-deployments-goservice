@@ -10,26 +10,67 @@ import (
 	"time"
 )
 
+const carryRefusals = `-- name: CarryRefusals :exec
+WITH carried AS (
+    INSERT INTO pd_endpoint (id, environment_id, project_slug, application_name, kind, target, cookies, deployed, refused, declared_at, container_port)
+    SELECT gen_random_uuid()::text, p.environment_id, p.project_slug, $3::varchar, p.kind, p.target, p.cookies, false, p.refused, p.declared_at, p.container_port
+    FROM pd_endpoint p
+    JOIN pd_endpoint_decision d ON d.endpoint_id = p.id AND NOT d.approved
+    WHERE p.environment_id = $1 AND p.application_name = $2
+      AND NOT EXISTS (
+          SELECT 1 FROM pd_endpoint o JOIN pd_endpoint_decision x ON x.endpoint_id = o.id
+          WHERE (o.environment_id, o.project_slug, o.application_name, o.kind, o.target)
+              = (p.environment_id, p.project_slug, $3::varchar, p.kind, p.target))
+    ON CONFLICT ON CONSTRAINT uq_pd_endpoint DO UPDATE SET refused = excluded.refused
+    RETURNING id, kind, target, cookies
+)
+INSERT INTO pd_endpoint_decision (endpoint_id, approved, decided_by, decided_at)
+SELECT c.id, false, d.decided_by, d.decided_at
+FROM carried c
+JOIN pd_endpoint p ON p.environment_id = $1 AND p.application_name = $2
+                  AND (p.kind, p.target, p.cookies) = (c.kind, c.target, c.cookies)
+JOIN pd_endpoint_decision d ON d.endpoint_id = p.id AND NOT d.approved
+ON CONFLICT (endpoint_id) DO NOTHING
+`
+
+type CarryRefusalsParams struct {
+	EnvironmentID string
+	Predecessor   string
+	Successor     string
+}
+
+// What a person refused the predecessor of a rename is refused its successor, unless a person has
+// answered that one.
+func (q *Queries) CarryRefusals(ctx context.Context, arg CarryRefusalsParams) error {
+	_, err := q.db.Exec(ctx, carryRefusals, arg.EnvironmentID, arg.Predecessor, arg.Successor)
+	return err
+}
+
 const decideEndpoint = `-- name: DecideEndpoint :exec
 INSERT INTO pd_endpoint_decision (endpoint_id, approved, decided_by, decided_at)
-VALUES ($1, $2, $3, $4)
+SELECT o.id, $1::boolean, $2::text, $3::timestamptz
+FROM pd_endpoint p
+JOIN pd_endpoint o ON (o.environment_id, o.project_slug, o.application_name, o.kind, o.target)
+                    = (p.environment_id, p.project_slug, p.application_name, p.kind, p.target)
+WHERE p.id = $4
 ON CONFLICT (endpoint_id) DO UPDATE
     SET approved = excluded.approved, decided_by = excluded.decided_by, decided_at = excluded.decided_at
 `
 
 type DecideEndpointParams struct {
-	EndpointID string
 	Approved   bool
 	DecidedBy  string
 	DecidedAt  time.Time
+	EndpointID string
 }
 
+// The answer is for the path or port: every row of it gets the same one.
 func (q *Queries) DecideEndpoint(ctx context.Context, arg DecideEndpointParams) error {
 	_, err := q.db.Exec(ctx, decideEndpoint,
-		arg.EndpointID,
 		arg.Approved,
 		arg.DecidedBy,
 		arg.DecidedAt,
+		arg.EndpointID,
 	)
 	return err
 }
@@ -157,7 +198,14 @@ SELECT p.id, p.environment_id, e.name AS environment_name, p.project_slug, p.app
            WHERE newest.status = 'DECOMMISSIONED' AND newest.finished_at > p.declared_at) AS retired
 FROM pd_endpoint p
 JOIN pd_environment e ON e.id = p.environment_id
-LEFT JOIN pd_endpoint_decision d ON d.endpoint_id = p.id
+LEFT JOIN pd_endpoint_decision d ON d.endpoint_id = (
+    SELECT x.endpoint_id
+    FROM pd_endpoint o
+    JOIN pd_endpoint_decision x ON x.endpoint_id = o.id
+    WHERE (o.environment_id, o.project_slug, o.application_name, o.kind, o.target)
+        = (p.environment_id, p.project_slug, p.application_name, p.kind, p.target)
+    ORDER BY x.approved, x.decided_at DESC, o.id
+    LIMIT 1)
 ORDER BY e.name, p.project_slug, p.application_name, p.kind, p.target, p.cookies, p.id
 `
 
@@ -180,7 +228,8 @@ type ListEndpointsRow struct {
 	Retired         bool
 }
 
-// retired: its application was retired after it was declared.
+// retired: its application was retired after it was declared. The answer is that to the path or port,
+// whatever its cookies are, and a refusal comes first.
 func (q *Queries) ListEndpoints(ctx context.Context) ([]ListEndpointsRow, error) {
 	rows, err := q.db.Query(ctx, listEndpoints)
 	if err != nil {

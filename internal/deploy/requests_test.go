@@ -36,7 +36,7 @@ func TestAHeldReleaseOffTheBusIsRecordedUnsettledAndQueuesNothing(t *testing.T) 
 	if r.QualityGate != "UNMET" || r.GateSettledAt != nil || !r.DeployHold || deref(r.ReleaseRequestQualifiedID) != "qits-rr-9" {
 		t.Fatalf("request %+v", r)
 	}
-	if deref(r.GateDetail) != "held for manual approval on qits-rr-9" {
+	if deref(r.GateDetail) != "held for manual deployment on qits-rr-9" {
 		t.Fatalf("detail %q", deref(r.GateDetail))
 	}
 	// A held release announces nothing until its approval queues it.
@@ -66,7 +66,7 @@ func TestTheHttpIntakeHoldsTooAndSaysSoWithoutAQualifiedID(t *testing.T) {
 	h.spec("1.0.0", "routes: /demo\n")
 	h.announce(rel{app: "qits-demo", version: "1.0.0", hold: true})
 	r := h.requests("qits-demo")[0]
-	if deref(r.GateDetail) != "held for manual approval" || r.QualityGate != "UNMET" {
+	if deref(r.GateDetail) != "held for manual deployment" || r.QualityGate != "UNMET" {
 		t.Fatalf("request %+v", r)
 	}
 }
@@ -77,7 +77,7 @@ func TestAnApprovalQueuesTheDeploymentAndTheWorkerRunsIt(t *testing.T) {
 	heldBusRelease(h, "qits-demo", "1.0.0", "qits-rr-1")
 	id := h.requests("qits-demo")[0].ID
 
-	res, err := h.e.ApproveRequest(h.ctx, id, Decider{Name: "alice"})
+	res, err := h.e.ApproveRequest(h.ctx, id, "alice")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +96,7 @@ func TestAnApprovalQueuesTheDeploymentAndTheWorkerRunsIt(t *testing.T) {
 		t.Fatalf("row %+v", d)
 	}
 	// A second approval is refused: the gate already settled.
-	if _, err := h.e.ApproveRequest(h.ctx, id, Decider{Name: "alice"}); statusOf(t, err) != http.StatusConflict {
+	if _, err := h.e.ApproveRequest(h.ctx, id, "alice"); statusOf(t, err) != http.StatusConflict {
 		t.Fatal("double approve should conflict")
 	}
 }
@@ -107,7 +107,7 @@ func TestAnApprovalWithoutAnActorIsAnOperatorsAndReadsAVariantFile(t *testing.T)
 	h.spec("1.0.0", "routes: /edge\nvariants: private\n")
 	h.seedRequest(reqSeed{app: "qits-edge", version: "1.0.0", repo: "repo-edge", settled: true})
 	req := h.seedRequest(reqSeed{app: "qits-edge-private", version: "1.0.0", repo: "repo-edge", variant: "private", gate: "UNMET", hold: true})
-	res, err := h.e.ApproveRequest(h.ctx, req.ID, Decider{Name: "  "})
+	res, err := h.e.ApproveRequest(h.ctx, req.ID, "  ")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +127,7 @@ func TestAnApprovalWithoutAnActorIsAnOperatorsAndReadsAVariantFile(t *testing.T)
 func TestApprovalRefusals(t *testing.T) {
 	h := newHarness(t)
 	t.Run("an unknown request is 404", func(t *testing.T) {
-		if _, err := h.e.ApproveRequest(h.ctx, "nope", Decider{Name: "a"}); statusOf(t, err) != http.StatusNotFound {
+		if _, err := h.e.ApproveRequest(h.ctx, "nope", "a"); statusOf(t, err) != http.StatusNotFound {
 			t.Fatal()
 		}
 		if _, err := h.e.GetRequest(h.ctx, "nope"); statusOf(t, err) != http.StatusNotFound {
@@ -136,7 +136,7 @@ func TestApprovalRefusals(t *testing.T) {
 	})
 	t.Run("a request that was not held cannot be approved", func(t *testing.T) {
 		r := h.seedRequest(reqSeed{app: "qits-a", version: "1.0.0", repo: "r", gate: "MET", settled: true})
-		_, err := h.e.ApproveRequest(h.ctx, r.ID, Decider{Name: "a"})
+		_, err := h.e.ApproveRequest(h.ctx, r.ID, "a")
 		if statusOf(t, err) != http.StatusConflict {
 			t.Fatal()
 		}
@@ -144,13 +144,13 @@ func TestApprovalRefusals(t *testing.T) {
 	})
 	t.Run("a settled held request is not waiting for an answer", func(t *testing.T) {
 		r := h.seedRequest(reqSeed{app: "qits-b", version: "1.0.0", repo: "r", gate: "UNMET", hold: true, settled: true})
-		_, err := h.e.ApproveRequest(h.ctx, r.ID, Decider{Name: "a"})
+		_, err := h.e.ApproveRequest(h.ctx, r.ID, "a")
 		mustContain(t, err.Error(), "its gate already settled (UNMET)")
 	})
 	t.Run("a held version a newer release overtook cannot be approved", func(t *testing.T) {
 		r := h.seedRequest(reqSeed{app: "qits-c", version: "1.0.0", repo: "r", gate: "UNMET", hold: true})
 		h.seedRequest(reqSeed{app: "qits-c", version: "1.0.1", repo: "r", gate: "MET", settled: true})
-		_, err := h.e.ApproveRequest(h.ctx, r.ID, Decider{Name: "a"})
+		_, err := h.e.ApproveRequest(h.ctx, r.ID, "a")
 		if statusOf(t, err) != http.StatusConflict {
 			t.Fatal()
 		}
@@ -158,7 +158,7 @@ func TestApprovalRefusals(t *testing.T) {
 	})
 	t.Run("a request that names no repository cannot be approved", func(t *testing.T) {
 		r := h.seedRequest(reqSeed{app: "qits-d", version: "1.0.0", gate: "UNMET", hold: true})
-		_, err := h.e.ApproveRequest(h.ctx, r.ID, Decider{Name: "a"})
+		_, err := h.e.ApproveRequest(h.ctx, r.ID, "a")
 		mustContain(t, err.Error(), "names no repository")
 	})
 	t.Run("a request whose tier is gone cannot be approved", func(t *testing.T) {
@@ -166,13 +166,13 @@ func TestApprovalRefusals(t *testing.T) {
 		if _, err := h.pool.Exec(h.ctx, "UPDATE pd_deployment_request SET environment_id = NULL WHERE id = $1", r.ID); err != nil {
 			t.Fatal(err)
 		}
-		_, err := h.e.ApproveRequest(h.ctx, r.ID, Decider{Name: "a"})
+		_, err := h.e.ApproveRequest(h.ctx, r.ID, "a")
 		mustContain(t, err.Error(), "names a tier that no longer exists")
 	})
 	t.Run("a spec the githost will not serve is a bad gateway", func(t *testing.T) {
 		h.git.answer("2.0.0", specPath, http.StatusInternalServerError, "")
 		r := h.seedRequest(reqSeed{app: "qits-f", version: "2.0.0", repo: "r", gate: "UNMET", hold: true})
-		_, err := h.e.ApproveRequest(h.ctx, r.ID, Decider{Name: "a"})
+		_, err := h.e.ApproveRequest(h.ctx, r.ID, "a")
 		if statusOf(t, err) != http.StatusBadGateway {
 			t.Fatal()
 		}
@@ -180,7 +180,7 @@ func TestApprovalRefusals(t *testing.T) {
 	t.Run("a spec that cannot be parsed is a bad gateway", func(t *testing.T) {
 		h.spec("3.0.0", "bogus\n")
 		r := h.seedRequest(reqSeed{app: "qits-g", version: "3.0.0", repo: "r", gate: "UNMET", hold: true})
-		_, err := h.e.ApproveRequest(h.ctx, r.ID, Decider{Name: "a"})
+		_, err := h.e.ApproveRequest(h.ctx, r.ID, "a")
 		if statusOf(t, err) != http.StatusBadGateway {
 			t.Fatal()
 		}
@@ -193,7 +193,7 @@ func TestAnApprovedVersionReAnnouncedWithTheHoldIsNotHeldAgain(t *testing.T) {
 	h.spec("1.0.0", "routes: /demo\n")
 	h.announce(rel{app: "qits-demo", version: "1.0.0", hold: true})
 	id := h.requests("qits-demo")[0].ID
-	if _, err := h.e.ApproveRequest(h.ctx, id, Decider{Name: "alice"}); err != nil {
+	if _, err := h.e.ApproveRequest(h.ctx, id, "alice"); err != nil {
 		t.Fatal(err)
 	}
 	h.drain()
@@ -217,7 +217,7 @@ func TestADeclineSettlesUnmetWithWhoAndWhenAndQueuesNothing(t *testing.T) {
 	h.spec("1.0.0", "routes: /demo\n")
 	heldBusRelease(h, "qits-demo", "1.0.0", "qits-rr-2")
 	id := h.requests("qits-demo")[0].ID
-	res, err := h.e.DeclineRequest(h.ctx, id, " not today ", Decider{Name: "bob"})
+	res, err := h.e.DeclineRequest(h.ctx, id, " not today ", "bob")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -233,14 +233,14 @@ func TestADeclineSettlesUnmetWithWhoAndWhenAndQueuesNothing(t *testing.T) {
 		t.Fatalf("declined events %v", ev)
 	}
 	// A second decline is refused, and so is declining a request that was not held.
-	if _, err := h.e.DeclineRequest(h.ctx, id, "", Decider{Name: "bob"}); statusOf(t, err) != http.StatusConflict {
+	if _, err := h.e.DeclineRequest(h.ctx, id, "", "bob"); statusOf(t, err) != http.StatusConflict {
 		t.Fatal()
 	}
 	plain := h.seedRequest(reqSeed{app: "qits-x", version: "1", repo: "r", settled: true})
-	if _, err := h.e.DeclineRequest(h.ctx, plain.ID, "", Decider{Name: ""}); statusOf(t, err) != http.StatusConflict {
+	if _, err := h.e.DeclineRequest(h.ctx, plain.ID, "", ""); statusOf(t, err) != http.StatusConflict {
 		t.Fatal()
 	}
-	if _, err := h.e.DeclineRequest(h.ctx, "missing", "", Decider{Name: ""}); statusOf(t, err) != http.StatusNotFound {
+	if _, err := h.e.DeclineRequest(h.ctx, "missing", "", ""); statusOf(t, err) != http.StatusNotFound {
 		t.Fatal()
 	}
 }
@@ -248,7 +248,7 @@ func TestADeclineSettlesUnmetWithWhoAndWhenAndQueuesNothing(t *testing.T) {
 func TestAnEmptyNoteIsADeclineWithoutANote(t *testing.T) {
 	h := newHarness(t)
 	r := h.seedRequest(reqSeed{app: "qits-demo", version: "1.0.0", repo: "r", gate: "UNMET", hold: true})
-	res, err := h.e.DeclineRequest(h.ctx, r.ID, "", Decider{Name: ""})
+	res, err := h.e.DeclineRequest(h.ctx, r.ID, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -264,7 +264,7 @@ func TestASupersededHeldRequestCanStillBeDeclined(t *testing.T) {
 	h := newHarness(t)
 	r := h.seedRequest(reqSeed{app: "qits-demo", version: "1.0.0", repo: "r", gate: "UNMET", hold: true})
 	h.seedRequest(reqSeed{app: "qits-demo", version: "1.0.1", repo: "r", settled: true})
-	if _, err := h.e.DeclineRequest(h.ctx, r.ID, "", Decider{Name: "bob"}); err != nil {
+	if _, err := h.e.DeclineRequest(h.ctx, r.ID, "", "bob"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -273,7 +273,7 @@ func TestHeldSiblingsOfTheReleaseRequestAreSettledTooAndEachIsAnnounced(t *testi
 	h := newHarness(t)
 	a := h.seedRequest(reqSeed{app: "qits-a", version: "1", repo: "r", gate: "UNMET", hold: true, qid: "qits-rr-5", project: "p"})
 	b := h.seedRequest(reqSeed{app: "qits-b", version: "1", repo: "r", gate: "UNMET", hold: true, qid: "qits-rr-5"})
-	if _, err := h.e.DeclineRequest(h.ctx, a.ID, "nope", Decider{Name: "bob"}); err != nil {
+	if _, err := h.e.DeclineRequest(h.ctx, a.ID, "nope", "bob"); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := h.e.GetRequest(h.ctx, b.ID)
@@ -290,10 +290,10 @@ func TestAReleaseRequestWithAnApprovedSiblingCannotBeDeclined(t *testing.T) {
 	h.spec("1", "routes: /a\n")
 	a := h.seedRequest(reqSeed{app: "qits-a", version: "1", repo: "r", gate: "UNMET", hold: true, qid: "qits-rr-6"})
 	b := h.seedRequest(reqSeed{app: "qits-b", version: "1", repo: "r", gate: "UNMET", hold: true, qid: "qits-rr-6"})
-	if _, err := h.e.ApproveRequest(h.ctx, a.ID, Decider{Name: ""}); err != nil {
+	if _, err := h.e.ApproveRequest(h.ctx, a.ID, ""); err != nil {
 		t.Fatal(err)
 	}
-	_, err := h.e.DeclineRequest(h.ctx, b.ID, "", Decider{Name: "bob"})
+	_, err := h.e.DeclineRequest(h.ctx, b.ID, "", "bob")
 	if statusOf(t, err) != http.StatusConflict {
 		t.Fatal()
 	}
@@ -304,7 +304,7 @@ func TestADeclinedVersionAnnouncedAgainIsHeldAgainAndNeverDeployed(t *testing.T)
 	h := newHarness(t)
 	h.spec("1.0.0", "routes: /demo\n")
 	h.announce(rel{app: "qits-demo", version: "1.0.0", hold: true})
-	if _, err := h.e.DeclineRequest(h.ctx, h.requests("qits-demo")[0].ID, "", Decider{Name: "bob"}); err != nil {
+	if _, err := h.e.DeclineRequest(h.ctx, h.requests("qits-demo")[0].ID, "", "bob"); err != nil {
 		t.Fatal(err)
 	}
 	h.announce(rel{app: "qits-demo", version: "1.0.0", hold: true})

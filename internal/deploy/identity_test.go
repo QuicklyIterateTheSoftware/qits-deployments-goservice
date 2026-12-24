@@ -222,7 +222,7 @@ func TestAnApprovalOfARequestFromAnotherRepositoryIsRefused(t *testing.T) {
 	h.announce(rel{app: "held-a", version: "1.0.0", repo: "repo-held-a", project: "qits", repoName: "held-a"})
 	req := h.seedRequest(reqSeed{app: "swarm-held-app", version: "2.0.0", repo: "repo-held-c", project: "qits", repoName: "held-c", gate: "UNMET", hold: true})
 
-	_, err := h.e.ApproveRequest(h.ctx, req.ID, Decider{Name: "alice"})
+	_, err := h.e.ApproveRequest(h.ctx, req.ID, "alice")
 	if statusOf(t, err) != http.StatusConflict || !strings.Contains(err.Error(), "belongs to the repository qits/held-a") {
 		t.Fatalf("approval %v", err)
 	}

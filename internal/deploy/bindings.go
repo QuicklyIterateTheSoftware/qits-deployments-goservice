@@ -172,7 +172,7 @@ func (e *Engine) refuseInTiers(ctx context.Context, in ReleaseInput, appName str
 	defer done()
 	recorded := true
 	for _, tier := range tiers {
-		depID, _, err := e.queueForTier(ctx, unheld, appName, tier, s, commitSha, variant, nil, detail)
+		depID, _, err := e.queueForTier(ctx, unheld, appName, tier, s, commitSha, variant, detail)
 		if err != nil {
 			recorded = false
 			continue

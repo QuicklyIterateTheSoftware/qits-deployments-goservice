@@ -5,7 +5,6 @@ package deploy
 import (
 	"context"
 	"errors"
-	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -46,12 +45,10 @@ func (h *harness) ingress(version string) {
 	h.announce(rel{app: ingressApp, version: version, project: "public", repoName: "public-ingress-goservice"})
 }
 
-// runsIngress deploys the ingress once, with a person's approval of its port.
+// runsIngress deploys the ingress once.
 func (h *harness) runsIngress(version string) {
 	h.t.Helper()
 	h.ingress(version)
-	h.heldRequest(ingressApp)
-	h.answer(ingressApp, "8443/tcp", true)
 	h.ingressIsActive()
 }
 
@@ -80,8 +77,8 @@ func (h *harness) handed(svc, key string) string {
 
 func TestTheIngressIsHandedItsTableItsCertificateAndTheAnchors(t *testing.T) {
 	h := newIngressHarness(t)
-	h.ships("one", "1.0.0", "proj-1", "", joinPath+"    cookies: [state]\n  - https: /waits\n")
-	h.answer("one", "/join", true)
+	h.ships("one", "1.0.0", "proj-1", "", joinPath+"    cookies: [state]\n  - https: /closed\n")
+	h.answer("one", "/closed", false)
 	h.runsIngress("1.0.1")
 	if got := h.handed(ingressService, domain.EnvPublicEndpointTable); got != joinTable {
 		t.Fatalf("the table is\n%s\nwant\n%s", got, joinTable)
@@ -118,7 +115,7 @@ func TestAServiceIsToldWhereItRegisters(t *testing.T) {
 			t.Fatalf("%s: %q %q", app, a, b)
 		}
 	}
-	h.ships("one", "1.0.0", "proj-1", "", joinPath) // not approved yet
+	h.ships("one", "1.0.0", "proj-1", "", joinPath)
 	where("one", "proj-1.public.wohlben.eu", "8443")
 	h.ships("one", "1.0.1", "proj-1", "", "  - nothing: 1\n") // unknown: it keeps what it has
 	where("one", "proj-1.public.wohlben.eu", "8443")
@@ -127,7 +124,7 @@ func TestAServiceIsToldWhereItRegisters(t *testing.T) {
 	where("one", "", "")
 	all := h.applied("dev-one")
 	mustContain(t, strings.Join(all[len(all)-1], " "), "--env-rm "+domain.EnvPublicEndpointHost)
-	h.declares("two", "1.0.3", "proj-1", opens, portEntry) // a port is registered nowhere
+	h.ships("two", "1.0.3", "proj-1", opens, portEntry) // a port is registered nowhere
 	where("two", "", "")
 }
 
@@ -196,7 +193,6 @@ func TestTheIngressWaitsForACertificateThatMayComeLater(t *testing.T) {
 		h := newIngressHarness(t)
 		h.certSrv.handle(jsonReply(status, map[string]any{"error": "not yet"}))
 		h.ingress("1.0.0")
-		h.answer(ingressApp, "8443/tcp", true)
 		waits := func() {
 			t.Helper()
 			d := h.deployments(ingressApp)
@@ -217,7 +213,6 @@ func TestTheIngressDoesNotWaitForeverOrForARefusal(t *testing.T) {
 	h := newIngressHarness(t)
 	h.certSrv.handle(jsonReply(403, map[string]any{"error": "no"}))
 	h.ingress("1.0.0")
-	h.answer(ingressApp, "8443/tcp", true)
 	if d := h.deployments(ingressApp)[0]; d.Status != "FAILED" || !strings.Contains(deref(d.Detail), "answered 403") {
 		t.Fatalf("%s %s", d.Status, deref(d.Detail))
 	}
@@ -240,7 +235,6 @@ func TestAWaitingFirstDeploymentGivesWayToALaterOne(t *testing.T) {
 	h := newIngressHarness(t)
 	h.certSrv.handle(jsonReply(503, map[string]any{"error": "no"}))
 	h.ingress("1.0.0")
-	h.answer(ingressApp, "8443/tcp", true)
 	h.certificates()
 	h.ingress("1.0.1")
 	h.ingressIsActive()
@@ -268,15 +262,15 @@ func TestTheIngressIsDeployedAgainOnlyWhenAnEndpointChanges(t *testing.T) {
 	at := time.Now()
 	h.e.PublicIngress.SetClock(func() time.Time { return at })
 	const entries = joinPath + "    cookies: [state]\n"
-	h.ships("one", "1.0.0", "proj-1", "", entries)
 	h.runsIngress("1.0.1")
 	if n := h.ticks(&at, 10*time.Minute); n != 0 {
 		t.Fatalf("%d deployments for nothing", n)
 	}
 
-	h.answer("one", "/join", true)
+	// Served after its deployment without another answer.
+	h.ships("one", "1.0.0", "proj-1", "", entries)
 	if n := h.ticks(&at, 10*time.Minute); n != 1 {
-		t.Fatalf("%d deployments for an approval", n)
+		t.Fatalf("%d deployments for a new path", n)
 	}
 	h.ingressIsActive()
 	if got := h.handed(ingressService, domain.EnvPublicEndpointTable); got != joinTable {
@@ -294,7 +288,6 @@ func TestTheIngressIsDeployedAgainOnlyWhenAnEndpointChanges(t *testing.T) {
 	// Several changes close together, one deployment.
 	for i, app := range []string{"a", "b", "c"} {
 		h.ships(app, "1.1."+string(rune('0'+i)), "proj-1", "", "  - https: /"+app+"\n")
-		h.answer(app, "/"+app, true)
 		if n := h.ticks(&at, 30*time.Second); n != 0 {
 			t.Fatalf("%s: %d deployments at once", app, n)
 		}
@@ -329,7 +322,6 @@ func TestChangesThatNeverEndDoNotHoldTheIngressBack(t *testing.T) {
 	for i := range 11 {
 		app := "app-" + string(rune('a'+i))
 		h.ships(app, "1.1."+string(rune('a'+i)), "proj-1", "", "  - https: /"+app+"\n")
-		h.answer(app, "/"+app, true)
 		h.ticks(&at, 30*time.Second)
 	}
 	if n := len(h.deployments(ingressApp)) - before; n != 1 {
@@ -370,17 +362,11 @@ func TestAProjectHasAPublicNameWhileItHasAServedEndpoint(t *testing.T) {
 	h := newIngressHarness(t)
 	h.seedProject("proj-2", "proj-2", false)
 	h.ships("one", "1.0.0", "proj-1", "", joinPath+"  - https: /more\n")
-	h.ships("two", "1.0.1", "proj-2", "", joinPath)
-	h.declares("three", "1.0.2", "qits", opens, portEntry)
-	if got := h.publicNames("public"); got != "" {
-		t.Fatalf("before an approval: %s", got)
-	}
-	h.answer("one", "/join", true)
-	h.answer("one", "/more", true)
+	h.ships("three", "1.0.2", "qits", opens, portEntry)
 	if got := h.publicNames("public"); got != "proj-1 public node.wohlben.eu" {
 		t.Fatalf("%s", got)
 	}
-	h.answer("two", "/join", true)
+	h.ships("two", "1.0.1", "proj-2", "", joinPath)
 	if got := h.publicNames("public"); got != "proj-1 public node.wohlben.eu, proj-2 public node.wohlben.eu" {
 		t.Fatalf("%s", got)
 	}
@@ -397,7 +383,6 @@ func TestAProjectHasAPublicNameWhileItHasAServedEndpoint(t *testing.T) {
 func TestOnlyThePlatformsEnvironmentHasPublicHosts(t *testing.T) {
 	h := newIngressHarness(t)
 	h.ships("one", "1.0.0", "proj-1", "", joinPath)
-	h.answer("one", "/join", true)
 	if err := h.q.ClearDesignatedEnvironments(h.ctx, "none"); err != nil {
 		t.Fatal(err)
 	}
@@ -409,7 +394,7 @@ func TestOnlyThePlatformsEnvironmentHasPublicHosts(t *testing.T) {
 
 func TestTheCookiesOfTheOldAndTheNewHostsAreCountedTogether(t *testing.T) {
 	h := newIngressHarness(t)
-	h.e.Endpoints.OldHostCookies, h.e.PublicClaims.NewHostCookies = h.e.PublicClaims.CookieCount, h.e.Endpoints.ApprovedCookies
+	h.e.Endpoints.OldHostCookies, h.e.PublicClaims.NewHostCookies = h.e.PublicClaims.CookieCount, h.e.Endpoints.ServedCookies
 	old := func(app, version, cookies string) {
 		h.git.file(version, ".config/qits/public.yml", "version: 1\nclaims:\n  - prefix: /"+app+"\n    cookies: ["+cookies+"]\n", "")
 		h.ships(app, version, "qits", "", "")
@@ -418,13 +403,21 @@ func TestTheCookiesOfTheOldAndTheNewHostsAreCountedTogether(t *testing.T) {
 		old(app, "1.0."+app, "w, x, y, z")
 	}
 	h.ships("one", "2.0.0", "proj-1", "", joinPath+"    cookies: [s1, s2]\n  - https: /k\n    cookies: [s3, s4]\n")
-	h.answer("one", "/join", true) // 30
-	_, err := h.e.Endpoints.Decide(h.ctx, h.endpoint("one", "/k").ID, true, "alice")
-	var refused *domain.HTTPError
-	if !errors.As(err, &refused) || refused.Status != http.StatusConflict || !strings.Contains(refused.Message, "32 cookie names together, at most 31") {
-		t.Fatalf("%v", err)
+	h.wantActive("one", "") // the release is not to blame
+	h.wantHas("one /join")  // 30
+	if e := h.endpoint("one", "/k"); e.State != endpoints.Allowed || !strings.Contains(deref(e.Refused), "32 cookie names together, at most 31") {
+		t.Fatalf("%+v", e)
 	}
-	h.wantState("one", "/k", endpoints.Waiting)
+	// What is public keeps its place, whoever comes later and is first by name.
+	h.ships("a-first", "2.0.1", "proj-1", "", "  - https: /a\n    cookies: [s5, s6]\n  - https: /b\n")
+	h.wantHas("a-first /b, one /join")
+	// Another set of cookies is counted anew: one more fits, two do not.
+	h.ships("one", "2.0.2", "proj-1", "", joinPath+"    cookies: [s1, s2, s3]\n")
+	h.wantHas("a-first /b, one /join")
+	h.ships("one", "2.0.3", "proj-1", "", joinPath+"    cookies: [s1, s2, s3, s4]\n")
+	h.wantHas("a-first /a, a-first /b") // 30, freed by the path that did not fit
+	h.ships("one", "2.0.4", "proj-1", "", joinPath)
+	h.wantHas("a-first /a, a-first /b, one /join")
 
 	old("i", "1.1.0", "w") // 31
 	if d := h.deployments("i"); len(d) != 1 || d[0].Status != "ACTIVE" {
@@ -447,7 +440,6 @@ func TestTheCookiesOfTheOldAndTheNewHostsAreCountedTogether(t *testing.T) {
 func TestThePreviewStatesThePublicEndpoints(t *testing.T) {
 	h := newIngressHarness(t)
 	h.ships("one", "1.0.0", "proj-1", "", joinPath)
-	h.answer("one", "/join", true)
 	h.runsIngress("1.0.1")
 	env := h.env
 	for app, want := range map[string]string{"one": domain.EnvPublicEndpointHost + "=proj-1.public.wohlben.eu", ingressApp: domain.EnvPublicEndpointTable + `={"version":1,"hosts":[{`} {

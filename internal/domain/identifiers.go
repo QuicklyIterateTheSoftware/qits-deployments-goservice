@@ -84,8 +84,8 @@ func RequireWritableSettingKey(key string) (string, error) {
 	}
 	switch key {
 	case EnvPublicEndpointTable, EnvPublicEndpointHost, EnvPublicEndpointPort:
-		// Settings come last, so one would put endpoints into the table that no person approved.
-		return "", BadRequestf("'%s' is written by the deployer itself, from the approved public endpoints, and cannot be a setting", key)
+		// Settings come last, so one would put endpoints into the table that no release declares.
+		return "", BadRequestf("'%s' is written by the deployer itself, from the public endpoints, and cannot be a setting", key)
 	}
 	return key, nil
 }

@@ -148,8 +148,7 @@ INSERT INTO pd_deployment_request (
     deployment_id, created_at, gate_settled_at, priority, variant,
     deploy_hold, release_request_qualified_id, approved_by, approved_at,
     declined_by, declined_at, declared_variants, hold_issue,
-    hold_issue_resolved_at, repo_name, refusal_announced_at,
-    waiting_endpoints, replaces_deployment_id
+    hold_issue_resolved_at, repo_name, refusal_announced_at
 )
 VALUES (
     $1, $2, $3, $4, $5,
@@ -157,8 +156,7 @@ VALUES (
     $11, $12, $13, $14, $15,
     $16, $17, $18, $19,
     $20, $21, $22, $23,
-    $24, $25, $26,
-    $27, $28
+    $24, $25, $26
 )
 RETURNING id, causation_id, application_name, version, environment_id,
           package_name, repo_id, project_id, quality_gate, gate_detail,
@@ -341,7 +339,7 @@ SELECT id, causation_id, application_name, version, environment_id,
        declined_by, declined_at, declared_variants, hold_issue,
        hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id
 FROM pd_deployment_request
-WHERE (deploy_hold OR waiting_endpoints IS NOT NULL) AND gate_settled_at IS NULL AND quality_gate <> 'MET' AND hold_issue IS NULL
+WHERE deploy_hold AND gate_settled_at IS NULL AND quality_gate <> 'MET' AND hold_issue IS NULL
 ORDER BY seq ASC;
 
 -- name: ListOpenHoldIssues :many
@@ -457,20 +455,3 @@ LIMIT 1;
 SELECT count(*)
 FROM pd_decommission
 WHERE application_name = $1 AND decommissioned_at > $2;
-
--- name: ListRequestsWaitingForEndpoints :many
--- What is held for a port that nobody has approved, newest first (qits-5003).
-SELECT id, application_name, version, environment_id, deploy_hold, waiting_endpoints, replaces_deployment_id
-FROM pd_deployment_request
-WHERE waiting_endpoints IS NOT NULL AND gate_settled_at IS NULL AND quality_gate <> 'MET'
-ORDER BY seq DESC;
-
--- name: HoldAgainForEndpoints :many
--- The same release or redeploy asked for again while it is held keeps its request.
-UPDATE pd_deployment_request
-SET waiting_endpoints = sqlc.arg(waiting_endpoints), gate_detail = sqlc.arg(gate_detail)
-WHERE application_name = sqlc.arg(application_name) AND environment_id = sqlc.arg(environment_id) AND version = sqlc.arg(version)
-  AND replaces_deployment_id IS NOT DISTINCT FROM sqlc.narg(replaces_deployment_id)::varchar
-  AND deploy_hold = sqlc.arg(deploy_hold)
-  AND waiting_endpoints IS NOT NULL AND gate_settled_at IS NULL AND quality_gate <> 'MET'
-RETURNING id;

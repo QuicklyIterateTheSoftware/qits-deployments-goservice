@@ -99,7 +99,7 @@ func TestAHeldDeployFilesOneIssueNamingTheRequestTheHolderAndTheApproveCommand(t
 	}
 
 	// An approval resolves the issue.
-	if _, err := h.e.ApproveRequest(h.ctx, held.ID, Decider{Name: "alice"}); err != nil {
+	if _, err := h.e.ApproveRequest(h.ctx, held.ID, "alice"); err != nil {
 		t.Fatal(err)
 	}
 	h.e.HoldIssues.Sweep(h.ctx)
@@ -124,7 +124,7 @@ func TestAnUnknownReleaseRequestStillFilesTheIssueWithoutAHolderOrItem(t *testin
 	if _, ok := desk.opened[0]["relatedTo"]; ok {
 		t.Fatal("no related item")
 	}
-	if !strings.HasPrefix(desk.opened[0]["description"].(string), "Deployment request held for manual approval.") {
+	if !strings.HasPrefix(desk.opened[0]["description"].(string), "Deployment request held for manual deployment.") {
 		t.Fatalf("description %q", desk.opened[0]["description"])
 	}
 }
@@ -135,7 +135,7 @@ func TestADeclineResolvesTheIssueWithTheNote(t *testing.T) {
 	h.spec("1.0.0", "routes: /x\n")
 	heldBusRelease(h, "qits-x", "1.0.0", "")
 	h.e.HoldIssues.Sweep(h.ctx)
-	if _, err := h.e.DeclineRequest(h.ctx, h.requests("qits-x")[0].ID, "not now", Decider{Name: "bob"}); err != nil {
+	if _, err := h.e.DeclineRequest(h.ctx, h.requests("qits-x")[0].ID, "not now", "bob"); err != nil {
 		t.Fatal(err)
 	}
 	h.e.HoldIssues.Sweep(h.ctx)
@@ -195,7 +195,7 @@ func TestAProjectsOutageFilesNothingAndTheNextPassCatchesUp(t *testing.T) {
 		t.Fatal("caught up")
 	}
 	// A resolution the desk cannot take is tried again on the next pass.
-	if _, err := h.e.DeclineRequest(h.ctx, r.ID, "", Decider{Name: "bob"}); err != nil {
+	if _, err := h.e.DeclineRequest(h.ctx, r.ID, "", "bob"); err != nil {
 		t.Fatal(err)
 	}
 	desk.down.Store(true)
@@ -253,7 +253,7 @@ func TestFormatHoldDescription(t *testing.T) {
 		{"dev", "migration first."}: "Held by dev: migration first." + tail,
 		{"", "migration first"}:     "Held: migration first." + tail,
 		{"dev", ""}:                 "Held by dev." + tail,
-		{"", ""}:                    "Deployment request held for manual approval." + tail,
+		{"", ""}:                    "Deployment request held for manual deployment." + tail,
 	}
 	for in, want := range cases {
 		if got := formatHoldDescription(id, in[0], in[1]); got != want {

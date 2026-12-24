@@ -455,9 +455,6 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 			Kind: "https", Target: "/join", Cookies: []string{}, Deployed: true, DeclaredAt: now}); err != nil {
 			t.Fatal(err)
 		}
-		if err := q.DecideEndpoint(ctx, store.DecideEndpointParams{EndpointID: id, Approved: true, DecidedBy: "a-person", DecidedAt: now}); err != nil {
-			t.Fatal(err)
-		}
 		return map[string]string{"project": "public"}, false
 
 	case "a project with no names":
@@ -869,11 +866,6 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 			if err := q.UpsertEndpoint(ctx, ep); err != nil {
 				t.Fatal(err)
 			}
-			if ep.Deployed {
-				if err := q.DecideEndpoint(ctx, store.DecideEndpointParams{EndpointID: ep.ID, Approved: true, DecidedBy: "a-person", DecidedAt: now}); err != nil {
-					t.Fatal(err)
-				}
-			}
 		}
 		if err := q.UpsertEndpointDeclaration(ctx, store.UpsertEndpointDeclarationParams{
 			ApplicationName: "contract-other", Version: "2026.1.1", Endpoints: []byte("[]"), ReadAt: now,
@@ -883,11 +875,14 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 		}
 		return map[string]string{}, false
 
-	case "a published port waiting for a person":
+	case "a published port waiting for a person": // a tape of the qits CLI has this name; the port is refused
 		envID := seedEnv("dev", true)
 		id := ids.New().String()
 		if err := q.UpsertEndpoint(ctx, store.UpsertEndpointParams{ID: id, EnvironmentID: envID, ProjectSlug: "contract", ApplicationName: "contract-app",
 			Kind: "port", Target: "27812/udp", Cookies: []string{}, DeclaredAt: now}); err != nil {
+			t.Fatal(err)
+		}
+		if err := q.DecideEndpoint(ctx, store.DecideEndpointParams{EndpointID: id, Approved: false, DecidedBy: "a-person", DecidedAt: now}); err != nil {
 			t.Fatal(err)
 		}
 		return map[string]string{"id": id}, false

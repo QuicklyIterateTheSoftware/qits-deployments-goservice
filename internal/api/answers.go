@@ -56,7 +56,7 @@ func requestOf(r deploy.DeploymentRequestDTO) (none apigen.PdDeploymentRequestDt
 		EnvironmentID: r.EnvironmentID, EnvironmentName: r.EnvironmentName, PackageName: r.PackageName, Priority: r.Priority,
 		RepoID: r.RepoID, RepositoryName: r.RepositoryName, ProjectSlug: r.ProjectSlug, QualityGate: gate, GateDetail: r.GateDetail,
 		DeploymentID: r.DeploymentID, CreatedAt: r.CreatedAt, GateSettledAt: r.GateSettledAt, DeploymentStatus: status,
-		DeployHold: r.DeployHold, WaitingEndpoints: r.WaitingEndpoints, ReleaseRequestQualifiedID: r.ReleaseRequestQualifiedID,
+		DeployHold: r.DeployHold, ReleaseRequestQualifiedID: r.ReleaseRequestQualifiedID,
 		ApprovedBy: r.ApprovedBy, ApprovedAt: r.ApprovedAt, DeclinedBy: r.DeclinedBy, DeclinedAt: r.DeclinedAt,
 	}, nil
 }

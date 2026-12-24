@@ -5,9 +5,7 @@ package deploy
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -16,25 +14,22 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/endpoints"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicingress"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 )
 
 // M1: a refusal during the image pull.
 func TestARefusalDuringADeploymentIsHonoured(t *testing.T) {
 	h := newHarness(t)
-	h.ships("one", "1.0.0", "proj-1", opens, "")
-	id := h.endpoint("one", "27812/udp").ID
 	refused := false
 	h.docker.setScript(func(args []string) (swarmRes, bool) {
 		if args[0] == "pull" && !refused {
 			refused = true
-			if _, err := h.e.Endpoints.Decide(h.ctx, id, false, "alice"); err != nil {
+			if _, err := h.e.Endpoints.Decide(h.ctx, h.endpoint("one", "27812/udp").ID, false, "alice"); err != nil {
 				t.Error(err)
 			}
 		}
 		return swarmRes{}, false
 	})
-	h.answer("one", "27812/udp", true)
+	h.ships("one", "1.0.0", "proj-1", opens, "")
 	d := h.deployments("one")[0]
 	if !refused || h.docker.svc("dev-one") != nil || d.Status != "FAILED" || !strings.Contains(deref(d.Detail), "a person refused: 27812/udp was refused by alice") ||
 		!strings.Contains(deref(d.Detail), "no service was changed") {
@@ -45,22 +40,20 @@ func TestARefusalDuringADeploymentIsHonoured(t *testing.T) {
 // The predecessor of a rename keeps running when its successor's port is refused meanwhile.
 func TestARefusalDuringARenameLeavesThePredecessor(t *testing.T) {
 	h := newHarness(t)
-	h.declares("one", "1.0.0", "proj-1", opens, "")
+	h.ships("one", "1.0.0", "proj-1", opens, "")
 	h.spec("1.0.1", "application: successor\nrenamed_from: one\n"+opens)
-	h.announce(rel{app: "one", version: "1.0.1", project: "proj-1"})
-	id := h.endpoint("successor", "27812/udp").ID
 	refused := false
 	h.docker.setScript(func(args []string) (swarmRes, bool) {
 		if args[0] == "pull" && !refused {
 			refused = true
-			if _, err := h.e.Endpoints.Decide(h.ctx, id, false, "alice"); err != nil {
+			if _, err := h.e.Endpoints.Decide(h.ctx, h.endpoint("successor", "27812/udp").ID, false, "alice"); err != nil {
 				t.Error(err)
 			}
 		}
 		return swarmRes{}, false
 	})
 	h.docker.resetCalls()
-	h.answer("successor", "27812/udp", true)
+	h.announce(rel{app: "one", version: "1.0.1", project: "proj-1"})
 	if h.docker.svc("dev-successor") != nil || h.docker.svc("dev-one").Replicas != 1 || len(h.docker.callsLike("service", "scale")) != 0 || len(h.docker.callsLike("service", "update")) != 0 {
 		t.Fatalf("%+v %v", h.docker.svc("dev-one"), h.docker.calls)
 	}
@@ -84,7 +77,6 @@ func TestTheNameOfARetiredApplicationIsNotReusedWhileTheIngressServesIt(t *testi
 	h := newIngressHarness(t)
 	h.seedProject("proj-2", "proj-2", false)
 	h.ships("one", "1.0.0", "proj-1", "", joinPath)
-	h.answer("one", "/join", true)
 	h.runsIngress("1.0.1")
 	rollsBack := func(on bool) {
 		h.docker.mu.Lock()
@@ -131,7 +123,6 @@ func TestTheNameOfARetiredApplicationIsNotReusedWhileTheIngressServesIt(t *testi
 func TestTheOwnRepositoryDeploysANameTheIngressServes(t *testing.T) {
 	h := newIngressHarness(t)
 	h.ships("one", "1.0.0", "proj-1", "", joinPath)
-	h.answer("one", "/join", true)
 	h.runsIngress("1.0.1")
 	h.ships("one", "1.0.2", "proj-1", "", joinPath)
 	if d := h.deployments("one")[0]; d.Status != "ACTIVE" {
@@ -159,8 +150,6 @@ func TestARemovalIsRolledOutAtOnceAndRetriedSoon(t *testing.T) {
 	at := time.Now()
 	h.e.PublicIngress.SetClock(func() time.Time { return at })
 	h.ships("one", "1.0.0", "proj-1", "", joinPath+"  - https: /more\n")
-	h.answer("one", "/join", true)
-	h.answer("one", "/more", true)
 	h.runsIngress("1.0.1")
 	still := func(target string) bool {
 		t.Helper()
@@ -206,7 +195,7 @@ func TestARemovalIsRolledOutAtOnceAndRetriedSoon(t *testing.T) {
 	h.docker.mu.Unlock()
 	h.ticks(&at, time.Hour)
 	for _, e := range h.listed().Endpoints {
-		if e.ApplicationName == "one" {
+		if e.ApplicationName == "one" && (e.Target != "/join" || still("/join")) { // the refusal is kept
 			t.Fatalf("%+v", e)
 		}
 	}
@@ -216,10 +205,9 @@ func TestARemovalIsRolledOutAtOnceAndRetriedSoon(t *testing.T) {
 func TestAnAnswerSaysWhenAParentServesThePath(t *testing.T) {
 	h := newHarness(t)
 	h.ships("one", "1.0.0", "proj-1", "", "  - https: /a\n")
-	h.answer("one", "/a", true)
 	h.ships("one", "1.0.1", "proj-1", "", "  - https: /a\n  - https: /a/b\n    cookies: [state]\n")
 	e, err := h.e.Endpoints.Decide(h.ctx, h.endpoint("one", "/a/b").ID, false, "alice")
-	if err != nil || !strings.Contains(deref(e.Note), "/a is approved and serves /a/b too") {
+	if err != nil || !strings.Contains(deref(e.Note), "/a is public and serves /a/b too") {
 		t.Fatalf("%+v %v", e, err)
 	}
 	// The other way round: the parent is approved after the refusal.
@@ -235,7 +223,7 @@ func TestAnAnswerSaysWhenAParentServesThePath(t *testing.T) {
 	}
 }
 
-// L6: the list shows which container port a person approves.
+// L6: the list shows where a port leads.
 func TestTheContainerPortIsShown(t *testing.T) {
 	h := newHarness(t)
 	shows := func(want int) {
@@ -246,9 +234,7 @@ func TestTheContainerPortIsShown(t *testing.T) {
 	}
 	h.ships("one", "1.0.0", "proj-1", opens, "")
 	shows(51820)
-	h.answer("one", "27812/udp", true)
-	shows(51820)
-	// Another container port is the same endpoint: 443 and 47812 must not wait again.
+	// Another container port is the same endpoint.
 	h.ships("one", "1.0.1", "proj-1", "publishes: 27812:51821/udp\n", portEntry)
 	if d := h.deployments("one")[0]; d.Status != "ACTIVE" {
 		t.Fatalf("%s %s", d.Status, deref(d.Detail))
@@ -257,41 +243,46 @@ func TestTheContainerPortIsShown(t *testing.T) {
 }
 
 // One environment string has a limit, and an ingress that cannot be started serves nobody.
-func TestAnApprovalThatMakesTheTableTooLargeIsRefused(t *testing.T) {
+func TestAPathThatMakesTheTableTooLargeIsNotServed(t *testing.T) {
 	h := newIngressHarness(t)
 	h.runsIngress("1.0.0")
-	n := 0
-	var tooLarge error
 	for i := range 16 {
-		app := fmt.Sprintf("app-%02d", i)
+		app := fmt.Sprintf("app-%02d", 15-i) // the first ones by name come last
 		var entries strings.Builder
 		for j := range 32 {
 			fmt.Fprintf(&entries, "  - https: /%s/%02d/%s\n", app, j, strings.Repeat("x", 180))
 		}
 		h.ships(app, "1.1."+fmt.Sprint(i), "proj-1", "", entries.String())
+		h.wantActive(app, "")
 	}
-	for _, e := range h.listed().Endpoints {
-		if e.Kind != endpoints.HTTPS || tooLarge != nil {
-			continue
-		}
-		if n++; n <= 430 { // the first ones without asking, which is slow
-			if err := h.q.DecideEndpoint(h.ctx, store.DecideEndpointParams{EndpointID: e.ID, Approved: true, DecidedBy: "alice", DecidedAt: time.Now()}); err != nil {
-				t.Fatal(err)
+	left := func() (out []endpoints.Shown) {
+		for _, e := range h.listed().Endpoints {
+			if e.Kind == endpoints.HTTPS && e.Refused != nil {
+				if !strings.Contains(*e.Refused, "too large") || e.State != endpoints.Allowed {
+					t.Fatalf("%+v", e)
+				}
+				out = append(out, e)
 			}
-			continue
 		}
-		if _, tooLarge = h.e.Endpoints.Decide(h.ctx, e.ID, true, "alice"); tooLarge != nil {
-			h.wantState(e.ApplicationName, e.Target, endpoints.Waiting)
+		return out
+	}
+	first := left()
+	if len(first) == 0 {
+		t.Fatal("all of them fit")
+	}
+	for _, e := range first {
+		if e.ApplicationName > "app-03" {
+			t.Fatalf("%s %s was public before the others", e.ApplicationName, e.Target)
 		}
 	}
-	var refused *domain.HTTPError
-	if !errors.As(tooLarge, &refused) || refused.Status != http.StatusConflict || !strings.Contains(refused.Message, "too large") {
-		t.Fatalf("%d approvals, %v", n, tooLarge)
+	h.e.Endpoints.Reconcile(h.ctx)
+	if again := left(); len(again) != len(first) || again[0].ID != first[0].ID {
+		t.Fatalf("%d, then %d do not fit", len(first), len(again))
 	}
 	h.ingress("1.0.1")
 	h.ingressIsActive()
 	if got := len(domain.EnvPublicEndpointTable + "=" + h.handed(ingressService, domain.EnvPublicEndpointTable)); got >= 128<<10 || got < 127<<10 {
-		t.Fatalf("%d bytes with %d endpoints", got, n)
+		t.Fatalf("%d bytes, %d do not fit", got, len(first))
 	}
 
 	// However it came to be, a table that is too large is handed to nobody.

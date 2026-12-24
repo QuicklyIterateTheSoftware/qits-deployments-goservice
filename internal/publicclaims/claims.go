@@ -69,7 +69,7 @@ type Service struct {
 	Driver        *swarm.Driver
 	TrustAnchors  func() string // current QITS_TRUST_ANCHORS PEM
 	QueueRedeploy func(ctx context.Context, app, envName, why string) error
-	// NewHostCookies counts the cookie names of the approved endpoints on the projects' public hosts
+	// NewHostCookies counts the cookie names of the public paths on the projects' public hosts
 	// in an environment (endpoints.Service). A browser counts them with this host's.
 	NewHostCookies func(ctx context.Context, environmentID string) (int, error)
 	Log            *slog.Logger
@@ -277,7 +277,7 @@ func (s *Service) CookieRefusal(ctx context.Context, appName, version string, en
 		if had, err := s.CookieCount(ctx, eid); err != nil || names <= had {
 			continue
 		}
-		return fmt.Sprintf("public cookies over the limit: this host and the projects' public hosts would have %d cookie names together, at most %d; %d are of approved endpoints (in %s, if %s@%s deploys)",
+		return fmt.Sprintf("public cookies over the limit: this host and the projects' public hosts would have %d cookie names together, at most %d; %d are of theirs (in %s, if %s@%s deploys)",
 			names+others, MaxCookiesTotal, others, envNames[eid], appName, version)
 	}
 	return ""

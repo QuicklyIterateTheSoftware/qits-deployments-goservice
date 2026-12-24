@@ -196,10 +196,10 @@ func TestDatabaseErrorsSurface(t *testing.T) {
 	if _, err := h.e.GetRequest(h.ctx, "x"); err == nil {
 		t.Fatal()
 	}
-	if _, err := h.e.ApproveRequest(h.ctx, "x", Decider{Name: ""}); err == nil {
+	if _, err := h.e.ApproveRequest(h.ctx, "x", ""); err == nil {
 		t.Fatal()
 	}
-	if _, err := h.e.DeclineRequest(h.ctx, "x", "", Decider{Name: ""}); err == nil {
+	if _, err := h.e.DeclineRequest(h.ctx, "x", "", ""); err == nil {
 		t.Fatal()
 	}
 	if _, err := h.e.Scale(h.ctx, "e:qits-x", ip(1), ""); err == nil {

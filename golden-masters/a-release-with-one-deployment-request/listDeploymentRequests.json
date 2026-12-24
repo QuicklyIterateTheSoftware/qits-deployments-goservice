@@ -20,7 +20,6 @@
       "gateSettledAt": "2026-01-01T00:00:00Z",
       "deploymentStatus": "ACTIVE",
       "deployHold": false,
-      "waitingEndpoints": [],
       "releaseRequestQualifiedId": null,
       "approvedBy": null,
       "approvedAt": null,

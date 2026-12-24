@@ -31,9 +31,9 @@ import (
 // everywhere: every service publishes on the same host. The one that has an endpoint deployed keeps
 // it, and the other's is refused until it is free.
 //
-// Each needs a person's approval as well (approval.go). An HTTPS endpoint waits beside its deployed
-// service. A published port waits together with the deployment, which would open it: nothing else
-// here holds or fails a deployment, what goes wrong is logged and reported.
+// An endpoint of a deployed release is public without another answer; a person can close it
+// (answer.go). Only a published port that is refused fails its deployment, which would open it:
+// everything else that goes wrong here is logged and reported.
 type Service struct {
 	Pool     *db.Pool
 	GitHost  *peers.GitHostClient
@@ -145,16 +145,15 @@ type Deploying struct {
 
 // Declared is what is known of a release's endpoints before it is deployed.
 type Declared struct {
-	// Report says which endpoints are refused, and why, or that the file is, and which wait for a
-	// person; "" for nothing to say.
+	// Report says which endpoints are refused, and why, or that the file is; "" for nothing to say.
 	Report string
-	// Ports are the published ports that no person has approved. While there is one, the release must
-	// not be deployed.
-	Ports []Undecided
+	// Blocked is why the release must not be deployed, or "": it publishes a port that a person closed
+	// or that another service has.
+	Blocked string
 }
 
 // Declare stores the endpoints of a release before it is deployed, those that its application does
-// not have yet as not deployed. After an error the ports are not known to be approved.
+// not have yet as not deployed. After an error it is not known whether a port was closed.
 func (s *Service) Declare(ctx context.Context, d Deploying) (Declared, error) {
 	out, err := s.declare(ctx, d)
 	if err != nil {
@@ -164,6 +163,11 @@ func (s *Service) Declare(ctx context.Context, d Deploying) (Declared, error) {
 }
 
 func (s *Service) declare(ctx context.Context, d Deploying) (Declared, error) {
+	if d.Predecessor != "" {
+		if err := s.carryRefusals(ctx, d); err != nil {
+			return Declared{}, err
+		}
+	}
 	decl, err := store.New(s.Pool).GetEndpointDeclaration(ctx, store.GetEndpointDeclarationParams{ApplicationName: d.Application, Version: d.Version})
 	known := err == nil && decl.Refused == nil // else the application keeps what it has
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -187,7 +191,7 @@ func (s *Service) declare(ctx context.Context, d Deploying) (Declared, error) {
 	var out Declared
 	err = domain.InTx(ctx, s.Pool, func(tx pgx.Tx) error {
 		out = Declared{}
-		var problems, paths []string
+		var problems []string
 		if decl.Refused != nil {
 			problems = append(problems, *decl.Refused)
 		}
@@ -199,6 +203,7 @@ func (s *Service) declare(ctx context.Context, d Deploying) (Declared, error) {
 		if err != nil {
 			return err
 		}
+		refusals := refusalsOf(rows)
 		own := map[string]store.ListEndpointsRow{}
 		var others []claim
 		for _, r := range rows {
@@ -217,7 +222,9 @@ func (s *Service) declare(ctx context.Context, d Deploying) (Declared, error) {
 			id := c.identity()
 			declared[id] = true
 			row, had := own[id]
-			why := cmp.Or(refusalOf(row), ep.Refused, c.refusedBy(others), holders[ep.Target])
+			taken := cmp.Or(c.refusedBy(others), holders[ep.Target])
+			refusal := refusals[c.place()]
+			why := cmp.Or(refusal, ep.Refused, taken)
 			if why != "" {
 				problems = append(problems, why)
 			}
@@ -229,42 +236,43 @@ func (s *Service) declare(ctx context.Context, d Deploying) (Declared, error) {
 					return err
 				}
 			}
-			state := stateOf(row)
-			if state == Waiting {
-				approved, err := c.approveByRule(ctx, q, row.ID, now)
-				if err != nil {
-					return err
-				}
-				if approved {
-					state = Approved
-				}
+			if out.Blocked != "" || !slices.ContainsFunc(opened, ep.overlaps) {
+				continue
 			}
-			switch {
-			case state == Approved:
-			case slices.ContainsFunc(opened, ep.overlaps):
-				out.Ports = append(out.Ports, Undecided{ID: row.ID, Target: ep.Target, Refused: refusalOf(row)})
-			case ep.Kind == HTTPS && why == "":
-				paths = append(paths, ep.Target)
+			// Swarm would take a port of another service as soon as that one restarts.
+			if refusal != "" {
+				out.Blocked = "it publishes a port that a person refused: " + refusal +
+					". Release it without the `publishes:` entry, or have a person approve the endpoint " + row.ID + " and deploy it again"
+			} else if taken != "" {
+				out.Blocked = "it publishes a port that another service has: " + taken
 			}
 		}
 		if len(problems) > 0 {
 			out.Report = "[endpoints refused: " + strings.Join(problems, "; ") + "]"
-		}
-		if w := waitingPaths(paths); w != "" {
-			out.Report = strings.TrimPrefix(out.Report+"\n"+w, "\n")
 		}
 		if !known {
 			return nil
 		}
 		var gone []string
 		for id, r := range own {
-			if !r.Deployed && !declared[id] {
+			if !r.Deployed && !declared[id] && stateOf(r) != Refused {
 				gone = append(gone, r.ID)
 			}
 		}
 		return deleteEndpoints(ctx, q, gone)
 	})
 	return out, err
+}
+
+// carryRefusals keeps closed for the successor of a rename what a person closed for its predecessor.
+func (s *Service) carryRefusals(ctx context.Context, d Deploying) error {
+	return domain.InTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		q := store.New(tx)
+		if err := q.LockEndpoints(ctx); err != nil {
+			return err
+		}
+		return q.CarryRefusals(ctx, store.CarryRefusalsParams{EnvironmentID: d.EnvironmentID, Predecessor: d.Predecessor, Successor: d.Application})
+	})
 }
 
 // publishers is why a port of d cannot be: another service publishes it, whether it declares it as
@@ -339,6 +347,7 @@ func (s *Service) reconcile(ctx context.Context) error {
 		}
 	}
 
+	oldHost := s.countOldHost(ctx, claims)
 	return domain.InTx(ctx, s.Pool, func(tx pgx.Tx) error {
 		q := store.New(tx)
 		if err := q.LockEndpoints(ctx); err != nil {
@@ -348,6 +357,7 @@ func (s *Service) reconcile(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		refusals := refusalsOf(rows)
 		claims := slices.Clone(claims) // the transaction may run again
 		var had []claim
 		known := map[string]store.ListEndpointsRow{}
@@ -379,29 +389,23 @@ func (s *Service) reconcile(ctx context.Context) error {
 			if r, ok := known[c.identity()]; ok {
 				c.since = r.DeclaredAt
 			}
+			c.same = slices.ContainsFunc(had, func(h claim) bool { return h.identity() == c.identity() })
 			c.has = slices.ContainsFunc(had, c.covers)
 		}
 		slices.SortStableFunc(claims, func(a, b claim) int {
-			if a.has != b.has {
-				if a.has {
-					return -1
-				}
-				return 1
-			}
-			return cmp.Or(a.since.Compare(b.since), cmp.Compare(a.application, b.application), cmp.Compare(a.Target, b.Target))
+			return cmp.Or(first(a.same, b.same), first(a.has, b.has), a.since.Compare(b.since), cmp.Compare(a.application, b.application),
+				cmp.Compare(a.Target, b.Target), cmp.Compare(a.identity(), b.identity()))
 		})
 		var granted []claim
 		var writes []store.UpsertEndpointParams
-		type ruled struct {
-			claim
-			id string
-		}
-		var byRule []ruled
 		wanted := map[string]bool{}
 		for _, c := range claims {
 			id := c.identity()
 			r, ok := known[id]
-			why := cmp.Or(refusalOf(r), c.Refused, c.refusedBy(granted))
+			why := cmp.Or(refusals[c.place()], c.Refused, c.refusedBy(granted))
+			if why == "" && !c.same { // what is public already keeps its place
+				why = s.overLimit(c, granted, oldHost)
+			}
 			if why == "" {
 				granted = append(granted, c)
 			}
@@ -412,14 +416,17 @@ func (s *Service) reconcile(ctx context.Context) error {
 			if !ok {
 				r.ID = ids.New().String()
 			}
-			if stateOf(r) == Waiting {
-				byRule = append(byRule, ruled{c, r.ID})
-			}
 			writes = append(writes, c.params(r.ID, true, why, c.since))
 		}
 		var gone []string
 		for id, r := range known {
-			if !wanted[id] && (r.Deployed || r.Retired) {
+			switch {
+			case wanted[id]:
+			case stateOf(r) == Refused: // kept, so that a later release does not open it again
+				if r.Deployed {
+					writes = append(writes, claimOf(r).params(r.ID, false, refusalOf(r), r.DeclaredAt))
+				}
+			case r.Deployed || r.Retired:
 				gone = append(gone, r.ID)
 			}
 		}
@@ -441,11 +448,6 @@ func (s *Service) reconcile(ctx context.Context) error {
 				return err
 			}
 		}
-		for _, c := range byRule {
-			if _, err := c.approveByRule(ctx, q, c.id, now); err != nil {
-				return err
-			}
-		}
 		return nil
 	})
 }
@@ -455,8 +457,19 @@ type claim struct {
 	Endpoint
 	environmentID, environment, project, application string
 
-	has   bool      // the application already has it
+	same  bool      // the application already has exactly this one
+	has   bool      // the application already has it, or what it lies within
 	since time.Time // when it was first declared
+}
+
+func first(a, b bool) int {
+	switch {
+	case a == b:
+		return 0
+	case a:
+		return -1
+	}
+	return 1
 }
 
 func claimOf(r store.ListEndpointsRow) claim {
@@ -470,6 +483,11 @@ func claimOf(r store.ListEndpointsRow) claim {
 // part of it.
 func (c claim) identity() string {
 	return strings.Join([]string{c.environmentID, c.project, c.application, c.Kind, c.Target, strings.Join(c.Cookies, ",")}, "|")
+}
+
+// place is what a person's answer is for: the path or port, whatever its cookies are.
+func (c claim) place() string {
+	return strings.Join([]string{c.environmentID, c.project, c.application, c.Kind, c.Target}, "|")
 }
 
 // covers reports whether c lies within what its application already had. The cookies do not matter:

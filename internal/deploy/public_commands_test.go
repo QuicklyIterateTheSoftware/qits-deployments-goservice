@@ -23,11 +23,8 @@ func TestTheDockerCommandsOfQitsPublicAreAsBefore(t *testing.T) {
 	h.git.file("1.0.0", ".config/qits/public.yml", "version: 1\nclaims:\n  - prefix: /shop\n    cookies: [cart]\n", "")
 	h.ships("shop", "1.0.0", "qits", "", "")
 	for _, version := range []string{"1.0.1", "1.0.2"} {
-		// Another project's endpoint, approved in between, is none of its business.
+		// Another project's endpoint, deployed in between, is none of its business.
 		h.ships("nodes-control", version+"-n", "proj-1", "", "  - https: /join\n    cookies: [state]\n")
-		if version == "1.0.2" {
-			h.answer("nodes-control", "/join", true)
-		}
 		h.spec(version, string(raw))
 		h.announce(rel{app: "qits-public", version: version})
 		if d := h.deployments("qits-public")[0]; d.Status != "ACTIVE" {

@@ -38,13 +38,14 @@ type Shown struct {
 	// StillServed: the running public ingress serves the path, although it should not any more. It
 	// ends once the ingress has the new table. Null for a port, and when docker did not say.
 	StillServed *bool `json:"stillServed"`
-	// State is a person's answer: Waiting, Approved or Refused.
-	State     string     `json:"state"`
+	// State is Allowed, Refused or Undeclared.
+	State string `json:"state"`
+	// DecidedBy is the person who closed it or opened it again, null for what nobody has touched.
 	DecidedBy *string    `json:"decidedBy"`
 	DecidedAt *time.Time `json:"decidedAt"`
-	// Refused is why the application does not have it, null when nothing but the approval is missing.
+	// Refused is why the application does not have it, null when it does, once deployed.
 	Refused *string `json:"refused"`
-	// Note is what else to know of the answer: that a parent path serves this one.
+	// Note is what else to know: that a parent path serves this one.
 	Note *string `json:"note"`
 	// DeclaredAt is null for what is open or still served and declared no more.
 	DeclaredAt *time.Time `json:"declaredAt"`
@@ -117,7 +118,7 @@ func (s *Service) addOpenPorts(ctx context.Context, out *List) error {
 		yes, why := true, fmt.Sprintf("%s is open on the service %s, but no deployed release publishes it: deploying or retiring the application closes it", p.Port, p.Service)
 		out.Endpoints = append(out.Endpoints, Shown{
 			ID: undeclaredID + p.Service + ":" + p.Port, EnvironmentName: environment, ApplicationName: cmp.Or(p.Application, p.Service),
-			Kind: Port, Target: p.Port, Cookies: []string{}, Open: &yes, State: Waiting, Refused: &why,
+			Kind: Port, Target: p.Port, Cookies: []string{}, Open: &yes, State: Undeclared, Refused: &why,
 		})
 	}
 	return nil
@@ -149,27 +150,23 @@ func (s *Service) addHanded(ctx context.Context, out *List) {
 		yes, why := true, h.Path+" is no longer declared like this, and still served until the public ingress has its new table"
 		out.Endpoints = append(out.Endpoints, Shown{
 			ID: "served:" + h.Project + ":" + h.Path, EnvironmentName: h.Environment, ProjectSlug: h.Project, ApplicationName: h.Application,
-			Kind: HTTPS, Target: h.Path, Cookies: append([]string{}, h.Cookies...), State: Waiting, StillServed: &yes, Refused: &why,
+			Kind: HTTPS, Target: h.Path, Cookies: append([]string{}, h.Cookies...), State: Undeclared, StillServed: &yes, Refused: &why,
 		})
 	}
 }
 
-// addNotes says where the answer to a path is not the whole truth: an approved path serves everything
-// below it, whatever is answered to a longer path of the same service.
+// addNotes says where a refusal is not the whole truth: a path serves everything below it, whatever
+// is refused of a longer path of the same service.
 func addNotes(list []Shown) {
 	for i := range list {
 		for j := range list {
 			parent, child := &list[i], &list[j]
-			if !parent.served() || child.Kind != HTTPS || child.served() || !strings.HasPrefix(child.Target, strings.TrimSuffix(parent.Target, "/")+"/") || child.Target == parent.Target ||
+			if !parent.served() || child.Kind != HTTPS || child.Refused == nil || !strings.HasPrefix(child.Target, strings.TrimSuffix(parent.Target, "/")+"/") || child.Target == parent.Target ||
 				child.EnvironmentName != parent.EnvironmentName || child.ProjectSlug != parent.ProjectSlug || child.ApplicationName != parent.ApplicationName {
 				continue
 			}
-			child.note(fmt.Sprintf("%s is approved and serves %s too, so it is public all the same: refuse %s to close it", parent.Target, child.Target, parent.Target))
-			state := "waits for an answer"
-			if child.State == Refused {
-				state = "is refused"
-			}
-			parent.note(fmt.Sprintf("it serves %s too, which %s", child.Target, state))
+			child.note(fmt.Sprintf("%s is public and serves %s too: refuse %s to close it", parent.Target, child.Target, parent.Target))
+			parent.note(fmt.Sprintf("it serves %s too, which is refused", child.Target))
 		}
 	}
 }

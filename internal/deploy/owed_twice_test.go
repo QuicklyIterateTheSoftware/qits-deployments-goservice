@@ -143,7 +143,7 @@ func TestARequestStoredWithoutAnAnswerIsFoundAgain(t *testing.T) {
 	in := h.input(rel{app: "qits-x", version: "1.0.0"})
 	in.state = &releaseState{}
 	put := func(refused string) (string, bool) {
-		dep, queued, err := h.e.queueForTier(h.ctx, in, "qits-x", h.env, spec.Defaults(), "sha", "", nil, refused)
+		dep, queued, err := h.e.queueForTier(h.ctx, in, "qits-x", h.env, spec.Defaults(), "sha", "", refused)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -372,7 +372,7 @@ func TestADeclinedReleaseIsNotAskedForInTheOtherEnvironment(t *testing.T) {
 		if err != nil || len(held) != 1 {
 			t.Fatalf("%+v %v", held, err)
 		}
-		if _, err := h.e.DeclineRequest(h.ctx, held[0].ID, "no", Decider{Name: "alice"}); err != nil {
+		if _, err := h.e.DeclineRequest(h.ctx, held[0].ID, "no", "alice"); err != nil {
 			t.Fatal(err)
 		}
 		repair()

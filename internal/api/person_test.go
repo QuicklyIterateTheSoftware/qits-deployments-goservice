@@ -69,8 +69,9 @@ func (c caller) token(t *testing.T, idp *fakeIdp) http.Header {
 	return bearer(idp.mintAs(t, claims))
 }
 
-// waitingPort is one with a deployment request held for it, and an ordinary held request.
-func (h *harness) waitingPort(t *testing.T) (endpoint, heldForPort, heldRelease string) {
+// declaredPort is a port that nobody has answered, and a request held for manual deployment of the
+// release that publishes it.
+func (h *harness) declaredPort(t *testing.T) (endpoint, held string) {
 	t.Helper()
 	ctx, q, now := t.Context(), store.New(h.pool), time.Now().UTC()
 	env, err := q.InsertEnvironment(ctx, store.InsertEnvironmentParams{ID: ids.New().String(), Name: "e" + ids.New().String()[24:], Network: "n", CreatedAt: now})
@@ -82,16 +83,13 @@ func (h *harness) waitingPort(t *testing.T) (endpoint, heldForPort, heldRelease 
 		Kind: "port", Target: "27812/udp", Cookies: []string{}, DeclaredAt: now}); err != nil {
 		t.Fatal(err)
 	}
-	insert := func(app string, hold bool, waiting []string) string {
-		repo := "repo"
-		r, err := q.InsertDeploymentRequest(ctx, store.InsertDeploymentRequestParams{ID: ids.New().String(), ApplicationName: app, Version: "1.0.0",
-			EnvironmentID: &env.ID, RepoID: &repo, QualityGate: "UNMET", CreatedAt: now, DeployHold: hold, WaitingEndpoints: waiting})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return r.ID
+	repo := "repo"
+	r, err := q.InsertDeploymentRequest(ctx, store.InsertDeploymentRequestParams{ID: ids.New().String(), ApplicationName: "app", Version: "1.0.0",
+		EnvironmentID: &env.ID, RepoID: &repo, QualityGate: "UNMET", CreatedAt: now, DeployHold: true})
+	if err != nil {
+		t.Fatal(err)
 	}
-	return endpoint, insert("app", false, []string{endpoint}), insert("other-app", true, nil)
+	return endpoint, r.ID
 }
 
 func (h *harness) stateOf(t *testing.T, endpoint string) endpoints.Shown {
@@ -109,60 +107,56 @@ func (h *harness) stateOf(t *testing.T, endpoint string) endpoints.Shown {
 	return endpoints.Shown{}
 }
 
-func TestOnlyAPersonDecidesWhatIsPublic(t *testing.T) {
+func TestOnlyAPersonClosesWhatIsPublic(t *testing.T) {
 	hh, idp := enforced(t)
 	for _, c := range callers() {
 		t.Run(c.name, func(t *testing.T) {
-			endpoint, port, release := hh.waitingPort(t)
+			endpoint, held := hh.declaredPort(t)
 			token := c.token(t, idp)
 			post := func(path string) int {
 				return call(t, hh.mux, "POST", "/deployments/api/"+path, nil, token).Code
 			}
-			if !c.person {
-				for _, path := range []string{"endpoints/" + endpoint + "/approve", "endpoints/" + endpoint + "/refuse", "deployment-requests/" + port + "/approve", "deployment-requests/" + port + "/decline"} {
-					if got := post(path); got != http.StatusForbidden {
-						t.Errorf("%s = %d, want 403", path, got)
+			for _, a := range []struct{ verb, state string }{{"refuse", endpoints.Refused}, {"approve", endpoints.Allowed}} {
+				if !c.person {
+					if got := post("endpoints/" + endpoint + "/" + a.verb); got != http.StatusForbidden {
+						t.Errorf("%s = %d, want 403", a.verb, got)
 					}
-				}
-				if e := hh.stateOf(t, endpoint); e.State != endpoints.Waiting {
-					t.Fatalf("%+v", e)
-				}
-			} else {
-				for path, want := range map[string]string{"refuse": endpoints.Refused, "approve": endpoints.Approved} {
-					if got := post("endpoints/" + endpoint + "/" + path); got != http.StatusOK {
-						t.Fatalf("%s = %d", path, got)
-					}
-					if e := hh.stateOf(t, endpoint); e.State != want || e.DecidedBy == nil || *e.DecidedBy != c.sub || e.DecidedAt == nil {
+					if e := hh.stateOf(t, endpoint); e.State != endpoints.Allowed || e.DecidedBy != nil {
 						t.Fatalf("%+v", e)
 					}
+					continue
 				}
-				endpoint, port, _ = hh.waitingPort(t)
-				if got := post("deployment-requests/" + port + "/approve"); got != http.StatusOK {
-					t.Fatalf("approve the request = %d", got)
+				if got := post("endpoints/" + endpoint + "/" + a.verb); got != http.StatusOK {
+					t.Fatalf("%s = %d", a.verb, got)
 				}
-				if e := hh.stateOf(t, endpoint); e.State != endpoints.Approved {
+				if e := hh.stateOf(t, endpoint); e.State != a.state || e.DecidedBy == nil || *e.DecidedBy != c.sub || e.DecidedAt == nil {
 					t.Fatalf("%+v", e)
 				}
 			}
-			// An ordinary held release is answered by whoever could before.
+			// Manual deployment is no approval of what is public: agents and the desk start and decline it
+			// too, also with a port.
 			want := http.StatusForbidden
 			if c.decidesARelease {
 				want = http.StatusOK
 			}
-			if got := post("deployment-requests/" + release + "/approve"); got != want {
-				t.Errorf("an ordinary held release = %d, want %d", got, want)
+			if got := post("deployment-requests/" + held + "/approve"); got != want {
+				t.Errorf("start a held release = %d, want %d", got, want)
+			}
+			_, held = hh.declaredPort(t)
+			if got := post("deployment-requests/" + held + "/decline"); got != want {
+				t.Errorf("decline a held release = %d, want %d", got, want)
 			}
 		})
 	}
 }
 
 // With the token check off nobody has proved to be a person.
-func TestWithAuthDisabledNobodyDecidesWhatIsPublic(t *testing.T) {
+func TestWithAuthDisabledNobodyClosesWhatIsPublic(t *testing.T) {
 	hh := newHarness(t, migratedPool(t), nil, true)
-	endpoint, port, _ := hh.waitingPort(t)
-	for _, path := range []string{"endpoints/" + endpoint + "/approve", "deployment-requests/" + port + "/approve"} {
-		if got := call(t, hh.mux, "POST", "/deployments/api/"+path, nil, nil); got.Code != http.StatusForbidden {
-			t.Errorf("%s = %d", path, got.Code)
+	endpoint, _ := hh.declaredPort(t)
+	for _, verb := range []string{"approve", "refuse"} {
+		if got := call(t, hh.mux, "POST", "/deployments/api/endpoints/"+endpoint+"/"+verb, nil, nil); got.Code != http.StatusForbidden {
+			t.Errorf("%s = %d", verb, got.Code)
 		}
 	}
 }

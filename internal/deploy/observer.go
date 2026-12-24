@@ -259,7 +259,7 @@ func (h *HoldIssues) Sweep(ctx context.Context) {
 			if r.ProjectID == nil || *r.ProjectID == "" {
 				continue
 			}
-			if isTip, _ := h.Engine.Tips.IsTip(ctx, r.ApplicationName, r.Version); !isTip && r.ReplacesDeploymentID == nil {
+			if isTip, _ := h.Engine.Tips.IsTip(ctx, r.ApplicationName, r.Version); !isTip {
 				continue
 			}
 			tierSuffix := ""
@@ -272,9 +272,6 @@ func (h *HoldIssues) Sweep(ctx context.Context) {
 				if held, ok, _ := h.Engine.Release.GetReleaseRequest(ctx, *r.RepoID, *r.ReleaseRequestQualifiedID); ok {
 					holder, reason, workItem = held.Holder, held.Reason, held.WorkItem
 				}
-			}
-			if r.WaitingEndpoints != nil {
-				reason = strings.TrimPrefix(reason+"; "+deref(r.GateDetail), "; ")
 			}
 			desc := formatHoldDescription(r.ID, holder, reason)
 			qid, err := h.Engine.Projects.OpenHoldIssue(ctx, *r.ProjectID, title, desc, workItem)
@@ -319,7 +316,7 @@ func (h *HoldIssues) Sweep(ctx context.Context) {
 				}
 				resolveReason = fmt.Sprintf("The gate settled (%s); %s@%s no longer waits.", d, r.ApplicationName, r.Version)
 			default:
-				if isTip, err := h.Engine.Tips.IsTip(ctx, r.ApplicationName, r.Version); err == nil && !isTip && r.ReplacesDeploymentID == nil {
+				if isTip, err := h.Engine.Tips.IsTip(ctx, r.ApplicationName, r.Version); err == nil && !isTip {
 					resolveReason = fmt.Sprintf("Superseded by %s's newer release, a later release; %s will not deploy.", r.ApplicationName, r.Version)
 				}
 			}
@@ -347,7 +344,7 @@ func formatHoldDescription(reqID, holder, reason string) string {
 	case holder != "":
 		head = fmt.Sprintf("Held by %s.", holder)
 	default:
-		head = "Deployment request held for manual approval."
+		head = "Deployment request held for manual deployment."
 	}
 	full := head + tail
 	if len(full) <= 280 {

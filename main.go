@@ -209,7 +209,7 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 		Log:          log,
 	}
 	endpointsSvc := &endpoints.Service{Pool: pool, GitHost: githostClient, Published: driver.PublishedPorts, Log: log}
-	endpointsSvc.OldHostCookies, publicSvc.NewHostCookies = publicSvc.CookieCount, endpointsSvc.ApprovedCookies
+	endpointsSvc.OldHostCookies, publicSvc.NewHostCookies = publicSvc.CookieCount, endpointsSvc.ServedCookies
 	publicIngress := &publicingress.Service{
 		Pool: pool, Served: endpointsSvc.Served, Domain: cfg.Domain, Driver: driver,
 		TrustAnchors: func() string { return os.Getenv(domain.EnvTrustAnchors) },

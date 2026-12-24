@@ -1,5 +1,5 @@
 // Package publicingress is the deployer's side of the public ingress (qits-5006): the table of the
-// approved endpoints it serves, the names that lead to it, and when it is deployed again.
+// endpoints it serves, the names that lead to it, and when it is deployed again.
 //
 // The ingress is on no private network, so all it knows it is handed with its deployment. Its host
 // is one per project, <project>.public.<domain>.
@@ -79,7 +79,7 @@ const maxTable = 128<<10 - len(domain.EnvPublicEndpointTable+"=") - 1
 func (t Table) Check() error {
 	body, _ := t.Encode()
 	if len(body) > maxTable {
-		return fmt.Errorf("the table of the public ingress would be too large: %d bytes, at most %d. Shorter paths, or fewer approved ones, make it fit", len(body), maxTable)
+		return fmt.Errorf("the table of the public ingress would be too large: %d bytes, at most %d. Shorter paths, or fewer ones, make it fit", len(body), maxTable)
 	}
 	return nil
 }

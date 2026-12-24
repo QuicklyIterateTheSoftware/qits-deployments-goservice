@@ -14,17 +14,34 @@ import (
 	"qits.wohlben.eu/qits-integrations-golib/pgtest"
 )
 
-// V0008 on a platform that runs qits-public and the gateway: their ports are approved, those of
-// nobody else, and what was read before does not end the approvals.
-func TestTheMigrationApprovesTheTwoPortsThatAreOpen(t *testing.T) {
-	ctx := context.Background()
+func migrate(t *testing.T, files fs.FS, dsn string) *db.Pool {
+	t.Helper()
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.Open(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	if _, err := db.Migrate(context.Background(), pool, files, db.MigrateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	return pool
+}
+
+// migratedBefore is a database with the migrations before the one named, and the environments dev and
+// empty.
+func migratedBefore(t *testing.T, migration string) (*db.Pool, string) {
+	t.Helper()
 	before := fstest.MapFS{}
 	names, err := fs.Glob(migrations.FS, "V*.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, n := range names {
-		if n < "V0008" {
+		if n < migration {
 			raw, err := fs.ReadFile(migrations.FS, n)
 			if err != nil {
 				t.Fatal(err)
@@ -32,29 +49,22 @@ func TestTheMigrationApprovesTheTwoPortsThatAreOpen(t *testing.T) {
 			before[n] = &fstest.MapFile{Data: raw}
 		}
 	}
-	migrate := func(files fs.FS, dsn string) *db.Pool {
-		cfg, err := pgxpool.ParseConfig(dsn)
-		if err != nil {
-			t.Fatal(err)
-		}
-		pool, err := db.Open(ctx, cfg)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(pool.Close)
-		if _, err := db.Migrate(ctx, pool, files, db.MigrateOptions{}); err != nil {
-			t.Fatal(err)
-		}
-		return pool
-	}
 	dsn := pgtest.Database(t, nil)
-	pool := migrate(before, dsn)
-	q, now := New(pool), time.Now().UTC()
+	pool := migrate(t, before, dsn)
 	for _, env := range []string{"dev", "empty"} {
-		if _, err := q.InsertEnvironment(ctx, InsertEnvironmentParams{ID: env, Name: env, Network: env, CreatedAt: now}); err != nil {
+		if _, err := New(pool).InsertEnvironment(context.Background(), InsertEnvironmentParams{ID: env, Name: env, Network: env, CreatedAt: time.Now().UTC()}); err != nil {
 			t.Fatal(err)
 		}
 	}
+	return pool, dsn
+}
+
+// V0008 on a platform that runs qits-public and the gateway: their ports are approved, those of
+// nobody else, and what was read before does not end the approvals.
+func TestTheMigrationApprovesTheTwoPortsThatAreOpen(t *testing.T) {
+	ctx, now := context.Background(), time.Now().UTC()
+	pool, dsn := migratedBefore(t, "V0008")
+	q := New(pool)
 	for app, status := range map[string]string{"qits-public": "ACTIVE", "qits-gateway": "ACTIVE", "qits-dns": "ACTIVE"} {
 		if _, err := pool.Exec(ctx, `INSERT INTO pd_deployment (id, application_name, environment_id, status, version, created_at, interrupted) VALUES ($1, $1, 'dev', $2, '1', $3, false)`, app, status, now); err != nil {
 			t.Fatal(err)
@@ -64,7 +74,7 @@ func TestTheMigrationApprovesTheTwoPortsThatAreOpen(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	migrate(migrations.FS, dsn)
+	migrate(t, migrations.FS, dsn)
 	rows, err := q.ListEndpoints(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -89,5 +99,88 @@ func TestTheMigrationApprovesTheTwoPortsThatAreOpen(t *testing.T) {
 	}
 	if err := pool.QueryRow(ctx, "SELECT count(*) FROM pd_endpoint_decision").Scan(&left); err != nil || left != 0 {
 		t.Fatalf("%d, %v", left, err)
+	}
+}
+
+// V0012: what a person refused stays refused, everything else is open, and nothing waits for a port.
+func TestTheMigrationEndsTheWaitForAnApproval(t *testing.T) {
+	ctx := context.Background()
+	pool, dsn := migratedBefore(t, "V0012")
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, e := range []struct{ id, kind, target, answer string }{
+		{"waits", "https", "/a", ""}, {"approved", "https", "/b", "true"}, {"refused", "https", "/c", "false"}, {"port", "port", "1/udp", ""},
+	} {
+		exec(`INSERT INTO pd_endpoint (id, environment_id, project_slug, application_name, kind, target, cookies, deployed, declared_at)
+		      VALUES ($1, 'dev', 'p', 'one', $2::text, $3, '{}', $2::text = 'https', now())`, e.id, e.kind, e.target)
+		if e.answer != "" {
+			exec(`INSERT INTO pd_endpoint_decision VALUES ($1, $2::text::boolean, 'alice', now())`, e.id, e.answer)
+		}
+	}
+	deployment := func(id, app, status, age string) {
+		t.Helper()
+		exec(`INSERT INTO pd_deployment (id, application_name, environment_id, status, version, created_at) VALUES ($1, $2, 'dev', $3, '1', now() - $4::text::interval)`, id, app, status, age)
+	}
+	request := func(id, app string, hold bool, waiting, replaces *string, detail string) {
+		t.Helper()
+		exec(`INSERT INTO pd_deployment_request (id, application_name, version, environment_id, quality_gate, gate_detail, created_at, deploy_hold, waiting_endpoints, replaces_deployment_id)
+		      VALUES ($1, $2, '2', 'dev', 'UNMET', $3, now() - interval '1 hour', $4, CASE WHEN $5::text IS NULL THEN NULL ELSE ARRAY[$5::text] END, $6)`, id, app, detail, hold, waiting, replaces)
+	}
+	port, live, gone := "port", "live", "gone"
+	const waits = "held until a person approves the published port 1/udp"
+	request("older", "release", false, &port, nil, waits)
+	request("release", "release", false, &port, nil, waits)
+	deployment("live", "rollback", "ACTIVE", "2 hours")
+	request("rollback", "rollback", false, &port, &live, waits)
+	deployment("failed", "rollback", "FAILED", "1 minute") // asked for again while it was held
+	deployment("gone", "replaced", "SUPERSEDED", "2 hours")
+	request("replaced", "replaced", false, &port, &gone, waits)
+	request("overtaken", "overtaken", false, &port, nil, waits)
+	deployment("later", "overtaken", "ACTIVE", "1 minute")
+	request("both", "both", true, &port, nil, "held for manual approval on qits-rr-1, and "+waits)
+	request("manual", "manual", true, nil, nil, "held for manual approval on qits-rr-2")
+
+	migrate(t, migrations.FS, dsn)
+	q := New(pool)
+	rows, err := q.ListEndpoints(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rows {
+		refused := r.Approved != nil && !*r.Approved
+		if refused != (r.ID == "refused") || r.Deployed != (r.ID == "approved" || r.ID == "refused") {
+			t.Fatalf("%+v", r)
+		}
+	}
+	type outcome struct {
+		gate, detail    string
+		settled, queued bool
+	}
+	const later = "not deployed: something later has taken its place"
+	const runs = "a published port waits for nobody any more (qits-5120)"
+	for id, want := range map[string]outcome{
+		"older":     {"UNMET", later, true, false},
+		"release":   {"MET", runs, true, true},
+		"rollback":  {"MET", runs, true, false}, // its deployment has no request, as ever
+		"replaced":  {"UNMET", later, true, false},
+		"overtaken": {"UNMET", later, true, false},
+		"both":      {"UNMET", "held for manual approval on qits-rr-1", false, false},
+		"manual":    {"UNMET", "held for manual approval on qits-rr-2", false, false},
+	} {
+		r, err := q.GetDeploymentRequestByID(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := (outcome{r.QualityGate, *r.GateDetail, r.GateSettledAt != nil, r.DeploymentID != nil}); got != want {
+			t.Errorf("%s: %+v, want %+v", id, got, want)
+		}
+	}
+	var queued string
+	if err := pool.QueryRow(ctx, `SELECT string_agg(application_name || '@' || version, ' ' ORDER BY application_name) FROM pd_deployment WHERE status = 'QUEUED'`).Scan(&queued); err != nil || queued != "release@2 rollback@2" {
+		t.Fatalf("%q %v", queued, err)
 	}
 }

@@ -20,10 +20,10 @@ func (h *harness) wantPorts(service string, want ...string) {
 	}
 }
 
-// opensPort deploys one 1.0.0 with the approved port 27812/udp.
+// opensPort deploys one 1.0.0 with the port 27812/udp.
 func opensPort(t *testing.T) *harness {
 	h := newHarness(t)
-	h.declares("one", "1.0.0", "proj-1", opens, "")
+	h.ships("one", "1.0.0", "proj-1", opens, "")
 	h.wantPorts("dev-one", tunnelPort)
 	return h
 }
@@ -43,18 +43,14 @@ func TestAReleaseThatDropsAPortClosesIt(t *testing.T) {
 	}
 }
 
-func TestAReleaseThatAddsAnApprovedPortOpensIt(t *testing.T) {
+func TestAReleaseThatAddsAPortOpensIt(t *testing.T) {
 	h := newHarness(t)
 	h.ships("one", "1.0.0", "proj-1", "", "")
 	h.ships("one", "1.0.1", "proj-1", opens, "")
-	h.heldRequest("one")
-	h.wantPorts("dev-one")
-	h.answer("one", "27812/udp", true)
 	h.wantPorts("dev-one", tunnelPort)
 
 	// Another port beside it leaves it alone, and another container port moves it.
 	h.ships("one", "1.0.2", "proj-1", "publishes: 27812:51820/udp, 27813:1/tcp\n", "")
-	h.answer("one", "27813/tcp", true)
 	h.wantPorts("dev-one", tunnelPort, "27813:1/tcp/host")
 	last := h.applied("dev-one")
 	if argv := last[len(last)-1]; slices.Contains(argv, "--publish-rm") || argAfter(argv, "--publish-add") != "published=27813,target=1,protocol=tcp,mode=host" {
@@ -69,7 +65,7 @@ func TestAReleaseThatAddsAnApprovedPortOpensIt(t *testing.T) {
 // docker removes a published port by its container port, so it cannot take one of two that share it.
 func TestOneOfTwoPortsOfAContainerPortIsClosed(t *testing.T) {
 	h := newHarness(t)
-	h.declares("one", "1.0.0", "proj-1", "publishes: 27812:1/tcp, 27813:1/tcp\n", "")
+	h.ships("one", "1.0.0", "proj-1", "publishes: 27812:1/tcp, 27813:1/tcp\n", "")
 	h.wantPorts("dev-one", "27812:1/tcp/host", "27813:1/tcp/host")
 	h.ships("one", "1.0.1", "proj-1", "publishes: 27813:1/tcp\n", "")
 	h.wantPorts("dev-one", "27813:1/tcp/host")
@@ -86,7 +82,7 @@ func TestARefusalClosesAnOpenPort(t *testing.T) {
 		t.Fatalf("%+v", d)
 	}
 	h.docker.resetCalls()
-	h.e.SettlePortHolds(h.ctx)
+	h.e.CloseRefusedPorts(h.ctx)
 	if got := h.docker.callsLike("service", "update"); len(got) != 0 {
 		t.Fatalf("closed again: %v", got)
 	}
@@ -165,7 +161,7 @@ func TestAFailedReleaseLeavesThePortsOfTheRunningOne(t *testing.T) {
 	h.docker.mu.Unlock()
 	h.ships("one", "1.0.1", "proj-1", "", "")
 	h.wantPorts("dev-one", tunnelPort)
-	h.wantState("one", "27812/udp", endpoints.Approved)
+	h.wantState("one", "27812/udp", endpoints.Allowed)
 }
 
 func TestAServiceWhosePortsCannotBeReadIsNotChanged(t *testing.T) {
@@ -202,7 +198,7 @@ func TestAPortLeftOpenBeforeIsShownAndClosedByTheNextDeployment(t *testing.T) {
 		t.Fatalf("%+v", list)
 	}
 	one, other := h.endpoint("one", "27812/udp"), h.endpoint("elsewhere", "9000/tcp")
-	if one.EnvironmentName != "dev" || one.Deployed || one.Open == nil || !*one.Open || one.State != endpoints.Waiting || !strings.Contains(deref(one.Refused), "no deployed release publishes it") {
+	if one.EnvironmentName != "dev" || one.Deployed || one.Open == nil || !*one.Open || one.State != endpoints.Undeclared || !strings.Contains(deref(one.Refused), "no deployed release publishes it") {
 		t.Fatalf("%+v", one)
 	}
 	if other.EnvironmentName != "" || !*other.Open {
@@ -243,16 +239,14 @@ func TestTheDeployersOwnPortsFollowItsRelease(t *testing.T) {
 // deployment is done.
 func TestAPortRefusedWhileItsServiceIsCreatedIsClosed(t *testing.T) {
 	h := newHarness(t)
-	h.ships("one", "1.0.0", "proj-1", opens, "")
-	id := h.endpoint("one", "27812/udp").ID
 	h.docker.setScript(func(args []string) (swarmRes, bool) {
 		if len(args) > 1 && args[1] == "create" {
-			if _, err := h.e.Endpoints.Decide(h.ctx, id, false, "alice"); err != nil {
+			if _, err := h.e.Endpoints.Decide(h.ctx, h.endpoint("one", "27812/udp").ID, false, "alice"); err != nil {
 				t.Error(err)
 			}
 		}
 		return swarmRes{}, false
 	})
-	h.answer("one", "27812/udp", true)
+	h.ships("one", "1.0.0", "proj-1", opens, "")
 	h.wantPorts("dev-one")
 }

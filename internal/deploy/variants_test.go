@@ -337,7 +337,7 @@ func TestAHeldReleaseGetsItsRequestsOnceTheVariantCanBeRead(t *testing.T) {
 		}
 	}
 	h.wantRows("qits-x-gone", "1.0.0 FAILED")
-	if _, err := h.e.ApproveRequest(h.ctx, h.requests("qits-x")[0].ID, Decider{Name: "alice"}); err != nil {
+	if _, err := h.e.ApproveRequest(h.ctx, h.requests("qits-x")[0].ID, "alice"); err != nil {
 		t.Fatal(err)
 	}
 	h.drain()

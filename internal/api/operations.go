@@ -350,7 +350,7 @@ func (h *Handlers) GetDeploymentRequest(ctx context.Context, call apigen.GetDepl
 }
 
 func (h *Handlers) ApproveDeploymentRequest(ctx context.Context, call apigen.ApproveDeploymentRequestCall) (apigen.ApproveDeploymentRequestAnswer, error) {
-	res, err := h.Deploy.ApproveRequest(ctx, call.ID(), deciderFrom(ctx))
+	res, err := h.Deploy.ApproveRequest(ctx, call.ID(), actorStr(ctx))
 	if err != nil {
 		return refuse(err, refusals[apigen.ApproveDeploymentRequestAnswer]{403: apigen.ApproveDeploymentRequest403, 404: apigen.ApproveDeploymentRequest404, 409: apigen.ApproveDeploymentRequest409, 502: apigen.ApproveDeploymentRequest502})
 	}
@@ -370,7 +370,7 @@ func (h *Handlers) DeclineDeploymentRequest(ctx context.Context, call apigen.Dec
 	if req != nil && req.Note != nil {
 		note = *req.Note
 	}
-	res, err := h.Deploy.DeclineRequest(ctx, call.ID(), note, deciderFrom(ctx))
+	res, err := h.Deploy.DeclineRequest(ctx, call.ID(), note, actorStr(ctx))
 	if err != nil {
 		return refuse(err, refusals[apigen.DeclineDeploymentRequestAnswer]{403: apigen.DeclineDeploymentRequest403, 404: apigen.DeclineDeploymentRequest404, 409: apigen.DeclineDeploymentRequest409})
 	}
