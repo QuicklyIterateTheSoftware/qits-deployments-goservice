@@ -425,7 +425,7 @@ func TestTheRequestAndLeverDoorsAnswerOnSuccess(t *testing.T) {
 		{"POST", "/deployments/api/applications/" + app + "/redeploy", "", 202},
 		{"POST", "/deployments/api/applications/" + app + "/rollback", `{"version":"2026.1.0","reason":"the new one is broken"}`, 202},
 		{"POST", "/deployments/api/applications/" + app + "/retire", "", 202},
-		{"POST", "/deployments/api/applications/" + s.envID + ":lev-gone/decommission", `{"repositories":["lev-gone"]}`, 200},
+		{"POST", "/deployments/api/applications/" + s.envID + ":lev-gone/decommission", `{"project":"qits","repositories":["lev-gone"]}`, 200},
 	} {
 		var body []byte
 		if c.body != "" {

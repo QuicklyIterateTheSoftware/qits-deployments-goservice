@@ -360,6 +360,17 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 		return depID, reqID
 	}
 
+	// seedSettledRequest is the request of a deployment. It names the project whose artifacts a
+	// decommission purges (qits-5116).
+	seedSettledRequest := func(envID, app, depID string) {
+		if _, err := q.InsertDeploymentRequest(ctx, store.InsertDeploymentRequestParams{
+			ID: ids.New().String(), ApplicationName: app, Version: "2026.1.1", EnvironmentID: &envID,
+			ProjectID: seedContractProject(), QualityGate: "MET", DeploymentID: &depID, CreatedAt: now, GateSettledAt: &now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	seedProject := func(slug string, present bool) {
 		if _, err := q.UpsertProject(ctx, store.UpsertProjectParams{
 			Slug: slug, ProjectID: ids.New().String(), Present: present, SupportsEnvironments: false, EventID: ids.New().String(), OccurredAt: now,
@@ -507,11 +518,12 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 		return map[string]string{"applicationName": "contract-app", "environmentName": "dev"}, false
 
 	case "a retired application asked for by its name":
-		envID := seedEnv("dev", true)
+		envID, depID := seedEnv("dev", true), ids.New().String()
 		_, _ = q.InsertDeployment(ctx, store.InsertDeploymentParams{
-			ID: ids.New().String(), ApplicationName: "contract-old", EnvironmentID: &envID,
+			ID: depID, ApplicationName: "contract-old", EnvironmentID: &envID,
 			Status: "DECOMMISSIONED", CreatedAt: now, FinishedAt: &now, Version: str("2026.1.1"),
 		})
+		seedSettledRequest(envID, "contract-old", depID)
 		_ = q.InsertDecommission(ctx, store.InsertDecommissionParams{
 			ID: ids.New().String(), ApplicationName: "contract-old", EnvironmentID: &envID,
 			Actor: str("an-operator"), DecommissionedAt: now, Repositories: []byte(`["contract-old"]`),
@@ -567,17 +579,25 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 		}, false
 
 	case "an application whose only deployment failed":
-		envID := seedEnv("dev", true)
+		envID, depID := seedEnv("dev", true), ids.New().String()
 		_, _ = q.InsertDeployment(ctx, store.InsertDeploymentParams{
-			ID: ids.New().String(), ApplicationName: "contract-failed", EnvironmentID: &envID,
+			ID: depID, ApplicationName: "contract-failed", EnvironmentID: &envID,
 			Status: "FAILED", Detail: str("[failed]"), CreatedAt: now, FinishedAt: &now, Version: str("2026.1.1"),
 		})
+		seedSettledRequest(envID, "contract-failed", depID)
 		return map[string]string{
 			"applicationId": envID + ":contract-failed", "applicationName": "contract-failed", "environmentId": envID,
 		}, false
 
 	case "an application that was never deployed":
 		envID := seedEnv("dev", true)
+		// Its release is in the ledger, so its project is known (qits-5116).
+		if _, err := q.UpsertOwedRelease(ctx, store.UpsertOwedReleaseParams{
+			ID: ids.New().String(), EventID: ids.New().String(), ApplicationName: "contract-never", Version: "2026.1.1",
+			PackageName: str("qits/contract-never"), ProjectID: seedContractProject(), RepoName: str("contract-never-repo"), AcceptedAt: now,
+		}); err != nil {
+			t.Fatal(err)
+		}
 		return map[string]string{
 			"applicationId": envID + ":contract-never", "applicationName": "contract-never",
 			"environmentId": envID, "repositoryName": "contract-never-repo",

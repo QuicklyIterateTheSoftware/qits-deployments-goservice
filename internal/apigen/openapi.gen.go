@@ -309,8 +309,13 @@ type DeclineRequest struct {
 
 // DecommissionRequest is the document's schema.
 type DecommissionRequest struct {
+	// The slug of the project whose artifacts are purged. Needed only where neither a deployment
+	// nor the release ledger names one project; another project than the one on record is
+	// refused.
+	Project *string `json:"project"`
 	// A repository whose published artifacts are the application's too, by name. Repeat it for
-	// more. The repositories the release ledger knows are purged without it.
+	// more. The repositories of the application's project that the release ledger knows are
+	// purged without it.
 	Repositories []string `json:"repositories,omitempty"`
 }
 
@@ -1046,7 +1051,7 @@ func DecommissionApplication200(body RetirementResponse) DecommissionApplication
 }
 
 // DecommissionApplication400 answers 400. Not an application's name, or a repository that is
-// not a repository name
+// not a repository name, or a project that is not a slug
 func DecommissionApplication400(body Message) DecommissionApplicationAnswer {
 	return DecommissionApplicationAnswer{apicall.JSON(400, body)}
 }
@@ -1059,7 +1064,8 @@ func DecommissionApplication404(body Message) DecommissionApplicationAnswer {
 
 // DecommissionApplication409 answers 409. It is still deployed, or the deploy worker still
 // has work for it, or it was never deployed here but has deployments or a request waiting for
-// approval elsewhere
+// approval elsewhere, or its project cannot be determined and the body names none, or the
+// body names another project than the one on record. Nothing was retired or purged
 func DecommissionApplication409(body Message) DecommissionApplicationAnswer {
 	return DecommissionApplicationAnswer{apicall.JSON(409, body)}
 }

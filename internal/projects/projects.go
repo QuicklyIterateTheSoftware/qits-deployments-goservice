@@ -132,6 +132,33 @@ func (d *Directory) SlugOf(ctx context.Context, named string) string {
 	return project.Slug
 }
 
+// SlugOnRecord is the slug of a project that a row names by its id or its slug, a deleted project
+// too: what it published is still there. ErrUndetermined means that nobody knows a project of that
+// id; any other error is a failed read, of the listing of qits-projects too.
+func (d *Directory) SlugOnRecord(ctx context.Context, named string) (string, error) {
+	named = strings.TrimSpace(named)
+	row, err := store.New(d.Pool).FindProject(ctx, named)
+	if err == nil {
+		return row.Slug, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return "", fmt.Errorf("the project %s could not be read: %w", named, err)
+	}
+	if !store.IsUUID(named) {
+		if slug := strings.ToLower(named); slugLabel.MatchString(slug) {
+			return slug, nil
+		}
+		return "", fmt.Errorf("%w: %q is neither an id nor a slug", ErrNotAProject, named)
+	}
+	if slug := d.Slugs.SlugOf(ctx, named); slug != "" {
+		return slug, nil
+	}
+	if d.Slugs.Lacks(named) {
+		return "", fmt.Errorf("%w: no project %s is known", ErrNotAProject, named)
+	}
+	return "", fmt.Errorf("no event names the project %s, and qits-projects could not be asked", named)
+}
+
 // OfApplication is the project of what is deployed as application in an environment, by the newest
 // of its requests that names one.
 func (d *Directory) OfApplication(ctx context.Context, application, environmentID string) (domain.Project, error) {

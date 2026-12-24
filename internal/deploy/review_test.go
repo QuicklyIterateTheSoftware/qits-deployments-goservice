@@ -74,7 +74,7 @@ func (h *harness) decommissions(app string) {
 	}
 	h.drain()
 	h.e.Artifacts = nil
-	if _, err := h.e.Decommission(h.ctx, h.env.ID+":"+app, nil, "alice"); err != nil {
+	if _, err := h.e.Decommission(h.ctx, h.env.ID+":"+app, nil, nil, "alice"); err != nil {
 		h.t.Fatal(err)
 	}
 }

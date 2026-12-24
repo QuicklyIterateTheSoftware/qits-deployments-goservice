@@ -741,7 +741,7 @@ func TestADecommissionPurgesOnceWithTheNameAndEveryRepositoryAndRecordsWhatWent(
 	older := h.seedDeployment(depSeed{app: "qits-x", status: "SPEC_UNREADABLE", version: "0.9"})
 	newest := h.seedDeployment(depSeed{app: "qits-x", status: "FAILED", version: "1", detail: "[decommissioned by bob at t0: old]\n[pull failed]"})
 
-	res, err := h.e.Decommission(h.ctx, h.appID("qits-x"), []string{"qits-x-extra"}, "alice")
+	res, err := h.e.Decommission(h.ctx, h.appID("qits-x"), nil, []string{"qits-x-extra"}, "alice")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -752,7 +752,7 @@ func TestADecommissionPurgesOnceWithTheNameAndEveryRepositoryAndRecordsWhatWent(
 		t.Fatalf("removed %+v", res.RemovedArtifacts)
 	}
 	calls := h.artifact.recorded()
-	if len(calls) != 1 || calls[0].Path != "/artifacts/api/applications/qits-x/purge" || calls[0].Body != `{"repositories":["qits-x","qits-x-extra"]}` {
+	if len(calls) != 1 || calls[0].Path != "/artifacts/api/applications/qits-x/purge" || calls[0].Body != `{"project":"qits","repositories":["qits-x","qits-x-extra"]}` {
 		t.Fatalf("purge calls %+v", calls)
 	}
 	got := h.deployment(newest.ID)
@@ -767,7 +767,7 @@ func TestADecommissionPurgesOnceWithTheNameAndEveryRepositoryAndRecordsWhatWent(
 
 	// A second decommission purges again, finds nothing, and records a second run.
 	h.artifact.handle(jsonReply(200, map[string]any{"removed": nil}))
-	res, err = h.e.Decommission(h.ctx, h.appID("qits-x"), nil, "")
+	res, err = h.e.Decommission(h.ctx, h.appID("qits-x"), nil, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -804,7 +804,7 @@ func TestADecommissionWhoseLedgerCannotBeReadChangesAndPurgesNothing(t *testing.
 		}
 	}
 
-	_, err := h.e.Decommission(h.ctx, h.appID("qits-x"), []string{"qits-x-extra"}, "alice")
+	_, err := h.e.Decommission(h.ctx, h.appID("qits-x"), nil, []string{"qits-x-extra"}, "alice")
 	assertUntouched(err)
 	got := h.deployment(dep.ID)
 	if got.Status != "FAILED" || deref(got.Detail) != "[pull failed]" {
@@ -812,16 +812,16 @@ func TestADecommissionWhoseLedgerCannotBeReadChangesAndPurgesNothing(t *testing.
 	}
 
 	// A name that was never deployed fails the same way.
-	_, err = h.e.Decommission(h.ctx, h.appID("qits-ghost"), []string{"qits-ghost"}, "alice")
+	_, err = h.e.Decommission(h.ctx, h.appID("qits-ghost"), nil, []string{"qits-ghost"}, "alice")
 	assertUntouched(err)
 
 	// Once the ledger can be read, the same call goes through with the stored name too.
 	repair()
-	if _, err := h.e.Decommission(h.ctx, h.appID("qits-x"), []string{"qits-x-extra"}, "alice"); err != nil {
+	if _, err := h.e.Decommission(h.ctx, h.appID("qits-x"), nil, []string{"qits-x-extra"}, "alice"); err != nil {
 		t.Fatal(err)
 	}
 	calls := h.artifact.recorded()
-	if len(calls) != 1 || calls[0].Body != `{"repositories":["qits-x","qits-x-extra"]}` {
+	if len(calls) != 1 || calls[0].Body != `{"project":"qits","repositories":["qits-x","qits-x-extra"]}` {
 		t.Fatalf("purge calls %+v", calls)
 	}
 	if got := h.deployment(dep.ID); got.Status != "DECOMMISSIONED" {
@@ -856,7 +856,7 @@ func TestDecommissionRefusals(t *testing.T) {
 		{h.appID("qits-waiting"), []string{"qits-waiting"}, 409, "has a deployment request waiting for approval"},
 	}
 	for _, c := range cases {
-		_, err := h.e.Decommission(h.ctx, c.id, c.repos, "a")
+		_, err := h.e.Decommission(h.ctx, c.id, nil, c.repos, "a")
 		if got := statusOf(t, err); got != c.status {
 			t.Fatalf("%s: status %d (%v)", c.id, got, err)
 		}
@@ -870,7 +870,7 @@ func TestDecommissionRefusals(t *testing.T) {
 func TestANeverDeployedNameWithRepositoriesIsPurgedAndAFailedPurgeIsRecordedAndRetried(t *testing.T) {
 	h := newHarness(t)
 	h.artifact.handle(jsonReply(500, map[string]string{"message": "disk full"}))
-	_, err := h.e.Decommission(h.ctx, h.appID("qits-ghost"), []string{"qits-ghost"}, "a")
+	_, err := h.e.Decommission(h.ctx, h.appID("qits-ghost"), sp("qits"), []string{"qits-ghost"}, "a")
 	if statusOf(t, err) != http.StatusBadGateway {
 		t.Fatal(err)
 	}
@@ -880,7 +880,7 @@ func TestANeverDeployedNameWithRepositoriesIsPurgedAndAFailedPurgeIsRecordedAndR
 		t.Fatalf("records %+v", recs)
 	}
 	h.artifact.handle(jsonReply(200, map[string]any{"removed": []any{}}))
-	res, err := h.e.Decommission(h.ctx, h.appID("qits-ghost"), []string{"qits-ghost"}, "a")
+	res, err := h.e.Decommission(h.ctx, h.appID("qits-ghost"), sp("qits"), []string{"qits-ghost"}, "a")
 	if err != nil || res.CurrentDeploymentID != nil || res.PreviousStatus != nil {
 		t.Fatalf("%v %+v", err, res)
 	}
@@ -893,7 +893,7 @@ func TestADecommissionWithoutAnArtifactsClientRecordsAnEmptyPurge(t *testing.T) 
 	h := newHarness(t)
 	h.e.Artifacts, h.e.Certs, h.e.PublicClaims = nil, nil, nil
 	h.seedDeployment(depSeed{app: "qits-x", status: "GONE", version: "1"})
-	res, err := h.e.Decommission(h.ctx, h.appID("qits-x"), nil, "a")
+	res, err := h.e.Decommission(h.ctx, h.appID("qits-x"), sp("qits"), nil, "a")
 	if err != nil || len(res.RemovedArtifacts) != 0 || res.RemovedArtifacts == nil {
 		t.Fatalf("%v %+v", err, res)
 	}
@@ -1106,7 +1106,7 @@ func TestADecommissionIsRefusedWhileAnOlderRowIsStillDeployed(t *testing.T) {
 	for _, status := range []string{"ACTIVE", "SCALED_TO_ZERO"} {
 		h := newHarness(t)
 		live, refused := h.refusedOnTop("qits-x", status)
-		_, err := h.e.Decommission(h.ctx, h.appID("qits-x"), nil, "a")
+		_, err := h.e.Decommission(h.ctx, h.appID("qits-x"), sp("qits"), nil, "a")
 		if statusOf(t, err) != http.StatusConflict {
 			t.Fatal(err)
 		}
@@ -1126,7 +1126,7 @@ func TestAStoppedOrRetiredApplicationIsStillDecommissioned(t *testing.T) {
 			h.seedDeployment(depSeed{app: "qits-x", status: "SCALED_TO_ZERO", version: "1", container: "dev-qits-x"})
 			h.seedDeployment(depSeed{app: "qits-x", status: newer, version: "2", container: "dev-qits-x"})
 			h.seedDeployment(depSeed{app: "qits-x", status: "FAILED", version: "3"})
-			if _, err := h.e.Decommission(h.ctx, h.appID("qits-x"), nil, "a"); err != nil {
+			if _, err := h.e.Decommission(h.ctx, h.appID("qits-x"), sp("qits"), nil, "a"); err != nil {
 				t.Fatal(err)
 			}
 			if len(h.artifact.recorded()) != 1 {
@@ -1148,7 +1148,7 @@ func TestARetirementSettlesTheLiveRowUnderARefusedRedeploy(t *testing.T) {
 		if a, b := h.deployment(live.ID).Status, h.deployment(refused.ID).Status; a != "DECOMMISSIONED" || b != "DECOMMISSIONED" || h.docker.svc("dev-qits-x") != nil {
 			t.Fatalf("live row %s, refused row %s", a, b)
 		}
-		if _, err := h.e.Decommission(h.ctx, h.appID("qits-x"), nil, "a"); err != nil {
+		if _, err := h.e.Decommission(h.ctx, h.appID("qits-x"), sp("qits"), nil, "a"); err != nil {
 			t.Fatalf("a retired application is decommissioned: %v", err)
 		}
 	}

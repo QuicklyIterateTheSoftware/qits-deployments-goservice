@@ -19,6 +19,12 @@
         },
         {
           "names": [
+            "--project"
+          ],
+          "type": "string"
+        },
+        {
+          "names": [
             "--repository"
           ],
           "type": "array"
