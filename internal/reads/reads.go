@@ -334,17 +334,18 @@ func sortedKeys(m map[string]struct{}) []string {
 }
 
 // elsewhere tells whether a request's project is known to be another one than the project with this
-// slug. A request without a project, or with one that cannot be determined, is not elsewhere. While it
-// cannot be told whether there is such a project, nothing is; when there is none, that is a 400.
+// slug. A request without a project, or with one that cannot be determined, is not elsewhere. Nothing is
+// while the asked project is not known, be it deleted, new or not to be looked up: an error would keep a
+// deleted project's repositories from being archived.
 func (s *Service) elsewhere(ctx context.Context, slug string) (func(project *string) (bool, error), error) {
 	if strings.TrimSpace(slug) == "" {
 		return nil, domain.BadRequest("project is blank; it is the slug of the repository's project")
 	}
 	asked, err := s.Projects.Resolve(ctx, slug)
 	switch {
-	case errors.Is(err, projects.ErrNotAProject), err == nil && asked.Slug != slug: // named by its id
-		return nil, domain.BadRequest("there is no project " + slug)
-	case errors.Is(err, projects.ErrUndetermined):
+	case err == nil && asked.Slug != slug: // named by its id
+		return nil, domain.BadRequest("project " + slug + " is not a slug")
+	case errors.Is(err, projects.ErrUndetermined): // ErrNotAProject is one too
 		return func(*string) (bool, error) { return false, nil }, nil
 	case err != nil:
 		return nil, err

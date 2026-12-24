@@ -2525,8 +2525,8 @@ func GetRepositoryActiveDeployments200(body RepositoryActiveDeploymentsDto) GetR
 	return GetRepositoryActiveDeploymentsAnswer{apicall.JSON(200, body)}
 }
 
-// GetRepositoryActiveDeployments400 answers 400. repositoryName or project is blank, or there
-// is no project of that slug
+// GetRepositoryActiveDeployments400 answers 400. repositoryName or project is blank, or
+// project is an id instead of a slug
 func GetRepositoryActiveDeployments400(body Message) GetRepositoryActiveDeploymentsAnswer {
 	return GetRepositoryActiveDeploymentsAnswer{apicall.JSON(400, body)}
 }

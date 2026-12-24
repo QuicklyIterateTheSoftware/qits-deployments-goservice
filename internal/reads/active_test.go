@@ -378,17 +378,27 @@ func TestAnotherProjectsNewerAttemptDoesNotHideADeployment(t *testing.T) {
 	}
 }
 
-func TestAProjectThatIsNoneIsABadRequest(t *testing.T) {
+func TestAProjectNotNamedByASlugIsABadRequest(t *testing.T) {
 	s, name := namesakes(t)
-	project(t, s, "deleted", "p-deleted", false)
-	s.Projects.Slugs = &projectslugs.Slugs{Directory: listing{}}
-	for _, named := range []string{"", " ", "nobody", "deleted", oneID} {
+	for _, named := range []string{"", " ", oneID} {
 		_, err := s.GetRepositoryActiveDeployments(context.Background(), name, &named)
 		wantStatus(t, err, http.StatusBadRequest)
 	}
 }
 
 // qits-projects does not answer and no event told of the project: then everything counts.
+// An error here would keep the repositories of a deleted project from ever being archived.
+func TestAProjectThatIsNoneHidesNothing(t *testing.T) {
+	s, name := namesakes(t)
+	project(t, s, "deleted", "p-deleted", false)
+	s.Projects.Slugs = &projectslugs.Slugs{Directory: listing{}}
+	for _, named := range []string{"nobody", "deleted"} {
+		if got := activeIn(t, s, name, named); got != "first-app, pending first-app" {
+			t.Errorf("%s: %s", named, got)
+		}
+	}
+}
+
 func TestAProjectThatCannotBeLookedUpHidesNothing(t *testing.T) {
 	s, name := namesakes(t)
 	s.Projects.Slugs = &projectslugs.Slugs{Directory: listing{err: errors.New("down")}}
