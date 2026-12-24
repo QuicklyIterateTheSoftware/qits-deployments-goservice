@@ -498,7 +498,7 @@ func (q *Queries) ListLatestDecommissions(ctx context.Context) ([]ListLatestDeco
 }
 
 const listPendingRequestsForRepo = `-- name: ListPendingRequestsForRepo :many
-SELECT r.id, r.application_name, r.environment_id, r.deploy_hold, r.gate_settled_at, r.deployment_id, r.seq
+SELECT r.id, r.application_name, r.environment_id, r.deploy_hold, r.gate_settled_at, r.deployment_id, r.seq, r.project_id
 FROM pd_deployment_request r
 WHERE (r.repo_name = $1 OR r.repo_id = $1 OR r.repo_id = ANY($2::text[]) OR r.application_name = ANY($3::text[]))
   AND (
@@ -525,6 +525,7 @@ type ListPendingRequestsForRepoRow struct {
 	GateSettledAt   *time.Time
 	DeploymentID    *string
 	Seq             *int64
+	ProjectID       *string
 }
 
 func (q *Queries) ListPendingRequestsForRepo(ctx context.Context, arg ListPendingRequestsForRepoParams) ([]ListPendingRequestsForRepoRow, error) {
@@ -544,6 +545,7 @@ func (q *Queries) ListPendingRequestsForRepo(ctx context.Context, arg ListPendin
 			&i.GateSettledAt,
 			&i.DeploymentID,
 			&i.Seq,
+			&i.ProjectID,
 		); err != nil {
 			return nil, err
 		}
@@ -600,6 +602,46 @@ func (q *Queries) ListRepoIDsByRepoNameFromRequests(ctx context.Context, repoNam
 			return nil, err
 		}
 		items = append(items, repo_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRequestProjectsOfApplications = `-- name: ListRequestProjectsOfApplications :many
+SELECT DISTINCT application_name, version, deployment_id, project_id
+FROM pd_deployment_request
+WHERE application_name = ANY($1::text[])
+`
+
+type ListRequestProjectsOfApplicationsRow struct {
+	ApplicationName string
+	Version         string
+	DeploymentID    *string
+	ProjectID       *string
+}
+
+// What the requests of these applications say about the project of a deployment: by its id and, for a
+// redeploy or a rollback, which has no request of its own, by its version.
+func (q *Queries) ListRequestProjectsOfApplications(ctx context.Context, dollar_1 []string) ([]ListRequestProjectsOfApplicationsRow, error) {
+	rows, err := q.db.Query(ctx, listRequestProjectsOfApplications, dollar_1)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListRequestProjectsOfApplicationsRow
+	for rows.Next() {
+		var i ListRequestProjectsOfApplicationsRow
+		if err := rows.Scan(
+			&i.ApplicationName,
+			&i.Version,
+			&i.DeploymentID,
+			&i.ProjectID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

@@ -14,6 +14,7 @@ import (
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/apigen"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/projects"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 	"qits.wohlben.eu/qits-integrations-golib/db"
 )
@@ -21,6 +22,8 @@ import (
 // Service implements Feature 3 read endpoints over qits_deployments.
 type Service struct {
 	Pool *db.Pool
+	// Projects tells the project of a request, which names it by id or by slug.
+	Projects *projects.Directory
 }
 
 // DeploymentDTO matches Java's PdDeploymentDto byte-for-byte.
@@ -330,12 +333,91 @@ func sortedKeys(m map[string]struct{}) []string {
 	return out
 }
 
+// elsewhere tells whether a request's project is known to be another one than the project with this
+// slug. A request without a project, or with one that cannot be determined, is not elsewhere. Nothing is
+// while the asked project is not known, be it deleted, new or not to be looked up: an error would keep a
+// deleted project's repositories from being archived.
+func (s *Service) elsewhere(ctx context.Context, slug string) (func(project *string) (bool, error), error) {
+	if strings.TrimSpace(slug) == "" {
+		return nil, domain.BadRequest("project is blank; it is the slug of the repository's project")
+	}
+	asked, err := s.Projects.Resolve(ctx, slug)
+	switch {
+	case err == nil && asked.Slug != slug: // named by its id
+		return nil, domain.BadRequest("project " + slug + " is not a slug")
+	case errors.Is(err, projects.ErrUndetermined): // ErrNotAProject is one too
+		return func(*string) (bool, error) { return false, nil }, nil
+	case err != nil:
+		return nil, err
+	}
+	known := map[string]bool{}
+	return func(project *string) (bool, error) {
+		if project == nil {
+			return false, nil
+		}
+		if other, ok := known[*project]; ok {
+			return other, nil
+		}
+		of, err := s.Projects.Resolve(ctx, *project)
+		if err != nil && !errors.Is(err, projects.ErrUndetermined) {
+			return false, err
+		}
+		known[*project] = err == nil && of.Slug != asked.Slug
+		return known[*project], nil
+	}, nil
+}
+
+// deploymentsElsewhere are the ids of those of deps that are known to be another project's: every
+// request of the deployment says so, or, when it has none, every request of its version.
+func deploymentsElsewhere(ctx context.Context, q *store.Queries, apps []string, deps []store.PdDeployment, elsewhere func(*string) (bool, error)) (map[string]bool, error) {
+	requests, err := q.ListRequestProjectsOfApplications(ctx, apps)
+	if err != nil {
+		return nil, err
+	}
+	type release struct{ app, version string }
+	own, ofVersion := map[string]bool{}, map[release]bool{}
+	for _, r := range requests {
+		other, err := elsewhere(r.ProjectID)
+		if err != nil {
+			return nil, err
+		}
+		if r.DeploymentID != nil {
+			and(own, *r.DeploymentID, other)
+		}
+		and(ofVersion, release{r.ApplicationName, r.Version}, other)
+	}
+	out := map[string]bool{}
+	for _, d := range deps {
+		other, has := own[d.ID]
+		if !has && d.Version != nil {
+			other = ofVersion[release{d.ApplicationName, *d.Version}]
+		}
+		out[d.ID] = other
+	}
+	return out, nil
+}
+
+// and keeps under key whether every value given for it so far is true.
+func and[K comparable](all map[K]bool, key K, value bool) {
+	before, seen := all[key]
+	all[key] = value && (before || !seen)
+}
+
 // GetRepositoryActiveDeployments implements GET /deployments/api/repositories/{repositoryName}/active.
-func (s *Service) GetRepositoryActiveDeployments(ctx context.Context, repositoryName string) (RepositoryActiveDTO, error) {
+// Without a project the repositories of this name in all projects count as one. With its slug, what is
+// known to be another project's does not count; what cannot be told does, so that no deployment is hidden.
+func (s *Service) GetRepositoryActiveDeployments(ctx context.Context, repositoryName string, project *string) (RepositoryActiveDTO, error) {
 	if strings.TrimSpace(repositoryName) == "" {
 		return RepositoryActiveDTO{}, domain.BadRequest("repositoryName is required")
 	}
 	q := store.New(s.Pool)
+	var elsewhere func(*string) (bool, error)
+	if project != nil {
+		var err error
+		if elsewhere, err = s.elsewhere(ctx, *project); err != nil {
+			return RepositoryActiveDTO{}, err
+		}
+	}
 	envs, err := q.ListEnvironments(ctx)
 	if err != nil {
 		return RepositoryActiveDTO{}, err
@@ -395,6 +477,12 @@ func (s *Service) GetRepositoryActiveDeployments(ctx context.Context, repository
 		key := domain.ApplicationKeyOf(d.EnvironmentID, d.ApplicationName)
 		groups[key] = append(groups[key], d)
 	}
+	var others map[string]bool // by deployment id; none without a project
+	if elsewhere != nil {
+		if others, err = deploymentsElsewhere(ctx, q, appNames, deps, elsewhere); err != nil {
+			return RepositoryActiveDTO{}, err
+		}
+	}
 
 	isActiveStatus := func(st string) bool {
 		switch st {
@@ -420,16 +508,14 @@ func (s *Service) GetRepositoryActiveDeployments(ctx context.Context, repository
 		var status string
 		if rows[0].Status == "DECOMMISSIONED" {
 			for _, r := range rows {
-				if r.Status == "SPEC_UNREADABLE" {
+				if r.Status == "SPEC_UNREADABLE" && !others[r.ID] {
 					status = "SPEC_UNREADABLE"
 					break
 				}
 			}
-		} else if isActiveStatus(rows[0].Status) {
-			status = rows[0].Status
 		} else {
 			for _, r := range rows {
-				if isActiveStatus(r.Status) {
+				if isActiveStatus(r.Status) && !others[r.ID] {
 					status = r.Status
 					break
 				}
@@ -487,6 +573,15 @@ func (s *Service) GetRepositoryActiveDeployments(ctx context.Context, repository
 
 	pendingReqs := []PendingRequestDTO{}
 	for _, r := range reqRows {
+		if elsewhere != nil {
+			other, err := elsewhere(r.ProjectID)
+			if err != nil {
+				return RepositoryActiveDTO{}, err
+			}
+			if other {
+				continue
+			}
+		}
 		var st string
 		if r.GateSettledAt == nil {
 			if r.DeployHold {

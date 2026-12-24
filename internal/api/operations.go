@@ -263,7 +263,12 @@ func (h *Handlers) ListPins(ctx context.Context, _ apigen.ListPinsCall) (apigen.
 
 func (h *Handlers) GetRepositoryActiveDeployments(ctx context.Context, call apigen.GetRepositoryActiveDeploymentsCall) (apigen.GetRepositoryActiveDeploymentsAnswer, error) {
 	return patiently(ctx, h, apigen.OpGetRepositoryActiveDeployments, func() (apigen.GetRepositoryActiveDeploymentsAnswer, error) {
-		res, err := h.Reads.GetRepositoryActiveDeployments(ctx, call.RepositoryName())
+		var project *string
+		if call.HasProject() {
+			named := call.Project()
+			project = &named
+		}
+		res, err := h.Reads.GetRepositoryActiveDeployments(ctx, call.RepositoryName(), project)
 		if err != nil {
 			return refuse(err, refusals[apigen.GetRepositoryActiveDeploymentsAnswer]{400: apigen.GetRepositoryActiveDeployments400})
 		}

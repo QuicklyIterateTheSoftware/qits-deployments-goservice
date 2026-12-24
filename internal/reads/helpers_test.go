@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/projects"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 	"qits.wohlben.eu/qits-deployments-goservice/migrations"
 	"qits.wohlben.eu/qits-integrations-golib/db"
@@ -36,10 +37,10 @@ func newReads(t *testing.T) *Service {
 	if _, err := db.Migrate(ctx, pool, migrations.FS, db.MigrateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `TRUNCATE pd_service_link, pd_environment, pd_deployment, pd_deployment_request, pd_owed_release, pd_resource, pd_decommission CASCADE`); err != nil {
+	if _, err := pool.Exec(ctx, `TRUNCATE pd_service_link, pd_environment, pd_deployment, pd_deployment_request, pd_owed_release, pd_resource, pd_decommission, pd_project CASCADE`); err != nil {
 		t.Fatal(err)
 	}
-	return &Service{Pool: pool}
+	return &Service{Pool: pool, Projects: &projects.Directory{Pool: pool}}
 }
 
 func closedReads(t *testing.T) *Service {

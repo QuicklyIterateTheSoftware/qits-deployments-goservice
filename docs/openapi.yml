@@ -1704,6 +1704,13 @@ paths:
         required: true
         schema:
           type: string
+      - name: project
+        description: "The slug of the repository's project: qits. With it, a deployment or request that is\
+          \ known to be another project's does not count; one whose project cannot be determined does.\
+          \ Without it, the repositories of this name in all projects count as one."
+        in: query
+        schema:
+          type: string
       responses:
         "200":
           description: Active deployed applications and pending deployment requests
@@ -1713,7 +1720,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/RepositoryActiveDeploymentsDto"
         "400":
-          description: repositoryName is blank
+          description: "repositoryName or project is blank, or project is an id instead of a slug"
           content:
             application/json:
               schema:
