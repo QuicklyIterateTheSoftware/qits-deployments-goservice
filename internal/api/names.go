@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"regexp"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -13,14 +12,11 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 )
 
-// idForm is the form of an environment's id. What has it is only ever an id, so an environment
-// named like another one's id never stands for it.
-var idForm = regexp.MustCompile(`^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$`)
-
-// environmentID is the id of the environment that ref names. An id, and a ref that names nothing,
-// comes back as it is: the service that takes it answers 404 with it.
+// environmentID is the id of the environment that ref names. What has the form of an id is only ever
+// an id, so an environment named like another one's id never stands for it. An id, and a ref that
+// names nothing, comes back as it is: the service that takes it answers 404 with it.
 func (h *Handlers) environmentID(ctx context.Context, ref string) (string, error) {
-	if idForm.MatchString(ref) {
+	if store.IsUUID(ref) {
 		return ref, nil
 	}
 	if _, err := domain.RequireName(ref, "environment"); err != nil {
@@ -55,7 +51,7 @@ func (h *Handlers) applicationID(ctx context.Context, ref string) (string, error
 	if err != nil {
 		return "", err
 	}
-	if environment != "" && !idForm.MatchString(environment) {
+	if environment != "" && !store.IsUUID(environment) {
 		if _, err := domain.RequireName(environment, "environment"); err != nil {
 			return "", domain.NotFound("No such environment: " + environment)
 		}
@@ -66,7 +62,7 @@ func (h *Handlers) applicationID(ctx context.Context, ref string) (string, error
 	}
 	names := make([]string, 0, len(in))
 	for _, env := range in {
-		if environment != "" && (environment == env.ID || (environment == env.Name && !idForm.MatchString(environment))) {
+		if environment != "" && (environment == env.ID || (environment == env.Name && !store.IsUUID(environment))) {
 			return domain.ApplicationKeyOf(&env.ID, name), nil
 		}
 		names = append(names, env.Name)

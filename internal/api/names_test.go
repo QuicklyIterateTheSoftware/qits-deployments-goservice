@@ -140,6 +140,10 @@ func TestEveryRouteTakesNames(t *testing.T) {
 		{"GET", "environments/NO_WAY", "", 404, "NO_WAY"},
 		{"GET", "environments/dev/links", "", 200, "listed"},
 		{"GET", "services", "", 200, `"environmentNames":["dev"]`},
+		{"PUT", "services/linked", `{"environmentIds":["live","dev","` + p.dev + `"]}`, 201, `"environmentNames":["live","dev"]`},
+		{"PUT", "services/linked", `{"environmentIds":["` + p.live + `"]}`, 200, `"environmentNames":["live"]`},
+		{"PUT", "services/linked", `{"environmentIds":["nowhere"]}`, 404, "nowhere"},
+		{"DELETE", "services/linked", "", 204, ""},
 		{"GET", "deployments?environmentId=dev", "", 200, `"environmentName":"dev"`},
 		{"GET", "deployments?environmentId=nowhere", "", 404, "nowhere"},
 		{"GET", "deployment-requests?environmentId=dev", "", 200, `"deploymentRequests":[]`},
@@ -179,6 +183,68 @@ func TestEveryRouteTakesNames(t *testing.T) {
 	runs, err := store.New(p.hh.pool).ListDecommissionsByAppAndEnv(context.Background(), store.ListDecommissionsByAppAndEnvParams{ApplicationName: "nobody", EnvironmentID: &p.dev})
 	if err != nil || len(runs) != 0 {
 		t.Errorf("runs of nobody: %v, %v", runs, err)
+	}
+}
+
+// A release is asked for by its repository's name, with the project's slug where the name is in two.
+func TestTheRequestsOfAReleaseAreFoundByTheRepositorysName(t *testing.T) {
+	p := newPlaces(t, nil)
+	ctx, q := context.Background(), store.New(p.hh.pool)
+	if _, err := p.hh.pool.Exec(ctx, "TRUNCATE pd_project"); err != nil {
+		t.Fatal(err)
+	}
+	projects := map[string]string{}
+	for _, slug := range []string{"alpha", "beta", "idle"} {
+		projects[slug] = ids.New().String()
+		if _, err := q.UpsertProject(ctx, store.UpsertProjectParams{Slug: slug, ProjectID: projects[slug], Present: true, EventID: ids.New().String(), OccurredAt: time.Now().UTC()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	request := func(app, repoID, repoName, project string) {
+		if _, err := q.InsertDeploymentRequest(ctx, store.InsertDeploymentRequestParams{
+			ID: ids.New().String(), ApplicationName: app, Version: "1", EnvironmentID: &p.dev, RepoID: &repoID, RepoName: &repoName,
+			ProjectID: &project, QualityGate: "MET", CreatedAt: time.Now().UTC(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	only, twinA, twinB := ids.New().String(), ids.New().String(), ids.New().String()
+	request("only-app", only, "only", "alpha") // a request may hold the slug, the next ones hold the id
+	request("twin-a", twinA, "twin", projects["alpha"])
+	request("twin-b", twinB, "twin", projects["beta"])
+	request("old-app", "old", "old", projects["alpha"]) // from before the ids
+
+	for _, c := range []struct {
+		query  string
+		status int
+		apps   []string
+		says   string
+	}{
+		{"repoId=only", 200, []string{"only-app"}, `"repositoryName":"only","projectSlug":"alpha"`},
+		{"repoId=" + only, 200, []string{"only-app"}, ""},
+		{"repoId=only&projectId=alpha", 200, []string{"only-app"}, ""},
+		{"repoId=only&projectId=" + projects["alpha"], 200, []string{"only-app"}, ""},
+		{"repoId=only&projectId=beta", 200, nil, ""},
+		{"repoId=only&projectId=nowhere", 404, nil, "nowhere"},
+		{"repoId=old", 200, []string{"old-app"}, ""},
+		{"repoId=old&projectId=alpha", 200, []string{"old-app"}, ""},
+		{"repoId=twin", 409, nil, "alpha, beta"},
+		{"repoId=twin&projectId=beta", 200, []string{"twin-b"}, `"projectSlug":"beta"`},
+		{"repoId=" + twinA, 200, []string{"twin-a"}, ""},
+		{"repoId=nobody", 200, nil, `"deploymentRequests":[]`},
+		{"repoId=nobody&projectId=idle", 200, nil, `"deploymentRequests":[]`},
+		// As before: beside a repository's id the project asks for all it has.
+		{"repoId=" + only + "&projectId=beta", 200, []string{"twin-b"}, ""},
+	} {
+		rec := call(t, p.hh.mux, "GET", "/deployments/api/deployment-requests?version=1&"+c.query, nil, nil)
+		if rec.Code != c.status || !strings.Contains(rec.Body.String(), c.says) || strings.Count(rec.Body.String(), `"applicationName"`) != len(c.apps) {
+			t.Errorf("%s: %d %s", c.query, rec.Code, rec.Body)
+		}
+		for _, app := range c.apps {
+			if !strings.Contains(rec.Body.String(), `"applicationName":"`+app+`"`) {
+				t.Errorf("%s lacks %s: %s", c.query, app, rec.Body)
+			}
+		}
 	}
 }
 

@@ -113,7 +113,13 @@ func (h *Handlers) UpsertService(ctx context.Context, call apigen.UpsertServiceC
 	if err != nil {
 		return refuse(unreadable(err, "topology.UpsertServiceRequest"), refused)
 	}
-	svc, created, err := h.Topology.UpsertService(ctx, call.Name(), orZero(req))
+	service := orZero(req)
+	for i, ref := range service.EnvironmentIds {
+		if service.EnvironmentIds[i], err = h.environmentID(ctx, ref); err != nil {
+			return apigen.UpsertServiceAnswer{}, err
+		}
+	}
+	svc, created, err := h.Topology.UpsertService(ctx, call.Name(), service)
 	if err != nil {
 		return refuse(err, refused)
 	}
@@ -314,7 +320,7 @@ func (h *Handlers) ListDeploymentRequests(ctx context.Context, call apigen.ListD
 		}
 		res, err := h.Deploy.ListRequests(ctx, id, call.ApplicationName(), call.ProjectID(), call.RepoID(), call.Version(), variants)
 		if err != nil {
-			return refuse(err, refusals[apigen.ListDeploymentRequestsAnswer]{400: apigen.ListDeploymentRequests400, 404: apigen.ListDeploymentRequests404})
+			return refuse(err, refusals[apigen.ListDeploymentRequestsAnswer]{400: apigen.ListDeploymentRequests400, 404: apigen.ListDeploymentRequests404, 409: apigen.ListDeploymentRequests409})
 		}
 		list, err := each(res, requestOf)
 		if err != nil {

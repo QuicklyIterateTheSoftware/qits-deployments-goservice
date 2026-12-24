@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"qits.wohlben.eu/qits-deployments-goservice/internal/bus"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 )
 
@@ -239,5 +240,45 @@ func TestADecommissionLetsTheNameGo(t *testing.T) {
 	h.announce(rel{app: "moved-b", version: "2.0.0", repo: "repo-moved-b", project: "qits", repoName: "moved-b"})
 	if d := h.deployments("swarm-moved-app"); len(d) != 2 || d[0].Status != "ACTIVE" {
 		t.Fatalf("rows %+v", d)
+	}
+}
+
+// qits-4897: a request names its repository as it is called now, and its project also when
+// qits-projects does not answer.
+func TestARequestNamesItsRepositoryAndProjectAsTheyAreNow(t *testing.T) {
+	h := newHarness(t)
+	const project, repo, unnamed = "0e1a6c4e-4897-4d5b-9c1e-0f0f0f0f4897", "0e1a6c4e-4897-4d5b-9c1e-0f0f0f0f4898", "0e1a6c4e-4897-4d5b-9c1e-0f0f0f0f4899"
+	h.projects.handle(jsonReply(http.StatusBadGateway, nil))
+	h.seedProject(project, "alpha", false)
+	h.spec("1", "routes: /demo\n")
+	h.busRelease("01a295e7-0000-7000-8000-000000004897", bus.SoftwareReleasePayload{
+		RepoID: repo, Version: "1", PackageName: "qits/qits-demo", RepoName: sp("old"), ProjectID: sp("alpha"),
+	})
+	if err := h.q.RenameOwedReleaseRepository(h.ctx, store.RenameOwedReleaseRepositoryParams{RepoID: sp(repo), RepoName: sp("new")}); err != nil {
+		t.Fatal(err)
+	}
+	h.seedRequest(reqSeed{app: "qits-unnamed", version: "1", repo: unnamed, noProject: true})
+	// An environment that was deleted since has no name any more.
+	h.seedRequest(reqSeed{app: "qits-homeless", version: "1", repo: repo, repoName: "old", noProject: true, env: sp("gone")})
+
+	shown := func(r DeploymentRequestDTO) string {
+		return deref(r.RepositoryName) + " " + deref(r.ProjectSlug) + " " + deref(r.EnvironmentName)
+	}
+	for app, want := range map[string]string{"qits-demo": "new alpha " + h.env.Name, "qits-unnamed": "  " + h.env.Name} {
+		r := h.requests(app)[0]
+		if got := shown(r); got != want {
+			t.Errorf("%s: %q, want %q", app, got, want)
+		}
+		one, err := h.e.GetRequest(h.ctx, r.ID)
+		if err != nil || shown(one.DeploymentRequest) != want {
+			t.Errorf("%s by id: %q, %v", app, shown(one.DeploymentRequest), err)
+		}
+	}
+	rows, err := h.e.ListRequests(h.ctx, "", "", "", "new", "1", false)
+	if err != nil || len(rows) != 2 || shown(rows[0]) != "new alpha " {
+		t.Errorf("by the new name: %+v, %v", rows, err)
+	}
+	if rows, err = h.e.ListRequests(h.ctx, "", "", "", "old", "1", false); err != nil || len(rows) != 0 {
+		t.Errorf("the old name is free for another repository: %+v, %v", rows, err)
 	}
 }

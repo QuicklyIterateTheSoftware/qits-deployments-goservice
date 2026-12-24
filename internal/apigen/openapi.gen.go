@@ -963,9 +963,10 @@ type UpdateEnvironmentRequest struct {
 
 // UpsertServiceRequest is the document's schema.
 type UpsertServiceRequest struct {
-	Branch         *string  `json:"branch"`
-	AvailableOnEnv *bool    `json:"availableOnEnv,omitempty"`
-	HealthPath     *string  `json:"healthPath"`
+	Branch         *string `json:"branch"`
+	AvailableOnEnv *bool   `json:"availableOnEnv,omitempty"`
+	HealthPath     *string `json:"healthPath"`
+	// The environments the service is linked into, each by its name or its id.
 	EnvironmentIds []string `json:"environmentIds,omitempty"`
 }
 
@@ -1632,7 +1633,7 @@ func (c ListDeploymentRequestsCall) HasApplicationName() bool {
 	return c.isListDeploymentRequestsCall.Given("query", "applicationName")
 }
 
-// EnvironmentID is the query parameter environmentId. The environment's name: dev.
+// EnvironmentID is the query parameter environmentId. The environment's name, dev, or its id.
 func (c ListDeploymentRequestsCall) EnvironmentID() string {
 	return c.isListDeploymentRequestsCall.Text("query", "environmentId")
 }
@@ -1650,7 +1651,9 @@ func (c ListDeploymentRequestsCall) IncludeVariants() (*bool, error) {
 	return apicall.Optional(c.isListDeploymentRequestsCall, "query", "includeVariants", apicall.Bool)
 }
 
-// ProjectID is the query parameter projectId. The project's slug: qits.
+// ProjectID is the query parameter projectId. The project's slug, qits, or its id. Alone it
+// lists the project's requests; with version and a repository's name as repoId it says which
+// project's repository is meant.
 func (c ListDeploymentRequestsCall) ProjectID() string {
 	return c.isListDeploymentRequestsCall.Text("query", "projectId")
 }
@@ -1660,7 +1663,8 @@ func (c ListDeploymentRequestsCall) HasProjectID() bool {
 	return c.isListDeploymentRequestsCall.Given("query", "projectId")
 }
 
-// RepoID is the query parameter repoId.
+// RepoID is the query parameter repoId. The repository's name, qits-ci-service, or its id;
+// together with version. The list is empty for a name that no release brought here.
 func (c ListDeploymentRequestsCall) RepoID() string {
 	return c.isListDeploymentRequestsCall.Text("query", "repoId")
 }
@@ -1698,9 +1702,16 @@ func ListDeploymentRequests400(body Message) ListDeploymentRequestsAnswer {
 	return ListDeploymentRequestsAnswer{apicall.JSON(400, body)}
 }
 
-// ListDeploymentRequests404 answers 404. No such environment
+// ListDeploymentRequests404 answers 404. No such environment, or no such project beside a
+// repository's name
 func ListDeploymentRequests404(body Message) ListDeploymentRequestsAnswer {
 	return ListDeploymentRequestsAnswer{apicall.JSON(404, body)}
+}
+
+// ListDeploymentRequests409 answers 409. Several projects have a repository of that name; the
+// message names them
+func ListDeploymentRequests409(body Message) ListDeploymentRequestsAnswer {
+	return ListDeploymentRequestsAnswer{apicall.JSON(409, body)}
 }
 
 // ListDeploymentRequests401 answers 401. Not Authorized
@@ -1868,7 +1879,7 @@ var OpListDeployments = apicall.Operation{ID: "listDeployments", Pattern: "GET /
 // ListDeploymentsCall is a call of listDeployments.
 type ListDeploymentsCall struct{ isListDeploymentsCall apicall.Call }
 
-// EnvironmentID is the query parameter environmentId. The environment's name: dev.
+// EnvironmentID is the query parameter environmentId. The environment's name, dev, or its id.
 func (c ListDeploymentsCall) EnvironmentID() string {
 	return c.isListDeploymentsCall.Text("query", "environmentId")
 }
@@ -2033,7 +2044,7 @@ var OpUpdateEnvironment = apicall.Operation{ID: "updateEnvironment", Pattern: "P
 // UpdateEnvironmentCall is a call of updateEnvironment.
 type UpdateEnvironmentCall struct{ isUpdateEnvironmentCall apicall.Call }
 
-// EnvironmentID is the path parameter environmentId. The environment's name: dev.
+// EnvironmentID is the path parameter environmentId. The environment's name, dev, or its id.
 func (c UpdateEnvironmentCall) EnvironmentID() string {
 	return c.isUpdateEnvironmentCall.Text("path", "environmentId")
 }
@@ -2098,7 +2109,7 @@ var OpGetEnvironment = apicall.Operation{ID: "getEnvironment", Pattern: "GET /de
 // GetEnvironmentCall is a call of getEnvironment.
 type GetEnvironmentCall struct{ isGetEnvironmentCall apicall.Call }
 
-// EnvironmentID is the path parameter environmentId. The environment's name: dev.
+// EnvironmentID is the path parameter environmentId. The environment's name, dev, or its id.
 func (c GetEnvironmentCall) EnvironmentID() string {
 	return c.isGetEnvironmentCall.Text("path", "environmentId")
 }
@@ -2133,7 +2144,7 @@ var OpDeleteEnvironment = apicall.Operation{ID: "deleteEnvironment", Pattern: "D
 // DeleteEnvironmentCall is a call of deleteEnvironment.
 type DeleteEnvironmentCall struct{ isDeleteEnvironmentCall apicall.Call }
 
-// EnvironmentID is the path parameter environmentId. The environment's name: dev.
+// EnvironmentID is the path parameter environmentId. The environment's name, dev, or its id.
 func (c DeleteEnvironmentCall) EnvironmentID() string {
 	return c.isDeleteEnvironmentCall.Text("path", "environmentId")
 }
@@ -2185,7 +2196,7 @@ var OpListEnvironmentLinks = apicall.Operation{ID: "listEnvironmentLinks", Patte
 // ListEnvironmentLinksCall is a call of listEnvironmentLinks.
 type ListEnvironmentLinksCall struct{ isListEnvironmentLinksCall apicall.Call }
 
-// EnvironmentID is the path parameter environmentId. The environment's name: dev.
+// EnvironmentID is the path parameter environmentId. The environment's name, dev, or its id.
 func (c ListEnvironmentLinksCall) EnvironmentID() string {
 	return c.isListEnvironmentLinksCall.Text("path", "environmentId")
 }

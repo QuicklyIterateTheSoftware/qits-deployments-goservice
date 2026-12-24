@@ -1642,6 +1642,9 @@ func (e *Engine) ListRequests(ctx context.Context, envID, appName, projectID, re
 	projectID = strings.TrimSpace(projectID)
 	repoID = strings.TrimSpace(repoID)
 	version = strings.TrimSpace(version)
+	// A repository's name is unique in its project only, so the project may come with it. With a
+	// repository's id the project asks for all of its requests, as it always did.
+	inProject := projectID != "" && repoID != "" && version != "" && !store.IsUUID(repoID)
 
 	var rows []store.PdDeploymentRequest
 	var err error
@@ -1656,12 +1659,26 @@ func (e *Engine) ListRequests(ctx context.Context, envID, appName, projectID, re
 			EnvironmentID: &envID,
 			Column2:       appName,
 		})
+	case inProject:
+		rows, err = requestsOfRelease(ctx, q, projectID, repoID, version, includeVariants)
 	case projectID != "":
 		// Rows stored under the slug (before qits-4310, or while qits-projects
 		// could not be read) list under the UUID too, and the other way round.
 		forms := []string{projectID}
 		if e.ProjectSlugs != nil {
 			forms = e.ProjectSlugs.FormsOf(ctx, projectID)
+		}
+		// The project events know both forms while qits-projects does not answer.
+		slugs, sErr := q.ProjectSlugs(ctx)
+		if sErr != nil {
+			return nil, sErr
+		}
+		if slug := slugs[projectID]; slug != "" {
+			for form, of := range slugs {
+				if of == slug && !slices.Contains(forms, form) {
+					forms = append(forms, form)
+				}
+			}
 		}
 		rows, err = q.ListDeploymentRequestsByProjects(ctx, forms)
 	case repoID != "" || version != "":
@@ -1673,6 +1690,9 @@ func (e *Engine) ListRequests(ctx context.Context, envID, appName, projectID, re
 			Version: version,
 			Column3: includeVariants,
 		})
+		if err == nil && len(rows) == 0 && !store.IsUUID(repoID) {
+			rows, err = requestsOfRelease(ctx, q, "", repoID, version, includeVariants)
+		}
 	default:
 		return nil, domain.BadRequest("one of environmentId, projectId or the repoId/version pair is required")
 	}
@@ -1709,7 +1729,7 @@ func (e *Engine) ListRequests(ctx context.Context, envID, appName, projectID, re
 				st = &sCopy
 			}
 		}
-		if projectID != "" && envID == "" {
+		if projectID != "" && envID == "" && !inProject {
 			pending := r.GateSettledAt == nil || (st != nil && (*st == "QUEUED" || *st == "STARTING" || *st == "SPEC_UNREADABLE"))
 			if !pending {
 				if completedCount >= ProjectCompletedLimit {
@@ -1721,6 +1741,44 @@ func (e *Engine) ListRequests(ctx context.Context, envID, appName, projectID, re
 		out = append(out, e.named(ctx, toRequestDTO(r, st), names))
 	}
 	return out, nil
+}
+
+// requestsOfRelease are the requests of a version of the repository that is named so now, in the project
+// named by its slug or id, or in any for "". A name that no release brought here has none, which is
+// what a release that deploys nothing looks like too.
+func requestsOfRelease(ctx context.Context, q *store.Queries, project, repository, version string, includeVariants bool) ([]store.PdDeploymentRequest, error) {
+	known, err := q.Repositories(ctx)
+	if err != nil {
+		return nil, err
+	}
+	slugs, err := q.ProjectSlugs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	slugOf := func(project string) string { return cmp.Or(slugs[project], project) }
+	var ids, in []string
+	projectKnown := slugs[project] != ""
+	for _, r := range known {
+		slug := slugOf(r.Project)
+		projectKnown = projectKnown || slug == project
+		if r.Name != repository || (project != "" && slug != slugOf(project)) {
+			continue
+		}
+		ids = append(ids, r.ID)
+		if slug != "" && !slices.Contains(in, slug) {
+			in = append(in, slug)
+		}
+	}
+	if project != "" && !projectKnown {
+		return nil, domain.NotFound("No such project: " + project)
+	}
+	if len(in) > 1 {
+		slices.Sort(in)
+		return nil, domain.Conflict(fmt.Sprintf("several projects have a repository named %s; name the project too, as projectId: %s", repository, strings.Join(in, ", ")))
+	}
+	return q.ListDeploymentRequestsByReposVersion(ctx, store.ListDeploymentRequestsByReposVersionParams{
+		Column1: ids, Version: version, Column3: includeVariants,
+	})
 }
 
 // requestNames are the names of what requests hold by id.
