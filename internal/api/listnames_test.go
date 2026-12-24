@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"qits.wohlben.eu/qits-deployments-goservice/internal/apigen"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/endpoints"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/names"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/projects"
@@ -46,13 +47,13 @@ func testNameSource(t *testing.T, path string) {
 		t.Fatalf("%d %v %v", code, body, header)
 	}
 	for _, query := range []string{"", "?project=", "?project=a&project=b", "?project=A/b"} {
-		if code, body, _ := ask(query); code != 400 || body["code"] != names.CodeInvalidRequest || body["names"] != nil {
+		if code, body, _ := ask(query); code != 400 || body["code"] != apigen.NameSourceErrorCodeInvalidRequest.String() || body["names"] != nil {
 			t.Errorf("%q: %d %v", query, code, body)
 		}
 	}
 	pool.Close()
 	asked := map[string]string{names.Path: "?project=qits", names.PublicPath: "?project=public"}[path]
-	if code, body, _ := ask(asked); code != 503 || body["code"] != names.CodeUnavailable || body["names"] != nil || strings.Contains(body["message"].(string), "pool") {
+	if code, body, _ := ask(asked); code != 503 || body["code"] != apigen.NameSourceErrorCodeUnavailable.String() || body["names"] != nil || strings.Contains(body["message"].(string), "pool") {
 		t.Errorf("without a database: %d %v", code, body)
 	}
 }

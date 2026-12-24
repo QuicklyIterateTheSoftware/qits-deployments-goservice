@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"qits.wohlben.eu/qits-deployments-goservice/internal/apigen"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/endpoints"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/names"
@@ -236,7 +237,7 @@ func (s *Service) List(ctx context.Context, slug string) (names.List, error) {
 		return out, nil
 	}
 	if s.Domain == "" {
-		return names.List{}, &names.Error{Code: names.CodeUnavailable, Message: "the platform domain is not configured"}
+		return names.List{}, &names.Error{Code: apigen.NameSourceErrorCodeUnavailable, Message: "the platform domain is not configured"}
 	}
 	table, err := s.Table(ctx)
 	if err != nil {
@@ -247,7 +248,7 @@ func (s *Service) List(ctx context.Context, slug string) (names.List, error) {
 		return names.List{}, err
 	}
 	for _, h := range table.Hosts {
-		out.Names = append(out.Names, names.Name{Name: h.Project, Exposure: names.Public, Target: names.Target{CNAME: s.target(node)}})
+		out.Names = append(out.Names, names.Name{Name: h.Project, Exposure: apigen.SourcedNameExposurePublic, Target: names.Target{CNAME: s.target(node)}})
 	}
 	return out, nil
 }

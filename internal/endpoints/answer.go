@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"qits.wohlben.eu/qits-deployments-goservice/internal/apigen"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
@@ -21,24 +22,16 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
 )
 
-// The states of an endpoint.
-const (
-	Allowed = "allowed"
-	Refused = "refused" // by a person
-	// Undeclared is what is open or served although no deployed release declares it.
-	Undeclared = "undeclared"
-)
-
-func stateOf(r store.ListEndpointsRow) string {
+func stateOf(r store.ListEndpointsRow) apigen.DeclaredEndpointState {
 	if r.Approved != nil && !*r.Approved {
-		return Refused
+		return apigen.DeclaredEndpointStateRefused
 	}
-	return Allowed
+	return apigen.DeclaredEndpointStateAllowed
 }
 
 // refusalOf is a person's refusal as the reason why the application does not have the endpoint.
 func refusalOf(r store.ListEndpointsRow) string {
-	if stateOf(r) != Refused {
+	if stateOf(r) != apigen.DeclaredEndpointStateRefused {
 		return ""
 	}
 	return fmt.Sprintf("%s was refused by %s at %s", r.Target, deref(r.DecidedBy), r.DecidedAt.UTC().Format(time.RFC3339))
@@ -59,7 +52,7 @@ func refusalsOf(rows []store.ListEndpointsRow) map[string]string {
 // does not make it less public.
 func withPublished(eps []Endpoint, publishes []spec.PublishSpec) []Endpoint {
 	for _, p := range publishes {
-		ep := Endpoint{Kind: Port, Target: p.PortKey(), ContainerPort: p.Target}
+		ep := Endpoint{Kind: apigen.DeclaredEndpointKindPort.String(), Target: p.PortKey(), ContainerPort: p.Target}
 		if i := slices.IndexFunc(eps, ep.overlaps); i >= 0 {
 			eps[i].ContainerPort = p.Target
 			continue
@@ -88,7 +81,7 @@ func (s *Service) Decide(ctx context.Context, id string, approve bool, by string
 		if i < 0 {
 			return noSuchEndpoint(id)
 		}
-		if approve == (stateOf(rows[i]) == Allowed) {
+		if approve == (stateOf(rows[i]) == apigen.DeclaredEndpointStateAllowed) {
 			return nil
 		}
 		now := time.Now().UTC()
@@ -149,13 +142,13 @@ func (s *Service) countOldHost(ctx context.Context, claims []claim) oldHostCooki
 // overLimit is why c cannot be public beside what is granted already, or "": a browser sends the
 // cookies of all public hosts to each of them, and the ingress is handed one table.
 func (s *Service) overLimit(c claim, granted []claim, oldHost oldHostCookies) string {
-	if c.Kind != HTTPS {
+	if c.Kind != apigen.DeclaredEndpointKindHttps.String() {
 		return ""
 	}
 	var beside []Shown
 	n := oldHost[c.environmentID].n + len(c.Cookies)
 	for _, g := range granted {
-		if g.Kind == HTTPS && g.environmentID == c.environmentID {
+		if g.Kind == apigen.DeclaredEndpointKindHttps.String() && g.environmentID == c.environmentID {
 			n += len(g.Cookies)
 			beside = append(beside, g.shown())
 		}
@@ -211,7 +204,7 @@ func (s *Service) Served(ctx context.Context) ([]Shown, error) {
 }
 
 func (e Shown) served() bool {
-	return e.Kind == HTTPS && e.Deployed && e.State == Allowed && e.Refused == nil
+	return e.Kind == apigen.DeclaredEndpointKindHttps.String() && e.Deployed && e.State == apigen.DeclaredEndpointStateAllowed && e.Refused == nil
 }
 
 // RefusedPorts are those of ports, what docker reports as published, that a person refused. ports is
@@ -221,7 +214,9 @@ func (s *Service) RefusedPorts(ctx context.Context, ports func() ([]swarm.Publis
 	if err != nil {
 		return nil, err
 	}
-	rows = slices.DeleteFunc(rows, func(r store.ListEndpointsRow) bool { return r.Kind != Port || stateOf(r) != Refused })
+	rows = slices.DeleteFunc(rows, func(r store.ListEndpointsRow) bool {
+		return r.Kind != apigen.DeclaredEndpointKindPort.String() || stateOf(r) != apigen.DeclaredEndpointStateRefused
+	})
 	if len(rows) == 0 {
 		return nil, nil
 	}
@@ -246,10 +241,10 @@ func (s *Service) HasPath(ctx context.Context, environmentID, application, versi
 	}
 	if err == nil && decl.Refused == nil {
 		eps, err := decode(decl.Endpoints)
-		return slices.ContainsFunc(eps, func(e Endpoint) bool { return e.Kind == HTTPS }), err
+		return slices.ContainsFunc(eps, func(e Endpoint) bool { return e.Kind == apigen.DeclaredEndpointKindHttps.String() }), err
 	}
 	rows, err := q.ListEndpoints(ctx)
 	return slices.ContainsFunc(rows, func(r store.ListEndpointsRow) bool {
-		return r.EnvironmentID == environmentID && r.ApplicationName == application && r.Kind == HTTPS && r.Deployed
+		return r.EnvironmentID == environmentID && r.ApplicationName == application && r.Kind == apigen.DeclaredEndpointKindHttps.String() && r.Deployed
 	}), err
 }

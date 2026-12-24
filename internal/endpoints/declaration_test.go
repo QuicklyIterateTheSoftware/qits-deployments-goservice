@@ -5,12 +5,13 @@ import (
 	"strings"
 	"testing"
 
+	"qits.wohlben.eu/qits-deployments-goservice/internal/apigen"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
 )
 
 func TestParse(t *testing.T) {
 	got, err := Parse("version: 1\nendpoints:\n  - https: /join          # a comment\n    cookies: [state, lang]\n  - port: 27812/udp\n  - https: /join/x\n", "f")
-	want := []Endpoint{{Kind: HTTPS, Target: "/join", Cookies: []string{"lang", "state"}}, {Kind: Port, Target: "27812/udp"}, {Kind: HTTPS, Target: "/join/x"}}
+	want := []Endpoint{{Kind: apigen.DeclaredEndpointKindHttps.String(), Target: "/join", Cookies: []string{"lang", "state"}}, {Kind: apigen.DeclaredEndpointKindPort.String(), Target: "27812/udp"}, {Kind: apigen.DeclaredEndpointKindHttps.String(), Target: "/join/x"}}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("%+v, %v", got, err)
 	}
@@ -58,7 +59,7 @@ func TestParseRefusesTheWholeFile(t *testing.T) {
 }
 
 func TestAPortMustBePublishedWithItsProtocol(t *testing.T) {
-	eps := []Endpoint{{Kind: Port, Target: "443/tcp"}, {Kind: Port, Target: "443/udp"}, {Kind: Port, Target: "8443/tcp"}, {Kind: HTTPS, Target: "/a"}}
+	eps := []Endpoint{{Kind: apigen.DeclaredEndpointKindPort.String(), Target: "443/tcp"}, {Kind: apigen.DeclaredEndpointKindPort.String(), Target: "443/udp"}, {Kind: apigen.DeclaredEndpointKindPort.String(), Target: "8443/tcp"}, {Kind: apigen.DeclaredEndpointKindHttps.String(), Target: "/a"}}
 	matchPublishes(eps, []spec.PublishSpec{{Published: "443", Target: 8443, Protocol: "tcp"}})
 	if eps[0].Refused != "" || eps[3].Refused != "" {
 		t.Fatalf("%+v", eps)

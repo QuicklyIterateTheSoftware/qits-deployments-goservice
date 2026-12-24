@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"qits.wohlben.eu/qits-deployments-goservice/internal/apigen"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 )
 
@@ -38,8 +39,9 @@ type Shown struct {
 	// StillServed: the running public ingress serves the path, although it should not any more. It
 	// ends once the ingress has the new table. Null for a port, and when docker did not say.
 	StillServed *bool `json:"stillServed"`
-	// State is Allowed, Refused or Undeclared.
-	State string `json:"state"`
+	// State is refused when a person closed it, undeclared when it is open or served although no
+	// deployed release declares it.
+	State apigen.DeclaredEndpointState `json:"state"`
 	// DecidedBy is the person who closed it or opened it again, null for what nobody has touched.
 	DecidedBy *string    `json:"decidedBy"`
 	DecidedAt *time.Time `json:"decidedAt"`
@@ -100,7 +102,7 @@ func (s *Service) addOpenPorts(ctx context.Context, out *List) error {
 	out.OpenPortsKnown = true
 	open := make([]bool, len(out.Endpoints))
 	for i := range out.Endpoints {
-		if out.Endpoints[i].Kind == Port {
+		if out.Endpoints[i].Kind == apigen.DeclaredEndpointKindPort.String() {
 			out.Endpoints[i].Open = &open[i]
 		}
 	}
@@ -110,7 +112,7 @@ func (s *Service) addOpenPorts(ctx context.Context, out *List) error {
 			environment = environments[i].Name
 		}
 		if i := slices.IndexFunc(out.Endpoints, func(e Shown) bool {
-			return e.Kind == Port && e.DeclaredAt != nil && e.EnvironmentName == environment && e.ApplicationName == p.Application && e.Target == p.Port
+			return e.Kind == apigen.DeclaredEndpointKindPort.String() && e.DeclaredAt != nil && e.EnvironmentName == environment && e.ApplicationName == p.Application && e.Target == p.Port
 		}); i >= 0 {
 			open[i] = true
 			continue
@@ -118,7 +120,7 @@ func (s *Service) addOpenPorts(ctx context.Context, out *List) error {
 		yes, why := true, fmt.Sprintf("%s is open on the service %s, but no deployed release publishes it: deploying or retiring the application closes it", p.Port, p.Service)
 		out.Endpoints = append(out.Endpoints, Shown{
 			ID: undeclaredID + p.Service + ":" + p.Port, EnvironmentName: environment, ApplicationName: cmp.Or(p.Application, p.Service),
-			Kind: Port, Target: p.Port, Cookies: []string{}, Open: &yes, State: Undeclared, Refused: &why,
+			Kind: apigen.DeclaredEndpointKindPort.String(), Target: p.Port, Cookies: []string{}, Open: &yes, State: apigen.DeclaredEndpointStateUndeclared, Refused: &why,
 		})
 	}
 	return nil
@@ -135,13 +137,13 @@ func (s *Service) addHanded(ctx context.Context, out *List) {
 	}
 	still := make([]bool, len(out.Endpoints))
 	for i := range out.Endpoints {
-		if out.Endpoints[i].Kind == HTTPS {
+		if out.Endpoints[i].Kind == apigen.DeclaredEndpointKindHttps.String() {
 			out.Endpoints[i].StillServed = &still[i]
 		}
 	}
 	for _, h := range handed {
 		if i := slices.IndexFunc(out.Endpoints[:len(still)], func(e Shown) bool {
-			return e.Kind == HTTPS && e.EnvironmentName == h.Environment && e.ProjectSlug == h.Project && e.ApplicationName == h.Application &&
+			return e.Kind == apigen.DeclaredEndpointKindHttps.String() && e.EnvironmentName == h.Environment && e.ProjectSlug == h.Project && e.ApplicationName == h.Application &&
 				e.Target == h.Path && slices.Equal(e.Cookies, h.Cookies)
 		}); i >= 0 {
 			still[i] = !out.Endpoints[i].served()
@@ -150,7 +152,7 @@ func (s *Service) addHanded(ctx context.Context, out *List) {
 		yes, why := true, h.Path+" is no longer declared like this, and still served until the public ingress has its new table"
 		out.Endpoints = append(out.Endpoints, Shown{
 			ID: "served:" + h.Project + ":" + h.Path, EnvironmentName: h.Environment, ProjectSlug: h.Project, ApplicationName: h.Application,
-			Kind: HTTPS, Target: h.Path, Cookies: append([]string{}, h.Cookies...), State: Undeclared, StillServed: &yes, Refused: &why,
+			Kind: apigen.DeclaredEndpointKindHttps.String(), Target: h.Path, Cookies: append([]string{}, h.Cookies...), State: apigen.DeclaredEndpointStateUndeclared, StillServed: &yes, Refused: &why,
 		})
 	}
 }
@@ -161,7 +163,7 @@ func addNotes(list []Shown) {
 	for i := range list {
 		for j := range list {
 			parent, child := &list[i], &list[j]
-			if !parent.served() || child.Kind != HTTPS || child.Refused == nil || !strings.HasPrefix(child.Target, strings.TrimSuffix(parent.Target, "/")+"/") || child.Target == parent.Target ||
+			if !parent.served() || child.Kind != apigen.DeclaredEndpointKindHttps.String() || child.Refused == nil || !strings.HasPrefix(child.Target, strings.TrimSuffix(parent.Target, "/")+"/") || child.Target == parent.Target ||
 				child.EnvironmentName != parent.EnvironmentName || child.ProjectSlug != parent.ProjectSlug || child.ApplicationName != parent.ApplicationName {
 				continue
 			}

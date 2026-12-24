@@ -11,6 +11,7 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 
+	"qits.wohlben.eu/qits-deployments-goservice/internal/apigen"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/endpoints"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 	"qits.wohlben.eu/qits-integrations-golib/auth"
@@ -116,12 +117,12 @@ func TestOnlyAPersonClosesWhatIsPublic(t *testing.T) {
 			post := func(path string) int {
 				return call(t, hh.mux, "POST", "/deployments/api/"+path, nil, token).Code
 			}
-			for _, a := range []struct{ verb, state string }{{"refuse", endpoints.Refused}, {"approve", endpoints.Allowed}} {
+			for _, a := range []struct{ verb, state string }{{"refuse", apigen.DeclaredEndpointStateRefused.String()}, {"approve", apigen.DeclaredEndpointStateAllowed.String()}} {
 				if !c.person {
 					if got := post("endpoints/" + endpoint + "/" + a.verb); got != http.StatusForbidden {
 						t.Errorf("%s = %d, want 403", a.verb, got)
 					}
-					if e := hh.stateOf(t, endpoint); e.State != endpoints.Allowed || e.DecidedBy != nil {
+					if e := hh.stateOf(t, endpoint); e.State != apigen.DeclaredEndpointStateAllowed || e.DecidedBy != nil {
 						t.Fatalf("%+v", e)
 					}
 					continue
@@ -129,7 +130,7 @@ func TestOnlyAPersonClosesWhatIsPublic(t *testing.T) {
 				if got := post("endpoints/" + endpoint + "/" + a.verb); got != http.StatusOK {
 					t.Fatalf("%s = %d", a.verb, got)
 				}
-				if e := hh.stateOf(t, endpoint); e.State != a.state || e.DecidedBy == nil || *e.DecidedBy != c.sub || e.DecidedAt == nil {
+				if e := hh.stateOf(t, endpoint); e.State.String() != a.state || e.DecidedBy == nil || *e.DecidedBy != c.sub || e.DecidedAt == nil {
 					t.Fatalf("%+v", e)
 				}
 			}
