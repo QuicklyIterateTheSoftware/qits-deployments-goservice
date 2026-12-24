@@ -1,40 +1,24 @@
 package deploy
 
-// qits-5137: an automatic dependency bump never starts a retired application again.
+// qits-5137, qits-5142: a release that the platform opened by itself never starts a retired application
+// again.
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/reads"
 	"qits.wohlben.eu/qits-integrations-golib/ids"
 )
 
-const platform = "the-platform"
-
-// releaseRequests makes qits-release answer for every release request: its participants, who added each
-// of its sources, and whether it carries a dependency bump.
-func (h *harness) releaseRequests(participants, sourcesAddedBy []string, bump bool) {
-	h.release.handle(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/dependency-changes") {
-			deps := []any{}
-			if bump {
-				deps = append(deps, map[string]string{"name": "lib", "to": "2"})
-			}
-			jsonReply(200, map[string]any{"dependencies": deps})(w, r)
-			return
-		}
-		sources := []any{}
-		for _, by := range sourcesAddedBy {
-			sources = append(sources, map[string]string{"kind": "BRANCH", "addedBy": by})
-		}
-		jsonReply(200, map[string]any{"request": map[string]any{"participants": participants, "sources": sources}})(w, r)
-	})
+// releaseRequests makes qits-release answer for every release request whether it is automatic.
+func (h *harness) releaseRequests(automatic bool) {
+	h.release.handle(jsonReply(200, map[string]any{"request": map[string]any{"automatic": automatic}}))
 }
-
-func (h *harness) onlyABump() { h.releaseRequests([]string{platform}, []string{platform}, true) }
 
 // released takes a release off the bus, of the release request x-rr-<version>.
 func (h *harness) released(app, version string) (eventID string) {
@@ -80,7 +64,7 @@ func (h *harness) wantSkipped(app, version string) {
 		if d.ApplicationName != app {
 			continue
 		}
-		if deref(d.Version) != version || d.Status != "DECOMMISSIONED" || deref(d.Detail) != skippedBump || d.FinishedAt == nil {
+		if deref(d.Version) != version || d.Status != "DECOMMISSIONED" || deref(d.Detail) != skippedRelease || d.FinishedAt == nil {
 			h.t.Fatalf("listed %+v", d)
 		}
 		if h.docker.svc("dev-"+app) != nil {
@@ -91,10 +75,10 @@ func (h *harness) wantSkipped(app, version string) {
 	h.t.Fatal("not in the list")
 }
 
-func TestABumpDoesNotDeployARetiredApplication(t *testing.T) {
+func TestAnAutomaticReleaseDoesNotDeployARetiredApplication(t *testing.T) {
 	h := newHarness(t)
 	h.retired("qits-x", "routes: /x\n")
-	h.onlyABump()
+	h.releaseRequests(true)
 	ev := h.released("qits-x", "1.1.0")
 	h.wantSkipped("qits-x", "1.1.0")
 	h.wantOutcome(ev, "DISCHARGED")
@@ -102,28 +86,38 @@ func TestABumpDoesNotDeployARetiredApplication(t *testing.T) {
 		t.Fatal("it is in the catalogue again")
 	}
 	r := h.requests("qits-x")[0]
-	if r.Version != "1.1.0" || r.QualityGate != "UNMET" || r.GateSettledAt == nil || deref(r.GateDetail) != skippedBump || r.DeployHold {
+	if r.Version != "1.1.0" || r.QualityGate != "UNMET" || r.GateSettledAt == nil || deref(r.GateDetail) != skippedRelease || r.DeployHold {
 		t.Fatalf("request %+v", r)
 	}
-	// Its release request waits for this version, and nothing is routed to it.
-	active := h.events.named("DeploymentActive")
-	if len(h.events.all()) != 1 || len(active) != 1 {
-		t.Fatalf("events %v", h.events.names())
+	// Its release request waits to hear of this version. That it is active would be wrong.
+	if got := h.events.names(); !slices.Equal(got, []string{"DeploymentSkipped"}) {
+		t.Fatalf("events %v", got)
 	}
-	if p := active[0].Payload; p["applicationName"] != "qits-x" || p["version"] != "1.1.0" || len(p["endpoints"].([]any)) != 0 {
-		t.Fatalf("announced %v", p)
+	skipped := h.events.named("DeploymentSkipped")[0]
+	d := h.deployments("qits-x")[0]
+	for field, want := range map[string]any{
+		"applicationName": "qits-x", "version": "1.1.0", "deploymentId": d.ID, "commitSha": deref(d.CommitSha),
+		"environmentId": h.env.ID, "environmentName": h.env.Name, "projectId": domain.PlatformProject,
+		"detail": "the application qits-x is retired, and nobody asked for this release",
+	} {
+		if skipped.Payload[field] != want {
+			t.Fatalf("%s: announced %v", field, skipped.Payload)
+		}
+	}
+	if skipped.Parent != ev {
+		t.Fatalf("caused by %q", skipped.Parent)
 	}
 
-	// It stays retired: the next bump is skipped too.
+	// It stays retired: the next one is skipped too.
 	h.released("qits-x", "1.2.0")
 	h.wantSkipped("qits-x", "1.2.0")
 }
 
-// The bump was released before the retirement, and its file could not be read until after it.
-func TestABumpFromBeforeTheRetirementIsNotDeployedAfterIt(t *testing.T) {
+// It was released before the retirement, and its file could not be read until after it.
+func TestAnAutomaticReleaseFromBeforeTheRetirementIsNotDeployedAfterIt(t *testing.T) {
 	h := newHarness(t)
 	h.spec("1.0.0", "routes: /x\n")
-	h.onlyABump()
+	h.releaseRequests(true)
 	h.released("qits-x", "1.0.0")
 	h.wantRows("qits-x", "1.0.0 ACTIVE")
 	h.git.answer("1.1.0", specPath, http.StatusServiceUnavailable, "")
@@ -136,11 +130,11 @@ func TestABumpFromBeforeTheRetirementIsNotDeployedAfterIt(t *testing.T) {
 	h.wantOutcome(ev, "DISCHARGED")
 }
 
-func TestASkippedBumpWaitsForNothingAnyMore(t *testing.T) {
+func TestASkippedReleaseWaitsForNothingAnyMore(t *testing.T) {
 	for _, restarted := range []bool{false, true} {
 		h := newHarness(t)
 		h.retired("qits-x", "routes: /x\n")
-		h.onlyABump()
+		h.releaseRequests(true)
 		h.git.answer("1.1.0", specPath, http.StatusServiceUnavailable, "")
 		ev := h.released("qits-x", "1.1.0")
 		h.wantRows("qits-x", "1.1.0 SPEC_UNREADABLE", "1.0.0 DECOMMISSIONED")
@@ -159,10 +153,10 @@ func TestASkippedBumpWaitsForNothingAnyMore(t *testing.T) {
 }
 
 // A file that cannot be read, or used, does not end the retirement.
-func TestABumpThatFailsBeforeItIsDeployedLeavesTheApplicationRetired(t *testing.T) {
+func TestAnAutomaticReleaseThatFailsBeforeItIsDeployedLeavesTheApplicationRetired(t *testing.T) {
 	h := newHarness(t)
 	h.retired("qits-x", "routes: /x\n")
-	h.onlyABump()
+	h.releaseRequests(true)
 	h.git.answer("1.1.0", specPath, http.StatusServiceUnavailable, "")
 	h.released("qits-x", "1.1.0")
 	h.expire("qits-x")
@@ -175,27 +169,23 @@ func TestABumpThatFailsBeforeItIsDeployedLeavesTheApplicationRetired(t *testing.
 }
 
 func TestAReleaseSomebodyAskedForDeploysARetiredApplication(t *testing.T) {
-	for name, asked := range map[string]func(*harness){
-		"a ticket branch":               func(h *harness) { h.releaseRequests([]string{"alice"}, []string{"alice", "alice"}, false) },
-		"a ticket branch beside a bump": func(h *harness) { h.releaseRequests([]string{platform, "alice"}, []string{platform, "alice"}, true) },
-		"main, with a bump":             func(h *harness) { h.releaseRequests([]string{"alice", platform}, []string{"alice"}, true) },
-	} {
-		t.Run(name, func(t *testing.T) {
-			h := newHarness(t)
-			h.retired("qits-x", "routes: /x\n")
-			asked(h)
-			h.released("qits-x", "1.1.0")
-			if d := h.deployments("qits-x")[0]; d.Status != "ACTIVE" || deref(d.Version) != "1.1.0" {
-				t.Fatalf("%+v", d)
-			}
-			// It is no longer retired, so a bump deploys it as any other application.
-			h.onlyABump()
-			h.released("qits-x", "1.2.0")
-			if d := h.deployments("qits-x")[0]; d.Status != "ACTIVE" || deref(d.Version) != "1.2.0" {
-				t.Fatalf("%+v", d)
-			}
-		})
-	}
+	t.Run("on its release request", func(t *testing.T) {
+		h := newHarness(t)
+		h.retired("qits-x", "routes: /x\n")
+		h.releaseRequests(false)
+		h.released("qits-x", "1.1.0")
+		if d := h.deployments("qits-x")[0]; d.Status != "ACTIVE" || deref(d.Version) != "1.1.0" {
+			t.Fatalf("%+v", d)
+		}
+		h.wantEvents("DeploymentActive", 1)
+		h.wantEvents("DeploymentSkipped", 0)
+		// It is no longer retired, so an automatic release deploys it as any other application.
+		h.releaseRequests(true)
+		h.released("qits-x", "1.2.0")
+		if d := h.deployments("qits-x")[0]; d.Status != "ACTIVE" || deref(d.Version) != "1.2.0" {
+			t.Fatalf("%+v", d)
+		}
+	})
 	t.Run("by hand", func(t *testing.T) {
 		h := newHarness(t)
 		h.retired("qits-x", "routes: /x\n")
@@ -206,15 +196,32 @@ func TestAReleaseSomebodyAskedForDeploysARetiredApplication(t *testing.T) {
 	})
 }
 
-func TestABumpIsTheFirstDeploymentOfANewApplication(t *testing.T) {
+func TestAnAutomaticReleaseIsTheFirstDeploymentOfANewApplication(t *testing.T) {
 	h := newHarness(t)
 	h.spec("1.0.0", "routes: /x\n")
-	h.onlyABump()
+	h.releaseRequests(true)
 	h.released("qits-x", "1.0.0")
 	h.wantRows("qits-x", "1.0.0 ACTIVE")
 	if n := len(h.release.recorded()); n != 0 {
 		t.Fatalf("qits-release was asked %d times about an application that is not retired", n)
 	}
+}
+
+// A qits-release that does not know the field yet does not say who asked.
+func TestAReleaseOfARetiredApplicationWaitsWhileItsRequestDoesNotSayWhetherItIsAutomatic(t *testing.T) {
+	h := newHarness(t)
+	h.retired("qits-x", "routes: /x\n")
+	h.release.handle(jsonReply(200, map[string]any{"request": map[string]any{"participants": []string{"alice"}}}))
+	ev := h.released("qits-x", "1.1.0")
+	h.wantRows("qits-x", "1.0.0 DECOMMISSIONED")
+	h.wantOutcome(ev, "")
+	if got := h.events.names(); len(got) != 0 {
+		t.Fatalf("events %v", got)
+	}
+	h.releaseRequests(true)
+	h.e.RetrySpecReads(h.ctx)
+	h.wantSkipped("qits-x", "1.1.0")
+	h.wantOutcome(ev, "DISCHARGED")
 }
 
 func TestARetiredApplicationHoldsUpNoOtherRelease(t *testing.T) {
@@ -233,8 +240,8 @@ func TestAReleaseOfARetiredApplicationWaitsUntilItIsKnownWhoAskedForIt(t *testin
 		answer func(*harness)
 		want   string
 	}{
-		"nobody":   {(*harness).onlyABump, "DECOMMISSIONED"},
-		"somebody": {func(h *harness) { h.releaseRequests([]string{"alice"}, []string{"alice"}, false) }, "ACTIVE"},
+		"nobody":   {func(h *harness) { h.releaseRequests(true) }, "DECOMMISSIONED"},
+		"somebody": {func(h *harness) { h.releaseRequests(false) }, "ACTIVE"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t)
@@ -294,7 +301,7 @@ func TestAReleaseOfARetiredApplicationThatNobodyKnowsIsHeldForAPerson(t *testing
 func TestAHeldReleaseOfARetiredApplicationIsHeldAsEver(t *testing.T) {
 	h := newHarness(t)
 	h.retired("qits-x", "routes: /x\n")
-	h.onlyABump()
+	h.releaseRequests(true)
 	heldBusRelease(h, "qits-x", "1.1.0", "x-rr-9")
 	if r := h.requests("qits-x")[0]; r.GateSettledAt != nil || deref(r.GateDetail) != "held for manual deployment on x-rr-9" {
 		t.Fatalf("request %+v", r)
@@ -312,9 +319,20 @@ func TestARetiredVariantIsSkippedAloneAndSoIsAMainApplication(t *testing.T) {
 			h.spec("1.1.0", "routes: /x\nvariants: blue\n")
 			h.announce(rel{app: "qits-x", version: "1.0.0"})
 			h.retire(retired)
-			h.onlyABump()
+			h.events.reset()
+			h.releaseRequests(true)
 			ev := h.released("qits-x", "1.1.0")
 			h.wantSkipped(retired, "1.1.0")
+			skipped, variant := h.events.named("DeploymentSkipped"), any(nil)
+			if retired == "qits-x-blue" {
+				variant = "blue"
+			}
+			if len(skipped) != 1 || skipped[0].Payload["applicationName"] != retired || skipped[0].Payload["variant"] != variant {
+				t.Fatalf("skipped %v", skipped)
+			}
+			if active := h.events.named("DeploymentActive"); len(active) != 1 || active[0].Payload["applicationName"] != runs {
+				t.Fatalf("active %v", active)
+			}
 			if d := h.deployments(runs)[0]; d.Status != "ACTIVE" || deref(d.Version) != "1.1.0" {
 				t.Fatalf("%+v", d)
 			}
@@ -338,7 +356,7 @@ func TestARetiredVariantWaitsUntilItIsKnownWhoAskedForIt(t *testing.T) {
 	}
 	h.wantRows("qits-x-blue", "1.0.0 DECOMMISSIONED")
 	h.wantOutcome(ev, "")
-	h.onlyABump()
+	h.releaseRequests(true)
 	h.e.RetrySpecReads(h.ctx)
 	h.wantSkipped("qits-x-blue", "1.1.0")
 	h.wantOutcome(ev, "DISCHARGED")
@@ -347,9 +365,9 @@ func TestARetiredVariantWaitsUntilItIsKnownWhoAskedForIt(t *testing.T) {
 func TestASkippedVersionIsNoRollbackTarget(t *testing.T) {
 	h := newHarness(t)
 	h.retired("qits-x", "routes: /x\n")
-	h.onlyABump()
+	h.releaseRequests(true)
 	h.released("qits-x", "1.1.0")
-	h.releaseRequests([]string{"alice"}, []string{"alice"}, false)
+	h.releaseRequests(false)
 	h.released("qits-x", "1.2.0")
 	_, err := h.e.Rollback(h.ctx, h.appID("qits-x"), &RollbackRequest{Version: "1.1.0", Reason: "r"}, "a")
 	mustContain(t, err.Error(), "has never served 1.1.0")
@@ -365,16 +383,16 @@ func TestASkippedVersionIsNoRollbackTarget(t *testing.T) {
 func TestASkippedReleaseIsStoredOnceWhenItsStoringFails(t *testing.T) {
 	h := newHarness(t)
 	h.retired("qits-x", "routes: /x\n")
-	h.onlyABump()
+	h.releaseRequests(true)
 	repair := h.breaks("pd_deployment_request", "INSERT", "true", "53100")
 	ev := h.released("qits-x", "1.1.0")
 	h.wantOutcome(ev, "")
-	h.wantEvents("DeploymentActive", 0)
+	h.wantEvents("DeploymentSkipped", 0)
 	repair()
 	h.e.RetrySpecReads(h.ctx)
 	h.wantRows("qits-x", "1.1.0 DECOMMISSIONED", "1.0.0 DECOMMISSIONED")
 	h.wantOutcome(ev, "DISCHARGED")
-	h.wantEvents("DeploymentActive", 1)
+	h.wantEvents("DeploymentSkipped", 1)
 }
 
 func TestWhatWasDeployedLastSaysWhetherAPlaceIsRetired(t *testing.T) {

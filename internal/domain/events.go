@@ -100,6 +100,21 @@ type DeploymentFailedEvent struct {
 	Version         string    `json:"version"`
 }
 
+// DeploymentSkippedEvent is a release that was not deployed on purpose. Detail is the reason.
+type DeploymentSkippedEvent struct {
+	ApplicationName string    `json:"applicationName"`
+	CommitSha       *string   `json:"commitSha,omitempty"`
+	DeploymentID    string    `json:"deploymentId"`
+	Detail          string    `json:"detail"`
+	EnvironmentID   *string   `json:"environmentId,omitempty"`
+	EnvironmentName *string   `json:"environmentName,omitempty"`
+	FinishedAt      time.Time `json:"finishedAt"`
+	ProjectID       *string   `json:"projectId,omitempty"`
+	RunID           *string   `json:"runId,omitempty"`
+	Variant         *string   `json:"variant,omitempty"`
+	Version         string    `json:"version"`
+}
+
 type DeploymentRequestDeclinedEvent struct {
 	AppName                   string    `json:"appName"`
 	DeclinedAt                time.Time `json:"declinedAt"`

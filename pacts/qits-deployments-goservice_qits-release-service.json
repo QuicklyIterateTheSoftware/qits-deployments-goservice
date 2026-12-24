@@ -53,14 +53,7 @@
         "body": {
           "content": {
             "request": {
-              "participants": [
-                "a-person"
-              ],
-              "sources": [
-                {
-                  "addedBy": "a-person"
-                }
-              ]
+              "automatic": false
             }
           },
           "contentType": "application/json",
@@ -73,134 +66,7 @@
         },
         "matchingRules": {
           "body": {
-            "$.request.participants": {
-              "combine": "AND",
-              "matchers": [
-                {
-                  "match": "type",
-                  "min": 0
-                }
-              ]
-            },
-            "$.request.participants[*]": {
-              "combine": "AND",
-              "matchers": [
-                {
-                  "match": "type"
-                }
-              ]
-            },
-            "$.request.sources": {
-              "combine": "AND",
-              "matchers": [
-                {
-                  "match": "type",
-                  "min": 0
-                }
-              ]
-            },
-            "$.request.sources[*].addedBy": {
-              "combine": "AND",
-              "matchers": [
-                {
-                  "match": "type"
-                }
-              ]
-            }
-          },
-          "header": {
-            "Content-Type": {
-              "combine": "AND",
-              "matchers": [
-                {
-                  "match": "regex",
-                  "regex": "application/json.*"
-                }
-              ]
-            }
-          }
-        },
-        "status": 200
-      },
-      "transport": "http",
-      "type": "Synchronous/HTTP"
-    },
-    {
-      "comments": {
-        "references": {
-          "qits-call": {
-            "app": "qits-release-service",
-            "operationId": "listReleaseRequestDependencyChanges"
-          },
-          "qits-trigger": {
-            "app": "qits-deployments-goservice",
-            "event": "SoftwareRelease",
-            "kind": "event"
-          }
-        }
-      },
-      "description": "SoftwareRelease: listReleaseRequestDependencyChanges",
-      "pending": false,
-      "providerStates": [
-        {
-          "name": "a release request carrying a dependency bump",
-          "params": {
-            "foldSha": "0000000000000000000000000000000000000001",
-            "projectId": "00000000-0000-4000-8000-000000000001",
-            "repoId": "00000000-0000-4000-8000-000000000002",
-            "requestId": "00000000-0000-4000-8000-000000000011"
-          }
-        }
-      ],
-      "request": {
-        "generators": {
-          "path": {
-            "expression": "/release/api/repositories/${repoId}/release-requests/${requestId}/dependency-changes",
-            "type": "ProviderState"
-          }
-        },
-        "matchingRules": {
-          "path": {
-            "combine": "AND",
-            "matchers": [
-              {
-                "match": "type"
-              }
-            ]
-          }
-        },
-        "method": "GET",
-        "path": "/release/api/repositories/00000000-0000-4000-8000-000000000002/release-requests/00000000-0000-4000-8000-000000000011/dependency-changes"
-      },
-      "response": {
-        "body": {
-          "content": {
-            "dependencies": [
-              {
-                "name": "@qits/ui-components"
-              }
-            ]
-          },
-          "contentType": "application/json",
-          "encoded": false
-        },
-        "headers": {
-          "Content-Type": [
-            "application/json"
-          ]
-        },
-        "matchingRules": {
-          "body": {
-            "$.dependencies": {
-              "combine": "AND",
-              "matchers": [
-                {
-                  "match": "type",
-                  "min": 0
-                }
-              ]
-            },
-            "$.dependencies[*].name": {
+            "$.request.automatic": {
               "combine": "AND",
               "matchers": [
                 {

@@ -180,8 +180,7 @@ func artifactsPact(t *testing.T) contracts.ConsumerPact {
 
 // releasePact is what the issue about a held deploy says of the release request:
 // who holds it, why, and the work item its branches name; and what tells for a retired
-// application whether somebody asked for the release: who takes part, who added each source,
-// and the dependency bump.
+// application whether the platform opened the release by itself.
 func releasePact(t *testing.T) contracts.ConsumerPact {
 	gm := contracts.MustReadGoldenMasters(t, releasegoldenmasters.FS, "qits-release-service")
 	release := func(base string) *peers.ReleaseClient {
@@ -208,27 +207,11 @@ func releasePact(t *testing.T) contracts.ConsumerPact {
 			State:       "a released request whose deploy is held for a ticket",
 			OperationID: "getReleaseRequest",
 			Client:      "internal/peers.ReleaseClient.get",
-			Consumes:    []string{"request.participants", "request.sources[].addedBy"},
-			AnyLength:   []string{"request.participants", "request.sources"},
+			Consumes:    []string{"request.automatic"},
 			Call: func(ctx context.Context, base string, op contracts.Operation) error {
-				_, found, err := release(base).Participation(ctx, op.Params["repoId"], op.Params["requestId"])
+				_, found, err := release(base).Automatic(ctx, op.Params["repoId"], op.Params["requestId"])
 				if err == nil && !found {
 					err = errors.New("the request was not found")
-				}
-				return err
-			},
-		},
-		contracts.GoldenRow{
-			Trigger:     appReleased,
-			State:       "a release request carrying a dependency bump",
-			OperationID: "listReleaseRequestDependencyChanges",
-			Client:      "internal/peers.ReleaseClient.get",
-			Consumes:    []string{"dependencies[].name"},
-			AnyLength:   []string{"dependencies"},
-			Call: func(ctx context.Context, base string, op contracts.Operation) error {
-				bump, found, err := release(base).CarriesBump(ctx, op.Params["repoId"], op.Params["requestId"])
-				if err == nil && (!found || !bump) {
-					err = errors.New("the bump was not read")
 				}
 				return err
 			},

@@ -1,9 +1,10 @@
 package deploy
 
-// A retired application is not started again by a dependency bump (qits-5137). Its repository stays,
-// so the next library release bumps and releases it. Such a release is recorded where it would have
-// been deployed, as DECOMMISSIONED with the reason, and is announced like a retirement: active without
-// endpoints, for this version, which is what lets the release request finish.
+// A retired application is not started again by a release that the platform opened by itself
+// (qits-5137, qits-5142). Its repository stays, so qits-maintenance goes on releasing it: for a new
+// version of a library, or a memory limit. Such a release is recorded where it would have been
+// deployed, as DECOMMISSIONED with the reason, and is announced as DeploymentSkipped, which is what
+// lets the release request finish.
 
 import (
 	"context"
@@ -19,7 +20,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 )
 
-const skippedBump = "[not deployed: this application is retired, and the release holds only automatic dependency bumps. A release that somebody asks for deploys it again]"
+const skippedRelease = "[not deployed: this application is retired, and the platform opened this release by itself; nobody asked for it. A release that somebody asks for deploys the application again]"
 
 // neverRan reports whether a DECOMMISSIONED row is of a deployment that never had a service: a
 // release that was skipped, refused or waiting. It served nothing, so it is nothing to go back to.
@@ -69,7 +70,7 @@ func (e *Engine) skipRetired(ctx context.Context, in ReleaseInput, appName, vari
 			left = append(left, tier)
 			continue
 		}
-		bump, err := e.onlyBumps(ctx, in)
+		automatic, err := e.isAutomatic(ctx, in)
 		var never *unknowable
 		switch {
 		case errors.As(err, &never):
@@ -77,7 +78,7 @@ func (e *Engine) skipRetired(ctx context.Context, in ReleaseInput, appName, vari
 			left = append(left, tier)
 		case err != nil:
 			return nil, appName + " is retired, and whether somebody asked for this release could not be read: " + err.Error()
-		case !bump:
+		case !automatic:
 			left = append(left, tier)
 		default:
 			if err := e.recordSkipped(ctx, in, appName, tier, s, commitSha, variant); err != nil {
@@ -93,9 +94,9 @@ type unknowable struct{ why string }
 
 func (u *unknowable) Error() string { return u.why }
 
-// onlyBumps reports whether a release holds nothing but automatic dependency bumps. One announced by
-// hand without a release request was asked for by that.
-func (e *Engine) onlyBumps(ctx context.Context, in ReleaseInput) (bool, error) {
+// isAutomatic reports whether the platform opened a release by itself and nobody asked for it. One
+// announced by hand without a release request was asked for by that.
+func (e *Engine) isAutomatic(ctx context.Context, in ReleaseInput) (bool, error) {
 	id := strings.TrimSpace(deref(in.ReleaseRequestQualifiedID))
 	switch {
 	case id == "" && in.Door == DoorManual:
@@ -105,11 +106,11 @@ func (e *Engine) onlyBumps(ctx context.Context, in ReleaseInput) (bool, error) {
 	case e.Release == nil:
 		return false, errors.New("this deployer has no qits-release client")
 	}
-	bump, found, err := e.Release.OnlyDependencyBumps(ctx, in.Repo.RepoID, id)
+	automatic, found, err := e.Release.Automatic(ctx, in.Repo.RepoID, id)
 	if err == nil && !found {
 		return false, &unknowable{"qits-release does not know the release request " + id}
 	}
-	return bump, err
+	return automatic, err
 }
 
 // recordSkipped stores a deployment that did not happen, with its request, and announces it.
@@ -118,7 +119,7 @@ func (e *Engine) recordSkipped(ctx context.Context, in ReleaseInput, appName str
 	defer done()
 	now := time.Now().UTC()
 	project := strPtrOrNil(e.storedProjectID(ctx, in.Repo.ProjectID))
-	reason := skippedBump
+	reason := skippedRelease
 	var declared *string
 	if variant == "" {
 		declared = strPtrOrNil(strings.Join(s.Variants, ","))
@@ -169,11 +170,11 @@ func (e *Engine) recordSkipped(ctx context.Context, in ReleaseInput, appName str
 	in.state.finished(p)
 	e.log().Info(fmt.Sprintf("%s@%s is not deployed in %s", appName, in.Version, tier.Name), "why", reason)
 	if e.Announcer != nil {
-		_ = e.Announcer.DeploymentActive(causedBy(ctx, in.CausationID), domain.DeploymentActiveEvent{
+		_ = e.Announcer.DeploymentSkipped(causedBy(ctx, in.CausationID), domain.DeploymentSkippedEvent{
 			ApplicationName: appName, CommitSha: strPtrOrNil(commitSha), DeploymentID: o.deploymentID,
-			Endpoints: []domain.DeploymentEndpointEvent{}, EnvironmentID: &tier.ID, EnvironmentName: &tier.Name,
-			Exposure: string(spec.ExposurePublic), FinishedAt: now, Navigation: []domain.NavigationEntryEvent{},
-			RunID: in.RunID, Variant: strPtrOrNil(variant), Version: &in.Version,
+			Detail:        "the application " + appName + " is retired, and nobody asked for this release",
+			EnvironmentID: &tier.ID, EnvironmentName: &tier.Name, FinishedAt: now,
+			ProjectID: strPtrOrNil(in.Repo.ProjectID), RunID: in.RunID, Variant: strPtrOrNil(variant), Version: in.Version,
 		})
 	}
 	return nil

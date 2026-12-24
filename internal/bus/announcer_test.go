@@ -150,6 +150,13 @@ func aFailed() domain.DeploymentFailedEvent {
 	}
 }
 
+func aSkipped() domain.DeploymentSkippedEvent {
+	return domain.DeploymentSkippedEvent{
+		ApplicationName: "qits-gateway", CommitSha: s(sha), DeploymentID: "d-1", Detail: "nobody asked for it",
+		EnvironmentID: s("env-1"), EnvironmentName: s("dev"), FinishedAt: finished, RunID: s("run-1"), Version: version,
+	}
+}
+
 func aDeclined() domain.DeploymentRequestDeclinedEvent {
 	return domain.DeploymentRequestDeclinedEvent{
 		AppName: "qits-gateway", DeclinedAt: time.Date(2026, 8, 12, 10, 0, 0, 0, time.UTC), DeclinedBy: s("alice"),
@@ -240,6 +247,10 @@ func TestDeploymentEventPayloadShapes(t *testing.T) {
 			`{"applicationName":"qits-gateway","commitSha":"` + sha + `","deploymentId":"d-1","detail":"container exited 1",` +
 				`"environmentId":"env-1","environmentName":"dev","finishedAt":"2026-08-12T09:00:42Z","runId":"run-1",` +
 				`"status":"FAILED","version":"` + version + `"}`},
+		{"DeploymentSkipped", func() error { return a.DeploymentSkipped(ctx, aSkipped()) },
+			`{"applicationName":"qits-gateway","commitSha":"` + sha + `","deploymentId":"d-1","detail":"nobody asked for it",` +
+				`"environmentId":"env-1","environmentName":"dev","finishedAt":"2026-08-12T09:00:42Z","runId":"run-1",` +
+				`"version":"` + version + `"}`},
 		{"DeploymentRequestDeclined", func() error { return a.DeploymentRequestDeclined(ctx, aDeclined()) },
 			`{"appName":"qits-gateway","declinedAt":"2026-08-12T10:00:00Z","declinedBy":"alice","deploymentRequestId":"r-1",` +
 				`"environment":"dev","note":"wrong change","releaseRequestQualifiedId":"qits-gateway-rr-7","version":"` + version + `"}`},
@@ -370,13 +381,14 @@ func TestOptionalFieldsAreOmittedNotNulled(t *testing.T) {
 func TestEveryDeploymentEventCarriesItsProject(t *testing.T) {
 	ctx := context.Background()
 	a, stub := newAnnouncer(t, nil)
-	q, st, ac, f, d, r := aQueued(), aStarted(), anActive(), aFailed(), aDeclined(), aRollback()
-	q.ProjectID, st.ProjectID, ac.ProjectID, f.ProjectID, d.ProjectID, r.ProjectID = s("qits"), s("qits"), s("qits"), s("qits"), s("qits"), s("qits")
+	q, st, ac, f, sk, d, r := aQueued(), aStarted(), anActive(), aFailed(), aSkipped(), aDeclined(), aRollback()
+	q.ProjectID, st.ProjectID, ac.ProjectID, f.ProjectID, sk.ProjectID, d.ProjectID, r.ProjectID = s("qits"), s("qits"), s("qits"), s("qits"), s("qits"), s("qits"), s("qits")
 	for _, publish := range []func() error{
 		func() error { return a.DeploymentQueued(ctx, q) },
 		func() error { return a.DeploymentStarted(ctx, st) },
 		func() error { return a.DeploymentActive(ctx, ac) },
 		func() error { return a.DeploymentFailed(ctx, f) },
+		func() error { return a.DeploymentSkipped(ctx, sk) },
 		func() error { return a.DeploymentRequestDeclined(ctx, d) },
 		func() error { return a.ApplicationRollbackRequested(ctx, r) },
 	} {
@@ -407,7 +419,7 @@ func TestEveryMethodReturnsThePublishError(t *testing.T) {
 	// A prefix the library refuses: Publish fails before anything is sent or stored.
 	a, stub := newAnnouncer(t, func(context.Context) string { return "1-not-a-prefix" })
 	errs := everyMethod(ctx, a)
-	if len(errs) != 9 {
+	if len(errs) != 10 {
 		t.Fatalf("methods = %d", len(errs))
 	}
 	for i, err := range errs {
@@ -431,6 +443,7 @@ func everyMethod(ctx context.Context, a *Announcer) []error {
 		a.DeploymentStarted(ctx, aStarted()),
 		a.DeploymentActive(ctx, anActive()),
 		a.DeploymentFailed(ctx, aFailed()),
+		a.DeploymentSkipped(ctx, aSkipped()),
 		a.DeploymentRequestDeclined(ctx, aDeclined()),
 		a.ApplicationRollbackRequested(ctx, aRollback()),
 	}

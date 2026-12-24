@@ -41,12 +41,12 @@ request.
 ## Retired applications
 
 `qits deployments retire` stops an application; its repository stays and goes on releasing. A release
-that holds only automatic dependency bumps does not deploy a retired application again. The deployment
-list shows it as `DECOMMISSIONED`, with the reason. A release that somebody asked for, also one that has
-a bump in it, deploys the application again and ends the retirement. qits-release says which it is
-(participants, sources and dependency changes of the release request): while it does not answer, the
-release waits; if it does not know the request, the deployment is held for a person, as in "Manual
-deployment".
+that the platform opened by itself, such as a dependency bump or a new memory limit, does not deploy a
+retired application again. The deployment list shows it as `DECOMMISSIONED`, with the reason, and
+`DeploymentSkipped` announces it. A release that somebody asked for, also one that has a bump in it,
+deploys the application again and ends the retirement. qits-release says which it is (`automatic` of
+the release request): while it does not answer or does not say, the release waits; if it does not know
+the request, the deployment is held for a person, as in "Manual deployment".
 
 ## Public endpoints
 

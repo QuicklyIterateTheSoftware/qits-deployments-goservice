@@ -63,6 +63,10 @@ func (a *Announcer) DeploymentFailed(ctx context.Context, ev domain.DeploymentFa
 	return a.publish(ctx, "DeploymentFailed", ev)
 }
 
+func (a *Announcer) DeploymentSkipped(ctx context.Context, ev domain.DeploymentSkippedEvent) error {
+	return a.publish(ctx, "DeploymentSkipped", ev)
+}
+
 func (a *Announcer) DeploymentRequestDeclined(ctx context.Context, ev domain.DeploymentRequestDeclinedEvent) error {
 	return a.publish(ctx, "DeploymentRequestDeclined", ev)
 }

@@ -456,8 +456,8 @@ type ReleaseClient struct {
 	HTTP    *http.Client
 }
 
-// get reads one of a release request's resources into answer; false when qits-release answers 404.
-func (c *ReleaseClient) get(ctx context.Context, repoID, qualifiedID, resource string, answer any) (bool, error) {
+// get reads a release request into answer; false when qits-release answers 404.
+func (c *ReleaseClient) get(ctx context.Context, repoID, qualifiedID string, answer any) (bool, error) {
 	client := c.HTTP
 	if client == nil {
 		client = &http.Client{Timeout: 5 * time.Second}
@@ -466,7 +466,7 @@ func (c *ReleaseClient) get(ctx context.Context, repoID, qualifiedID, resource s
 	if err != nil {
 		return false, err
 	}
-	target := strings.TrimRight(c.BaseURL, "/") + "/repositories/" + url.PathEscape(repoID) + "/release-requests/" + url.PathEscape(qualifiedID) + resource
+	target := strings.TrimRight(c.BaseURL, "/") + "/repositories/" + url.PathEscape(repoID) + "/release-requests/" + url.PathEscape(qualifiedID)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return false, err
@@ -498,7 +498,7 @@ func (c *ReleaseClient) GetReleaseRequest(ctx context.Context, repoID, qualified
 			} `json:"sources"`
 		} `json:"request"`
 	}
-	if found, err := c.get(ctx, repoID, qualifiedID, "", &payload); err != nil || !found {
+	if found, err := c.get(ctx, repoID, qualifiedID, &payload); err != nil || !found {
 		return HeldReleaseRequest{}, false, err
 	}
 	workItem := ""
@@ -514,55 +514,21 @@ func (c *ReleaseClient) GetReleaseRequest(ctx context.Context, repoID, qualified
 	}, true, nil
 }
 
-// OnlyDependencyBumps reports whether a release request holds nothing but an automatic dependency
-// bump; found is false when qits-release does not know the request. qits-release takes a bump from
-// the platform only, and whoever opens or joins a request, or asks for its bump, is a participant. So
-// on a request that carries a bump, a sole participant is the platform, and if that one also added
-// every source, nobody else asked for anything in it.
-func (c *ReleaseClient) OnlyDependencyBumps(ctx context.Context, repoID, qualifiedID string) (only, found bool, err error) {
-	alone, found, err := c.Participation(ctx, repoID, qualifiedID)
-	if err != nil || !found || !alone {
-		return false, found, err
-	}
-	return c.CarriesBump(ctx, repoID, qualifiedID)
-}
-
-// Participation reports whether a release request has one participant, who also added every source.
-func (c *ReleaseClient) Participation(ctx context.Context, repoID, qualifiedID string) (alone, found bool, err error) {
+// Automatic reports whether the platform opened a release request by itself and nobody asked for it;
+// found is false when qits-release does not know the request.
+func (c *ReleaseClient) Automatic(ctx context.Context, repoID, qualifiedID string) (automatic, found bool, err error) {
 	var payload struct {
 		Request struct {
-			Participants []string `json:"participants"`
-			Sources      []struct {
-				AddedBy *string `json:"addedBy"`
-			} `json:"sources"`
+			Automatic *bool `json:"automatic"`
 		} `json:"request"`
 	}
-	if found, err := c.get(ctx, repoID, qualifiedID, "", &payload); err != nil || !found {
+	if found, err := c.get(ctx, repoID, qualifiedID, &payload); err != nil || !found {
 		return false, false, err
 	}
-	who, sources := payload.Request.Participants, payload.Request.Sources
-	// Every request has both; without them the answer says nothing.
-	if len(who) == 0 || len(sources) == 0 {
-		return false, false, fmt.Errorf("qits-release names no participant or no source of %s", qualifiedID)
+	if payload.Request.Automatic == nil {
+		return false, false, fmt.Errorf("qits-release does not say whether %s is automatic", qualifiedID)
 	}
-	for _, s := range sources {
-		if s.AddedBy == nil || *s.AddedBy != who[0] {
-			return false, true, nil
-		}
-	}
-	return len(who) == 1, true, nil
-}
-
-// CarriesBump reports whether the platform asked for a dependency bump on a release request:
-// GET /release/api/repositories/{repoId}/release-requests/{qualifiedId}/dependency-changes.
-func (c *ReleaseClient) CarriesBump(ctx context.Context, repoID, qualifiedID string) (bump, found bool, err error) {
-	var changes struct {
-		Dependencies []struct{} `json:"dependencies"`
-	}
-	if found, err := c.get(ctx, repoID, qualifiedID, "/dependency-changes", &changes); err != nil || !found {
-		return false, false, err
-	}
-	return len(changes.Dependencies) > 0, true, nil
+	return *payload.Request.Automatic, true, nil
 }
 
 // workItemOf is the qualified id a source branch names (ticket/qits-12 is qits-12), or "" for a
