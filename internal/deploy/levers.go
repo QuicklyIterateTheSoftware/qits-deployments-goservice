@@ -595,6 +595,36 @@ func (e *Engine) Decommission(ctx context.Context, applicationID string, askedRe
 	decommissionedIDs := []string{}
 	now := time.Now().UTC()
 
+	// The repositories the purge names are read before anything is written, so a failed read leaves
+	// the place exactly as it was and the call can simply be made again.
+	var repos []string
+	var reposJSON []byte
+	readRepos := func() error {
+		repoSet := map[string]bool{}
+		for _, r := range askedRepos {
+			repoSet[r] = true
+		}
+		pkg := "qits/" + appName
+		storedRepos, err := q.ListRepositoryNamesForPackage(ctx, &pkg)
+		if err != nil {
+			return fmt.Errorf("could not read which repositories published %s, so nothing was retired or purged; call decommission again: %w", appName, err)
+		}
+		for _, r := range storedRepos {
+			if r != nil && *r != "" {
+				if v, vErr := domain.RequireName(*r, "repository name"); vErr == nil {
+					repoSet[v] = true
+				}
+			}
+		}
+		repos = make([]string, 0, len(repoSet))
+		for r := range repoSet {
+			repos = append(repos, r)
+		}
+		slices.Sort(repos)
+		reposJSON, _ = json.Marshal(repos)
+		return nil
+	}
+
 	if len(deps) == 0 {
 		if len(askedRepos) == 0 {
 			return DecommissionResponse{}, domain.NotFound(fmt.Sprintf("nothing has ever been deployed for %s, so there is nothing to retire", applicationID))
@@ -608,6 +638,9 @@ func (e *Engine) Decommission(ctx context.Context, applicationID string, askedRe
 			}
 		}
 		if err := e.refuseIfInUse(ctx, applicationID, appName); err != nil {
+			return DecommissionResponse{}, err
+		}
+		if err := readRepos(); err != nil {
 			return DecommissionResponse{}, err
 		}
 	} else {
@@ -624,6 +657,9 @@ func (e *Engine) Decommission(ctx context.Context, applicationID string, askedRe
 			if deployed[d.ID] {
 				return DecommissionResponse{}, domain.Conflict(fmt.Sprintf("the newest deployment of %s is %s, but its deployment %s is %s, so this application is still deployed: retire it, which removes its service, before purging the name", applicationID, newest.Status, d.ID, d.Status))
 			}
+		}
+		if err := readRepos(); err != nil {
+			return DecommissionResponse{}, err
 		}
 		idCopy, stCopy := newest.ID, newest.Status
 		currentDepID, prevStatus = &idCopy, &stCopy
@@ -646,28 +682,6 @@ func (e *Engine) Decommission(ctx context.Context, applicationID string, askedRe
 			e.Certs.Release(ctx, appName, "")
 		}
 	}
-
-	// Build repository list for artifact purge.
-	repoSet := map[string]bool{}
-	for _, r := range askedRepos {
-		repoSet[r] = true
-	}
-	pkg := "qits/" + appName
-	if storedRepos, err := q.ListRepositoryNamesForPackage(ctx, &pkg); err == nil {
-		for _, r := range storedRepos {
-			if r != nil && *r != "" {
-				if v, vErr := domain.RequireName(*r, "repository name"); vErr == nil {
-					repoSet[v] = true
-				}
-			}
-		}
-	}
-	repos := make([]string, 0, len(repoSet))
-	for r := range repoSet {
-		repos = append(repos, r)
-	}
-	slices.Sort(repos)
-	reposJSON, _ := json.Marshal(repos)
 
 	var removed []peers.RemovedArtifact
 	if e.Artifacts != nil {

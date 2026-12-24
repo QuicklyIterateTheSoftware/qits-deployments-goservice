@@ -779,6 +779,59 @@ func TestADecommissionPurgesOnceWithTheNameAndEveryRepositoryAndRecordsWhatWent(
 	}
 }
 
+func TestADecommissionWhoseLedgerCannotBeReadChangesAndPurgesNothing(t *testing.T) {
+	h := newHarness(t)
+	h.artifact.handle(jsonReply(200, map[string]any{"removed": nil}))
+	h.seedOrphan(owedSeed{app: "qits-x", version: "1"}) // the ledger names repository "qits-x"
+	dep := h.seedDeployment(depSeed{app: "qits-x", status: "FAILED", version: "1", detail: "[pull failed]"})
+	repair := h.hides("pd_owed_release")
+
+	assertUntouched := func(err error) {
+		t.Helper()
+		if err == nil {
+			t.Fatal("expected an error, got none")
+		}
+		var he *domain.HTTPError
+		if errors.As(err, &he) {
+			t.Fatalf("a failed read is a plain error (a 500), got %+v", he)
+		}
+		mustContain(t, err.Error(), "so nothing was retired or purged")
+		if calls := h.artifact.recorded(); len(calls) != 0 {
+			t.Fatalf("purge calls %+v", calls)
+		}
+		if recs := decommissions(h, "qits-x"); len(recs) != 0 {
+			t.Fatalf("records %+v", recs)
+		}
+	}
+
+	_, err := h.e.Decommission(h.ctx, h.appID("qits-x"), []string{"qits-x-extra"}, "alice")
+	assertUntouched(err)
+	got := h.deployment(dep.ID)
+	if got.Status != "FAILED" || deref(got.Detail) != "[pull failed]" {
+		t.Fatalf("deployment changed: %s %q", got.Status, deref(got.Detail))
+	}
+
+	// A name that was never deployed fails the same way.
+	_, err = h.e.Decommission(h.ctx, h.appID("qits-ghost"), []string{"qits-ghost"}, "alice")
+	assertUntouched(err)
+
+	// Once the ledger can be read, the same call goes through with the stored name too.
+	repair()
+	if _, err := h.e.Decommission(h.ctx, h.appID("qits-x"), []string{"qits-x-extra"}, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	calls := h.artifact.recorded()
+	if len(calls) != 1 || calls[0].Body != `{"repositories":["qits-x","qits-x-extra"]}` {
+		t.Fatalf("purge calls %+v", calls)
+	}
+	if got := h.deployment(dep.ID); got.Status != "DECOMMISSIONED" {
+		t.Fatalf("status %s", got.Status)
+	}
+	if recs := decommissions(h, "qits-x"); len(recs) != 1 || recs[0].outcome != "PURGED" {
+		t.Fatalf("records %+v", recs)
+	}
+}
+
 func TestDecommissionRefusals(t *testing.T) {
 	h := newHarness(t)
 	h.seedDeployment(depSeed{app: "qits-live", status: "ACTIVE", version: "1", container: "c"})
