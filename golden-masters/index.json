@@ -1179,7 +1179,8 @@
               "$.applications[*].repoId",
               "$.applications[*].name",
               "$.applications[*].environmentName",
-              "$.applications[*].healthPath"
+              "$.applications[*].healthPath",
+              "$.applications[*].repositoryName"
             ],
             "listFilteredTo": "$.applications"
           }

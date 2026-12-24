@@ -86,6 +86,13 @@ func TestEveryQueryFailsOnAClosedPool(t *testing.T) {
 			_, e := q.ListDeploymentRequestsByRepoVersion(ctx, ListDeploymentRequestsByRepoVersionParams{})
 			return e
 		},
+		"ListDeploymentRequestsByReposVersion": func() error {
+			_, e := q.ListDeploymentRequestsByReposVersion(ctx, ListDeploymentRequestsByReposVersionParams{})
+			return e
+		},
+		"ListKnownRepositories":            func() error { _, e := q.ListKnownRepositories(ctx); return e },
+		"ListApplicationRepositories":      func() error { _, e := q.ListApplicationRepositories(ctx); return e },
+		"ListProjects":                     func() error { _, e := q.ListProjects(ctx); return e },
 		"ListDeploymentsByApplicationDesc": func() error { _, e := q.ListDeploymentsByApplicationDesc(ctx, ""); return e },
 		"ListDeploymentsForPlaceDesc": func() error {
 			_, e := q.ListDeploymentsForPlaceDesc(ctx, ListDeploymentsForPlaceDescParams{})
@@ -190,8 +197,8 @@ func TestEveryQueryFailsOnAClosedPool(t *testing.T) {
 		},
 		"UnmarkLiveResourceDrops": func() error { _, e := q.UnmarkLiveResourceDrops(ctx); return e },
 	}
-	if len(calls) != 124 {
-		t.Fatalf("expected one entry per generated method (124), have %d", len(calls))
+	if len(calls) != 128 {
+		t.Fatalf("expected one entry per generated method (128), have %d", len(calls))
 	}
 	for name, call := range calls {
 		if err := call(); err == nil {

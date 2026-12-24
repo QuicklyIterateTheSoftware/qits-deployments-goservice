@@ -309,6 +309,16 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 		return id
 	}
 
+	seedContractProject := func() *string {
+		id := ids.New().String()
+		if _, err := q.UpsertProject(ctx, store.UpsertProjectParams{
+			Slug: "contract-project", ProjectID: id, Present: true, EventID: ids.New().String(), OccurredAt: now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return &id
+	}
+
 	seedActiveApp := func(envID, envName, app, repoID, repoName, ver string) (depID, reqID string) {
 		depID = ids.New().String()
 		reqID = ids.New().String()
@@ -324,7 +334,7 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 		}
 		_, err = q.InsertDeploymentRequest(ctx, store.InsertDeploymentRequestParams{
 			ID: reqID, ApplicationName: app, Version: ver, EnvironmentID: &envID,
-			RepoID: &repoID, RepoName: &repoName,
+			RepoID: &repoID, RepoName: &repoName, ProjectID: seedContractProject(),
 			QualityGate: "MET", DeploymentID: &depID, CreatedAt: now, GateSettledAt: &now,
 		})
 		if err != nil {
@@ -606,7 +616,7 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 		reqID := ids.New().String()
 		_, _ = q.InsertDeploymentRequest(ctx, store.InsertDeploymentRequestParams{
 			ID: reqID, ApplicationName: "contract-held", Version: "2026.1.1", EnvironmentID: &envID,
-			RepoID: str("contract-repo-id"), RepoName: str("contract-held"), QualityGate: "UNMET",
+			RepoID: str("contract-repo-id"), RepoName: str("contract-held"), ProjectID: seedContractProject(), QualityGate: "UNMET",
 			GateDetail: str("held for manual approval on qits-rr-1"), CreatedAt: now,
 			DeployHold: true, ReleaseRequestQualifiedID: str("qits-rr-1"),
 		})
@@ -618,7 +628,7 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 		reqID := ids.New().String()
 		_, _ = q.InsertDeploymentRequest(ctx, store.InsertDeploymentRequestParams{
 			ID: reqID, ApplicationName: "contract-decline", Version: "2026.1.1", EnvironmentID: &envID,
-			RepoID: str("contract-repo-id"), RepoName: str("contract-decline"), QualityGate: "UNMET",
+			RepoID: str("contract-repo-id"), RepoName: str("contract-decline"), ProjectID: seedContractProject(), QualityGate: "UNMET",
 			GateDetail: str("held for manual approval on qits-rr-2"), CreatedAt: now,
 			DeployHold: true, ReleaseRequestQualifiedID: str("qits-rr-2"),
 		})
@@ -631,7 +641,7 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 
 	case "a project with deployment requests":
 		envID := seedEnv("dev", true)
-		projID := ids.New().String()
+		projID := *seedContractProject()
 		depID := ids.New().String()
 		_, _ = q.InsertDeployment(ctx, store.InsertDeploymentParams{
 			ID: depID, ApplicationName: "contract-app", EnvironmentID: &envID, Status: "ACTIVE",

@@ -124,10 +124,47 @@ func (s *Service) GetEnvironment(ctx context.Context, envID string) (Environment
 		return EnvironmentDTO{}, err
 	}
 	apps, err := s.environmentApplications(ctx, q, row)
+	if err == nil {
+		err = nameRepositories(ctx, q, apps)
+	}
 	if err != nil {
 		return EnvironmentDTO{}, err
 	}
 	return envToDTO(row, apps), nil
+}
+
+// nameRepositories adds the repository, and its project, that each application was last deployed from.
+func nameRepositories(ctx context.Context, q *store.Queries, apps []ApplicationDTO) error {
+	if len(apps) == 0 {
+		return nil
+	}
+	deployed, err := q.ListApplicationRepositories(ctx)
+	if err != nil {
+		return err
+	}
+	repositories, err := q.Repositories(ctx)
+	if err != nil {
+		return err
+	}
+	projects, err := q.ProjectSlugs(ctx)
+	if err != nil {
+		return err
+	}
+	from := make(map[string]store.ListApplicationRepositoriesRow, len(deployed))
+	for _, r := range deployed {
+		from[domain.ApplicationKeyOf(r.EnvironmentID, r.ApplicationName)] = r
+	}
+	for i := range apps {
+		r, ok := from[apps[i].ID]
+		if !ok {
+			continue
+		}
+		apps[i].RepositoryName = repositories.NameOf(r.RepoID, r.RepoName)
+		if slug := projects[repositories.ProjectOf(r.RepoID, r.ProjectID)]; slug != "" {
+			apps[i].ProjectSlug = &slug
+		}
+	}
+	return nil
 }
 
 func (s *Service) environmentApplications(ctx context.Context, q *store.Queries, env store.PdEnvironment) ([]ApplicationDTO, error) {
@@ -142,6 +179,8 @@ func (s *Service) environmentApplications(ctx context.Context, q *store.Queries,
 		apps = append(apps, ApplicationDTO{
 			ID:              domain.ApplicationKeyOf(&envID, l.ServiceName),
 			RepoID:          l.ServiceName,
+			RepositoryName:  nil,
+			ProjectSlug:     nil, // nameRepositories fills both
 			Name:            l.ServiceName,
 			EnvironmentID:   &envID,
 			EnvironmentName: &envName,
@@ -299,6 +338,11 @@ func (s *Service) UpdateEnvironment(ctx context.Context, envID string, req Updat
 	})
 	if err != nil {
 		return EnvironmentDTO{}, err
+	}
+
+	// The environment is changed; without the repositories the answer is right too.
+	if err := nameRepositories(ctx, store.New(s.Pool), apps); err != nil {
+		s.log().Warn("could not read the repositories of an environment's applications", "environmentId", updated.ID, "error", err)
 	}
 
 	if s.Announcer != nil {
@@ -636,7 +680,7 @@ func (s *Service) DeleteService(ctx context.Context, name string) error {
 	})
 }
 
-// AllApplications implements GET /deployments/api/applications (topology tables only).
+// AllApplications implements GET /deployments/api/applications.
 func (s *Service) AllApplications(ctx context.Context) ([]ApplicationDTO, error) {
 	q := store.New(s.Pool)
 	envs, err := q.ListEnvironments(ctx)
@@ -666,6 +710,8 @@ func (s *Service) AllApplications(ctx context.Context) ([]ApplicationDTO, error)
 			out = append(out, ApplicationDTO{
 				ID:              domain.ApplicationKeyOf(nil, svc.Name),
 				RepoID:          svc.Name,
+				RepositoryName:  nil,
+				ProjectSlug:     nil, // nameRepositories fills both
 				Name:            svc.Name,
 				EnvironmentID:   nil,
 				EnvironmentName: nil,
@@ -686,6 +732,8 @@ func (s *Service) AllApplications(ctx context.Context) ([]ApplicationDTO, error)
 			out = append(out, ApplicationDTO{
 				ID:              domain.ApplicationKeyOf(&eidCopy, svc.Name),
 				RepoID:          svc.Name,
+				RepositoryName:  nil,
+				ProjectSlug:     nil, // nameRepositories fills both
 				Name:            svc.Name,
 				EnvironmentID:   &eidCopy,
 				EnvironmentName: enPtr,
@@ -696,5 +744,5 @@ func (s *Service) AllApplications(ctx context.Context) ([]ApplicationDTO, error)
 			})
 		}
 	}
-	return out, nil
+	return out, nameRepositories(ctx, q, out)
 }

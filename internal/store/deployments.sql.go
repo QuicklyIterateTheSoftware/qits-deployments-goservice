@@ -1141,6 +1141,75 @@ func (q *Queries) ListDeploymentRequestsByRepoVersion(ctx context.Context, arg L
 	return items, nil
 }
 
+const listDeploymentRequestsByReposVersion = `-- name: ListDeploymentRequestsByReposVersion :many
+SELECT id, causation_id, application_name, version, environment_id,
+       package_name, repo_id, project_id, quality_gate, gate_detail,
+       deployment_id, created_at, gate_settled_at, seq, priority, variant,
+       deploy_hold, release_request_qualified_id, approved_by, approved_at,
+       declined_by, declined_at, declared_variants, hold_issue,
+       hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id
+FROM pd_deployment_request
+WHERE repo_id = ANY($1::text[]) AND version = $2
+  AND ($3::bool OR variant IS NULL)
+ORDER BY seq DESC
+`
+
+type ListDeploymentRequestsByReposVersionParams struct {
+	Column1 []string
+	Version string
+	Column3 bool
+}
+
+func (q *Queries) ListDeploymentRequestsByReposVersion(ctx context.Context, arg ListDeploymentRequestsByReposVersionParams) ([]PdDeploymentRequest, error) {
+	rows, err := q.db.Query(ctx, listDeploymentRequestsByReposVersion, arg.Column1, arg.Version, arg.Column3)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []PdDeploymentRequest
+	for rows.Next() {
+		var i PdDeploymentRequest
+		if err := rows.Scan(
+			&i.ID,
+			&i.CausationID,
+			&i.ApplicationName,
+			&i.Version,
+			&i.EnvironmentID,
+			&i.PackageName,
+			&i.RepoID,
+			&i.ProjectID,
+			&i.QualityGate,
+			&i.GateDetail,
+			&i.DeploymentID,
+			&i.CreatedAt,
+			&i.GateSettledAt,
+			&i.Seq,
+			&i.Priority,
+			&i.Variant,
+			&i.DeployHold,
+			&i.ReleaseRequestQualifiedID,
+			&i.ApprovedBy,
+			&i.ApprovedAt,
+			&i.DeclinedBy,
+			&i.DeclinedAt,
+			&i.DeclaredVariants,
+			&i.HoldIssue,
+			&i.HoldIssueResolvedAt,
+			&i.RepoName,
+			&i.RefusalAnnouncedAt,
+			&i.WaitingEndpoints,
+			&i.ReplacesDeploymentID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listDeploymentsByApplicationDesc = `-- name: ListDeploymentsByApplicationDesc :many
 SELECT id, application_name, environment_id, commit_sha, run_id, status,
        container_name, detail, created_at, finished_at, seq, causation_id,

@@ -9,6 +9,93 @@ import (
 	"context"
 )
 
+const listApplicationRepositories = `-- name: ListApplicationRepositories :many
+SELECT DISTINCT ON (r.application_name, r.environment_id)
+       r.application_name, r.environment_id, r.repo_id, r.repo_name, r.project_id
+FROM pd_deployment_request r
+JOIN pd_deployment d ON d.id = r.deployment_id
+WHERE (r.repo_id <> '' OR r.repo_name <> '')
+  AND d.status IN ('ACTIVE', 'SUPERSEDED', 'SCALED_TO_ZERO', 'DECOMMISSIONED', 'GONE')
+ORDER BY r.application_name, r.environment_id, r.seq DESC
+`
+
+type ListApplicationRepositoriesRow struct {
+	ApplicationName string
+	EnvironmentID   *string
+	RepoID          *string
+	RepoName        *string
+	ProjectID       *string
+}
+
+// The repository that each application was last deployed from in each environment. A refused or failed
+// request is left out, as in ListApplicationProjects: its repository may be a stranger's.
+func (q *Queries) ListApplicationRepositories(ctx context.Context) ([]ListApplicationRepositoriesRow, error) {
+	rows, err := q.db.Query(ctx, listApplicationRepositories)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListApplicationRepositoriesRow
+	for rows.Next() {
+		var i ListApplicationRepositoriesRow
+		if err := rows.Scan(
+			&i.ApplicationName,
+			&i.EnvironmentID,
+			&i.RepoID,
+			&i.RepoName,
+			&i.ProjectID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listKnownRepositories = `-- name: ListKnownRepositories :many
+SELECT k.repo_id::text AS id,
+       COALESCE((array_agg(k.repo_name ORDER BY k.source, k.seq DESC) FILTER (WHERE k.repo_name <> ''))[1], '')::text AS name,
+       COALESCE((array_agg(k.project_id ORDER BY k.source, k.seq DESC) FILTER (WHERE k.project_id <> ''))[1], '')::text AS project
+FROM (
+    SELECT repo_id, repo_name, project_id, seq, 0 AS source FROM pd_owed_release
+    UNION ALL
+    SELECT repo_id, repo_name, project_id, seq, 1 AS source FROM pd_deployment_request
+) k
+WHERE k.repo_id <> ''
+GROUP BY k.repo_id
+`
+
+type ListKnownRepositoriesRow struct {
+	ID      string
+	Name    string
+	Project string
+}
+
+// Every repository that a release named by an id, with its newest name and project. A rename reaches
+// the owed releases only (RenameOwedReleaseRepository), so their name wins over the requests'.
+func (q *Queries) ListKnownRepositories(ctx context.Context) ([]ListKnownRepositoriesRow, error) {
+	rows, err := q.db.Query(ctx, listKnownRepositories)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListKnownRepositoriesRow
+	for rows.Next() {
+		var i ListKnownRepositoriesRow
+		if err := rows.Scan(&i.ID, &i.Name, &i.Project); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listNamedDeployments = `-- name: ListNamedDeployments :many
 WITH announced AS (
     SELECT DISTINCT ON (application_name, environment_id)

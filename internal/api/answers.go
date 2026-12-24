@@ -106,7 +106,11 @@ func egressTableOf(t egress.ShownTable) apigen.EgressGrantTableDto {
 			Name: r.Name, Target: r.Target, Secret: r.Secret, Inject: r.Inject, Methods: r.Methods, ProjectSlug: r.ProjectSlug,
 		}, nil
 	})
-	refused, _ := each(t.Refused, func(r egress.Refused) (apigen.Refused, error) { return apigen.Refused(r), nil })
+	refused, _ := each(t.Refused, func(r egress.ShownRefused) (apigen.Refused, error) {
+		return apigen.Refused{
+			Principal: r.Principal, Application: r.Application, DeployedVersion: r.DeployedVersion, Reason: r.Reason, ProjectSlug: r.ProjectSlug,
+		}, nil
+	})
 	return apigen.EgressGrantTableDto{Version: t.Version, Routes: routes, Refused: refused, RefusedText: t.RefusedText}
 }
 
