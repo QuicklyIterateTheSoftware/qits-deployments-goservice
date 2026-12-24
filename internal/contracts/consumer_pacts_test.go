@@ -144,6 +144,7 @@ type providerFront struct {
 
 func newProviderFront(t *testing.T) *providerFront {
 	t.Helper()
+	t.Setenv("QITS_TRUST_ANCHORS", "") // a preview answers with it, and an agent's container has one
 	f := &providerFront{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
