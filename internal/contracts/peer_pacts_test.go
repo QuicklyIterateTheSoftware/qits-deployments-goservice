@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"testing"
 
+	artifactsgoldenmasters "qits.wohlben.eu/qits-artifacts-goservice-golden-masters"
 	githostgoldenmasters "qits.wohlben.eu/qits-githost-golden-masters"
 	"qits.wohlben.eu/qits-integrations-golib/contracts"
 	projectsgoldenmasters "qits.wohlben.eu/qits-projects-goservice-golden-masters"
@@ -146,6 +147,34 @@ func githostPact(t *testing.T) contracts.ConsumerPact {
 		blob(appReleased, undeclared, "getBlob", named, false),
 		blob(appReleased, declared, "getBlobById", byID, true),
 		blob(appReleased, undeclared, "getBlobById", byID, false),
+	)
+}
+
+// artifactsPact is what a decommission purges at qits-artifacts: what the
+// application's repositories published, which the answer lists.
+func artifactsPact(t *testing.T) contracts.ConsumerPact {
+	gm := contracts.MustReadGoldenMasters(t, artifactsgoldenmasters.FS, "qits-artifacts-goservice")
+	return gm.Pact(t, pactConsumer, nil,
+		contracts.GoldenRow{
+			Trigger:     contracts.OnOperation("decommissionApplication"),
+			State:       "an application with published artifacts",
+			OperationID: "purgeApplication",
+			Client:      "internal/peers.ArtifactsClient.Purge",
+			Consumes:    []string{"removed[].type", "removed[].repository", "removed[].name", "removed[].versions"},
+			Call: func(ctx context.Context, base string, op contracts.Operation) error {
+				c := &peers.ArtifactsClient{BaseURL: base, Tokens: pactToken{}}
+				removed, err := c.Purge(ctx, op.Params["application"], op.Params["project"], []string{op.Params["repository"]})
+				if err == nil && len(removed) == 0 {
+					err = errors.New("nothing was removed")
+				}
+				for _, r := range removed {
+					if err == nil && (r.Type == "" || r.Repository == "" || r.Name == "" || len(r.Versions) == 0) {
+						err = fmt.Errorf("the removed artifact reads %+v", r)
+					}
+				}
+				return err
+			},
+		},
 	)
 }
 

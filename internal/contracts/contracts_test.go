@@ -82,6 +82,7 @@ func ownPacts(t *testing.T) []contracts.ConsumerPact {
 		projectsPact(t),
 		githostPact(t),
 		releasePact(t),
+		artifactsPact(t),
 	}
 }
 
@@ -97,7 +98,6 @@ func TestEveryCallHasAPact(t *testing.T) {
 		Excluded: map[string]string{
 			"internal/peers.BreakGlass.Do":                   "EdgeBreakGlass transport wrapper invoked by GitHostClient and IdpServiceClient",
 			"internal/peers.IdpServiceClient.doWithRetry":    "calls qits-idp-service service-clients CRUD/rotate API for idp:client provisioning",
-			"internal/peers.ArtifactsClient.Purge":           "calls qits-artifacts-goservice purge on application decommission",
 			"internal/peers.EgressClient.HeldVersion":        "calls qits-egress-service GET /egress/api/grant-table",
 			"internal/peers.EgressClient.PutGrantTable":      "calls qits-egress-service PUT /egress/api/grant-table",
 			"internal/peers.CertificatesClient.FetchWildcard": "calls qits-certificates-service GET /certificates/api/public-certificate for wildcard deploy delivery",

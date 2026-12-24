@@ -1,0 +1,195 @@
+{
+  "consumer": {
+    "name": "qits-deployments-goservice"
+  },
+  "interactions": [
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "qits-artifacts-goservice",
+            "operationId": "purgeApplication"
+          },
+          "qits-trigger": {
+            "app": "qits-deployments-goservice",
+            "kind": "operation",
+            "operationId": "decommissionApplication"
+          }
+        }
+      },
+      "description": "decommissionApplication: purgeApplication",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "an application with published artifacts",
+          "params": {
+            "application": "contract-application",
+            "project": "qits",
+            "repository": "contract-application-service"
+          }
+        }
+      ],
+      "request": {
+        "body": {
+          "content": {
+            "project": "qits",
+            "repositories": [
+              "contract-application-service"
+            ]
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "generators": {
+          "path": {
+            "expression": "/artifacts/api/applications/${application}/purge",
+            "type": "ProviderState"
+          }
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "path": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "type"
+              }
+            ]
+          }
+        },
+        "method": "POST",
+        "path": "/artifacts/api/applications/contract-application/purge"
+      },
+      "response": {
+        "body": {
+          "content": {
+            "removed": [
+              {
+                "name": "@contracts/contract-application",
+                "repository": "docs",
+                "type": "docs",
+                "versions": [
+                  "2100.1.0"
+                ]
+              },
+              {
+                "name": "@contracts/contract-application",
+                "repository": "docs",
+                "type": "docs",
+                "versions": [
+                  "2100.1.0"
+                ]
+              }
+            ]
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "body": {
+            "$.removed": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type",
+                  "max": 2,
+                  "min": 2
+                }
+              ]
+            },
+            "$.removed[*].name": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                },
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.removed[*].repository": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                },
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.removed[*].type": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                },
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.removed[*].versions": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type",
+                  "max": 1,
+                  "min": 1
+                },
+                {
+                  "match": "type",
+                  "max": 1,
+                  "min": 1
+                }
+              ]
+            },
+            "$.removed[*].versions[*]": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                },
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "header": {
+            "Content-Type": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "application/json.*"
+                }
+              ]
+            }
+          }
+        },
+        "status": 200
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    }
+  ],
+  "metadata": {
+    "pactSpecification": {
+      "version": "4.0"
+    }
+  },
+  "provider": {
+    "name": "qits-artifacts-goservice"
+  }
+}
