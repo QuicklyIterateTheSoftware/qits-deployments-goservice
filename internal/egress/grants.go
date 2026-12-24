@@ -30,9 +30,9 @@ type GrantTableDTO struct {
 
 // ShownTable is the table as GET /egress-grants answers it.
 type ShownTable struct {
-	Version int64        `json:"version"`
-	Routes  []ShownRoute `json:"routes"`
-	Refused []Refused    `json:"refused"`
+	Version int64          `json:"version"`
+	Routes  []ShownRoute   `json:"routes"`
+	Refused []ShownRefused `json:"refused"`
 	// RefusedText is Refused as lines for a person; nil when nothing is refused.
 	RefusedText *string `json:"refusedText"`
 }
@@ -40,6 +40,12 @@ type ShownTable struct {
 // ShownRoute is a route with the slug of the project that its principal is.
 type ShownRoute struct {
 	GrantRoute
+	ProjectSlug *string `json:"projectSlug"`
+}
+
+// ShownRefused is a refused declaration with the slug of the project that its principal is.
+type ShownRefused struct {
+	Refused
 	ProjectSlug *string `json:"projectSlug"`
 }
 
@@ -483,20 +489,21 @@ func (s *Service) Shown(ctx context.Context, principal string) (ShownTable, erro
 			}
 		}
 	}
-	out := ShownTable{Version: table.Version, Routes: []ShownRoute{}, Refused: []Refused{}}
+	out := ShownTable{Version: table.Version, Routes: []ShownRoute{}, Refused: []ShownRefused{}}
+	slugOf := func(principal string) *string {
+		if slug := slugs[strings.TrimPrefix(principal, "project:")]; slug != "" {
+			return &slug
+		}
+		return nil
+	}
 	for _, r := range table.Routes {
-		if principal != "" && r.Principal != principal {
-			continue
+		if principal == "" || r.Principal == principal {
+			out.Routes = append(out.Routes, ShownRoute{GrantRoute: r, ProjectSlug: slugOf(r.Principal)})
 		}
-		shown := ShownRoute{GrantRoute: r}
-		if slug := slugs[strings.TrimPrefix(r.Principal, "project:")]; slug != "" {
-			shown.ProjectSlug = &slug
-		}
-		out.Routes = append(out.Routes, shown)
 	}
 	for _, r := range table.Refused {
 		if principal == "" || r.Principal == principal {
-			out.Refused = append(out.Refused, r)
+			out.Refused = append(out.Refused, ShownRefused{Refused: r, ProjectSlug: slugOf(r.Principal)})
 		}
 	}
 	if len(out.Refused) > 0 {
@@ -504,8 +511,8 @@ func (s *Service) Shown(ctx context.Context, principal string) (ShownTable, erro
 		text.WriteString("Refused:")
 		for _, r := range out.Refused {
 			who := r.Principal
-			if slug := slugs[strings.TrimPrefix(who, "project:")]; slug != "" {
-				who = "project:" + slug
+			if r.ProjectSlug != nil {
+				who = "project:" + *r.ProjectSlug
 			}
 			text.WriteString("\n" + who)
 			if r.DeployedVersion != nil {

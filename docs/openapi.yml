@@ -3220,7 +3220,7 @@ components:
           type: string
     Refused:
       type: object
-      required: [principal, application, deployedVersion, reason]
+      required: [principal, application, deployedVersion, reason, projectSlug]
       properties:
         principal:
           type: string
@@ -3230,6 +3230,9 @@ components:
           type: [string, "null"]
         reason:
           type: string
+        projectSlug:
+          description: "The slug of the project, when the principal is one."
+          type: [string, "null"]
     Refused1:
       type: object
       required: [principal, application, environment, deployedVersion, reason]

@@ -817,6 +817,8 @@ type Refused struct {
 	Application     *string `json:"application"`
 	DeployedVersion *string `json:"deployedVersion"`
 	Reason          string  `json:"reason"`
+	// The slug of the project, when the principal is one.
+	ProjectSlug *string `json:"projectSlug"`
 }
 
 // Refused1 is the document's schema.

@@ -165,6 +165,10 @@ func TestAReleaseWhoseEgressFileIsMalformedIsListedRefusedOnce(t *testing.T) {
 		!strings.Contains(r.Reason, "http://example.com") || !strings.HasPrefix(r.Reason, ".config/qits/egress.yml of "+app+"@"+version) {
 		t.Fatalf("refused %+v", r)
 	}
+	shown, err := s.Shown(ctx, "")
+	if err != nil || len(shown.Refused) != 1 || shown.Refused[0].ProjectSlug != nil {
+		t.Fatalf("an application's refusal names no project: %+v, %v", shown.Refused, err)
+	}
 }
 
 func TestAReleaseWithNoEgressFileGrantsNothingAndRefusesNothing(t *testing.T) {
@@ -426,6 +430,11 @@ func TestAReaderSeesTheGrantsOfOnePrincipal(t *testing.T) {
 		for _, r := range got.Routes {
 			if r.Principal != "project:"+projectA || *r.ProjectSlug != "alpha" {
 				t.Errorf("%q: %+v", principal, r)
+			}
+		}
+		for _, r := range got.Refused {
+			if r.Principal != "project:"+projectB || r.ProjectSlug == nil || *r.ProjectSlug != "beta" {
+				t.Errorf("%q: refused %+v", principal, r)
 			}
 		}
 	}
