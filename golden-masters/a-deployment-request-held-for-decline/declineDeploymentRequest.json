@@ -11,7 +11,7 @@
     "priority": null,
     "repoId": "contract-app-00000001",
     "repositoryName": "contract-app-00000001",
-    "projectSlug": null,
+    "projectSlug": "contract-project",
     "qualityGate": "UNMET",
     "gateDetail": "declined by an-operator: the change is wrong",
     "deploymentId": null,

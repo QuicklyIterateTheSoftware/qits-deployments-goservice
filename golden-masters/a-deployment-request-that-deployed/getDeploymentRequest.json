@@ -11,7 +11,7 @@
     "priority": null,
     "repoId": "contract-app-00000001",
     "repositoryName": "contract-app-00000001",
-    "projectSlug": null,
+    "projectSlug": "contract-project",
     "qualityGate": "MET",
     "gateDetail": null,
     "deploymentId": "00000000-0000-4000-8000-000000000003",
