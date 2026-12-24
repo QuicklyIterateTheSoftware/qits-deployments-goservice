@@ -458,7 +458,7 @@ func TestRollback(t *testing.T) {
 		old := h.served("qits-x", "1.0.0")
 		_ = old
 		h.seedDeployment(depSeed{app: "qits-x", status: "FAILED", version: "1.0.1"})
-		h.seedDeployment(depSeed{app: "qits-x", status: "DECOMMISSIONED", version: "1.0.2"})
+		h.seedDeployment(depSeed{app: "qits-x", status: "DECOMMISSIONED", version: "1.0.2", container: "dev-qits-x"})
 		if _, err := h.pool.Exec(h.ctx, "UPDATE pd_deployment SET status = 'DECOMMISSIONED' WHERE id = $1", old.ID); err != nil {
 			t.Fatal(err)
 		}
@@ -551,8 +551,8 @@ func TestRollback(t *testing.T) {
 	t.Run("a version served only before a retirement is no rollback target", func(t *testing.T) {
 		h := newHarness(t)
 		t0 := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
-		h.seedDeployment(depSeed{app: "qits-x", status: "DECOMMISSIONED", version: "1.0.0", created: t0})
-		h.seedDeployment(depSeed{app: "qits-x", status: "DECOMMISSIONED", version: "1.1.0", created: t0.Add(30 * time.Minute)})
+		h.seedDeployment(depSeed{app: "qits-x", status: "DECOMMISSIONED", version: "1.0.0", container: "dev-qits-x", created: t0})
+		h.seedDeployment(depSeed{app: "qits-x", status: "DECOMMISSIONED", version: "1.1.0", container: "dev-qits-x", created: t0.Add(30 * time.Minute)})
 		if err := h.q.InsertDecommission(h.ctx, store.InsertDecommissionParams{
 			ID: ids.New().String(), ApplicationName: "qits-x", EnvironmentID: &h.env.ID, DecommissionedAt: t0.Add(10 * time.Minute),
 			Repositories: []byte(`[]`), PurgeOutcome: "PURGED",

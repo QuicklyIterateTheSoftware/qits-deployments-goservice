@@ -283,6 +283,9 @@ func (s *Service) ListPins(ctx context.Context) ([]PinDTO, error) {
 			if st != "ACTIVE" && st != "DECOMMISSIONED" {
 				continue
 			}
+			if st == "DECOMMISSIONED" && g[i].ContainerName == nil {
+				continue // it never ran, such as a release that was skipped for a retired application
+			}
 			tag := domain.ImageTag(g[i].Version, g[i].CommitSha)
 			if tag == "" || tag == activeTag {
 				continue

@@ -152,10 +152,10 @@ func TestEnvironmentsServicesSettingsClaimsAndPins(t *testing.T) {
 	// 6. Seed deployments + resources and verify /deployments, /pins, /claims/databases, /claims/idp-clients
 	now := time.Now().UTC()
 	_, err := pool.Exec(context.Background(), `
-		INSERT INTO pd_deployment (id, application_name, environment_id, version, status, created_at)
+		INSERT INTO pd_deployment (id, application_name, environment_id, version, status, created_at, container_name)
 		VALUES
-			('dep-1', 'qits-demo', $1, '2026.1219.100000', 'DECOMMISSIONED', $2),
-			('dep-2', 'qits-demo', $1, '2026.1220.100000', 'ACTIVE', $2)
+			('dep-1', 'qits-demo', $1, '2026.1219.100000', 'DECOMMISSIONED', $2, 'dev-qits-demo'),
+			('dep-2', 'qits-demo', $1, '2026.1220.100000', 'ACTIVE', $2, 'dev-qits-demo')
 	`, devID, now)
 	if err != nil {
 		t.Fatal(err)

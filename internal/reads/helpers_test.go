@@ -99,6 +99,10 @@ func deploy(t *testing.T, s *Service, d dep) string {
 	if created.IsZero() {
 		created = time.Now().UTC()
 	}
+	if d.container == nil && d.status == "DECOMMISSIONED" {
+		ran := "dev-" + d.app // it served once
+		d.container = &ran
+	}
 	if _, err := store.New(s.Pool).InsertDeployment(context.Background(), store.InsertDeploymentParams{
 		ID: id, ApplicationName: d.app, EnvironmentID: d.envID, Status: d.status, Version: d.version, CommitSha: d.sha,
 		ContainerName: d.container, Detail: d.detail, FinishedAt: d.finished, RetiredSettings: d.retired,

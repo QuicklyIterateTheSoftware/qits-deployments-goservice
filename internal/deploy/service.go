@@ -597,6 +597,11 @@ func (e *Engine) processRelease(ctx context.Context, in ReleaseInput) {
 			return
 		}
 	}
+	mainTiers, unknown := e.skipRetired(ctx, in, appName, "", parsed, commitSha, tiers)
+	if unknown != "" {
+		e.wait(ctx, in, waited, unknown)
+		return
+	}
 	variants := e.readVariants(ctx, in, appName, parsed, parsed.Variants)
 	if e.holdForVariants(ctx, in, appName, tiers, variants, waited) {
 		return
@@ -605,7 +610,7 @@ func (e *Engine) processRelease(ctx context.Context, in ReleaseInput) {
 		e.log().Warn("a release is not deployed", "application", appName, "version", in.Version, "why", noEnvironment)
 		return
 	}
-	if len(in.state.left("", tiers)) > 0 && !e.deployMain(ctx, in, waited, appName, tiers, parsed, commitSha) {
+	if len(in.state.left("", mainTiers)) > 0 && !e.deployMain(ctx, in, waited, appName, mainTiers, parsed, commitSha) {
 		return
 	}
 	e.deployVariants(ctx, in, appName, tiers, variants, nil)
@@ -693,6 +698,8 @@ func (e *Engine) queueForTier(ctx context.Context, in ReleaseInput, appName stri
 		// Never QUEUED: a restart would deploy it.
 		status, detail, finishedAt = "FAILED", &refused, &now
 	}
+	holdWhy := in.state.holds[place{variant, tier.ID}]
+	hold := in.DeployHold || holdWhy != "" && refused == ""
 
 	err := domain.InTx(ctx, e.Pool, func(tx pgx.Tx) error {
 		q := store.New(tx)
@@ -716,7 +723,7 @@ func (e *Engine) queueForTier(ctx context.Context, in ReleaseInput, appName stri
 		var settledAt *time.Time
 		pendingHold := false
 
-		if in.DeployHold {
+		if hold {
 			if approved, err := q.FindApprovedDeploymentRequest(ctx, store.FindApprovedDeploymentRequestParams{
 				ApplicationName: appName,
 				EnvironmentID:   &tier.ID,
@@ -732,7 +739,10 @@ func (e *Engine) queueForTier(ctx context.Context, in ReleaseInput, appName stri
 			} else {
 				gate = "UNMET"
 				d := "held for manual deployment"
-				if in.ReleaseRequestQualifiedID != nil {
+				switch {
+				case holdWhy != "":
+					d = holdWhy
+				case in.ReleaseRequestQualifiedID != nil:
 					d = "held for manual deployment on " + *in.ReleaseRequestQualifiedID
 				}
 				gateDetail = &d
@@ -812,7 +822,7 @@ func (e *Engine) queueForTier(ctx context.Context, in ReleaseInput, appName stri
 			GateSettledAt:             settledAt,
 			Priority:                  in.Priority,
 			Variant:                   strPtrOrNil(variant),
-			DeployHold:                in.DeployHold,
+			DeployHold:                hold,
 			ReleaseRequestQualifiedID: in.ReleaseRequestQualifiedID,
 			DeclaredVariants:          declVariants,
 			RepoName:                  strPtrOrNil(in.Repo.RepoName),
@@ -840,7 +850,7 @@ func (e *Engine) queueForTier(ctx context.Context, in ReleaseInput, appName stri
 			Version:         in.Version,
 		})
 	}
-	if in.DeployHold || queued {
+	if hold || queued {
 		e.HoldIssues.Nudge()
 	}
 	return depID, queued, nil

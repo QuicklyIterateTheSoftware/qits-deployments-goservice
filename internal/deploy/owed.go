@@ -48,6 +48,7 @@ type storing struct {
 type releaseState struct {
 	done     map[place]bool // stored by this process
 	open     map[place]*storing
+	holds    map[place]string                 // why a person must approve it, although the release asks for no hold
 	recorded []store.ListRequestsOfReleaseRow // read from the tables, for an owed release
 
 	replayed   bool // an earlier process had it
@@ -115,6 +116,13 @@ func (st *releaseState) opened(p place) *storing {
 		st.open[p] = &storing{requestID: ids.New().String(), deploymentID: ids.New().String()}
 	}
 	return st.open[p]
+}
+
+func (st *releaseState) holdFor(p place, why string) {
+	if st.holds == nil {
+		st.holds = map[place]string{}
+	}
+	st.holds[p] = why
 }
 
 func (st *releaseState) finished(p place) {
