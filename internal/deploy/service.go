@@ -131,6 +131,11 @@ type specRetry struct {
 	heldRows []string
 	firstAt  time.Time
 	attempts int
+	// forVariant: the main file answered and a variant's did not.
+	forVariant bool
+	// variants are the only ones that wait, by name, since the main application was dealt with; nil
+	// is the whole release.
+	variants []string
 }
 
 // Engine is the single-worker deployment orchestrator matching DeployService.java.
@@ -465,6 +470,19 @@ func (e *Engine) HandleSoftwareRelease(ctx context.Context, eventID string, p bu
 
 // AnnounceDurably records pd_owed_release first (for bus events), then queues onto the worker.
 func (e *Engine) AnnounceDurably(ctx context.Context, in ReleaseInput) error {
+	in, err := e.accept(ctx, in)
+	if err != nil {
+		return err
+	}
+	e.Enqueue(func(wctx context.Context) {
+		e.processRelease(wctx, in, nil)
+		e.discharge(wctx, in)
+	})
+	return nil
+}
+
+// accept records that this process owes the release.
+func (e *Engine) accept(ctx context.Context, in ReleaseInput) (ReleaseInput, error) {
 	now := time.Now().UTC()
 	row, err := store.New(e.Pool).UpsertOwedRelease(ctx, store.UpsertOwedReleaseParams{
 		ID:                        ids.New().String(),
@@ -484,22 +502,25 @@ func (e *Engine) AnnounceDurably(ctx context.Context, in ReleaseInput) error {
 		ReleaseRequestQualifiedID: in.ReleaseRequestQualifiedID,
 	})
 	if err != nil {
-		return err
+		return in, err
 	}
 	in.OwedID = row.ID
-	e.Enqueue(func(wctx context.Context) {
-		e.processRelease(wctx, in, nil)
-		if in.OwedID != "" && !e.isHeldOnSpec(in.ApplicationName) {
-			settled := time.Now().UTC()
-			outcome := "DISCHARGED"
-			_ = store.New(e.Pool).SettleOwedRelease(wctx, store.SettleOwedReleaseParams{
-				ID:        in.OwedID,
-				SettledAt: &settled,
-				Outcome:   &outcome,
-			})
-		}
+	return in, nil
+}
+
+// discharge settles an owed release that was dealt with, unless it is held. A process that is being
+// stopped settles nothing: its context has ended.
+func (e *Engine) discharge(ctx context.Context, in ReleaseInput) {
+	if in.OwedID == "" || e.isHeldOnSpec(in.ApplicationName) {
+		return
+	}
+	settled := time.Now().UTC()
+	outcome := "DISCHARGED"
+	_ = store.New(e.Pool).SettleOwedRelease(ctx, store.SettleOwedReleaseParams{
+		ID:        in.OwedID,
+		SettledAt: &settled,
+		Outcome:   &outcome,
 	})
-	return nil
 }
 
 func (e *Engine) isHeldOnSpec(releasedName string) bool {
@@ -509,10 +530,23 @@ func (e *Engine) isHeldOnSpec(releasedName string) bool {
 	return ok
 }
 
-func (e *Engine) processRelease(ctx context.Context, in ReleaseInput, heldRows []string) {
+func (e *Engine) holdOnSpec(r *specRetry) {
 	e.retryMu.Lock()
-	delete(e.specRetries, in.ApplicationName)
+	e.specRetries[r.input.ApplicationName] = r
 	e.retryMu.Unlock()
+}
+
+// takeSpecHold ends the hold of a released name and returns it, or nil.
+func (e *Engine) takeSpecHold(releasedName string) *specRetry {
+	e.retryMu.Lock()
+	defer e.retryMu.Unlock()
+	held := e.specRetries[releasedName]
+	delete(e.specRetries, releasedName)
+	return held
+}
+
+func (e *Engine) processRelease(ctx context.Context, in ReleaseInput, heldRows []string) {
+	waited := e.takeSpecHold(in.ApplicationName)
 
 	var parsed spec.Spec
 	declared := false
@@ -520,9 +554,7 @@ func (e *Engine) processRelease(ctx context.Context, in ReleaseInput, heldRows [
 	if e.GitHost != nil {
 		blob, err := e.GitHost.ReadBlob(ctx, in.Repo, "refs/tags/"+in.Version, ".config/qits/deployments.yml")
 		if err != nil {
-			var be *peers.BlobError
-			retryable := errors.As(err, &be) && be.Retryable
-			e.recordUnreadableSpec(ctx, in, err.Error(), retryable)
+			e.recordUnreadableSpec(ctx, in, err.Error(), mayAnswerLater(err))
 			return
 		}
 		if blob.Found {
@@ -547,6 +579,10 @@ func (e *Engine) processRelease(ctx context.Context, in ReleaseInput, heldRows [
 	}
 
 	appName := hostclaims.ApplicationName(in.ApplicationName, parsed)
+	variants := e.readVariants(ctx, in, appName, parsed, parsed.Variants)
+	if e.holdForVariants(ctx, in, appName, variants, waited) {
+		return
+	}
 	if e.Egress != nil {
 		e.Egress.Record(ctx, in.Repo, appName, in.Version, "")
 	}
@@ -594,40 +630,7 @@ func (e *Engine) processRelease(ctx context.Context, in ReleaseInput, heldRows [
 			e.deployInTier(ctx, in, appName, tier, parsed, commitSha, "")
 		}
 	}
-	// Process declared variants after main.
-	for _, variant := range parsed.Variants {
-		if e.GitHost == nil {
-			continue
-		}
-		vPath := ".config/qits/deployments." + variant + ".yml"
-		vBlob, err := e.GitHost.ReadBlob(ctx, in.Repo, "refs/tags/"+in.Version, vPath)
-		if err != nil || !vBlob.Found {
-			continue
-		}
-		vSpec, pErr := spec.ParseVariant(vBlob.Content, vPath+" of "+in.ApplicationName)
-		if pErr != nil {
-			continue
-		}
-		vApp := hostclaims.ApplicationName(appName+"-"+variant, vSpec)
-		vSpec.Image = imageOfVariant(vSpec, parsed, appName)
-		if err := e.checkRepositoryBinding(ctx, vApp, appName, vSpec, in.Repo, vPath+" of "+appName+"@"+in.Version); err != nil {
-			if stopping(ctx) {
-				return
-			}
-			e.refuseInTiers(ctx, in, vApp, tiers, vSpec, vBlob.CommitSha, variant, "[variant "+variant+" unusable: "+err.Error()+"]")
-			continue
-		}
-		if e.Egress != nil {
-			e.Egress.Record(ctx, in.Repo, vApp, in.Version, variant)
-		}
-		if e.PublicClaims != nil {
-			e.PublicClaims.Record(ctx, in.Repo, vApp, in.Version, variant)
-		}
-		e.recordEndpoints(ctx, in.Repo, vApp, in.Version, variant, vSpec)
-		for _, tier := range tiers {
-			e.deployInTier(ctx, in, vApp, tier, vSpec, vBlob.CommitSha, variant)
-		}
-	}
+	e.deployVariants(ctx, in, appName, tiers, variants, nil)
 }
 
 // recordEndpoints reads the endpoints.yml of a release beside its deployments.yml, which is s.
@@ -1434,7 +1437,12 @@ func (e *Engine) RetrySpecReads(ctx context.Context) {
 	e.retryMu.Unlock()
 
 	for _, it := range items {
-		if time.Since(it.firstAt) > SpecRetryDeadline {
+		if len(it.variants) > 0 {
+			e.deployOwedVariants(ctx, it.input, it.variants, it.variants)
+			e.discharge(ctx, it.input)
+			continue
+		}
+		if !it.forVariant && time.Since(it.firstAt) > SpecRetryDeadline {
 			e.retryMu.Lock()
 			delete(e.specRetries, it.input.ApplicationName)
 			e.retryMu.Unlock()
@@ -1447,6 +1455,7 @@ func (e *Engine) RetrySpecReads(ctx context.Context) {
 			continue
 		}
 		e.processRelease(ctx, it.input, it.heldRows)
+		e.discharge(ctx, it.input)
 	}
 }
 
@@ -1459,6 +1468,19 @@ func (e *Engine) OwedReleaseSweep(ctx context.Context) {
 	}
 	now := time.Now().UTC()
 	for _, o := range orphans {
+		in := ReleaseInput{
+			EventID:                   o.EventID,
+			RunID:                     o.RunID,
+			Repo:                      peers.RepositoryRef{RepoID: deref(o.RepoID), ProjectID: deref(o.ProjectID), RepoName: deref(o.RepoName)},
+			ApplicationName:           o.ApplicationName,
+			Version:                   o.Version,
+			PackageName:               o.PackageName,
+			Priority:                  o.Priority,
+			DeployHold:                o.DeployHold,
+			ReleaseRequestQualifiedID: o.ReleaseRequestQualifiedID,
+			CausationID:               o.CausationID,
+			Door:                      DoorReleaseEvent,
+		}
 		if o.Attempts >= MaxOwedAttempts {
 			out := "EXHAUSTED"
 			_ = q.SettleOwedRelease(ctx, store.SettleOwedReleaseParams{ID: o.ID, SettledAt: &now, Outcome: &out})
@@ -1472,6 +1494,24 @@ func (e *Engine) OwedReleaseSweep(ctx context.Context) {
 		})
 		if total > 0 && decided > 0 {
 			out := "ALREADY_REQUESTED"
+			owed, err := e.variantsWithoutRequest(ctx, o)
+			if err != nil {
+				continue // the next sweep asks again
+			}
+			if len(owed) > 0 {
+				tip, err := e.Tips.IsTip(ctx, o.ApplicationName, o.Version)
+				if err != nil {
+					continue
+				}
+				if tip {
+					if in, err = e.accept(ctx, in); err == nil {
+						e.deployOwedVariants(ctx, in, owed, nil)
+						e.discharge(ctx, in)
+					}
+					continue
+				}
+				out = "SUPERSEDED"
+			}
 			_ = q.SettleOwedRelease(ctx, store.SettleOwedReleaseParams{ID: o.ID, SettledAt: &now, Outcome: &out})
 			continue
 		}
@@ -1486,19 +1526,7 @@ func (e *Engine) OwedReleaseSweep(ctx context.Context) {
 			_ = q.SettleOwedRelease(ctx, store.SettleOwedReleaseParams{ID: o.ID, SettledAt: &now, Outcome: &out})
 			continue
 		}
-		_ = e.AnnounceDurably(ctx, ReleaseInput{
-			EventID:                   o.EventID,
-			RunID:                     o.RunID,
-			Repo:                      peers.RepositoryRef{RepoID: deref(o.RepoID), ProjectID: deref(o.ProjectID), RepoName: deref(o.RepoName)},
-			ApplicationName:           o.ApplicationName,
-			Version:                   o.Version,
-			PackageName:               o.PackageName,
-			Priority:                  o.Priority,
-			DeployHold:                o.DeployHold,
-			ReleaseRequestQualifiedID: o.ReleaseRequestQualifiedID,
-			CausationID:               o.CausationID,
-			Door:                      DoorReleaseEvent,
-		})
+		_ = e.AnnounceDurably(ctx, in)
 	}
 }
 
@@ -2106,13 +2134,18 @@ func (e *Engine) recordUnreadableSpec(ctx context.Context, in ReleaseInput, msg 
 		return
 	}
 	tiers, _ := e.designatedTiers(ctx)
+	rows := e.recordHeldRows(ctx, in, in.ApplicationName, tiers, "[deployment spec unreadable: "+msg+"]")
+	e.holdOnSpec(&specRetry{input: in, heldRows: rows, firstAt: time.Now().UTC(), attempts: 1})
+}
+
+// recordHeldRows records in each tier that an application waits for a file of its release.
+func (e *Engine) recordHeldRows(ctx context.Context, in ReleaseInput, appName string, tiers []store.PdEnvironment, detail string) []string {
 	var heldIDs []string
 	now := time.Now().UTC()
-	detail := "[deployment spec unreadable: " + msg + "]"
 	for _, t := range tiers {
 		id := ids.New().String()
 		_, err := store.New(e.Pool).InsertDeployment(ctx, store.InsertDeploymentParams{
-			ID: id, ApplicationName: in.ApplicationName, EnvironmentID: &t.ID,
+			ID: id, ApplicationName: appName, EnvironmentID: &t.ID,
 			RunID: in.RunID, Status: "SPEC_UNREADABLE", Detail: &detail,
 			CreatedAt: now, CausationID: in.CausationID, Version: &in.Version,
 		})
@@ -2120,9 +2153,7 @@ func (e *Engine) recordUnreadableSpec(ctx context.Context, in ReleaseInput, msg 
 			heldIDs = append(heldIDs, id)
 		}
 	}
-	e.retryMu.Lock()
-	e.specRetries[in.ApplicationName] = &specRetry{input: in, heldRows: heldIDs, firstAt: now, attempts: 1}
-	e.retryMu.Unlock()
+	return heldIDs
 }
 
 func (e *Engine) recordRefusedRequest(ctx context.Context, in ReleaseInput, appName, reason string) {

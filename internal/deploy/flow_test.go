@@ -793,18 +793,6 @@ func TestVariants(t *testing.T) {
 			t.Fatalf("pulled %v", got)
 		}
 	})
-	t.Run("a broken or missing variant file never stops the main deployment", func(t *testing.T) {
-		h := newHarness(t)
-		h.spec("1.0.0", "routes: /edge\nvariants: broken,missing\n")
-		h.git.file("1.0.0", ".config/qits/deployments.broken.yml", "nonsense line\n", "sha-v")
-		h.announce(rel{app: "qits-edge", version: "1.0.0"})
-		if d := h.deployments("qits-edge"); len(d) != 1 || d[0].Status != "ACTIVE" {
-			t.Fatalf("main %+v", d)
-		}
-		if len(h.deployments("qits-edge-broken")) != 0 || len(h.deployments("qits-edge-missing")) != 0 {
-			t.Fatal("no variant rows expected")
-		}
-	})
 }
 
 func TestUnreadableSpecs(t *testing.T) {
