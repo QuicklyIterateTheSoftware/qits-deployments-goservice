@@ -179,6 +179,8 @@ func (s *Service) environmentApplications(ctx context.Context, q *store.Queries,
 		apps = append(apps, ApplicationDTO{
 			ID:              domain.ApplicationKeyOf(&envID, l.ServiceName),
 			RepoID:          l.ServiceName,
+			RepositoryName:  nil,
+			ProjectSlug:     nil, // nameRepositories fills both
 			Name:            l.ServiceName,
 			EnvironmentID:   &envID,
 			EnvironmentName: &envName,
@@ -708,6 +710,8 @@ func (s *Service) AllApplications(ctx context.Context) ([]ApplicationDTO, error)
 			out = append(out, ApplicationDTO{
 				ID:              domain.ApplicationKeyOf(nil, svc.Name),
 				RepoID:          svc.Name,
+				RepositoryName:  nil,
+				ProjectSlug:     nil, // nameRepositories fills both
 				Name:            svc.Name,
 				EnvironmentID:   nil,
 				EnvironmentName: nil,
@@ -728,6 +732,8 @@ func (s *Service) AllApplications(ctx context.Context) ([]ApplicationDTO, error)
 			out = append(out, ApplicationDTO{
 				ID:              domain.ApplicationKeyOf(&eidCopy, svc.Name),
 				RepoID:          svc.Name,
+				RepositoryName:  nil,
+				ProjectSlug:     nil, // nameRepositories fills both
 				Name:            svc.Name,
 				EnvironmentID:   &eidCopy,
 				EnvironmentName: enPtr,
