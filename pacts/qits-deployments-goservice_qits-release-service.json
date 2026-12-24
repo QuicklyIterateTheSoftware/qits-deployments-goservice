@@ -24,6 +24,7 @@
           "name": "a released request whose deploy is held for a ticket",
           "params": {
             "projectId": "00000000-0000-4000-8000-000000000001",
+            "qualifiedId": "csa-rr-1",
             "repoId": "00000000-0000-4000-8000-000000000002",
             "requestId": "csa-rr-1"
           }
@@ -113,6 +114,7 @@
           "name": "a released request whose deploy is held for a ticket",
           "params": {
             "projectId": "00000000-0000-4000-8000-000000000001",
+            "qualifiedId": "csa-rr-1",
             "repoId": "00000000-0000-4000-8000-000000000002",
             "requestId": "csa-rr-1"
           }
