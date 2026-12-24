@@ -90,9 +90,10 @@ func projectsPact(t *testing.T) contracts.ConsumerPact {
 	)
 }
 
-// githostPact is what the service reads of the githost: a project's wrapper, found
-// by joining its id with the project's repositories, a repository's name, and the
-// files a repository declares, by its name and by its id.
+// githostPact is what the service reads of the githost: the name of a project's
+// wrapper, and the files a repository declares, by the project's slug and the
+// repository's name. A release that names no repository or no project is still read
+// by the repository's id, and no recording asks for a missing file by the slug.
 func githostPact(t *testing.T) contracts.ConsumerPact {
 	gm := contracts.MustReadGoldenMasters(t, githostgoldenmasters.FS, "qits-githost-goservice")
 	client := func(base string) *peers.GitHostClient {
@@ -100,6 +101,9 @@ func githostPact(t *testing.T) contracts.ConsumerPact {
 	}
 	named := func(op contracts.Operation) peers.RepositoryRef {
 		return peers.RepositoryRef{RepoID: op.Params["repositoryId"], ProjectID: op.Params["projectId"], RepoName: op.Params["repoName"]}
+	}
+	slugNamed := func(op contracts.Operation) peers.RepositoryRef {
+		return peers.RepositoryRef{ProjectID: op.Params["projectSlug"], RepoName: op.Params["repoName"]}
 	}
 	byID := func(op contracts.Operation) peers.RepositoryRef {
 		return peers.RepositoryRef{RepoID: op.Params["repositoryId"]}
@@ -122,36 +126,23 @@ func githostPact(t *testing.T) contracts.ConsumerPact {
 		return row
 	}
 	const declared, undeclared = "a repository declaring its deployments", "a repository declaring no deployments"
+	const bySlug = "a repository with files on main, asked for by its name"
 	return gm.Pact(t, pactConsumer, nil,
 		contracts.GoldenRow{
 			Trigger:     egressPoll,
-			State:       "a project with a wrapper repository",
+			State:       "a project with a wrapper repository, asked for by its slug",
 			OperationID: "listProjectRepositoryRecords",
 			Client:      "internal/peers.GitHostClient.ProjectWrapper",
-			Consumes:    []string{"wrapper.repositoryId", "entries[].repository.id", "entries[].repository.name"},
+			Consumes:    []string{"wrapper.repositoryName"},
 			Call: func(ctx context.Context, base string, op contracts.Operation) error {
-				w, err := client(base).ProjectWrapper(ctx, op.Params["projectId"])
-				if err == nil && w.WrapperRepoID != op.Params["wrapperRepositoryId"] {
-					err = fmt.Errorf("the wrapper reads %+v", w)
+				w, err := client(base).ProjectWrapper(ctx, op.Params["projectSlug"])
+				if err == nil && w == "" {
+					err = errors.New("the project has no wrapper")
 				}
 				return err
 			},
 		},
-		contracts.GoldenRow{
-			Trigger:     egressPoll,
-			State:       "a project with repository rows",
-			OperationID: "getRepositoryRecord",
-			Client:      "internal/peers.GitHostClient.RepositoryName",
-			Consumes:    []string{"repository.name"},
-			Call: func(ctx context.Context, base string, op contracts.Operation) error {
-				name, err := client(base).RepositoryName(ctx, op.Params["repositoryId"])
-				if err == nil && name == "" {
-					err = errors.New("the repository has no name")
-				}
-				return err
-			},
-		},
-		blob(appReleased, declared, "getBlob", named, true),
+		blob(appReleased, bySlug, "getBlob", slugNamed, true),
 		blob(appReleased, undeclared, "getBlob", named, false),
 		blob(appReleased, declared, "getBlobById", byID, true),
 		blob(appReleased, undeclared, "getBlobById", byID, false),

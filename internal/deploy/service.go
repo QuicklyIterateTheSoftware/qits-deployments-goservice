@@ -217,6 +217,10 @@ func NewEngine(e *Engine) *Engine {
 	if e.ProjectDirectory == nil {
 		e.ProjectDirectory = &projects.Directory{Pool: e.Pool, Slugs: e.ProjectSlugs}
 	}
+	// The one client is shared with what records a release's other files.
+	if e.GitHost != nil && e.GitHost.SlugOf == nil {
+		e.GitHost.SlugOf = e.ProjectDirectory.SlugOf
+	}
 	if e.HostClaims != nil && e.HostClaims.Projects == nil {
 		e.HostClaims.Projects = e.ProjectDirectory
 	}

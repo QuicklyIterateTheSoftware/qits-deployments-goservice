@@ -1,8 +1,10 @@
 package peers
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -27,7 +29,7 @@ type BlobResult struct {
 	CommitSha string
 }
 
-// RepositoryRef identifies a repository either by (projectId, repoName) or by repoId alone.
+// RepositoryRef identifies a repository either by its project (slug or id) and name, or by repoId alone.
 type RepositoryRef struct {
 	RepoID    string
 	ProjectID string
@@ -41,6 +43,9 @@ type GitHostClient struct {
 	Tokens      TokenSource
 	HTTP        *http.Client
 	Log         *slog.Logger
+	// SlugOf is the slug of a project given by its id, or "" when it is not known or none was given.
+	// Without it a project is named as it came.
+	SlugOf func(ctx context.Context, project string) string
 }
 
 func (c *GitHostClient) httpClient() *http.Client {
@@ -62,7 +67,7 @@ func (c *GitHostClient) bearer(ctx context.Context) (string, error) {
 }
 
 // ReadBlob fetches path at rev (e.g. "refs/tags/<ver>" or "refs/heads/main").
-// Uses name-addressed path when ProjectID and RepoName are both present, else id-addressed,
+// The project is named by its slug where SlugOf knows it. Uses name-addressed path when ProjectID and RepoName are both present, else id-addressed,
 // with NO 404 fallback between them (qits-883).
 func (c *GitHostClient) ReadBlob(ctx context.Context, ref RepositoryRef, rev, path string) (BlobResult, error) {
 	if strings.TrimSpace(c.BaseURL) == "" {
@@ -74,7 +79,11 @@ func (c *GitHostClient) ReadBlob(ctx context.Context, ref RepositoryRef, rev, pa
 	}
 	var address string
 	if strings.TrimSpace(ref.ProjectID) != "" && strings.TrimSpace(ref.RepoName) != "" {
-		address = url.PathEscape(ref.ProjectID) + "/" + url.PathEscape(ref.RepoName)
+		project := ref.ProjectID
+		if c.SlugOf != nil {
+			project = cmp.Or(c.SlugOf(ctx, project), project)
+		}
+		address = url.PathEscape(project) + "/" + url.PathEscape(ref.RepoName)
 	} else {
 		address = url.PathEscape(ref.RepoID)
 	}
@@ -124,99 +133,77 @@ func (c *GitHostClient) ReadBlob(ctx context.Context, ref RepositoryRef, rev, pa
 	}
 }
 
-// ProjectWrapperInfo holds a project's wrapper repository ID and optional name.
-type ProjectWrapperInfo struct {
-	WrapperRepoID string
-	WrapperName   string
-}
+// ErrNoRepositories is the answer for a project that the git host has no repository of. It answers a
+// project that it does not know the same way, so this never says that the project has no wrapper.
+var ErrNoRepositories = errors.New("the githost has no repository of the project")
 
-// ProjectWrapper fetches GET /githost/api/projects/{projectId}/repositories. A project without a
-// wrapper is answered "wrapper": null; an answer without the field is an error.
-func (c *GitHostClient) ProjectWrapper(ctx context.Context, projectID string) (ProjectWrapperInfo, error) {
+// wrapperArchetype is the archetype of a project's wrapper repository, which no other one has.
+const wrapperArchetype = "PROJECT"
+
+// ProjectWrapper is the name of a project's wrapper repository, by GET
+// /githost/api/projects/{project}/repositories, or "" for a project whose repositories have no wrapper
+// among them ("wrapper": null). project is its slug, or its id. An answer without the field, a wrapper
+// without a name and a project without repositories (ErrNoRepositories) are errors.
+func (c *GitHostClient) ProjectWrapper(ctx context.Context, project string) (string, error) {
 	tok, err := c.bearer(ctx)
 	if err != nil {
-		return ProjectWrapperInfo{}, err
+		return "", err
 	}
-	target := strings.TrimRight(c.BaseURL, "/") + "/githost/api/projects/" + url.PathEscape(projectID) + "/repositories"
+	target := strings.TrimRight(c.BaseURL, "/") + "/githost/api/projects/" + url.PathEscape(project) + "/repositories"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
-		return ProjectWrapperInfo{}, err
+		return "", err
 	}
 	req.Header.Set("Authorization", "Bearer "+tok)
 	req.Header.Set("Accept", "application/json")
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
-		return ProjectWrapperInfo{}, err
+		return "", err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return ProjectWrapperInfo{}, fmt.Errorf("githost repositories answered %d", resp.StatusCode)
+		return "", fmt.Errorf("githost repositories answered %d", resp.StatusCode)
 	}
 	var payload struct {
 		Wrapper json.RawMessage `json:"wrapper"`
 		Entries []struct {
 			Repository struct {
-				ID   string `json:"id"`
-				Name string `json:"name"`
+				Name      string `json:"name"`
+				Archetype string `json:"archetype"`
 			} `json:"repository"`
 		} `json:"entries"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
-		return ProjectWrapperInfo{}, err
+		return "", err
 	}
 	if payload.Wrapper == nil {
-		return ProjectWrapperInfo{}, fmt.Errorf("githost repositories answered without its wrapper")
+		return "", errors.New("githost repositories answered without its wrapper")
 	}
-	var wrapper struct {
-		RepositoryID string `json:"repositoryId"`
+	var wrapper *struct {
+		RepositoryName string `json:"repositoryName"`
 	}
 	if err := json.Unmarshal(payload.Wrapper, &wrapper); err != nil {
-		return ProjectWrapperInfo{}, err
+		return "", err
 	}
-	if wrapper.RepositoryID == "" {
-		return ProjectWrapperInfo{}, nil
-	}
-	info := ProjectWrapperInfo{WrapperRepoID: wrapper.RepositoryID}
-	for _, e := range payload.Entries {
-		if e.Repository.ID == info.WrapperRepoID && e.Repository.Name != "" {
-			info.WrapperName = e.Repository.Name
-			break
+	if wrapper == nil {
+		if len(payload.Entries) == 0 {
+			return "", ErrNoRepositories
 		}
-	}
-	return info, nil
-}
-
-// RepositoryName fetches GET /githost/api/repository-records/{repoId}.
-func (c *GitHostClient) RepositoryName(ctx context.Context, repoID string) (string, error) {
-	tok, err := c.bearer(ctx)
-	if err != nil {
-		return "", err
-	}
-	target := strings.TrimRight(c.BaseURL, "/") + "/githost/api/repository-records/" + url.PathEscape(repoID)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Authorization", "Bearer "+tok)
-	req.Header.Set("Accept", "application/json")
-	resp, err := c.httpClient().Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNotFound {
 		return "", nil
 	}
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("githost repository-records answered %d", resp.StatusCode)
+	if name := strings.TrimSpace(wrapper.RepositoryName); name != "" {
+		return name, nil
 	}
-	var payload struct {
-		Repository struct {
-			Name string `json:"name"`
-		} `json:"repository"`
+	// A githost before 2026.1224.31924, which a rollback can bring back, names the wrapper in its row
+	// only. Several such rows do not say which one it is.
+	var rows, name = 0, ""
+	for _, e := range payload.Entries {
+		if e.Repository.Archetype == wrapperArchetype {
+			rows, name = rows+1, strings.TrimSpace(e.Repository.Name)
+		}
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
-		return "", err
+	if rows != 1 || name == "" {
+		return "", errors.New("githost repositories answered a wrapper without its name")
 	}
-	return strings.TrimSpace(payload.Repository.Name), nil
+	return name, nil
 }
