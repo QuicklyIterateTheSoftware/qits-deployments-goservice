@@ -1002,7 +1002,8 @@ var OpDecommissionApplication = apicall.Operation{ID: "decommissionApplication",
 type DecommissionApplicationCall struct{ isDecommissionApplicationCall apicall.Call }
 
 // ApplicationID is the path parameter applicationId. The application's name, qits-ci,
-// together with the environment.
+// together with the environment. A name that was never deployed is taken only as
+// <environment>:<name>, dev:qits-ci, without the parameter environment.
 func (c DecommissionApplicationCall) ApplicationID() string {
 	return c.isDecommissionApplicationCall.Text("path", "applicationId")
 }

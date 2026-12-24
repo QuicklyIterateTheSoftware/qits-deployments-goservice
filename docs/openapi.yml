@@ -59,7 +59,7 @@ paths:
         - "It takes the name after `retire` too. `qits deployments decommissions` shows every run."
         - "The deleted packages are gone for good. Run it only for an application nothing will deploy again."
         - "Calling it again retries a purge that failed; it deletes nothing a first run already deleted."
-        - "A name that the deployer never deployed is taken only as an id, <environmentId>:<name>, and with --repository."
+        - "A name that the deployer never deployed is taken only together with its environment's name, as --application dev:qits-stt, without --environment and with --repository."
         - "HTTP 400: not an application's name, or no --environment, or not a repository name. HTTP 404: no such application in that environment, or nothing was ever deployed for it. HTTP 409: it is still deployed, or a deployment of it is in flight. HTTP 502: retired, but qits-artifacts could not purge; call it again. Each is exit 1."
         examples:
         - "qits deployments decommission --application qits-stt --environment dev"
@@ -77,7 +77,8 @@ paths:
           - versions
       parameters:
       - name: applicationId
-        description: "The application's name, qits-ci, together with the environment."
+        description: "The application's name, qits-ci, together with the environment. A name that was\
+          \ never deployed is taken only as <environment>:<name>, dev:qits-ci, without the parameter environment."
         in: path
         required: true
         schema:
