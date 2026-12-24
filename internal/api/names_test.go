@@ -256,6 +256,14 @@ func TestTheRequestsOfAReleaseAreFoundByTheRepositorysName(t *testing.T) {
 	request("twin-a", twinA, "twin", projects["alpha"])
 	request("twin-b", twinB, "twin", projects["beta"])
 	request("old-app", "old", "old", projects["alpha"]) // from before the ids
+	renamed := ids.New().String()
+	request("renamed-app", renamed, "before", projects["alpha"])
+	request("ghost-app", ids.New().String(), "haunted", "ghost") // a project that no event told of
+	if _, err := q.UpsertOwedRelease(ctx, store.UpsertOwedReleaseParams{
+		ID: ids.New().String(), EventID: ids.New().String(), ApplicationName: "renamed-app", Version: "1", RepoID: &renamed, RepoName: &[]string{"after"}[0], AcceptedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
 
 	for _, c := range []struct {
 		query  string
@@ -274,6 +282,10 @@ func TestTheRequestsOfAReleaseAreFoundByTheRepositorysName(t *testing.T) {
 		{"repoId=twin", 409, nil, "alpha, beta"},
 		{"repoId=twin&projectId=beta", 200, []string{"twin-b"}, `"projectSlug":"beta"`},
 		{"repoId=" + twinA, 200, []string{"twin-a"}, ""},
+		{"repoId=after", 200, []string{"renamed-app"}, `"repositoryName":"after","projectSlug":"alpha"`},
+		{"repoId=after&projectId=alpha", 200, []string{"renamed-app"}, ""},
+		{"repoId=before", 200, nil, ""},
+		{"repoId=nobody&projectId=ghost", 200, nil, ""},
 		{"repoId=nobody", 200, nil, `"deploymentRequests":[]`},
 		{"repoId=nobody&projectId=idle", 200, nil, `"deploymentRequests":[]`},
 		// As before: beside a repository's id the project asks for all it has.

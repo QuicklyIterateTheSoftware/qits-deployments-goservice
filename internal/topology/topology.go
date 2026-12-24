@@ -138,11 +138,24 @@ func nameRepositories(ctx context.Context, q *store.Queries, apps []ApplicationD
 	if len(apps) == 0 {
 		return nil
 	}
-	deployed, err := q.ListApplicationRepositories(ctx)
-	if err != nil {
+	var places store.ListApplicationRepositoriesParams
+	for _, app := range apps {
+		environment := ""
+		if app.EnvironmentID != nil {
+			environment = *app.EnvironmentID
+		}
+		places.ApplicationNames = append(places.ApplicationNames, app.Name)
+		places.EnvironmentIds = append(places.EnvironmentIds, environment)
+	}
+	deployed, err := q.ListApplicationRepositories(ctx, places)
+	if err != nil || len(deployed) == 0 {
 		return err
 	}
-	repositories, err := q.Repositories(ctx)
+	repositoryIDs := make([]*string, len(deployed))
+	for i, r := range deployed {
+		repositoryIDs[i] = r.RepoID
+	}
+	repositories, err := q.Repositories(ctx, repositoryIDs...)
 	if err != nil {
 		return err
 	}
@@ -152,7 +165,7 @@ func nameRepositories(ctx context.Context, q *store.Queries, apps []ApplicationD
 	}
 	from := make(map[string]store.ListApplicationRepositoriesRow, len(deployed))
 	for _, r := range deployed {
-		from[domain.ApplicationKeyOf(r.EnvironmentID, r.ApplicationName)] = r
+		from[r.EnvironmentID+":"+r.ApplicationName] = r // as ApplicationKeyOf, of no environment too
 	}
 	for i := range apps {
 		r, ok := from[apps[i].ID]

@@ -1716,7 +1716,7 @@ func (e *Engine) ListRequests(ctx context.Context, envID, appName, projectID, re
 	}
 
 	out := make([]DeploymentRequestDTO, 0, len(rows))
-	names, err := requestNamesOf(ctx, q)
+	names, err := requestNamesOf(ctx, q, rows...)
 	if err != nil {
 		return nil, err
 	}
@@ -1747,7 +1747,7 @@ func (e *Engine) ListRequests(ctx context.Context, envID, appName, projectID, re
 // named by its slug or id, or in any for "". A name that no release brought here has none, which is
 // what a release that deploys nothing looks like too.
 func requestsOfRelease(ctx context.Context, q *store.Queries, project, repository, version string, includeVariants bool) ([]store.PdDeploymentRequest, error) {
-	known, err := q.Repositories(ctx)
+	named, err := q.RepositoriesNamed(ctx, repository)
 	if err != nil {
 		return nil, err
 	}
@@ -1757,11 +1757,9 @@ func requestsOfRelease(ctx context.Context, q *store.Queries, project, repositor
 	}
 	slugOf := func(project string) string { return cmp.Or(slugs[project], project) }
 	var ids, in []string
-	projectKnown := slugs[project] != ""
-	for _, r := range known {
+	for _, r := range named {
 		slug := slugOf(r.Project)
-		projectKnown = projectKnown || slug == project
-		if r.Name != repository || (project != "" && slug != slugOf(project)) {
+		if project != "" && slug != slugOf(project) {
 			continue
 		}
 		ids = append(ids, r.ID)
@@ -1769,8 +1767,12 @@ func requestsOfRelease(ctx context.Context, q *store.Queries, project, repositor
 			in = append(in, slug)
 		}
 	}
-	if project != "" && !projectKnown {
-		return nil, domain.NotFound("No such project: " + project)
+	if project != "" && len(ids) == 0 && slugs[project] == "" {
+		if known, err := q.IsProjectOfReleases(ctx, project); err != nil {
+			return nil, err
+		} else if !known {
+			return nil, domain.NotFound("No such project: " + project)
+		}
 	}
 	if len(in) > 1 {
 		slices.Sort(in)
@@ -1788,10 +1790,18 @@ type requestNames struct {
 	projects     map[string]string // slugs, by id and slug
 }
 
-// requestNamesOf reads the names. With an error it has those that could be read.
-func requestNamesOf(ctx context.Context, q *store.Queries) (requestNames, error) {
+// requestNamesOf reads the names for these requests, and nothing when there are none. With an error it
+// has those that could be read.
+func requestNamesOf(ctx context.Context, q *store.Queries, requests ...store.PdDeploymentRequest) (requestNames, error) {
+	if len(requests) == 0 {
+		return requestNames{}, nil
+	}
+	repositoryIDs := make([]*string, len(requests))
+	for i, r := range requests {
+		repositoryIDs[i] = r.RepoID
+	}
 	environments, envErr := q.EnvironmentNames(ctx)
-	repositories, repoErr := q.Repositories(ctx)
+	repositories, repoErr := q.Repositories(ctx, repositoryIDs...)
 	projects, projErr := q.ProjectSlugs(ctx)
 	return requestNames{environments, repositories, projects}, cmp.Or(envErr, repoErr, projErr)
 }
@@ -1831,7 +1841,7 @@ func (e *Engine) GetRequest(ctx context.Context, id string) (DeploymentRequestDe
 		}
 	}
 	// Without the names the answer is right too, and an approval must go on.
-	names, _ := requestNamesOf(ctx, q)
+	names, _ := requestNamesOf(ctx, q, r)
 	return DeploymentRequestDetailResponse{
 		DeploymentRequest: e.named(ctx, toRequestDTO(r, depStatus), names),
 		Deployment:        depDTO,

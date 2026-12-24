@@ -34,26 +34,46 @@ WHERE d.status <> 'DECOMMISSIONED'
 ORDER BY e.name, d.application_name;
 
 -- name: ListKnownRepositories :many
--- Every repository that a release named by an id, with its newest name and project. A rename reaches
--- the owed releases only (RenameOwedReleaseRepository), so their name wins over the requests'.
-SELECT k.repo_id::text AS id,
-       COALESCE((array_agg(k.repo_name ORDER BY k.source, k.seq DESC) FILTER (WHERE k.repo_name <> ''))[1], '')::text AS name,
-       COALESCE((array_agg(k.project_id ORDER BY k.source, k.seq DESC) FILTER (WHERE k.project_id <> ''))[1], '')::text AS project
-FROM (
-    SELECT repo_id, repo_name, project_id, seq, 0 AS source FROM pd_owed_release
-    UNION ALL
-    SELECT repo_id, repo_name, project_id, seq, 1 AS source FROM pd_deployment_request
-) k
-WHERE k.repo_id <> ''
-GROUP BY k.repo_id;
+-- The newest name and project of each of these repositories, by the ids that releases gave them; an
+-- id that none gave is left out. A rename reaches the owed releases only
+-- (RenameOwedReleaseRepository), so theirs win over the requests'. Each value is a step or two in an
+-- index (V0010, V0011), however long the history is.
+SELECT k.id::text AS id,
+       COALESCE(
+           (SELECT o.repo_name FROM pd_owed_release o WHERE o.repo_id = k.id AND o.repo_name <> '' ORDER BY o.seq DESC LIMIT 1),
+           (SELECT r.repo_name FROM pd_deployment_request r WHERE r.repo_id = k.id AND r.repo_name <> '' ORDER BY r.seq DESC LIMIT 1),
+           '')::text AS name,
+       COALESCE(
+           (SELECT o.project_id FROM pd_owed_release o WHERE o.repo_id = k.id AND o.project_id <> '' ORDER BY o.seq DESC LIMIT 1),
+           (SELECT r.project_id FROM pd_deployment_request r WHERE r.repo_id = k.id AND r.project_id <> '' ORDER BY r.seq DESC LIMIT 1),
+           '')::text AS project
+FROM unnest(@ids::text[]) AS k(id)
+-- No EXISTS: for that the planner reads the whole table when it expects to find the id soon.
+WHERE COALESCE(
+    (SELECT o.seq FROM pd_owed_release o WHERE o.repo_id = k.id ORDER BY o.seq DESC LIMIT 1),
+    (SELECT r.seq FROM pd_deployment_request r WHERE r.repo_id = k.id ORDER BY r.seq DESC LIMIT 1)) IS NOT NULL;
+
+-- name: IsProjectOfReleases :one
+-- Whether a release ever named this project. It reads both tables whole: only for a project that no
+-- event told of.
+SELECT (EXISTS (SELECT 1 FROM pd_deployment_request r WHERE r.project_id = @project::text)
+     OR EXISTS (SELECT 1 FROM pd_owed_release o WHERE o.project_id = @project::text))::bool AS known;
 
 -- name: ListApplicationRepositories :many
--- The repository that each application was last deployed from in each environment. A refused or failed
+-- The repository that each of these applications was last deployed from, each in the environment at
+-- the same place in the other list, which is empty for one on no environment. A refused or failed
 -- request is left out, as in ListApplicationProjects: its repository may be a stranger's.
-SELECT DISTINCT ON (r.application_name, r.environment_id)
-       r.application_name, r.environment_id, r.repo_id, r.repo_name, r.project_id
-FROM pd_deployment_request r
-JOIN pd_deployment d ON d.id = r.deployment_id
-WHERE (r.repo_id <> '' OR r.repo_name <> '')
-  AND d.status IN ('ACTIVE', 'SUPERSEDED', 'SCALED_TO_ZERO', 'DECOMMISSIONED', 'GONE')
-ORDER BY r.application_name, r.environment_id, r.seq DESC;
+SELECT p.application_name::text AS application_name, p.environment_id::text AS environment_id,
+       l.repo_id, l.repo_name, l.project_id
+FROM (SELECT unnest(@application_names::text[]) AS application_name, unnest(@environment_ids::text[]) AS environment_id) p
+CROSS JOIN LATERAL (
+    SELECT r.repo_id, r.repo_name, r.project_id
+    FROM pd_deployment_request r
+    JOIN pd_deployment d ON d.id = r.deployment_id
+    WHERE r.application_name = p.application_name
+      AND (r.environment_id = p.environment_id OR (p.environment_id = '' AND r.environment_id IS NULL))
+      AND (r.repo_id <> '' OR r.repo_name <> '')
+      AND d.status IN ('ACTIVE', 'SUPERSEDED', 'SCALED_TO_ZERO', 'DECOMMISSIONED', 'GONE')
+    ORDER BY r.seq DESC
+    LIMIT 1
+) l;
