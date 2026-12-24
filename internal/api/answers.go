@@ -125,10 +125,6 @@ func endpointOf(e endpoints.Shown) (none apigen.DeclaredEndpoint, _ error) {
 	if err != nil {
 		return none, err
 	}
-	state, err := apigen.ParseDeclaredEndpointState(e.State)
-	if err != nil {
-		return none, err
-	}
 	var containerPort *int32
 	if e.ContainerPort != nil {
 		port := int32(*e.ContainerPort)
@@ -137,7 +133,7 @@ func endpointOf(e endpoints.Shown) (none apigen.DeclaredEndpoint, _ error) {
 	return apigen.DeclaredEndpoint{
 		ID: e.ID, EnvironmentName: e.EnvironmentName, ProjectSlug: e.ProjectSlug, ApplicationName: e.ApplicationName, Kind: kind,
 		Target: e.Target, Cookies: e.Cookies, ContainerPort: containerPort, Deployed: e.Deployed, Open: e.Open,
-		StillServed: e.StillServed, State: state, DecidedBy: e.DecidedBy, DecidedAt: e.DecidedAt, Refused: e.Refused,
+		StillServed: e.StillServed, State: e.State, DecidedBy: e.DecidedBy, DecidedAt: e.DecidedAt, Refused: e.Refused,
 		Note: e.Note, DeclaredAt: e.DeclaredAt,
 	}, nil
 }
@@ -145,11 +141,7 @@ func endpointOf(e endpoints.Shown) (none apigen.DeclaredEndpoint, _ error) {
 func nameListOf(l names.List) (apigen.NameList, error) {
 	out := apigen.NameList{Project: l.Project, Names: make([]apigen.SourcedName, 0, len(l.Names))}
 	for _, n := range l.Names {
-		exposure, err := apigen.ParseSourcedNameExposure(n.Exposure)
-		if err != nil {
-			return apigen.NameList{}, err
-		}
-		out.Names = append(out.Names, apigen.SourcedName{Name: n.Name, Exposure: exposure, Target: apigen.NameTarget{Addresses: n.Target.Addresses, Service: n.Target.Service, Cname: n.Target.CNAME}})
+		out.Names = append(out.Names, apigen.SourcedName{Name: n.Name, Exposure: n.Exposure, Target: apigen.NameTarget{Addresses: n.Target.Addresses, Service: n.Target.Service, Cname: n.Target.CNAME}})
 	}
 	return out, nil
 }

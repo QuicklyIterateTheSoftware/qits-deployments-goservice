@@ -2,18 +2,14 @@
 // (docs/name-sources.md, qits-4981), and this deployer as one source of it.
 package names
 
+import "qits.wohlben.eu/qits-deployments-goservice/internal/apigen"
+
 // Where the deployer answers. Neither takes a credential.
 const (
 	// Path is the source of the deployed services' names (Deployed).
 	Path = "/deployments/api/names"
 	// PublicPath is the source of the projects' public hosts (publicingress.Service).
 	PublicPath = "/deployments/api/public-names"
-)
-
-// The exposures of a name.
-const (
-	Public  = "public"
-	Private = "private"
 )
 
 // List is every name one source has for one project. It is always the whole list: what is not in it
@@ -26,7 +22,7 @@ type List struct {
 // Name is one name. Name is relative to the project's own domain, which is "@".
 type Name struct {
 	Name     string
-	Exposure string
+	Exposure apigen.SourcedNameExposure
 	Target   Target
 }
 
@@ -41,16 +37,9 @@ type Target struct {
 	CNAME string
 }
 
-// The codes of an answer that is no list.
-const (
-	CodeInvalidRequest = "invalid-request"
-	CodeUnknownProject = "unknown-project"
-	CodeUnavailable    = "unavailable"
-)
-
 // Error is an answer that is no list. It says nothing about the names.
 type Error struct {
-	Code    string
+	Code    apigen.NameSourceErrorCode
 	Message string
 }
 

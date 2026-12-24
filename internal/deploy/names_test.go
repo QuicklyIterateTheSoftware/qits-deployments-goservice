@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"qits.wohlben.eu/qits-deployments-goservice/internal/apigen"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/names"
 )
@@ -42,7 +43,7 @@ func (h *harness) wantNames(when, project string, want ...string) {
 	}
 }
 
-func (h *harness) namesError(project, code, says string) {
+func (h *harness) namesError(project string, code apigen.NameSourceErrorCode, says string) {
 	h.t.Helper()
 	l, err := h.source().List(h.ctx, project)
 	var e *names.Error
@@ -200,18 +201,18 @@ func TestAnIncompleteListIsNoList(t *testing.T) {
 	d := h.seedDeployment(depSeed{app: "qits-old", status: "ACTIVE", version: "1", container: "dev-qits-old", routes: "/old", browserHost: "old"})
 
 	// Whose is it?
-	h.namesError("qits", names.CodeUnavailable, "the project of qits-old in dev")
-	h.namesError("acme", names.CodeUnavailable, "the project of qits-old in dev")
+	h.namesError("qits", apigen.NameSourceErrorCodeUnavailable, "the project of qits-old in dev")
+	h.namesError("acme", apigen.NameSourceErrorCodeUnavailable, "the project of qits-old in dev")
 	h.seedRequest(reqSeed{app: "qits-old", version: "1", settled: true, depID: d.ID})
 	h.wantNames("another project is complete", "acme")
 
 	// Who may reach it? A service that names another deployment does not say.
-	h.namesError("qits", names.CodeUnavailable, "the exposure of qits-old in dev")
+	h.namesError("qits", apigen.NameSourceErrorCodeUnavailable, "the exposure of qits-old in dev")
 	labels := h.labels("qits-old")
 	labels[domain.LabelDeployment] = "another"
 	h.docker.put("dev-qits-old", &fakeSvc{Tasks: "Running", Labels: labels})
 	h.e.Observer.ObserveOnce(h.ctx)
-	h.namesError("qits", names.CodeUnavailable, "the exposure of qits-old in dev")
+	h.namesError("qits", apigen.NameSourceErrorCodeUnavailable, "the exposure of qits-old in dev")
 	labels[domain.LabelDeployment] = d.ID
 	h.docker.put("dev-qits-old", &fakeSvc{Tasks: "Running", Labels: labels})
 	h.e.Observer.ObserveOnce(h.ctx)
@@ -221,17 +222,17 @@ func TestAnIncompleteListIsNoList(t *testing.T) {
 func TestAnUnknownProjectIsNotAnEmptyOne(t *testing.T) {
 	h := newHarness(t)
 	h.serveProjects(lateID, "late")
-	h.namesError("late", names.CodeUnavailable, "is not known yet") // listed, but its events were not read
-	h.namesError("nobody", names.CodeUnknownProject, "no project nobody")
+	h.namesError("late", apigen.NameSourceErrorCodeUnavailable, "is not known yet") // listed, but its events were not read
+	h.namesError("nobody", apigen.NameSourceErrorCodeUnknownProject, "no project nobody")
 	h.seedProject("p-acme", "acme", false)
 	h.wantNames("without deployments", "acme")
-	h.namesError("p-acme", names.CodeUnknownProject, "no project p-acme") // an id is no slug
-	h.namesError("", names.CodeInvalidRequest, "slug")
-	h.namesError("A.b", names.CodeInvalidRequest, "slug")
+	h.namesError("p-acme", apigen.NameSourceErrorCodeUnknownProject, "no project p-acme") // an id is no slug
+	h.namesError("", apigen.NameSourceErrorCodeInvalidRequest, "slug")
+	h.namesError("A.b", apigen.NameSourceErrorCodeInvalidRequest, "slug")
 
 	// The listing cannot be read: nobody knows.
 	h = newHarness(t)
-	h.namesError("nobody", names.CodeUnavailable, "is not known yet")
+	h.namesError("nobody", apigen.NameSourceErrorCodeUnavailable, "is not known yet")
 	h.pool.Close()
 	if _, err := h.source().List(h.ctx, "qits"); err == nil || errors.As(err, new(*names.Error)) {
 		t.Fatalf("a failed read: %v", err)

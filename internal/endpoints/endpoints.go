@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"qits.wohlben.eu/qits-deployments-goservice/internal/apigen"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/projects"
@@ -255,7 +256,7 @@ func (s *Service) declare(ctx context.Context, d Deploying) (Declared, error) {
 		}
 		var gone []string
 		for id, r := range own {
-			if !r.Deployed && !declared[id] && stateOf(r) != Refused {
+			if !r.Deployed && !declared[id] && stateOf(r) != apigen.DeclaredEndpointStateRefused {
 				gone = append(gone, r.ID)
 			}
 		}
@@ -278,7 +279,7 @@ func (s *Service) carryRefusals(ctx context.Context, d Deploying) error {
 // publishers is why a port of d cannot be: another service publishes it, whether it declares it as
 // an endpoint or not. The deployment is what shows it: once it is live, it has the port.
 func (s *Service) publishers(ctx context.Context, d Deploying, eps []Endpoint) map[string]string {
-	if s.Published == nil || !slices.ContainsFunc(eps, func(e Endpoint) bool { return e.Kind == Port }) {
+	if s.Published == nil || !slices.ContainsFunc(eps, func(e Endpoint) bool { return e.Kind == apigen.DeclaredEndpointKindPort.String() }) {
 		return nil
 	}
 	published, ok := s.Published(ctx)
@@ -370,7 +371,7 @@ func (s *Service) reconcile(ctx context.Context) error {
 			}
 			at := place{r.EnvironmentID, r.ApplicationName}
 			if unknown[at] && !slices.ContainsFunc(claims, func(o claim) bool { return o.identity() == id }) {
-				if c.Kind == HTTPS || stateOf(r) == Refused {
+				if c.Kind == apigen.DeclaredEndpointKindHttps.String() || stateOf(r) == apigen.DeclaredEndpointStateRefused {
 					c.Refused = "" // decided again below; a port keeps why its release does not publish it
 				}
 				claims = append(claims, c)
@@ -422,7 +423,7 @@ func (s *Service) reconcile(ctx context.Context) error {
 		for id, r := range known {
 			switch {
 			case wanted[id]:
-			case stateOf(r) == Refused: // kept, so that a later release does not open it again
+			case stateOf(r) == apigen.DeclaredEndpointStateRefused: // kept, so that a later release does not open it again
 				if r.Deployed {
 					writes = append(writes, claimOf(r).params(r.ID, false, refusalOf(r), r.DeclaredAt))
 				}
@@ -494,7 +495,7 @@ func (c claim) place() string {
 // they are nobody else's.
 func (c claim) covers(had claim) bool {
 	return had.environmentID == c.environmentID && had.project == c.project && had.application == c.application &&
-		had.Kind == c.Kind && (had.Target == c.Target || c.Kind == HTTPS && strings.HasPrefix(c.Target, had.Target+"/"))
+		had.Kind == c.Kind && (had.Target == c.Target || c.Kind == apigen.DeclaredEndpointKindHttps.String() && strings.HasPrefix(c.Target, had.Target+"/"))
 }
 
 // refusedBy is why c cannot be beside the endpoints that other applications have, or "".
@@ -503,7 +504,7 @@ func (c claim) refusedBy(have []claim) string {
 		sameService := h.environmentID == c.environmentID && h.application == c.application
 		switch {
 		case sameService || !c.overlaps(h.Endpoint):
-		case c.Kind == Port:
+		case c.Kind == apigen.DeclaredEndpointKindPort.String():
 			return fmt.Sprintf("%s is already published by %s of the project %s in %s, and a port has one service", c.Target, h.application, h.project, h.environment)
 		case h.environmentID == c.environmentID && h.project == c.project:
 			return fmt.Sprintf("%s overlaps %s, which %s of the same project %s already has", c.Target, h.Target, h.application, h.project)

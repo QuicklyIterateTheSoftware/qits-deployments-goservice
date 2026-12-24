@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"qits.wohlben.eu/qits-deployments-goservice/internal/apigen"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/endpoints"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicingress"
@@ -257,8 +258,8 @@ func TestAPathThatMakesTheTableTooLargeIsNotServed(t *testing.T) {
 	}
 	left := func() (out []endpoints.Shown) {
 		for _, e := range h.listed().Endpoints {
-			if e.Kind == endpoints.HTTPS && e.Refused != nil {
-				if !strings.Contains(*e.Refused, "too large") || e.State != endpoints.Allowed {
+			if e.Kind == apigen.DeclaredEndpointKindHttps.String() && e.Refused != nil {
+				if !strings.Contains(*e.Refused, "too large") || e.State != apigen.DeclaredEndpointStateAllowed {
 					t.Fatalf("%+v", e)
 				}
 				out = append(out, e)

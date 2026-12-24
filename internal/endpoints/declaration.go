@@ -15,14 +15,9 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"qits.wohlben.eu/qits-deployments-goservice/internal/apigen"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
-)
-
-// The kinds of an endpoint.
-const (
-	HTTPS = "https" // a path prefix on the public host of the application's project
-	Port  = "port"  // a published port of the platform's host
 )
 
 const (
@@ -32,6 +27,8 @@ const (
 
 // Endpoint is one declared endpoint.
 type Endpoint struct {
+	// Kind is https, a path prefix on the public host of the application's project, or port, a
+	// published port of the platform's host.
 	Kind string `json:"kind"`
 	// Target is the path prefix, /join, or the port with its protocol, 27812/udp.
 	Target string `json:"target"`
@@ -111,13 +108,13 @@ func Parse(raw, source string) ([]Endpoint, error) {
 				return fail("duplicate port `%s`", *e.Port)
 			}
 			ports[*e.Port] = true
-			out = append(out, Endpoint{Kind: Port, Target: *e.Port})
+			out = append(out, Endpoint{Kind: apigen.DeclaredEndpointKindPort.String(), Target: *e.Port})
 			continue
 		}
 		if len(*e.HTTPS) > maxPath {
 			return fail("the path of endpoint %d is longer than %d characters", i+1, maxPath)
 		}
-		ep := Endpoint{Kind: HTTPS, Target: *e.HTTPS}
+		ep := Endpoint{Kind: apigen.DeclaredEndpointKindHttps.String(), Target: *e.HTTPS}
 		if e.Cookies != nil {
 			ep.Cookies = slices.Sorted(slices.Values(*e.Cookies))
 		}
@@ -148,7 +145,7 @@ func matchPublishes(eps []Endpoint, publishes []spec.PublishSpec) {
 		has = "it publishes " + strings.Join(published, ", ")
 	}
 	for i := range eps {
-		if eps[i].Kind == Port && !slices.Contains(published, eps[i].Target) {
+		if eps[i].Kind == apigen.DeclaredEndpointKindPort.String() && !slices.Contains(published, eps[i].Target) {
 			eps[i].Refused = fmt.Sprintf("%s matches no `publishes:` entry of the same release's deployments.yml: %s", eps[i].Target, has)
 		}
 	}
@@ -159,7 +156,7 @@ func (e Endpoint) overlaps(o Endpoint) bool {
 	if e.Kind != o.Kind {
 		return false
 	}
-	if e.Kind == Port {
+	if e.Kind == apigen.DeclaredEndpointKindPort.String() {
 		return e.Target == o.Target
 	}
 	return publicclaims.Overlaps(e.Target, o.Target)

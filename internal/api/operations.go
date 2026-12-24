@@ -627,7 +627,7 @@ func (h *Handlers) namesOf(ctx context.Context, op apicall.Operation, source fun
 	list, err := patiently(ctx, h, op, func() (apigen.NameList, error) {
 		asked := queryOf(ctx)["project"]
 		if len(asked) != 1 {
-			return apigen.NameList{}, &names.Error{Code: names.CodeInvalidRequest, Message: "give one project, by its slug: ?project=qits"}
+			return apigen.NameList{}, &names.Error{Code: apigen.NameSourceErrorCodeInvalidRequest, Message: "give one project, by its slug: ?project=qits"}
 		}
 		list, err := source(ctx, asked[0])
 		if err != nil {
@@ -640,20 +640,16 @@ func (h *Handlers) namesOf(ctx context.Context, op apicall.Operation, source fun
 	}
 	var refused *names.Error
 	if !errors.As(err, &refused) {
-		refused = &names.Error{Code: names.CodeUnavailable, Message: "the names could not be read"}
+		refused = &names.Error{Code: apigen.NameSourceErrorCodeUnavailable, Message: "the names could not be read"}
 	}
-	code, unknown := apigen.ParseNameSourceErrorCode(refused.Code)
-	if unknown != nil {
-		code = apigen.NameSourceErrorCodeUnavailable
-	}
-	if code == apigen.NameSourceErrorCodeUnavailable {
+	if refused.Code == apigen.NameSourceErrorCodeUnavailable {
 		log := h.Log
 		if log == nil {
 			log = slog.Default()
 		}
 		log.Warn("the names of a project cannot be answered; qits-dns keeps the ones it has", "error", err)
 	}
-	return list, &apigen.NameSourceError{Code: code, Message: refused.Message}
+	return list, &apigen.NameSourceError{Code: refused.Code, Message: refused.Message}
 }
 
 // stated says how long an answer of a name source is, so that one cut short is seen as one, and that

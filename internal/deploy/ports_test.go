@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"qits.wohlben.eu/qits-deployments-goservice/internal/apigen"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/endpoints"
 )
 
 const tunnelPort = "27812:51820/udp/host"
@@ -75,7 +75,7 @@ func TestARefusalClosesAnOpenPort(t *testing.T) {
 	h := opensPort(t)
 	h.answer("one", "27812/udp", false)
 	h.wantPorts("dev-one")
-	if e := h.endpoint("one", "27812/udp"); e.State != endpoints.Refused || !e.Deployed || e.Open == nil || *e.Open {
+	if e := h.endpoint("one", "27812/udp"); e.State != apigen.DeclaredEndpointStateRefused || !e.Deployed || e.Open == nil || *e.Open {
 		t.Fatalf("%+v", e)
 	}
 	if d := h.deployments("one"); len(d) != 1 || d[0].Status != "ACTIVE" {
@@ -161,7 +161,7 @@ func TestAFailedReleaseLeavesThePortsOfTheRunningOne(t *testing.T) {
 	h.docker.mu.Unlock()
 	h.ships("one", "1.0.1", "proj-1", "", "")
 	h.wantPorts("dev-one", tunnelPort)
-	h.wantState("one", "27812/udp", endpoints.Allowed)
+	h.wantState("one", "27812/udp", apigen.DeclaredEndpointStateAllowed)
 }
 
 func TestAServiceWhosePortsCannotBeReadIsNotChanged(t *testing.T) {
@@ -198,7 +198,7 @@ func TestAPortLeftOpenBeforeIsShownAndClosedByTheNextDeployment(t *testing.T) {
 		t.Fatalf("%+v", list)
 	}
 	one, other := h.endpoint("one", "27812/udp"), h.endpoint("elsewhere", "9000/tcp")
-	if one.EnvironmentName != "dev" || one.Deployed || one.Open == nil || !*one.Open || one.State != endpoints.Undeclared || !strings.Contains(deref(one.Refused), "no deployed release publishes it") {
+	if one.EnvironmentName != "dev" || one.Deployed || one.Open == nil || !*one.Open || one.State != apigen.DeclaredEndpointStateUndeclared || !strings.Contains(deref(one.Refused), "no deployed release publishes it") {
 		t.Fatalf("%+v", one)
 	}
 	if other.EnvironmentName != "" || !*other.Open {

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"qits.wohlben.eu/qits-deployments-goservice/internal/apigen"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/endpoints"
 )
 
@@ -26,7 +27,7 @@ func (h *harness) endpoint(app, target string) endpoints.Shown {
 	return list[i]
 }
 
-func (h *harness) wantState(app, target, state string) {
+func (h *harness) wantState(app, target string, state apigen.DeclaredEndpointState) {
 	h.t.Helper()
 	if e := h.endpoint(app, target); e.State != state {
 		h.t.Fatalf("%s %s is %s, want %s", app, target, e.State, state)
@@ -78,7 +79,7 @@ func TestARefusedPathIsFreeForOthers(t *testing.T) {
 		t.Fatalf("served: %s", got)
 	}
 	h.answer("one", "/join", false)
-	h.wantState("one", "/join", endpoints.Refused)
+	h.wantState("one", "/join", apigen.DeclaredEndpointStateRefused)
 	h.wantHas("two /join")
 	if got := h.exposable(); got != "two /join" {
 		t.Fatalf("served: %s", got)
@@ -90,7 +91,7 @@ func TestARefusedPathIsFreeForOthers(t *testing.T) {
 	h.answer("one", "/join", false)
 	h.ships("one", "1.0.2", "proj-1", "", joinPath)
 	h.wantActive("one", "/join was refused by alice")
-	h.wantState("one", "/join", endpoints.Refused)
+	h.wantState("one", "/join", apigen.DeclaredEndpointStateRefused)
 	h.wantHas("two /join")
 	// A path that was approved can be refused later.
 	h.answer("two", "/join", false)
@@ -106,7 +107,7 @@ func TestAFileThatSaysNothingClosesNothing(t *testing.T) {
 		t.Helper()
 		h.e.Endpoints.Reconcile(h.ctx)
 		h.wantHas("one /join, one 27812/udp")
-		h.wantState("one", "27812/udp", endpoints.Allowed)
+		h.wantState("one", "27812/udp", apigen.DeclaredEndpointStateAllowed)
 		if got := h.exposable(); got != "one /join" {
 			t.Fatalf("%s: served %q", what, got)
 		}
@@ -159,7 +160,7 @@ func TestTheGatewayAndQitsPublicKeepDeploying(t *testing.T) {
 				if len(d) == 0 || d[0].Status != "ACTIVE" || deref(d[0].Version) != version || d[0].Detail != nil {
 					t.Fatalf("%s@%s is not deployed: %+v %+v", app, version, d, h.requests(app))
 				}
-				if e := h.endpoint(app, port); e.State != endpoints.Allowed || !e.Deployed {
+				if e := h.endpoint(app, port); e.State != apigen.DeclaredEndpointStateAllowed || !e.Deployed {
 					t.Fatalf("%+v", e)
 				}
 			}
@@ -209,7 +210,7 @@ func TestADeclaredPathAndPortAreOpenWithTheirDeployment(t *testing.T) {
 				}
 			}
 			h.wantPorts("dev-one", tunnelPort)
-			if e := h.endpoint("one", "27812/udp"); e.State != endpoints.Allowed || e.DecidedBy != nil || e.Refused != nil || !*e.Open {
+			if e := h.endpoint("one", "27812/udp"); e.State != apigen.DeclaredEndpointStateAllowed || e.DecidedBy != nil || e.Refused != nil || !*e.Open {
 				t.Fatalf("%+v", e)
 			}
 			if entries == joinPath && h.exposable() != "one /join" {
@@ -268,8 +269,8 @@ func TestARefusalOutlivesTheReleasesThatDoNotDeclareIt(t *testing.T) {
 	refused := func(what string) {
 		t.Helper()
 		h.e.Endpoints.Reconcile(h.ctx)
-		h.wantState("one", "/join", endpoints.Refused)
-		h.wantState("one", "27812/udp", endpoints.Refused)
+		h.wantState("one", "/join", apigen.DeclaredEndpointStateRefused)
+		h.wantState("one", "27812/udp", apigen.DeclaredEndpointStateRefused)
 		if got := h.exposable(); got != "" {
 			t.Fatalf("%s: served %q", what, got)
 		}
@@ -322,7 +323,7 @@ func TestARefusalOutlivesARename(t *testing.T) {
 	h.spec("1.0.1", "application: successor\nrenamed_from: one\nroutes: /one\n")
 	h.announce(rel{app: "one", version: "1.0.1", project: "proj-1"})
 	h.wantActive("successor", "")
-	h.wantState("successor", "/join", endpoints.Refused)
+	h.wantState("successor", "/join", apigen.DeclaredEndpointStateRefused)
 	h.spec("1.0.2", "application: successor\nrenamed_from: one\nroutes: /one\n"+opens)
 	h.git.file("1.0.2", endpointsPath, "version: 1\nendpoints:\n"+joinPath+"    cookies: [state]\n", "")
 	h.announce(rel{app: "one", version: "1.0.2", project: "proj-1"})
@@ -332,7 +333,7 @@ func TestARefusalOutlivesARename(t *testing.T) {
 	h.answer("successor", "27812/udp", true)
 	h.announce(rel{app: "one", version: "1.0.2", project: "proj-1"})
 	h.wantPorts("dev-successor", tunnelPort)
-	h.wantState("successor", "27812/udp", endpoints.Allowed)
+	h.wantState("successor", "27812/udp", apigen.DeclaredEndpointStateAllowed)
 }
 
 // The rows that V0012 makes of what waited for a port are deployed by the start of the deployer.

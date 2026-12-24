@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"qits.wohlben.eu/qits-deployments-goservice/internal/apigen"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/endpoints"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicingress"
@@ -353,7 +354,7 @@ func (h *harness) publicNames(project string) string {
 	}
 	var out []string
 	for _, n := range list.Names {
-		out = append(out, n.Name+" "+n.Exposure+" "+n.Target.CNAME)
+		out = append(out, n.Name+" "+n.Exposure.String()+" "+n.Target.CNAME)
 	}
 	return strings.Join(out, ", ")
 }
@@ -405,7 +406,7 @@ func TestTheCookiesOfTheOldAndTheNewHostsAreCountedTogether(t *testing.T) {
 	h.ships("one", "2.0.0", "proj-1", "", joinPath+"    cookies: [s1, s2]\n  - https: /k\n    cookies: [s3, s4]\n")
 	h.wantActive("one", "") // the release is not to blame
 	h.wantHas("one /join")  // 30
-	if e := h.endpoint("one", "/k"); e.State != endpoints.Allowed || !strings.Contains(deref(e.Refused), "32 cookie names together, at most 31") {
+	if e := h.endpoint("one", "/k"); e.State != apigen.DeclaredEndpointStateAllowed || !strings.Contains(deref(e.Refused), "32 cookie names together, at most 31") {
 		t.Fatalf("%+v", e)
 	}
 	// What is public keeps its place, whoever comes later and is first by name.

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"qits.wohlben.eu/qits-deployments-goservice/internal/apigen"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/projects"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
@@ -51,7 +52,7 @@ func (d *Deployed) List(ctx context.Context, slug string) (List, error) {
 			continue
 		}
 		unavailable := func(why string) (List, error) {
-			return List{}, &Error{CodeUnavailable, fmt.Sprintf("the names of %s cannot be listed completely: %s of %s in %s is not known", slug, why, r.ApplicationName, r.EnvironmentName)}
+			return List{}, &Error{apigen.NameSourceErrorCodeUnavailable, fmt.Sprintf("the names of %s cannot be listed completely: %s of %s in %s is not known", slug, why, r.ApplicationName, r.EnvironmentName)}
 		}
 		id := deref(r.ProjectID)
 		if _, asked := slugs[id]; !asked {
@@ -77,21 +78,21 @@ func (d *Deployed) List(ctx context.Context, slug string) (List, error) {
 			continue // nothing is reached there
 		}
 		n := Name{Name: project.Name(r.EnvironmentName, host)}
-		if strings.EqualFold(*r.Exposure, Private) && !*r.PublicName {
+		if strings.EqualFold(*r.Exposure, apigen.SourcedNameExposurePrivate.String()) && !*r.PublicName {
 			service := strings.TrimPrefix(deref(r.ContainerName), "qits_") // the name a stack gives its first deployment
 			if service == "" {
 				return unavailable("the service")
 			}
-			n.Exposure, n.Target.Service = Private, service
+			n.Exposure, n.Target.Service = apigen.SourcedNameExposurePrivate, service
 		} else {
 			if d.Domain == "" {
-				return List{}, &Error{CodeUnavailable, "the platform domain is not configured"}
+				return List{}, &Error{apigen.NameSourceErrorCodeUnavailable, "the platform domain is not configured"}
 			}
-			n.Exposure, n.Target.CNAME = Public, NodeHost+"."+d.Domain
+			n.Exposure, n.Target.CNAME = apigen.SourcedNameExposurePublic, NodeHost+"."+d.Domain
 		}
 		// Two services share a host only while one takes it over from the other (takes_host_from).
 		// As in qits-dns, a private name wins and otherwise the first application.
-		if old, ok := names[n.Name]; ok && !(old.Exposure == Public && n.Exposure == Private) {
+		if old, ok := names[n.Name]; ok && !(old.Exposure == apigen.SourcedNameExposurePublic && n.Exposure == apigen.SourcedNameExposurePrivate) {
 			continue
 		}
 		names[n.Name] = n
@@ -108,14 +109,14 @@ func (d *Deployed) List(ctx context.Context, slug string) (List, error) {
 // not known.
 func Resolve(ctx context.Context, directory *projects.Directory, slug string) (domain.Project, error) {
 	if !hostLabel.MatchString(slug) {
-		return domain.Project{}, &Error{CodeInvalidRequest, "project must be the slug of one project"}
+		return domain.Project{}, &Error{apigen.NameSourceErrorCodeInvalidRequest, "project must be the slug of one project"}
 	}
 	project, err := directory.Resolve(ctx, slug)
 	switch {
 	case errors.Is(err, projects.ErrNotAProject), err == nil && project.Slug != slug: // named by its id
-		return domain.Project{}, &Error{CodeUnknownProject, "there is no project " + slug}
+		return domain.Project{}, &Error{apigen.NameSourceErrorCodeUnknownProject, "there is no project " + slug}
 	case errors.Is(err, projects.ErrUndetermined):
-		return domain.Project{}, &Error{CodeUnavailable, "whether there is a project " + slug + " and how its names are composed is not known yet"}
+		return domain.Project{}, &Error{apigen.NameSourceErrorCodeUnavailable, "whether there is a project " + slug + " and how its names are composed is not known yet"}
 	}
 	return project, err
 }
