@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/projectslugs"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 	"qits.wohlben.eu/qits-integrations-golib/ids"
@@ -391,7 +390,7 @@ func TestAProjectNotNamedByASlugIsABadRequest(t *testing.T) {
 func TestAProjectThatIsNoneHidesNothing(t *testing.T) {
 	s, name := namesakes(t)
 	project(t, s, "deleted", "p-deleted", false)
-	s.Projects.Slugs = &projectslugs.Slugs{Directory: listing{}}
+	s.Projects.Slugs = &projectslugs.Slugs{Directory: directory{}}
 	for _, named := range []string{"nobody", "deleted"} {
 		if got := activeIn(t, s, name, named); got != "first-app, pending first-app" {
 			t.Errorf("%s: %s", named, got)
@@ -401,15 +400,16 @@ func TestAProjectThatIsNoneHidesNothing(t *testing.T) {
 
 func TestAProjectThatCannotBeLookedUpHidesNothing(t *testing.T) {
 	s, name := namesakes(t)
-	s.Projects.Slugs = &projectslugs.Slugs{Directory: listing{err: errors.New("down")}}
+	s.Projects.Slugs = &projectslugs.Slugs{Directory: directory{err: errors.New("down")}}
 	if got := activeIn(t, s, name, "late"); got != "first-app, pending first-app" {
 		t.Fatalf("late: %s", got)
 	}
 }
 
-type listing struct{ err error }
+// directory is a qits-projects that knows no project.
+type directory struct{ err error }
 
-func (l listing) ListProjects(context.Context) ([]peers.ProjectSummary, error) { return nil, l.err }
+func (d directory) ProjectSlug(context.Context, string) (string, error) { return "", d.err }
 
 func TestAFailedReadOfTheProjectsSurfaces(t *testing.T) {
 	s, name := namesakes(t)

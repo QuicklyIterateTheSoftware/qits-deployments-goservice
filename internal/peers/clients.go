@@ -305,12 +305,6 @@ func decodePublicCert(r io.Reader) (PublicCert, error) {
 	}, nil
 }
 
-// ProjectSummary is one entry from GET /projects/api/projects.
-type ProjectSummary struct {
-	ID   string
-	Slug string
-}
-
 // ProjectsClient reads projects and manages hold issues in qits-projects-goservice.
 type ProjectsClient struct {
 	BaseURL string // .../projects/api
@@ -318,53 +312,86 @@ type ProjectsClient struct {
 	HTTP    *http.Client
 }
 
-// ListProjects calls GET /projects/api/projects, which answers every project at once. An answer
-// without its entries, or with one that has no id, is an error: callers drop what is not listed.
-func (c *ProjectsClient) ListProjects(ctx context.Context) ([]ProjectSummary, error) {
+// ListProjects calls GET /projects/api/projects, which answers every project at once, and gives their
+// slugs. An answer without its entries, or with one that has no slug, is an error: callers drop what
+// is not listed.
+func (c *ProjectsClient) ListProjects(ctx context.Context) ([]string, error) {
+	var payload struct {
+		Entries []struct {
+			Project struct {
+				Slug string `json:"slug"`
+			} `json:"project"`
+		} `json:"entries"`
+	}
+	status, err := c.get(ctx, "/projects", &payload)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("qits-projects GET /projects answered %d", status)
+	}
+	if payload.Entries == nil {
+		return nil, fmt.Errorf("qits-projects GET /projects answered without its entries")
+	}
+	out := make([]string, 0, len(payload.Entries))
+	for _, e := range payload.Entries {
+		if e.Project.Slug == "" {
+			return nil, fmt.Errorf("qits-projects GET /projects answered an entry without a slug")
+		}
+		out = append(out, e.Project.Slug)
+	}
+	return out, nil
+}
+
+// ProjectSlug calls GET /projects/api/projects/{id}, which takes a project's id, slug or name: the
+// slug of that project, "" when there is none. A 404 without the refusal's message is no such answer:
+// it may come from whatever stands in for a qits-projects that is away.
+func (c *ProjectsClient) ProjectSlug(ctx context.Context, named string) (string, error) {
+	var payload struct {
+		Project struct {
+			Slug string `json:"slug"`
+		} `json:"project"`
+		Message string `json:"message"` // of a refusal
+	}
+	status, err := c.get(ctx, "/projects/"+url.PathEscape(named), &payload)
+	switch {
+	case err != nil:
+		return "", err
+	case status == http.StatusNotFound && payload.Message != "":
+		return "", nil
+	case status != http.StatusOK:
+		return "", fmt.Errorf("qits-projects GET /projects/%s answered %d", named, status)
+	case payload.Project.Slug == "":
+		return "", fmt.Errorf("qits-projects GET /projects/%s answered without a slug", named)
+	}
+	return payload.Project.Slug, nil
+}
+
+// get reads path into payload and answers its status. A refusal's body is read as far as it is JSON.
+func (c *ProjectsClient) get(ctx context.Context, path string, payload any) (int, error) {
 	client := c.HTTP
 	if client == nil {
 		client = &http.Client{Timeout: 5 * time.Second}
 	}
 	tok, err := mintBearer(ctx, c.Tokens)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(c.BaseURL, "/")+"/projects", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(c.BaseURL, "/")+path, nil)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
 	req.Header.Set("Authorization", "Bearer "+tok)
 	req.Header.Set("Accept", "application/json")
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("qits-projects GET /projects answered %d", resp.StatusCode)
+	if err := json.NewDecoder(resp.Body).Decode(payload); err != nil && resp.StatusCode == http.StatusOK {
+		return 0, err
 	}
-	var payload struct {
-		Entries []struct {
-			Project struct {
-				ID   string `json:"id"`
-				Slug string `json:"slug"`
-			} `json:"project"`
-		} `json:"entries"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
-		return nil, err
-	}
-	if payload.Entries == nil {
-		return nil, fmt.Errorf("qits-projects GET /projects answered without its entries")
-	}
-	out := make([]ProjectSummary, 0, len(payload.Entries))
-	for _, e := range payload.Entries {
-		if e.Project.ID == "" {
-			return nil, fmt.Errorf("qits-projects GET /projects answered an entry without an id")
-		}
-		out = append(out, ProjectSummary{ID: e.Project.ID, Slug: e.Project.Slug})
-	}
-	return out, nil
+	return resp.StatusCode, nil
 }
 
 // OpenHoldIssue calls POST /projects/api/work and returns qualifiedId.

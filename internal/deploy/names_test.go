@@ -220,7 +220,7 @@ func TestAnIncompleteListIsNoList(t *testing.T) {
 
 func TestAnUnknownProjectIsNotAnEmptyOne(t *testing.T) {
 	h := newHarness(t)
-	h.serveProjects("p-late", "late")
+	h.serveProjects(lateID, "late")
 	h.namesError("late", names.CodeUnavailable, "is not known yet") // listed, but its events were not read
 	h.namesError("nobody", names.CodeUnknownProject, "no project nobody")
 	h.seedProject("p-acme", "acme", false)

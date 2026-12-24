@@ -15,6 +15,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
+	"qits.wohlben.eu/qits-integrations-golib/ids"
 )
 
 const hetznerYAML = `version: 1
@@ -373,7 +374,7 @@ routes:
 		t.Fatal(err)
 	}
 	s := &Service{Pool: pool, answered: true, projectGrants: map[string]ProjectGrants{
-		projectA: {ProjectID: projectA, Slug: "qits", DeployedVersion: vp("0f1e2d3c4b5a"), Routes: parsed},
+		"qits": {ProjectID: projectA, Slug: "qits", DeployedVersion: vp("0f1e2d3c4b5a"), Routes: parsed},
 	}}
 	table, err := s.Current(ctx)
 	if err != nil {
@@ -404,8 +405,8 @@ func TestAReaderSeesTheGrantsOfOnePrincipal(t *testing.T) {
 	}
 	reason := "bad\n  yaml"
 	s := &Service{Pool: testPool(t), answered: true, projectGrants: map[string]ProjectGrants{
-		projectA: {ProjectID: projectA, Slug: "alpha", Routes: routes("a")},
-		projectB: {ProjectID: projectB, Slug: "beta", DeployedVersion: vp("bbbb"), Refused: &reason},
+		"alpha": {ProjectID: projectA, Slug: "alpha", Routes: routes("a")},
+		"beta":  {ProjectID: projectB, Slug: "beta", DeployedVersion: vp("bbbb"), Refused: &reason},
 	}}
 	refused := "Refused:\nproject:beta at bbbb: bad yaml"
 	for principal, want := range map[string]struct {
@@ -463,8 +464,8 @@ routes:
 	}
 	insertDeployment(t, pool, app, &envID, vp(version), "ACTIVE", time.Now().UTC())
 	s := &Service{Pool: pool, answered: true, projectGrants: map[string]ProjectGrants{
-		projectB: {ProjectID: projectB, Slug: "beta", DeployedVersion: vp("bbbbbbbbbbbb"), Routes: rb},
-		projectA: {ProjectID: projectA, Slug: "alpha", DeployedVersion: vp("aaaaaaaaaaaa"), Routes: ra},
+		"beta":  {ProjectID: projectB, Slug: "beta", DeployedVersion: vp("bbbbbbbbbbbb"), Routes: rb},
+		"alpha": {ProjectID: projectA, Slug: "alpha", DeployedVersion: vp("aaaaaaaaaaaa"), Routes: ra},
 	}}
 	table, err := s.Current(ctx)
 	if err != nil {
@@ -501,6 +502,27 @@ func newProjectRig(t *testing.T) projectRig {
 	return projectRig{g: g, projects: p, s: s}
 }
 
+// lists makes qits-projects list the projects of these pairs of slug and id, whose events were read.
+func (r projectRig) lists(t *testing.T, pairs ...string) {
+	t.Helper()
+	var slugs []string
+	for i := 0; i < len(pairs); i += 2 {
+		slugs = append(slugs, pairs[i])
+		r.event(t, pairs[i], pairs[i+1], true)
+	}
+	r.projects.set(slugs...)
+}
+
+// event records a project as its lifecycle events do.
+func (r projectRig) event(t *testing.T, slug, id string, present bool) {
+	t.Helper()
+	if _, err := store.New(r.s.Pool).UpsertProject(context.Background(), store.UpsertProjectParams{
+		Slug: slug, ProjectID: id, Present: present, EventID: ids.New().String(), OccurredAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func (r projectRig) current(t *testing.T) GrantTableDTO {
 	t.Helper()
 	table, err := r.s.Current(context.Background())
@@ -512,7 +534,7 @@ func (r projectRig) current(t *testing.T) GrantTableDTO {
 
 func TestAWrappersFileGrantsItsProjectTheRoutesInTheProjectsNamespace(t *testing.T) {
 	r := newProjectRig(t)
-	r.projects.set(peers.ProjectSummary{ID: projectA, Slug: "qits"})
+	r.lists(t, "qits", projectA)
 	r.g.project("qits", wrapper)
 	r.g.blob(mainBlob("qits", wrapper), fakeBlob{body: projectGrantsYAML, sha: commit})
 	r.s.RefreshProjectsIfDue(context.Background())
@@ -540,7 +562,7 @@ func TestAWrappersFileGrantsItsProjectTheRoutesInTheProjectsNamespace(t *testing
 
 func TestAGitHostThatNamesTheWrapperInItsRowOnlyIsStillRead(t *testing.T) {
 	r := newProjectRig(t)
-	r.projects.set(peers.ProjectSummary{ID: projectA, Slug: "qits"})
+	r.lists(t, "qits", projectA)
 	r.g.before = true
 	r.g.project("qits", wrapper)
 	r.g.blob(mainBlob("qits", wrapper), fakeBlob{body: projectGrantsYAML, sha: "abc"})
@@ -555,7 +577,7 @@ func TestAGitHostThatNamesTheWrapperInItsRowOnlyIsStillRead(t *testing.T) {
 func TestTwoProjectsWhoseWrappersHaveOneNameKeepTheirOwnRoutes(t *testing.T) {
 	ctx := context.Background()
 	r := newProjectRig(t)
-	r.projects.set(peers.ProjectSummary{ID: projectA, Slug: "qits"}, peers.ProjectSummary{ID: projectB, Slug: "other"})
+	r.lists(t, "qits", projectA, "other", projectB)
 	r.g.project("qits", wrapper)
 	r.g.project("other", wrapper)
 	r.g.blob(mainBlob("qits", wrapper), fakeBlob{body: projectGrantsYAML, sha: commit})
@@ -582,7 +604,7 @@ func TestTwoProjectsWhoseWrappersHaveOneNameKeepTheirOwnRoutes(t *testing.T) {
 
 func TestAWrapperWithNoFileGrantsNothingAndAProjectWithNoWrapperIsSkipped(t *testing.T) {
 	r := newProjectRig(t)
-	r.projects.set(peers.ProjectSummary{ID: projectA, Slug: "qits"}, peers.ProjectSummary{ID: projectB, Slug: "bare"})
+	r.lists(t, "qits", projectA, "bare", projectB)
 	r.g.project("qits", wrapper)
 	r.s.RefreshProjectsIfDue(context.Background())
 
@@ -603,7 +625,7 @@ func TestAWrapperWithNoFileGrantsNothingAndAProjectWithNoWrapperIsSkipped(t *tes
 
 func TestABadFileIsRefusedWithItsPrincipalAndTheOtherProjectsKeepTheirRoutes(t *testing.T) {
 	r := newProjectRig(t)
-	r.projects.set(peers.ProjectSummary{ID: projectA, Slug: "qits"}, peers.ProjectSummary{ID: projectB, Slug: "telemetry"})
+	r.lists(t, "qits", projectA, "telemetry", projectB)
 	r.g.project("qits", wrapper)
 	r.g.blob(mainBlob("qits", wrapper), fakeBlob{body: projectGrantsYAML, sha: commit})
 	r.g.project("telemetry", "telemetry-wrapper")
@@ -633,7 +655,7 @@ func TestAnOutageKeepsWhatWasGrantedAndAProjectNoLongerListedLosesIt(t *testing.
 	r := newProjectRig(t)
 	logs := &logBuffer{}
 	r.s.Log = logs.logger()
-	r.projects.set(peers.ProjectSummary{ID: projectA, Slug: "qits"})
+	r.lists(t, "qits", projectA)
 	r.g.project("qits", wrapper)
 	r.g.blob(mainBlob("qits", wrapper), fakeBlob{body: projectGrantsYAML, sha: commit})
 	r.s.RefreshProjectsIfDue(ctx)
@@ -674,7 +696,7 @@ func TestAnOutageKeepsWhatWasGrantedAndAProjectNoLongerListedLosesIt(t *testing.
 func TestAListingThatIsNotWholeChangesNoGrantAndAnEmptyOneRemovesThem(t *testing.T) {
 	ctx := context.Background()
 	r := newProjectRig(t)
-	r.projects.set(peers.ProjectSummary{ID: projectA, Slug: "qits"})
+	r.lists(t, "qits", projectA)
 	r.g.project("qits", wrapper)
 	r.g.blob(mainBlob("qits", wrapper), fakeBlob{body: projectGrantsYAML, sha: commit})
 	r.s.RefreshProjectsIfDue(ctx)
@@ -695,10 +717,10 @@ func TestAListingThatIsNotWholeChangesNoGrantAndAnEmptyOneRemovesThem(t *testing
 		}
 	}
 	for what, body := range map[string]string{
-		"no entries field":       `{}`,
-		"null entries":           `{"entries":null}`,
-		"an entry without an id": `{"entries":[{"project":{"slug":"qits"}},{"project":{"id":"other","slug":"other"}}]}`,
-		"a cut answer":           `{"entries":[{"project":{"id":"other","slug":"other"}}`,
+		"no entries field":        `{}`,
+		"null entries":            `{"entries":null}`,
+		"an entry without a slug": `{"entries":[{"project":{"slug":"qits"}},{"project":{"id":"other"}}]}`,
+		"a cut answer":            `{"entries":[{"project":{"id":"other","slug":"other"}}`,
 	} {
 		r.projects.answerRaw(body)
 		kept(what, "failed listing projects")
@@ -725,10 +747,67 @@ func TestAListingThatIsNotWholeChangesNoGrantAndAnEmptyOneRemovesThem(t *testing
 	}
 }
 
+// A project's id is in its principal, and it comes from the project's events. Until they are read, no
+// project loses what it has, and nothing is pushed that leaves one out.
+func TestAProjectWhoseEventsWereNotReadTakesNoGrantFromAnybody(t *testing.T) {
+	ctx := context.Background()
+	r := newProjectRig(t)
+	e := newFakeEgress(t)
+	r.s.Egress = &peers.EgressClient{BaseURL: e.srv.URL, Tokens: staticTokens{}}
+	logs := &logBuffer{}
+	r.s.Log = logs.logger()
+	r.g.project("qits", wrapper)
+	r.g.blob(mainBlob("qits", wrapper), fakeBlob{body: projectGrantsYAML, sha: commit})
+	r.projects.set("qits")
+	r.s.Reconcile(ctx)
+	if len(e.pushes) != 0 || !strings.Contains(logs.String(), "no event of the project qits was read yet") {
+		t.Fatalf("%d pushes before the project was known\n%s", len(e.pushes), logs)
+	}
+
+	r.event(t, "qits", projectA, true)
+	r.s.Reconcile(ctx)
+	granted := r.current(t)
+	if len(e.pushes) != 1 || len(granted.Routes) != 2 {
+		t.Fatalf("%d pushes, table %+v", len(e.pushes), granted)
+	}
+
+	r.g.project("other", wrapper)
+	for what, know := range map[string]func(){
+		"a new project":     func() {},
+		"one made again":    func() { r.event(t, "other", projectB, false) },
+		"its id is missing": func() { r.event(t, "other", "", true) },
+	} {
+		know()
+		r.projects.set("qits", "other")
+		r.s.Reconcile(ctx)
+		if now := r.current(t); !reflect.DeepEqual(now, granted) || len(e.pushes) != 1 {
+			t.Fatalf("%s changed the grants: %+v, %d pushes", what, now, len(e.pushes))
+		}
+	}
+}
+
+func TestAProjectMadeAgainUnderItsSlugHasNothingOfTheDeletedOne(t *testing.T) {
+	ctx := context.Background()
+	r := newProjectRig(t)
+	r.lists(t, "qits", projectA)
+	r.g.project("qits", wrapper)
+	r.g.blob(mainBlob("qits", wrapper), fakeBlob{body: projectGrantsYAML, sha: commit})
+	r.s.RefreshProjectsIfDue(ctx)
+	if n := len(r.current(t).Routes); n != 2 {
+		t.Fatalf("routes %d", n)
+	}
+	r.event(t, "qits", projectB, true)
+	r.g.wrapFail["qits"] = http.StatusBadGateway
+	r.s.RefreshProjectsIfDue(ctx)
+	if table := r.current(t); len(table.Routes) != 0 || len(table.Refused) != 1 || table.Refused[0].Principal != "project:"+projectB {
+		t.Fatalf("table %+v", table)
+	}
+}
+
 func TestAFirstReadOutageOrAnUnreadableFileIsRefused(t *testing.T) {
 	ctx := context.Background()
 	r := newProjectRig(t)
-	r.projects.set(peers.ProjectSummary{ID: projectA, Slug: "qits"}, peers.ProjectSummary{ID: projectB, Slug: "other"})
+	r.lists(t, "qits", projectA, "other", projectB)
 	r.g.project("qits", wrapper)
 	r.g.project("other", "other-wrapper")
 	r.g.wrapFail["other"] = http.StatusInternalServerError // never read: nothing to keep
@@ -754,7 +833,7 @@ func TestAFirstReadOutageOrAnUnreadableFileIsRefused(t *testing.T) {
 func TestTheProjectsAreReadAtTheirCadenceAndTheVersionHoldsWhenNothingChanged(t *testing.T) {
 	ctx := context.Background()
 	r := newProjectRig(t)
-	r.projects.set(peers.ProjectSummary{ID: projectA, Slug: "qits"})
+	r.lists(t, "qits", projectA)
 	r.g.project("qits", wrapper)
 	empty, err := (&Service{Pool: r.s.Pool}).Current(ctx)
 	if err != nil {
@@ -789,7 +868,7 @@ func TestTheDefaultCadenceIsAMinute(t *testing.T) {
 	ctx := context.Background()
 	r := newProjectRig(t)
 	r.s.ProjectPollEvery = 0
-	r.projects.set(peers.ProjectSummary{ID: projectA, Slug: "qits"})
+	r.lists(t, "qits", projectA)
 	r.g.project("qits", wrapper)
 	r.s.RefreshProjectsIfDue(ctx)
 	r.s.RefreshProjectsIfDue(ctx)
@@ -800,7 +879,7 @@ func TestTheDefaultCadenceIsAMinute(t *testing.T) {
 
 func TestAWrapperForRouteGrantsTheNamedApplication(t *testing.T) {
 	r := newProjectRig(t)
-	r.projects.set(peers.ProjectSummary{ID: projectA, Slug: "qits"})
+	r.lists(t, "qits", projectA)
 	r.g.project("qits", wrapper)
 	r.g.blob(mainBlob("qits", wrapper), fakeBlob{sha: commit, body: `version: 1
 routes:
@@ -938,7 +1017,7 @@ func TestReconcileReadsTheProjectsAndPushesTheirRoutes(t *testing.T) {
 	r := newProjectRig(t)
 	e := newFakeEgress(t)
 	r.s.Egress = &peers.EgressClient{BaseURL: e.srv.URL, Tokens: staticTokens{}}
-	r.projects.set(peers.ProjectSummary{ID: projectA, Slug: "qits"})
+	r.lists(t, "qits", projectA)
 	r.g.project("qits", wrapper)
 	r.g.blob(mainBlob("qits", wrapper), fakeBlob{body: projectGrantsYAML, sha: commit})
 

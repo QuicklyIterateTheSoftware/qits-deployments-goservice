@@ -14,13 +14,20 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 )
 
-// serveProjects answers GET /projects/api/projects with id -> slug pairs.
+// serveProjects is qits-projects with the projects of these id -> slug pairs, each found by either.
 func (h *harness) serveProjects(pairs ...string) {
-	var entries []map[string]any
+	slugs := map[string]string{}
 	for i := 0; i+1 < len(pairs); i += 2 {
-		entries = append(entries, map[string]any{"project": map[string]string{"id": pairs[i], "slug": pairs[i+1]}})
+		slugs[pairs[i]], slugs[pairs[i+1]] = pairs[i+1], pairs[i+1]
 	}
-	h.projects.handle(jsonReply(http.StatusOK, map[string]any{"entries": entries}))
+	h.projects.handle(func(w http.ResponseWriter, r *http.Request) {
+		slug := slugs[strings.TrimPrefix(r.URL.Path, "/projects/api/projects/")]
+		if slug == "" {
+			jsonReply(http.StatusNotFound, map[string]any{"message": "Project not found"})(w, r)
+			return
+		}
+		jsonReply(http.StatusOK, map[string]any{"project": map[string]string{"slug": slug}})(w, r)
+	})
 	h.e.ProjectSlugs.Reset()
 }
 
@@ -44,10 +51,11 @@ func versionsOf(rows []DeploymentRequestDTO) []string {
 func TestAReleaseNamingItsProjectByUuidOrSlugStoresTheUuidAndTheProjectListsBoth(t *testing.T) {
 	// qits-3081: the publishers name SoftwareRelease's project by its slug, and
 	// the project's Requests page asks by the UUID. Both forms are stored as the
-	// UUID, so the page finds every request whichever form the release carried.
+	// UUID that the project's events gave, and qits-projects is not needed for it.
 	h := newHarness(t)
 	uuid := "0e1a6c4e-3081-4d5b-9c1e-0f0f0f0f3081"
-	h.serveProjects(uuid, "proj-3081")
+	h.projects.handle(jsonReply(http.StatusBadGateway, nil))
+	h.seedProject(uuid, "proj-3081", true)
 	h.spec("2026.903.201", "routes: /slug\n")
 	h.spec("2026.903.202", "routes: /slug\n")
 
@@ -59,41 +67,67 @@ func TestAReleaseNamingItsProjectByUuidOrSlugStoresTheUuidAndTheProjectListsBoth
 		t.Fatalf("the slug-named release lists under the UUID beside the UUID-named one: %v", got)
 	}
 	for _, r := range byUUID {
-		if deref(r.ProjectID) != uuid {
-			t.Fatalf("stored as the UUID: %+v", r)
+		if deref(r.ProjectID) != uuid || deref(r.ProjectSlug) != "proj-3081" {
+			t.Fatalf("stored as the UUID, shown with the slug: %+v", r)
 		}
 	}
 	if n := len(h.requestsOfProject("proj-3081")); n != 2 {
 		t.Fatalf("asking by the slug finds the same requests: %d", n)
 	}
+	if d := h.deployments("repo-req-slug"); len(d) != 2 || d[0].Status != "ACTIVE" {
+		t.Fatalf("an unreachable qits-projects never stops a deployment: %+v", d)
+	}
+	if calls := h.projects.recorded(); len(calls) != 0 {
+		t.Fatalf("qits-projects was asked for a project that is known: %+v", calls)
+	}
 }
 
-func TestASlugTheDirectoryCouldNotResolveIsKeptAndStillListsUnderTheUuid(t *testing.T) {
-	// qits-3081: qits-projects unreachable at write time keeps the slug the
-	// release carried rather than losing the request; once the listing answers,
-	// the UUID query finds that row too: the same path every row stored under
-	// the slug before qits-4310 takes.
+func TestARequestStoredUnderASlugThatNoEventNamedListsUnderTheUuid(t *testing.T) {
 	h := newHarness(t)
 	uuid := "0e1a6c4e-3081-4d5b-9c1e-0f0f0f0f3082"
-	h.projects.handle(func(w http.ResponseWriter, _ *http.Request) {
-		http.Error(w, "qits-projects is down", http.StatusBadGateway)
-	})
-	h.spec("2026.903.301", "routes: /slug\n")
-	h.seedProject(uuid, "proj-3082", true) // its ProjectCreated was read, so the listing is not needed
-
-	h.announce(rel{app: "repo-req-slug-down", version: "2026.903.301", project: "proj-3082"})
-	reqs := h.requests("repo-req-slug-down")
-	if len(reqs) != 1 || deref(reqs[0].ProjectID) != "proj-3082" {
-		t.Fatalf("an unresolvable project is stored as the release named it: %+v", reqs)
-	}
-	if d := h.deployments("repo-req-slug-down"); len(d) != 1 || d[0].Status != "ACTIVE" {
-		t.Fatalf("an unreachable directory never stops a deployment: %+v", d)
-	}
-
+	h.seedRequest(reqSeed{app: "repo-req-early", version: "1", project: "proj-3082"})
 	h.serveProjects(uuid, "proj-3082")
-	byUUID := h.requestsOfProject(uuid)
-	if len(byUUID) != 1 || byUUID[0].Version != "2026.903.301" {
-		t.Fatalf("the slug-stored row lists under the UUID: %+v", byUUID)
+	for _, named := range []string{uuid, "proj-3082"} {
+		if rows := h.requestsOfProject(named); len(rows) != 1 || deref(rows[0].ProjectSlug) != "proj-3082" {
+			t.Fatalf("by %s: %+v", named, rows)
+		}
+	}
+
+	// Without an answer the row is still there under the name it has.
+	h.projects.handle(jsonReply(http.StatusBadGateway, nil))
+	h.e.ProjectSlugs.Reset()
+	if rows := h.requestsOfProject("proj-3082"); len(rows) != 1 {
+		t.Fatalf("in an outage: %+v", rows)
+	}
+}
+
+// The request on record names the project by a UUID, and the repository has another id by now. The
+// release is refused only when its project is known to be another one.
+func TestAReleaseIsNotRefusedBecauseItsProjectCannotBeMatched(t *testing.T) {
+	const uuid = "0e1a6c4e-4965-4d5b-9c1e-0f0f0f0f4965"
+	for name, c := range map[string]struct {
+		known  func(h *harness)
+		status string
+	}{
+		"its events were read":                {func(h *harness) { h.seedProject(uuid, "proj-1", false) }, "ACTIVE"},
+		"qits-projects knows it":              {func(h *harness) { h.serveProjects(uuid, "proj-1") }, "ACTIVE"},
+		"qits-projects is away":               {func(h *harness) { h.projects.handle(jsonReply(http.StatusBadGateway, nil)) }, "ACTIVE"},
+		"another one answers in its place":    {func(h *harness) { h.projects.handle(http.NotFound) }, "ACTIVE"},
+		"a qits-projects that lets nobody in": {func(h *harness) { h.projects.handle(jsonReply(http.StatusForbidden, nil)) }, "ACTIVE"},
+		"it is another project":               {func(h *harness) { h.serveProjects(uuid, "other") }, "FAILED"},
+		"there is no such project any more":   {func(h *harness) { h.serveProjects() }, "FAILED"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			c.known(h)
+			h.spec("1.0.0", "routes: /x\n")
+			old := h.seedDeployment(depSeed{app: "bound", status: "SUPERSEDED", version: "0.9.0", container: "dev-bound"})
+			h.seedRequest(reqSeed{app: "bound", version: "0.9.0", repo: "old-id", project: uuid, repoName: "bound", settled: true, depID: old.ID})
+			h.announce(rel{app: "bound", version: "1.0.0", repo: "new-id", project: "proj-1", repoName: "bound"})
+			if d := h.deployments("bound"); len(d) != 2 || d[0].Status != c.status {
+				t.Fatalf("rows %+v", d)
+			}
+		})
 	}
 }
 
@@ -196,7 +230,8 @@ func TestTheGatewayReadsTheTunnelKeyOnlyFromItsOwnRepository(t *testing.T) {
 	// known; the project may be named by its UUID.
 	h := newHarness(t)
 	uuid := "8273c743-e0bb-4d93-90d4-391aa10d9151"
-	h.serveProjects(uuid, "qits")
+	h.projects.handle(jsonReply(http.StatusBadGateway, nil))
+	h.seedProject(uuid, "qits", false)
 	h.spec("1.0.0", "application: qits-gateway\nvolumes: shared:qits-edge-private-wireguard:/k:ro\n")
 	h.spec("2.0.0", "application: qits-gateway\nvolumes: shared:qits-edge-private-wireguard:/k:ro\n")
 

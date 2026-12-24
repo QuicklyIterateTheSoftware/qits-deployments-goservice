@@ -1,50 +1,45 @@
-// Package projectslugs turns a project named by its UUID or by its slug into
-// either form, from qits-projects' project listing (Java ProjectSlugs,
-// qits-2907, qits-3081).
+// Package projectslugs asks qits-projects for the slug of a project that no
+// lifecycle event told of (internal/projects), by its UUID, or by a slug to
+// learn whether there is such a project.
 //
-// The listing is read once and kept. A value it does not know triggers one
-// re-read, at most every RefreshFloor, so a project created after the last read
-// is found and a stranger does not cost a call per lookup. The floor holds after
-// a failed read too: an unreachable qits-projects costs one call a minute.
+// Each project is asked for by itself. A slug never changes, so a known one
+// stays. A project that there is none of is asked for again after RefreshFloor,
+// so one created meanwhile is found; and after a failure nothing is asked for
+// that long: an unreachable qits-projects costs one call a minute.
 //
-// It never fails and never blocks on qits-projects: an unreachable directory or
-// a project it does not know answers "", and the caller keeps the value as it
-// came (pass-through).
+// It never fails: an unreachable qits-projects or a project it does not know
+// answers "", and Lacks tells the two apart.
 package projectslugs
 
 import (
 	"context"
 	"log/slog"
+	"maps"
 	"strings"
 	"sync"
 	"time"
 
-	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 )
 
-// RefreshFloor is the least time between two listing reads caused by an unknown project.
+// RefreshFloor is how long an unknown project, or qits-projects after a failure, is not asked for.
 const RefreshFloor = time.Minute
 
-// Directory lists the platform's projects (peers.ProjectsClient).
+// Directory reads one project (peers.ProjectsClient): its slug, or "" when there is none.
 type Directory interface {
-	ListProjects(ctx context.Context) ([]peers.ProjectSummary, error)
+	ProjectSlug(ctx context.Context, named string) (string, error)
 }
 
-type listing struct {
-	slugs map[string]string // project id and slug -> slug
-	ids   map[string]string // project id and slug -> project id
-}
-
-// Slugs is the cached project listing. The zero value with a Directory is ready.
+// Slugs is the cached answers. The zero value with a Directory is ready.
 type Slugs struct {
 	Directory Directory
 	Now       func() time.Time
 	Log       *slog.Logger
 
-	mu       sync.Mutex
-	known    *listing
-	lastRead time.Time
-	answered bool // the last read succeeded
+	mu     sync.Mutex
+	known  map[string]string    // project as asked for -> slug
+	lacked map[string]time.Time // when qits-projects last had no such project
+	failed time.Time            // when qits-projects last did not say
 }
 
 func (s *Slugs) now() time.Time {
@@ -54,123 +49,63 @@ func (s *Slugs) now() time.Time {
 	return time.Now()
 }
 
-// SlugOf is the slug of the project named by an id or already a slug, or "".
+// recent reports whether at is less than RefreshFloor ago.
+func (s *Slugs) recent(at time.Time) bool {
+	return !at.IsZero() && s.now().Before(at.Add(RefreshFloor))
+}
+
+// SlugOf is the slug of the project named by its UUID or already by its slug, or "".
 func (s *Slugs) SlugOf(ctx context.Context, project string) string {
-	if l := s.lookup(ctx, project); l != nil {
-		return l.slugs[project]
+	if s == nil || s.Directory == nil || strings.TrimSpace(project) == "" {
+		return ""
 	}
-	return ""
-}
-
-// IDOf is the UUID of the project named by its id or its slug, or "" when the
-// listing does not know it or cannot be read. What a deployment request stores.
-func (s *Slugs) IDOf(ctx context.Context, project string) string {
-	if l := s.lookup(ctx, project); l != nil {
-		return l.ids[project]
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if slug := s.known[project]; slug != "" || s.recent(s.lacked[project]) || s.recent(s.failed) {
+		return slug
 	}
-	return ""
-}
-
-// FormsOf is every value a row may carry for the project named: the value
-// itself, and its UUID and slug where the listing knows them. Empty only for a
-// blank value.
-func (s *Slugs) FormsOf(ctx context.Context, project string) []string {
-	if strings.TrimSpace(project) == "" {
-		return nil
-	}
-	forms := []string{project}
-	add := func(v string) {
-		if v == "" {
-			return
-		}
-		for _, f := range forms {
-			if f == v {
-				return
+	slug, err := s.Directory.ProjectSlug(ctx, project)
+	if err != nil {
+		if ctx.Err() == nil { // else the caller left, which says nothing about qits-projects
+			s.failed = s.now()
+			log := s.Log
+			if log == nil {
+				log = slog.Default()
 			}
+			log.Warn("reading a project's slug failed", "project", project, "error", err)
 		}
-		forms = append(forms, v)
+		return ""
 	}
-	add(s.IDOf(ctx, project))
-	add(s.SlugOf(ctx, project))
-	return forms
+	// qits-projects finds a project by its display name too, which is no slug.
+	if slug == "" || slug != project && !store.IsUUID(project) {
+		if s.lacked == nil {
+			s.lacked = map[string]time.Time{}
+		}
+		maps.DeleteFunc(s.lacked, func(_ string, at time.Time) bool { return !s.recent(at) })
+		s.lacked[project] = s.now()
+		return ""
+	}
+	if s.known == nil {
+		s.known = map[string]string{}
+	}
+	s.known[project] = slug
+	return slug
 }
 
-// Canonical is the project's UUID when the listing knows it, else the value as given.
-func (s *Slugs) Canonical(ctx context.Context, project string) string {
-	if s == nil {
-		return project
-	}
-	if id := s.IDOf(ctx, project); id != "" {
-		return id
-	}
-	return project
-}
-
-// Lacks reports whether the listing, as it was last read, does not have the project. False when that
-// read failed or there was none: nothing is known then.
+// Lacks reports whether qits-projects answered SlugOf within RefreshFloor that there is no such
+// project. False when it was not asked or did not say: nothing is known then.
 func (s *Slugs) Lacks(project string) bool {
 	if s == nil {
 		return false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.answered || s.known == nil {
-		return false
-	}
-	_, ok := s.known.slugs[project]
-	return !ok
+	return s.recent(s.lacked[project])
 }
 
-// Reset forgets the listing.
+// Reset forgets every answer.
 func (s *Slugs) Reset() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.known = nil
-	s.lastRead = time.Time{}
-	s.answered = false
-}
-
-func (s *Slugs) lookup(ctx context.Context, project string) *listing {
-	if s == nil || strings.TrimSpace(project) == "" {
-		return nil
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.known != nil {
-		if _, ok := s.known.slugs[project]; ok {
-			return s.known
-		}
-	}
-	now := s.now()
-	if !s.lastRead.IsZero() && now.Before(s.lastRead.Add(RefreshFloor)) {
-		return s.known
-	}
-	s.lastRead = now
-	if s.Directory == nil {
-		return s.known
-	}
-	projects, err := s.Directory.ListProjects(ctx)
-	s.answered = err == nil
-	if err != nil {
-		log := s.Log
-		if log == nil {
-			log = slog.Default()
-		}
-		log.Warn("reading the project listing for project slugs failed", "error", err)
-		return s.known
-	}
-	fresh := &listing{slugs: map[string]string{}, ids: map[string]string{}}
-	for _, p := range projects {
-		if strings.TrimSpace(p.Slug) == "" {
-			continue
-		}
-		fresh.slugs[p.Slug] = p.Slug
-		if strings.TrimSpace(p.ID) != "" {
-			fresh.slugs[p.ID] = p.Slug
-			fresh.ids[p.ID] = p.ID
-			fresh.ids[p.Slug] = p.ID
-		}
-	}
-	s.known = fresh
-	return s.known
+	s.known, s.lacked, s.failed = nil, nil, time.Time{}
 }

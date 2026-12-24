@@ -1,13 +1,14 @@
 package egress
 
 import (
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -78,6 +79,7 @@ type tableContent struct {
 
 // ProjectGrants holds the parsed routes or refusal for one project wrapper.
 type ProjectGrants struct {
+	// ProjectID is in the principal and in the route names that qits-egress knows the project by.
 	ProjectID       string
 	Slug            string
 	DeployedVersion *string
@@ -100,7 +102,7 @@ type Service struct {
 	mu             sync.Mutex
 	answered       bool
 	lastProjectRun time.Time
-	projectGrants  map[string]ProjectGrants
+	projectGrants  map[string]ProjectGrants // by the project's slug
 	pushFailing    bool
 	owedSecrets    map[string]owedSecret
 }
@@ -206,53 +208,56 @@ func (s *Service) RefreshProjectsIfDue(ctx context.Context) {
 		s.log().Warn("failed listing projects for egress grants", "error", err)
 		return
 	}
-	s.mu.Lock()
-	prev := s.projectGrants
-	if prev == nil {
-		prev = map[string]ProjectGrants{}
+	ids, err := s.projectIDs(ctx, projects)
+	if err != nil {
+		s.log().Warn("the egress grants of the projects stay as they are", "error", err)
+		return
 	}
+	s.mu.Lock()
+	prev := maps.Clone(s.projectGrants)
 	s.mu.Unlock()
+	// A project that was made again under its slug has nothing of the deleted one.
+	maps.DeleteFunc(prev, func(slug string, was ProjectGrants) bool { return was.ProjectID != ids[slug] })
 
 	next := make(map[string]ProjectGrants, len(projects))
-	for _, proj := range projects {
-		address := cmp.Or(proj.Slug, proj.ID) // the git host takes both
-		wrapper, err := s.GitHost.ProjectWrapper(ctx, address)
+	for _, slug := range projects {
+		wrapper, err := s.GitHost.ProjectWrapper(ctx, slug)
 		if err != nil {
-			existing, had := prev[proj.ID]
+			existing, had := prev[slug]
 			if !had && errors.Is(err, peers.ErrNoRepositories) {
 				continue // a new project, whose repositories are not made yet
 			}
-			s.log().Warn("failed reading project wrapper for egress grants", "project", proj.Slug, "error", err)
+			s.log().Warn("failed reading project wrapper for egress grants", "project", slug, "error", err)
 			if !had {
 				// Without the error, which is in the log: a new text is a new version of the table.
 				msg := "the project's wrapper repository could not be read, so its routes are not known"
-				existing = ProjectGrants{ProjectID: proj.ID, Slug: proj.Slug, Refused: &msg}
+				existing = ProjectGrants{ProjectID: ids[slug], Slug: slug, Refused: &msg}
 			}
-			next[proj.ID] = existing
+			next[slug] = existing
 			continue
 		}
 		// Kept as read, with nothing in it: what cannot be read later is then no news.
-		nothing := ProjectGrants{ProjectID: proj.ID, Slug: proj.Slug}
+		nothing := ProjectGrants{ProjectID: ids[slug], Slug: slug}
 		if wrapper == "" {
-			next[proj.ID] = nothing
+			next[slug] = nothing
 			continue
 		}
-		ref := peers.RepositoryRef{ProjectID: address, RepoName: wrapper}
+		ref := peers.RepositoryRef{ProjectID: slug, RepoName: wrapper}
 		blob, err := s.GitHost.ReadBlob(ctx, ref, "refs/heads/main", ".config/qits/egress.yml")
 		if err != nil {
 			var be *peers.BlobError
 			if errors.As(err, &be) && be.Retryable {
-				if existing, ok := prev[proj.ID]; ok {
-					next[proj.ID] = existing
+				if existing, ok := prev[slug]; ok {
+					next[slug] = existing
 					continue
 				}
 			}
 			msg := err.Error()
-			next[proj.ID] = ProjectGrants{ProjectID: proj.ID, Slug: proj.Slug, Refused: &msg}
+			next[slug] = ProjectGrants{ProjectID: ids[slug], Slug: slug, Refused: &msg}
 			continue
 		}
 		if !blob.Found {
-			next[proj.ID] = nothing
+			next[slug] = nothing
 			continue
 		}
 		var shortSha *string
@@ -263,13 +268,13 @@ func (s *Service) RefreshProjectsIfDue(ctx context.Context) {
 			}
 			shortSha = &sh
 		}
-		routes, parseErr := ParseProject(blob.Content, ".config/qits/egress.yml of project "+proj.Slug, proj.Slug)
+		routes, parseErr := ParseProject(blob.Content, ".config/qits/egress.yml of project "+slug, slug)
 		if parseErr != nil {
 			msg := parseErr.Error()
-			next[proj.ID] = ProjectGrants{ProjectID: proj.ID, Slug: proj.Slug, DeployedVersion: shortSha, Refused: &msg}
+			next[slug] = ProjectGrants{ProjectID: ids[slug], Slug: slug, DeployedVersion: shortSha, Refused: &msg}
 			continue
 		}
-		next[proj.ID] = ProjectGrants{ProjectID: proj.ID, Slug: proj.Slug, DeployedVersion: shortSha, Routes: routes}
+		next[slug] = ProjectGrants{ProjectID: ids[slug], Slug: slug, DeployedVersion: shortSha, Routes: routes}
 	}
 
 	s.mu.Lock()
@@ -277,6 +282,24 @@ func (s *Service) RefreshProjectsIfDue(ctx context.Context) {
 	s.answered = true
 	s.lastProjectRun = time.Now()
 	s.mu.Unlock()
+}
+
+// projectIDs is the id of each of these projects, by its slug, from its lifecycle events. It is an
+// error when one is not known yet: without that project's routes, qits-egress would cut it off.
+func (s *Service) projectIDs(ctx context.Context, slugs []string) (map[string]string, error) {
+	q := store.New(s.Pool)
+	ids := make(map[string]string, len(slugs))
+	for _, slug := range slugs {
+		row, err := q.FindProject(ctx, slug)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows), err == nil && (!row.Present || row.ProjectID == ""):
+			return nil, fmt.Errorf("no event of the project %s was read yet, so its id is not known", slug)
+		case err != nil:
+			return nil, fmt.Errorf("the project %s could not be read: %w", slug, err)
+		}
+		ids[slug] = row.ProjectID
+	}
+	return ids, nil
 }
 
 // Current builds (or returns unchanged cached) the GrantTableDTO matching EgressGrantTables.current.
@@ -540,8 +563,8 @@ func (s *Service) projectSlugs() map[string]string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := make(map[string]string, len(s.projectGrants))
-	for id, p := range s.projectGrants {
-		out[id] = p.Slug
+	for _, p := range s.projectGrants {
+		out[p.ProjectID] = p.Slug
 	}
 	return out
 }

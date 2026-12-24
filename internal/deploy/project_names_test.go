@@ -181,7 +181,7 @@ func TestADeploymentWithoutAKnownProjectFailsAndChangesNothing(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t)
 			h.certificates()
-			h.serveProjects("p-late", "late")
+			h.serveProjects(lateID, "late")
 			h.spec("1.0.0", direct+"resources: postgresql:db\n")
 			h.announce(rel{app: "x-app", version: "1.0.0", project: c.project, noProject: c.project == ""})
 			row := h.deployments("x-app")[0]

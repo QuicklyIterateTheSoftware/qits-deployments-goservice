@@ -32,33 +32,50 @@ var (
 	appReleased = contracts.OnEvent("SoftwareRelease")
 )
 
-// projectsPact is what the service reads of qits-projects: the projects, whose id
-// and slug it joins with what it stored, and the issue about a held deploy.
+// projectsPact is what the service reads of qits-projects: the slug of each project,
+// that of one whose id no event told of, and the issue about a held deploy.
 func projectsPact(t *testing.T) contracts.ConsumerPact {
 	gm := contracts.MustReadGoldenMasters(t, projectsgoldenmasters.FS, "qits-projects-goservice")
 	client := func(base string) *peers.ProjectsClient {
 		return &peers.ProjectsClient{BaseURL: base + "/projects/api", Tokens: pactToken{}}
 	}
-	list := func(trigger contracts.Trigger) contracts.GoldenRow {
+	project := func(trigger contracts.Trigger, state, consumes string, exists bool) contracts.GoldenRow {
 		return contracts.GoldenRow{
 			Trigger:     trigger,
-			State:       "two projects exist",
-			OperationID: "listProjects",
-			Client:      "internal/peers.ProjectsClient.ListProjects",
-			Consumes:    []string{"entries[].project.id", "entries[].project.slug"},
-			Call: func(ctx context.Context, base string, _ contracts.Operation) error {
-				got, err := client(base).ListProjects(ctx)
-				if err == nil && (len(got) != 2 || got[0].ID == "" || got[0].Slug == "") {
-					err = fmt.Errorf("the projects read %+v", got)
+			State:       state,
+			OperationID: "getProject",
+			Variant:     state,
+			Client:      "internal/peers.ProjectsClient.get",
+			Consumes:    []string{consumes},
+			Call: func(ctx context.Context, base string, op contracts.Operation) error {
+				slug, err := client(base).ProjectSlug(ctx, op.Params["projectId"])
+				if err == nil && (slug != "") != exists {
+					err = fmt.Errorf("the slug reads %q", slug)
 				}
 				return err
 			},
 		}
 	}
+	const exists, none = "a project exists", "no project with the given id"
 	return gm.Pact(t, pactConsumer, nil,
-		list(contracts.OnOperation("listDeploymentRequests")),
-		list(appReleased),
-		list(egressPoll),
+		project(contracts.OnOperation("listDeploymentRequests"), exists, "project.slug", true),
+		project(contracts.OnOperation("listDeploymentRequests"), none, "message", false),
+		project(appReleased, exists, "project.slug", true),
+		project(appReleased, none, "message", false),
+		contracts.GoldenRow{
+			Trigger:     egressPoll,
+			State:       "two projects exist",
+			OperationID: "listProjects",
+			Client:      "internal/peers.ProjectsClient.get",
+			Consumes:    []string{"entries[].project.slug"},
+			Call: func(ctx context.Context, base string, _ contracts.Operation) error {
+				got, err := client(base).ListProjects(ctx)
+				if err == nil && len(got) != 2 {
+					err = fmt.Errorf("the projects read %+v", got)
+				}
+				return err
+			},
+		},
 		contracts.GoldenRow{
 			Trigger:     holdSweep,
 			State:       "a released request whose deploy is held for a ticket",

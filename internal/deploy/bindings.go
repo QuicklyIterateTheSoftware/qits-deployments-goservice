@@ -11,22 +11,10 @@ import (
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/projects"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 )
-
-// storedProjectID is the project UUID a release's projectId names, whether it
-// named the project by UUID or by slug (qits-3081): the project's Requests page
-// asks by the UUID. A project the listing does not know, or a listing that
-// cannot be read, keeps the value as the release carried it, and ListRequests
-// still finds such a row by either form.
-func (e *Engine) storedProjectID(ctx context.Context, named string) string {
-	named = strings.TrimSpace(named)
-	if named == "" {
-		return named
-	}
-	return e.ProjectSlugs.Canonical(ctx, named)
-}
 
 // bindingConflict says why repo may not release application, or "" when it
 // may (Java ApplicationBindings, qits-3259).
@@ -38,8 +26,9 @@ func (e *Engine) storedProjectID(ctx context.Context, named string) string {
 // application from another repository is refused. A decommission after that
 // request lets the name go. Two references are the same repository when their
 // ids match, or when their project and name match; they differ only when one
-// of those pairs is known on both sides and neither matches. Rows without a
-// repository name bind nothing. A read that fails answers "": the binding is a
+// of those pairs is known on both sides and neither matches. While it cannot be
+// told whether two projects are the same, equal names do not differ. Rows without
+// a repository name bind nothing. A read that fails answers "": the binding is a
 // guard against squatting, never a reason an outage stops every deploy.
 func (e *Engine) bindingConflict(ctx context.Context, application string, repo peers.RepositoryRef) string {
 	if application == "" {
@@ -72,12 +61,26 @@ func (e *Engine) bindingConflict(ctx context.Context, application string, repo p
 
 func (e *Engine) reposDiffer(ctx context.Context, bound, other peers.RepositoryRef) bool {
 	idsKnown := bound.RepoID != "" && other.RepoID != ""
-	boundProject := e.storedProjectID(ctx, bound.ProjectID)
-	otherProject := e.storedProjectID(ctx, other.ProjectID)
-	namesKnown := bound.RepoName != "" && other.RepoName != "" && boundProject != "" && otherProject != ""
+	namesKnown := bound.RepoName != "" && other.RepoName != "" && strings.TrimSpace(bound.ProjectID) != "" && strings.TrimSpace(other.ProjectID) != ""
 	sameID := idsKnown && bound.RepoID == other.RepoID
-	sameName := namesKnown && bound.RepoName == other.RepoName && boundProject == otherProject
+	sameName := namesKnown && bound.RepoName == other.RepoName && !e.projectsDiffer(ctx, bound.ProjectID, other.ProjectID)
 	return (idsKnown || namesKnown) && !sameID && !sameName
+}
+
+// projectsDiffer reports whether two projects, each named by UUID or slug, are known to be different.
+// One that nobody knows is another one than any other; what could not be read says nothing.
+func (e *Engine) projectsDiffer(ctx context.Context, a, b string) bool {
+	if strings.TrimSpace(a) == strings.TrimSpace(b) {
+		return false
+	}
+	slugA, errA := e.ProjectDirectory.SlugOnRecord(ctx, a)
+	slugB, errB := e.ProjectDirectory.SlugOnRecord(ctx, b)
+	for _, err := range []error{errA, errB} {
+		if err != nil && !errors.Is(err, projects.ErrNotAProject) {
+			return false
+		}
+	}
+	return errA != nil || errB != nil || slugA != slugB
 }
 
 func (e *Engine) describeRepo(ctx context.Context, r peers.RepositoryRef) string {
@@ -97,10 +100,10 @@ func (e *Engine) describeRepo(ctx context.Context, r peers.RepositoryRef) string
 // projectSlug is the slug of the project named by UUID or slug, else the value as given.
 func (e *Engine) projectSlug(ctx context.Context, project string) string {
 	project = strings.TrimSpace(project)
-	if project == "" || e.ProjectSlugs == nil {
+	if project == "" {
 		return project
 	}
-	if slug := e.ProjectSlugs.SlugOf(ctx, e.storedProjectID(ctx, project)); slug != "" {
+	if slug, err := e.ProjectDirectory.SlugOnRecord(ctx, project); err == nil {
 		return slug
 	}
 	return project

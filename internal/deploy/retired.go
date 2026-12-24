@@ -118,7 +118,7 @@ func (e *Engine) recordSkipped(ctx context.Context, in ReleaseInput, appName str
 	ctx, done := outlivingStop(ctx)
 	defer done()
 	now := time.Now().UTC()
-	project := strPtrOrNil(e.storedProjectID(ctx, in.Repo.ProjectID))
+	project := strPtrOrNil(e.ProjectDirectory.StoredForm(ctx, in.Repo.ProjectID))
 	reason := skippedRelease
 	var declared *string
 	if variant == "" {

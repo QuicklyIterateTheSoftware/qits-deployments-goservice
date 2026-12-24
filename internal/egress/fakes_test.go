@@ -54,7 +54,7 @@ func testPool(t *testing.T) *db.Pool {
 		t.Fatal(poolErr)
 	}
 	if _, err := poolVal.Exec(context.Background(),
-		"TRUNCATE pd_deployment, pd_environment, pd_egress_declaration, pd_egress_grant_table CASCADE"); err != nil {
+		"TRUNCATE pd_project, pd_deployment, pd_environment, pd_egress_declaration, pd_egress_grant_table CASCADE"); err != nil {
 		t.Fatal(err)
 	}
 	return poolVal
@@ -187,7 +187,7 @@ func (g *fakeGitHost) serve(w http.ResponseWriter, r *http.Request) {
 // fakeProjects answers qits-projects' listing.
 type fakeProjects struct {
 	mu       sync.Mutex
-	projects []peers.ProjectSummary
+	projects []string // slugs
 	fail     int
 	raw      string // answered as it is, in place of the listing
 	srv      *httptest.Server
@@ -208,7 +208,7 @@ func newFakeProjects(t *testing.T) *fakeProjects {
 		}
 		entries := []any{}
 		for _, pr := range p.projects {
-			entries = append(entries, map[string]any{"project": map[string]any{"id": pr.ID, "slug": pr.Slug}})
+			entries = append(entries, map[string]any{"project": map[string]any{"slug": pr}})
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"entries": entries})
 	}))
@@ -216,10 +216,10 @@ func newFakeProjects(t *testing.T) *fakeProjects {
 	return p
 }
 
-func (p *fakeProjects) set(list ...peers.ProjectSummary) {
+func (p *fakeProjects) set(slugs ...string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.projects = list
+	p.projects = slugs
 }
 
 func (p *fakeProjects) answerRaw(body string) {

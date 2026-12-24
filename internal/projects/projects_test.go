@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/projectslugs"
 	"qits.wohlben.eu/qits-deployments-goservice/migrations"
 	"qits.wohlben.eu/qits-eventstream-golib"
@@ -23,13 +22,14 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(pgtest.Run(m)) }
 
-type listing []peers.ProjectSummary
+// directory is qits-projects: the slug of each project by its id and its slug. Nil does not answer.
+type directory map[string]string
 
-func (l listing) ListProjects(context.Context) ([]peers.ProjectSummary, error) {
-	if l == nil {
-		return nil, errors.New("qits-projects is down")
+func (d directory) ProjectSlug(_ context.Context, named string) (string, error) {
+	if d == nil {
+		return "", errors.New("qits-projects is down")
 	}
-	return l, nil
+	return d[named], nil
 }
 
 func openPool(t *testing.T) *db.Pool {
@@ -53,6 +53,7 @@ func openPool(t *testing.T) *db.Pool {
 }
 
 func TestAProjectIsKnownFromItsEvents(t *testing.T) {
+	const lateID, oldQitsID = "00000000-0000-4000-8000-0000000000e1", "00000000-0000-4000-8000-0000000000e2"
 	pool := openPool(t)
 	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	l := Listener(pool, slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -73,12 +74,12 @@ func TestAProjectIsKnownFromItsEvents(t *testing.T) {
 		}
 	}
 	d := &Directory{Pool: pool, Slugs: &projectslugs.Slugs{
-		Directory: listing{{ID: "p-late", Slug: "late"}, {ID: "p-qits-old", Slug: "qits"}},
+		Directory: directory{lateID: "late", "late": "late", oldQitsID: "qits"},
 	}}
 	for named, want := range map[string]domain.Project{
 		"p-acme": {Slug: "acme", Environments: true}, "acme": {Slug: "acme", Environments: true},
 		"p-nodes": {Slug: "nodes"}, "nodes": {Slug: "nodes"},
-		"qits": {Slug: "qits"}, "p-qits": {Slug: "qits"}, "p-qits-old": {Slug: "qits"},
+		"qits": {Slug: "qits"}, "p-qits": {Slug: "qits"}, oldQitsID: {Slug: "qits"},
 	} {
 		if got, err := d.Resolve(context.Background(), named); err != nil || got != want {
 			t.Errorf("Resolve(%q) = %+v, %v, want %+v", named, got, err, want)
@@ -86,7 +87,7 @@ func TestAProjectIsKnownFromItsEvents(t *testing.T) {
 	}
 	for named, why := range map[string]string{
 		"": "names no project", "gone": "gone was deleted", "p-gone": "gone was deleted",
-		"a.b": "no project a.b is known", "p-late": "no event of the project late was read yet",
+		"a.b": "no project a.b is known", lateID: "no event of the project late was read yet",
 	} {
 		if _, err := d.Resolve(context.Background(), named); !errors.Is(err, ErrUndetermined) || !strings.Contains(err.Error(), why) {
 			t.Errorf("Resolve(%q) = %v, want %q", named, err, why)
@@ -95,7 +96,7 @@ func TestAProjectIsKnownFromItsEvents(t *testing.T) {
 }
 
 func TestThePlatformsProjectNeedsNoAnswerOfAnybody(t *testing.T) {
-	d := &Directory{Pool: openPool(t), Slugs: &projectslugs.Slugs{Directory: listing(nil), Log: slog.New(slog.NewTextHandler(io.Discard, nil))}}
+	d := &Directory{Pool: openPool(t), Slugs: &projectslugs.Slugs{Directory: directory(nil), Log: slog.New(slog.NewTextHandler(io.Discard, nil))}}
 	if got, err := d.Resolve(context.Background(), "qits"); err != nil || got != (domain.Project{Slug: "qits"}) {
 		t.Fatalf("%+v, %v", got, err)
 	}
@@ -133,7 +134,7 @@ func TestTheSlugOfAnIDIsGivenOnlyForAProjectThatIsKnown(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	d := &Directory{Pool: pool, Slugs: &projectslugs.Slugs{Directory: listing(nil), Log: quiet}}
+	d := &Directory{Pool: pool, Slugs: &projectslugs.Slugs{Directory: directory(nil), Log: quiet}}
 	for named, want := range map[string]string{acme: "acme", renamed: "now", gone: "", unknown: "", "acme": "", "": ""} {
 		if got := d.SlugOf(context.Background(), named); got != want {
 			t.Errorf("SlugOf(%q) = %q, want %q", named, got, want)
@@ -142,5 +143,35 @@ func TestTheSlugOfAnIDIsGivenOnlyForAProjectThatIsKnown(t *testing.T) {
 	pool.Close()
 	if got := d.SlugOf(context.Background(), acme); got != "" {
 		t.Errorf("SlugOf without a database = %q", got)
+	}
+}
+
+func TestTheStoredFormIsTheIDThatTheEventsGave(t *testing.T) {
+	pool := openPool(t)
+	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	for i, f := range []eventstream.Frame{
+		{Name: "ProjectCreated", Payload: `{"projectId":"p-acme","slug":"acme"}`},
+		{Name: "ProjectCreated", Payload: `{"slug":"bare"}`},
+		{Name: "ProjectCreated", Payload: `{"projectId":"p-gone","slug":"gone"}`},
+		{Name: "ProjectDeleted", Payload: `{"projectId":"p-gone","slug":"gone"}`},
+	} {
+		f.ID, f.OccurredAt = "f"+string(rune('0'+i)), at.Add(time.Duration(i)*time.Hour)
+		if err := Listener(pool, quiet).Handle(context.Background(), nil, f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d := &Directory{Pool: pool}
+	// A deleted project may have been made again with another id.
+	for named, want := range map[string]string{
+		"acme": "p-acme", " acme ": "p-acme", "p-acme": "p-acme", "bare": "bare", "gone": "gone", "p-gone": "p-gone", "stranger": "stranger", "": "",
+	} {
+		if got := d.StoredForm(context.Background(), named); got != want {
+			t.Errorf("StoredForm(%q) = %q, want %q", named, got, want)
+		}
+	}
+	pool.Close()
+	if got := d.StoredForm(context.Background(), "acme"); got != "acme" {
+		t.Errorf("StoredForm without a database = %q", got)
 	}
 }

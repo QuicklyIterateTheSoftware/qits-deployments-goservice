@@ -37,7 +37,7 @@ var Events = []string{"ProjectCreated", "ProjectChanged", deleted}
 var ErrUndetermined = errors.New("the project of this deployment cannot be determined")
 
 // ErrNotAProject is the ErrUndetermined of a name that is known to be no project: one that was
-// deleted, or one that qits-projects' listing does not have.
+// deleted, or one that qits-projects does not have.
 var ErrNotAProject = fmt.Errorf("%w", ErrUndetermined)
 
 var slugLabel = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
@@ -79,8 +79,8 @@ func Listener(pool *db.Pool, log *slog.Logger) eventstream.Listener {
 // Directory finds projects.
 type Directory struct {
 	Pool *db.Pool
-	// Slugs is qits-projects' listing. It is asked only for a project no event has named yet, and it
-	// does not say whether a project has environments, so it can only recognise the platform's own.
+	// Slugs asks qits-projects. It is asked only for a project no event has named yet, and it does not
+	// say whether a project has environments, so it can only recognise the platform's own.
 	Slugs *projectslugs.Slugs
 }
 
@@ -134,7 +134,7 @@ func (d *Directory) SlugOf(ctx context.Context, named string) string {
 
 // SlugOnRecord is the slug of a project that a row names by its id or its slug, a deleted project
 // too: what it published is still there. ErrUndetermined means that nobody knows a project of that
-// id; any other error is a failed read, of the listing of qits-projects too.
+// id; any other error is a failed read, at qits-projects too.
 func (d *Directory) SlugOnRecord(ctx context.Context, named string) (string, error) {
 	named = strings.TrimSpace(named)
 	row, err := store.New(d.Pool).FindProject(ctx, named)
@@ -157,6 +157,20 @@ func (d *Directory) SlugOnRecord(ctx context.Context, named string) (string, err
 		return "", fmt.Errorf("%w: no project %s is known", ErrNotAProject, named)
 	}
 	return "", fmt.Errorf("no event names the project %s, and qits-projects could not be asked", named)
+}
+
+// StoredForm is the form in which a request stores the project named by its id or its slug: the id
+// that its events gave, which the events of this service carry, else the value as it came. Readers
+// take both.
+func (d *Directory) StoredForm(ctx context.Context, named string) string {
+	named = strings.TrimSpace(named)
+	if named == "" {
+		return named
+	}
+	if row, err := store.New(d.Pool).FindProject(ctx, named); err == nil && row.Present && row.ProjectID != "" {
+		return row.ProjectID
+	}
+	return named
 }
 
 // OfApplication is the project of what is deployed as application in an environment, by the newest

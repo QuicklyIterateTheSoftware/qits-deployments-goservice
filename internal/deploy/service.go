@@ -162,8 +162,7 @@ type Engine struct {
 	GitHost       *peers.GitHostClient
 	Artifacts     *peers.ArtifactsClient
 	Projects      *peers.ProjectsClient
-	// ProjectSlugs turns a release's project, named by UUID or slug, into the
-	// UUID a request stores; built from Projects when nil.
+	// ProjectSlugs asks qits-projects for a project that no event told of; built from Projects when nil.
 	ProjectSlugs *projectslugs.Slugs
 	// ProjectDirectory finds the project whose names a deployment serves; built from Pool and
 	// ProjectSlugs when nil.
@@ -688,7 +687,7 @@ func (e *Engine) queueForTier(ctx context.Context, in ReleaseInput, appName stri
 		return o.deploymentID, o.queued, nil
 	}
 	now := time.Now().UTC()
-	storedProject := e.storedProjectID(ctx, in.Repo.ProjectID)
+	storedProject := e.ProjectDirectory.StoredForm(ctx, in.Repo.ProjectID)
 	depID := o.deploymentID
 	queued := false
 	status := "QUEUED"
@@ -1673,18 +1672,20 @@ func (e *Engine) ListRequests(ctx context.Context, envID, appName, projectID, re
 	case inProject:
 		rows, err = requestsOfRelease(ctx, q, projectID, repoID, version, includeVariants)
 	case projectID != "":
-		// Rows stored under the slug (before qits-4310, or while qits-projects
-		// could not be read) list under the UUID too, and the other way round.
+		// Rows stored under the slug (before qits-4310, or before the project's events were read)
+		// list under the UUID too, and the other way round.
 		forms := []string{projectID}
-		if e.ProjectSlugs != nil {
-			forms = e.ProjectSlugs.FormsOf(ctx, projectID)
-		}
-		// The project events know both forms while qits-projects does not answer.
 		slugs, sErr := q.ProjectSlugs(ctx)
 		if sErr != nil {
 			return nil, sErr
 		}
-		if slug := slugs[projectID]; slug != "" {
+		slug := slugs[projectID]
+		if slug == "" && store.IsUUID(projectID) {
+			if slug = e.ProjectSlugs.SlugOf(ctx, projectID); slug != "" {
+				forms = append(forms, slug)
+			}
+		}
+		if slug != "" {
 			for form, of := range slugs {
 				if of == slug && !slices.Contains(forms, form) {
 					forms = append(forms, form)
@@ -1822,11 +1823,11 @@ func (e *Engine) named(ctx context.Context, dto DeploymentRequestDTO, names requ
 	dto.EnvironmentName = store.NameOf(names.environments, dto.EnvironmentID)
 	dto.RepositoryName = names.repositories.NameOf(dto.RepoID, dto.RepositoryName)
 	project := names.repositories.ProjectOf(dto.RepoID, dto.ProjectID)
-	slug := ""
-	if e.ProjectSlugs != nil && dto.ProjectID != nil {
-		slug = e.ProjectSlugs.SlugOf(ctx, *dto.ProjectID)
+	slug := names.projects[project]
+	if slug == "" {
+		slug = e.ProjectSlugs.SlugOf(ctx, project)
 	}
-	dto.ProjectSlug = strPtrOrNil(cmp.Or(slug, names.projects[project]))
+	dto.ProjectSlug = strPtrOrNil(slug)
 	return dto
 }
 
@@ -2127,7 +2128,7 @@ func (e *Engine) refuseRelease(ctx context.Context, in ReleaseInput, waited *spe
 	if len(tiers) == 0 {
 		tiers = []store.PdEnvironment{{}}
 	}
-	project := strPtrOrNil(e.storedProjectID(ctx, in.Repo.ProjectID))
+	project := strPtrOrNil(e.ProjectDirectory.StoredForm(ctx, in.Repo.ProjectID))
 	for _, tier := range in.state.left("", tiers) {
 		now := time.Now().UTC()
 		p := place{"", tier.ID}

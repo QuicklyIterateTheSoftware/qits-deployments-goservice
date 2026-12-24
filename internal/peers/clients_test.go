@@ -265,7 +265,7 @@ func TestListProjectsReadsTheEntries(t *testing.T) {
 	host := newStub(t, reply(http.StatusOK, `{"entries":[{"project":{"id":"`+project+`","slug":"qits"}}]}`))
 	c := &ProjectsClient{BaseURL: host.URL() + "/projects/api/", Tokens: goodTokens}
 	got, err := c.ListProjects(context.Background())
-	if err != nil || !reflect.DeepEqual(got, []ProjectSummary{{ID: project, Slug: "qits"}}) {
+	if err != nil || !reflect.DeepEqual(got, []string{"qits"}) {
 		t.Fatalf("got %+v %v", got, err)
 	}
 	req := host.only(t)
@@ -287,10 +287,10 @@ func TestListProjectsAnswers(t *testing.T) {
 		_, err := c.ListProjects(ctx)
 		requireErrContains(t, err, "without its entries")
 	}
-	for _, entry := range []string{`{"project":{"id":"","slug":"ghost"}}`, `{"project":{"slug":"ghost"}}`, `{"project":null}`, `{}`, `null`} {
+	for _, entry := range []string{`{"project":{"id":"g","slug":""}}`, `{"project":{"id":"g"}}`, `{"project":null}`, `{}`, `null`} {
 		host.answer(reply(http.StatusOK, `{"entries":[{"project":{"id":"`+project+`","slug":"qits"}},`+entry+`]}`))
 		got, err := c.ListProjects(ctx)
-		requireErrContains(t, err, "without an id")
+		requireErrContains(t, err, "without a slug")
 		if got != nil {
 			t.Fatalf("%s: a partial list %v", entry, got)
 		}
@@ -301,6 +301,37 @@ func TestListProjectsAnswers(t *testing.T) {
 	host.answer(reply(http.StatusOK, "not json"))
 	if _, err := c.ListProjects(ctx); err == nil {
 		t.Fatal("malformed answer")
+	}
+}
+
+func TestProjectSlugReadsOneProject(t *testing.T) {
+	ctx := context.Background()
+	host := newStub(t, reply(http.StatusOK, `{"project":{"slug":"qits"}}`))
+	c := &ProjectsClient{BaseURL: host.URL() + "/projects/api", Tokens: goodTokens}
+	if got, err := c.ProjectSlug(ctx, "a b/c"); err != nil || got != "qits" {
+		t.Fatalf("got %q %v", got, err)
+	}
+	req := host.only(t)
+	requireBearer(t, req)
+	if req.Method != http.MethodGet || req.RawPath != "/projects/api/projects/a%20b%2Fc" {
+		t.Fatalf("request = %+v", req)
+	}
+	host.answer(reply(http.StatusNotFound, `{"message":"Project not found: x"}`))
+	if got, err := c.ProjectSlug(ctx, "x"); err != nil || got != "" {
+		t.Fatalf("no project: %q %v", got, err)
+	}
+	// Anything else is not an answer that there is no such project.
+	for _, a := range []struct {
+		status int
+		body   string
+	}{
+		{http.StatusNotFound, "404 page not found"}, {http.StatusNotFound, "{}"}, {http.StatusForbidden, `{"message":"no"}`},
+		{http.StatusBadGateway, ""}, {http.StatusOK, `{"project":{}}`}, {http.StatusOK, "not json"},
+	} {
+		host.answer(reply(a.status, a.body))
+		if got, err := c.ProjectSlug(ctx, "x"); err == nil || got != "" {
+			t.Fatalf("%+v: %q %v", a, got, err)
+		}
 	}
 }
 
@@ -509,6 +540,10 @@ func everyBearerCall() map[string]call {
 		},
 		"ListProjects": func(b string, tok TokenSource) error {
 			_, err := (&ProjectsClient{BaseURL: b, Tokens: tok}).ListProjects(ctx)
+			return err
+		},
+		"ProjectSlug": func(b string, tok TokenSource) error {
+			_, err := (&ProjectsClient{BaseURL: b, Tokens: tok}).ProjectSlug(ctx, "p")
 			return err
 		},
 		"OpenHoldIssue": func(b string, tok TokenSource) error {

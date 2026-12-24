@@ -17,7 +17,7 @@ const (
 	alphaID   = "00000000-0000-4000-8000-00000000000a"
 	betaID    = "00000000-0000-4000-8000-00000000000b"
 	unknownID = "00000000-0000-4000-8000-00000000000c"
-	lateID    = "00000000-0000-4000-8000-00000000000d" // only qits-projects' listing has it
+	lateID    = "00000000-0000-4000-8000-00000000000d" // only qits-projects has it
 )
 
 // newPurgeHarness has the projects alpha and beta, and an artifacts service that removes nothing.
@@ -25,7 +25,7 @@ func newPurgeHarness(t *testing.T) *harness {
 	h := newHarness(t)
 	h.seedProject(alphaID, "alpha", false)
 	h.seedProject(betaID, "beta", false)
-	h.projects.handle(jsonReply(200, map[string]any{"entries": []any{map[string]any{"project": map[string]string{"id": lateID, "slug": "late"}}}}))
+	h.serveProjects(lateID, "late")
 	h.artifact.handle(jsonReply(200, map[string]any{"removed": []any{}}))
 	return h
 }
