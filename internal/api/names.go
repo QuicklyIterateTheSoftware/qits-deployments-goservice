@@ -72,7 +72,7 @@ func (h *Handlers) applicationID(ctx context.Context, ref string) (string, error
 		known = "it is in " + strings.Join(names, ", ")
 	}
 	if environment == "" {
-		return "", domain.BadRequest(fmt.Sprintf("%s is an application's name, so name its environment too (%s), or give its id <environmentId>:<name>", name, known))
+		return "", domain.BadRequest(fmt.Sprintf("%s is an application's name, so name its environment too (%s)", name, known))
 	}
 	return "", domain.NotFound(fmt.Sprintf("No application %s in the environment %s: %s", name, environment, known))
 }

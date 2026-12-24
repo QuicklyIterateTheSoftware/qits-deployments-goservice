@@ -1002,13 +1002,14 @@ var OpDecommissionApplication = apicall.Operation{ID: "decommissionApplication",
 type DecommissionApplicationCall struct{ isDecommissionApplicationCall apicall.Call }
 
 // ApplicationID is the path parameter applicationId. The application's name, qits-ci,
-// together with the environment; or its id alone, <environmentId>:<name>.
+// together with the environment.
 func (c DecommissionApplicationCall) ApplicationID() string {
 	return c.isDecommissionApplicationCall.Text("path", "applicationId")
 }
 
-// Environment is the query parameter environment. The environment's name: dev. Leave it out
-// when the application is given by its id.
+// Environment is the query parameter environment. The environment's name: dev. An
+// application's id, <environmentId>:<name>, is still taken in place of its name, and names
+// the environment itself.
 func (c DecommissionApplicationCall) Environment() string {
 	return c.isDecommissionApplicationCall.Text("query", "environment")
 }
@@ -1043,8 +1044,8 @@ func DecommissionApplication200(body RetirementResponse) DecommissionApplication
 	return DecommissionApplicationAnswer{apicall.JSON(200, body)}
 }
 
-// DecommissionApplication400 answers 400. Not an application id, or a repository that is not
-// a repository name
+// DecommissionApplication400 answers 400. Not an application's name, or a repository that is
+// not a repository name
 func DecommissionApplication400(body Message) DecommissionApplicationAnswer {
 	return DecommissionApplicationAnswer{apicall.JSON(400, body)}
 }
@@ -1085,13 +1086,14 @@ var OpListDecommissions = apicall.Operation{ID: "listDecommissions", Pattern: "G
 type ListDecommissionsCall struct{ isListDecommissionsCall apicall.Call }
 
 // ApplicationID is the path parameter applicationId. The application's name, qits-ci,
-// together with the environment; or its id alone, <environmentId>:<name>.
+// together with the environment.
 func (c ListDecommissionsCall) ApplicationID() string {
 	return c.isListDecommissionsCall.Text("path", "applicationId")
 }
 
-// Environment is the query parameter environment. The environment's name: dev. Leave it out
-// when the application is given by its id.
+// Environment is the query parameter environment. The environment's name: dev. An
+// application's id, <environmentId>:<name>, is still taken in place of its name, and names
+// the environment itself.
 func (c ListDecommissionsCall) Environment() string {
 	return c.isListDecommissionsCall.Text("query", "environment")
 }
@@ -1114,8 +1116,8 @@ func ListDecommissions200(body ListDecommissionsResponse) ListDecommissionsAnswe
 	return ListDecommissionsAnswer{apicall.JSON(200, body)}
 }
 
-// ListDecommissions400 answers 400. Not an application id, or a name without its environment;
-// the message says which environments have it
+// ListDecommissions400 answers 400. Not an application's name, or a name without its
+// environment; the message says which environments have it
 func ListDecommissions400(body Message) ListDecommissionsAnswer {
 	return ListDecommissionsAnswer{apicall.JSON(400, body)}
 }
@@ -1143,13 +1145,14 @@ var OpRedeployApplication = apicall.Operation{ID: "redeployApplication", Pattern
 type RedeployApplicationCall struct{ isRedeployApplicationCall apicall.Call }
 
 // ApplicationID is the path parameter applicationId. The application's name, qits-ci,
-// together with the environment; or its id alone, <environmentId>:<name>.
+// together with the environment.
 func (c RedeployApplicationCall) ApplicationID() string {
 	return c.isRedeployApplicationCall.Text("path", "applicationId")
 }
 
-// Environment is the query parameter environment. The environment's name: dev. Leave it out
-// when the application is given by its id.
+// Environment is the query parameter environment. The environment's name: dev. An
+// application's id, <environmentId>:<name>, is still taken in place of its name, and names
+// the environment itself.
 func (c RedeployApplicationCall) Environment() string {
 	return c.isRedeployApplicationCall.Text("query", "environment")
 }
@@ -1173,7 +1176,7 @@ func RedeployApplication202(body RedeployResponse) RedeployApplicationAnswer {
 	return RedeployApplicationAnswer{apicall.JSON(202, body)}
 }
 
-// RedeployApplication400 answers 400. Not an application id, or a name without its
+// RedeployApplication400 answers 400. Not an application's name, or a name without its
 // environment; the message says which environments have it
 func RedeployApplication400(body Message) RedeployApplicationAnswer {
 	return RedeployApplicationAnswer{apicall.JSON(400, body)}
@@ -1208,13 +1211,14 @@ var OpRestartApplication = apicall.Operation{ID: "restartApplication", Pattern: 
 type RestartApplicationCall struct{ isRestartApplicationCall apicall.Call }
 
 // ApplicationID is the path parameter applicationId. The application's name, qits-ci,
-// together with the environment; or its id alone, <environmentId>:<name>.
+// together with the environment.
 func (c RestartApplicationCall) ApplicationID() string {
 	return c.isRestartApplicationCall.Text("path", "applicationId")
 }
 
-// Environment is the query parameter environment. The environment's name: dev. Leave it out
-// when the application is given by its id.
+// Environment is the query parameter environment. The environment's name: dev. An
+// application's id, <environmentId>:<name>, is still taken in place of its name, and names
+// the environment itself.
 func (c RestartApplicationCall) Environment() string {
 	return c.isRestartApplicationCall.Text("query", "environment")
 }
@@ -1237,7 +1241,7 @@ func RestartApplication202(body OperationResponse) RestartApplicationAnswer {
 	return RestartApplicationAnswer{apicall.JSON(202, body)}
 }
 
-// RestartApplication400 answers 400. Not an application id, or a name without its
+// RestartApplication400 answers 400. Not an application's name, or a name without its
 // environment; the message says which environments have it
 func RestartApplication400(body Message) RestartApplicationAnswer {
 	return RestartApplicationAnswer{apicall.JSON(400, body)}
@@ -1277,13 +1281,14 @@ var OpRetireApplication = apicall.Operation{ID: "retireApplication", Pattern: "P
 type RetireApplicationCall struct{ isRetireApplicationCall apicall.Call }
 
 // ApplicationID is the path parameter applicationId. The application's name, qits-ci,
-// together with the environment; or its id alone, <environmentId>:<name>.
+// together with the environment.
 func (c RetireApplicationCall) ApplicationID() string {
 	return c.isRetireApplicationCall.Text("path", "applicationId")
 }
 
-// Environment is the query parameter environment. The environment's name: dev. Leave it out
-// when the application is given by its id.
+// Environment is the query parameter environment. The environment's name: dev. An
+// application's id, <environmentId>:<name>, is still taken in place of its name, and names
+// the environment itself.
 func (c RetireApplicationCall) Environment() string {
 	return c.isRetireApplicationCall.Text("query", "environment")
 }
@@ -1307,8 +1312,8 @@ func RetireApplication202(body RetireResponse) RetireApplicationAnswer {
 	return RetireApplicationAnswer{apicall.JSON(202, body)}
 }
 
-// RetireApplication400 answers 400. Not an application id, or a name without its environment;
-// the message says which environments have it
+// RetireApplication400 answers 400. Not an application's name, or a name without its
+// environment; the message says which environments have it
 func RetireApplication400(body Message) RetireApplicationAnswer {
 	return RetireApplicationAnswer{apicall.JSON(400, body)}
 }
@@ -1348,13 +1353,14 @@ var OpRollbackApplication = apicall.Operation{ID: "rollbackApplication", Pattern
 type RollbackApplicationCall struct{ isRollbackApplicationCall apicall.Call }
 
 // ApplicationID is the path parameter applicationId. The application's name, qits-ci,
-// together with the environment; or its id alone, <environmentId>:<name>.
+// together with the environment.
 func (c RollbackApplicationCall) ApplicationID() string {
 	return c.isRollbackApplicationCall.Text("path", "applicationId")
 }
 
-// Environment is the query parameter environment. The environment's name: dev. Leave it out
-// when the application is given by its id.
+// Environment is the query parameter environment. The environment's name: dev. An
+// application's id, <environmentId>:<name>, is still taken in place of its name, and names
+// the environment itself.
 func (c RollbackApplicationCall) Environment() string {
 	return c.isRollbackApplicationCall.Text("query", "environment")
 }
@@ -1388,7 +1394,7 @@ func RollbackApplication202(body RollbackResponse) RollbackApplicationAnswer {
 	return RollbackApplicationAnswer{apicall.JSON(202, body)}
 }
 
-// RollbackApplication400 answers 400. Not an application id, no version or reason, or a
+// RollbackApplication400 answers 400. Not an application's name, no version or reason, or a
 // reason over 500 characters
 func RollbackApplication400(body Message) RollbackApplicationAnswer {
 	return RollbackApplicationAnswer{apicall.JSON(400, body)}
@@ -1430,13 +1436,14 @@ var OpScaleApplication = apicall.Operation{ID: "scaleApplication", Pattern: "POS
 type ScaleApplicationCall struct{ isScaleApplicationCall apicall.Call }
 
 // ApplicationID is the path parameter applicationId. The application's name, qits-ci,
-// together with the environment; or its id alone, <environmentId>:<name>.
+// together with the environment.
 func (c ScaleApplicationCall) ApplicationID() string {
 	return c.isScaleApplicationCall.Text("path", "applicationId")
 }
 
-// Environment is the query parameter environment. The environment's name: dev. Leave it out
-// when the application is given by its id.
+// Environment is the query parameter environment. The environment's name: dev. An
+// application's id, <environmentId>:<name>, is still taken in place of its name, and names
+// the environment itself.
 func (c ScaleApplicationCall) Environment() string {
 	return c.isScaleApplicationCall.Text("query", "environment")
 }
@@ -1503,13 +1510,14 @@ var OpStartApplication = apicall.Operation{ID: "startApplication", Pattern: "POS
 type StartApplicationCall struct{ isStartApplicationCall apicall.Call }
 
 // ApplicationID is the path parameter applicationId. The application's name, qits-ci,
-// together with the environment; or its id alone, <environmentId>:<name>.
+// together with the environment.
 func (c StartApplicationCall) ApplicationID() string {
 	return c.isStartApplicationCall.Text("path", "applicationId")
 }
 
-// Environment is the query parameter environment. The environment's name: dev. Leave it out
-// when the application is given by its id.
+// Environment is the query parameter environment. The environment's name: dev. An
+// application's id, <environmentId>:<name>, is still taken in place of its name, and names
+// the environment itself.
 func (c StartApplicationCall) Environment() string {
 	return c.isStartApplicationCall.Text("query", "environment")
 }
@@ -1533,8 +1541,8 @@ func StartApplication202(body StartResponse) StartApplicationAnswer {
 	return StartApplicationAnswer{apicall.JSON(202, body)}
 }
 
-// StartApplication400 answers 400. Not an application id, or a name without its environment;
-// the message says which environments have it
+// StartApplication400 answers 400. Not an application's name, or a name without its
+// environment; the message says which environments have it
 func StartApplication400(body Message) StartApplicationAnswer {
 	return StartApplicationAnswer{apicall.JSON(400, body)}
 }
