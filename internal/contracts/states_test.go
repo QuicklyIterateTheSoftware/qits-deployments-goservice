@@ -243,52 +243,61 @@ func newStateBackend(t testing.TB, validator *auth.Validator) *stateBackend {
 
 func allStateNames() map[string]bool {
 	return map[string]bool{
-		"an environment":                                             true,
-		"the platform environment exists":                            true,
-		"no environment of the name":                                 true,
-		"an environment to tear down":                                true,
-		"a service linked into an environment":                       true,
-		"an application deployed in an environment":                  true,
-		"an application running in an environment":                   true,
-		"an application serving with a rollback version":             true,
-		"an application whose only deployment failed":                true,
-		"an application that was never deployed":                     true,
-		"an application decommissioned with its artifacts purged":    true,
-		"an application with settings in an environment":             true,
-		"an application whose settings changed since its deployment": true,
-		"an application holding a database":                          true,
-		"an application holding a service client":                    true,
-		"a deployment request held for approval":                     true,
-		"a deployment request held for decline":                      true,
-		"a deployment request that deployed":                         true,
-		"a project with deployment requests":                         true,
-		"a project with no deployment requests":                      true,
-		"a release with a variant deployed":                          true,
-		"a release with no deployment requests":                      true,
-		"a release with one deployment request":                      true,
-		"a released version of a deployable repository":              true,
-		"the machine gate is on":                                     true,
-		"a host another application claims":                          true,
-		"a host no application claims":                               true,
-		"a bridged service":                                          true,
-		"a clean split":                                              true,
-		"a private service whose resolvers drift":                    true,
-		"an egress grant table with one route":                       true,
-		"an egress grant table with a project route":                 true,
-		"an empty egress grant table":                                true,
-		"a public claim table with one claim":                        true,
-		"an application asked for by its name":                       true,
-		"a retired application asked for by its name":                true,
-		"no application of that name":                                true,
-		"a project with names":                                       true,
-		"a project with a served public endpoint":                    true,
-		"a project with no names":                                    true,
-		"a project whose names are not all known":                    true,
-		"no project of that slug":                                    true,
-		"an application name without its environment":                true,
-		"the egress grants of one application":                       true,
-		"an application with declared endpoints":                     true,
-		"a published port waiting for a person":                      true,
+		"an environment":                                                         true,
+		"the platform environment exists":                                        true,
+		"no environment of the name":                                             true,
+		"an environment to tear down":                                            true,
+		"a service linked into an environment":                                   true,
+		"an application deployed in an environment":                              true,
+		"an application running in an environment":                               true,
+		"an application serving with a rollback version":                         true,
+		"an application whose only deployment failed":                            true,
+		"an application that was never deployed":                                 true,
+		"an application decommissioned with its artifacts purged":                true,
+		"an application with settings in an environment":                         true,
+		"an application whose settings changed since its deployment":             true,
+		"an application holding a database":                                      true,
+		"an application holding a service client":                                true,
+		"a deployment request held for approval":                                 true,
+		"a deployment request held for decline":                                  true,
+		"a deployment request that deployed":                                     true,
+		"a project with deployment requests":                                     true,
+		"a project with no deployment requests":                                  true,
+		"a release with a variant deployed":                                      true,
+		"a release with no deployment requests":                                  true,
+		"a release with one deployment request":                                  true,
+		"a released version of a deployable repository":                          true,
+		"the machine gate is on":                                                 true,
+		"a host another application claims":                                      true,
+		"a host no application claims":                                           true,
+		"a bridged service":                                                      true,
+		"a clean split":                                                          true,
+		"a private service whose resolvers drift":                                true,
+		"an egress grant table with one route":                                   true,
+		"an egress grant table with a project route":                             true,
+		"an empty egress grant table":                                            true,
+		"a public claim table with one claim":                                    true,
+		"an application asked for by its name":                                   true,
+		"a retired application asked for by its name":                            true,
+		"no application of that name":                                            true,
+		"a project with names":                                                   true,
+		"a project with a served public endpoint":                                true,
+		"a project with no names":                                                true,
+		"a project whose names are not all known":                                true,
+		"no project of that slug":                                                true,
+		"an application name without its environment":                            true,
+		"the egress grants of one application":                                   true,
+		"an application with declared endpoints":                                 true,
+		"a published port waiting for a person":                                  true,
+		"an environment asked for by its name":                                   true,
+		"the deployments of an environment asked for by its name":                true,
+		"an application to roll back asked for by its name":                      true,
+		"an application that was never deployed asked for by its name":           true,
+		"a project with deployment requests asked for by its slug":               true,
+		"a project with no deployment requests asked for by its slug":            true,
+		"a release with a variant asked for by its repository name":              true,
+		"a release with one deployment request asked for by its repository name": true,
+		"a release with no deployment requests asked for by its repository name": true,
 	}
 }
 
@@ -325,7 +334,7 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 		cname := envName + "-" + app
 		port := int32(8080)
 		_, err := q.InsertDeployment(ctx, store.InsertDeploymentParams{
-			ID: depID, ApplicationName: app, EnvironmentID: &envID, CommitSha: str("0123456789abcdef"),
+			ID: depID, ApplicationName: app, EnvironmentID: &envID, CommitSha: str("0123456789abcdef"), RunID: str("run-contract"),
 			Status: "ACTIVE", ContainerName: &cname, CreatedAt: now, FinishedAt: &now,
 			Routes: str("/" + app), UpstreamPort: &port, BrowserHost: str(app), Version: &ver,
 		})
@@ -378,6 +387,41 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 		if err := q.RecordDeploymentAccess(ctx, store.RecordDeploymentAccessParams{DeploymentID: depID, Exposure: exposure, PublicName: publicName}); err != nil {
 			t.Fatal(err)
 		}
+	}
+
+	// seedRelease deploys version 2026.1.1 of a repository with a name and an id of its own.
+	seedRelease := func(variant bool) map[string]string {
+		envID, repoID := seedEnv("dev", true), ids.New().String()
+		_, reqID := seedActiveApp(envID, "dev", "contract-app", repoID, "contract-repo", "2026.1.1")
+		if variant {
+			if _, err := b.pool.Exec(ctx, "UPDATE pd_deployment_request SET declared_variants = 'private' WHERE id = $1", reqID); err != nil {
+				t.Fatal(err)
+			}
+			depID := ids.New().String()
+			if _, err := q.InsertDeployment(ctx, store.InsertDeploymentParams{
+				ID: depID, ApplicationName: "contract-app-private", EnvironmentID: &envID, Status: "ACTIVE", CreatedAt: now, FinishedAt: &now, Version: str("2026.1.1"),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := q.InsertDeploymentRequest(ctx, store.InsertDeploymentRequestParams{
+				ID: ids.New().String(), ApplicationName: "contract-app-private", Version: "2026.1.1", EnvironmentID: &envID,
+				RepoID: &repoID, RepoName: str("contract-repo"), ProjectID: str("contract-project"),
+				QualityGate: "MET", DeploymentID: &depID, CreatedAt: now, GateSettledAt: &now, Variant: str("private"),
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return map[string]string{
+			"applicationName": "contract-app", "deploymentRequestId": reqID,
+			"projectSlug": "contract-project", "repositoryName": "contract-repo", "version": "2026.1.1",
+		}
+	}
+	// only leaves out the ids of a state that is asked for by names.
+	only := func(params map[string]string, gateOn bool) (map[string]string, bool) {
+		delete(params, "environmentId")
+		delete(params, "applicationId")
+		delete(params, "repoId")
+		return params, gateOn
 	}
 
 	switch state {
@@ -447,9 +491,15 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 		envID := seedEnv("dev", true)
 		seedActiveApp(envID, "dev", "contract-app", "contract-repo-id", "contract-app", "2026.1.1")
 		return map[string]string{
-			"applicationName": "contract-app", "environmentId": envID,
+			"applicationName": "contract-app", "environmentId": envID, "environmentName": "dev",
 			"repoId": "contract-repo-id", "version": "2026.1.1",
 		}, false
+
+	case "an environment asked for by its name":
+		return only(seedProviderState(t, b, "the platform environment exists"))
+
+	case "the deployments of an environment asked for by its name":
+		return only(seedProviderState(t, b, "an application deployed in an environment"))
 
 	case "an application asked for by its name":
 		_, _ = seedProviderState(t, b, "an application running in an environment")
@@ -531,6 +581,16 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 			"applicationId": envID + ":contract-never", "applicationName": "contract-never",
 			"environmentId": envID, "repositoryName": "contract-never-repo",
 		}, false
+
+	case "an application that was never deployed asked for by its name":
+		params, _ := only(seedProviderState(t, b, "an application that was never deployed"))
+		params["environmentName"] = "dev"
+		return params, false
+
+	case "an application to roll back asked for by its name":
+		params, _ := only(seedProviderState(t, b, "an application serving with a rollback version"))
+		params["environmentName"] = "dev"
+		return params, false
 
 	case "an application decommissioned with its artifacts purged":
 		envID := seedEnv("dev", true)
@@ -658,6 +718,24 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 			CreatedAt: now, DeployHold: true, ReleaseRequestQualifiedID: str("qits-rr-3"),
 		})
 		return map[string]string{"projectId": projID}, false
+
+	case "a project with deployment requests asked for by its slug":
+		_, _ = seedProviderState(t, b, "a project with deployment requests")
+		return map[string]string{"projectSlug": "contract-project"}, false
+
+	case "a project with no deployment requests asked for by its slug":
+		seedContractProject()
+		return map[string]string{"projectSlug": "contract-project"}, false
+
+	case "a release with a variant asked for by its repository name":
+		return seedRelease(true), false
+
+	case "a release with one deployment request asked for by its repository name":
+		return seedRelease(false), false
+
+	case "a release with no deployment requests asked for by its repository name":
+		seedContractProject()
+		return map[string]string{"projectSlug": "contract-project", "repositoryName": "no-such-repo", "version": "2026.0.0"}, false
 
 	case "a project with no deployment requests":
 		return map[string]string{"projectId": ids.New().String()}, false
