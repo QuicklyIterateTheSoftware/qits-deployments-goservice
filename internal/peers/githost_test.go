@@ -318,6 +318,51 @@ func TestReadBlobNamesAProjectByItsSlugWhereThatIsKnown(t *testing.T) {
 	}
 }
 
+// A name nothing is at is asked for the repository's present one (qits-5162), and only then.
+func TestReadBlobReadsARenamedRepositoryUnderItsNewName(t *testing.T) {
+	host := newStub(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/git/qits/new/") {
+			_, _ = w.Write([]byte("x: y\n"))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	})
+	c := gitHost(host.URL())
+	asked, now, fails := 0, "new", error(nil)
+	c.NameOf = func(_ context.Context, ref RepositoryRef) (string, error) {
+		asked++
+		if ref.RepoID != uuidID {
+			t.Errorf("asked for %+v", ref)
+		}
+		return now, fails
+	}
+	read := func(ref RepositoryRef) (BlobResult, error) {
+		return c.ReadBlob(context.Background(), ref, tagRev, specAt)
+	}
+	stale := RepositoryRef{RepoID: uuidID, ProjectID: "qits", RepoName: "old"}
+	if res, err := read(stale); err != nil || !res.Found || asked != 1 {
+		t.Fatalf("%+v %v, asked %d times", res, err, asked)
+	}
+	if res, err := read(RepositoryRef{RepoID: uuidID, ProjectID: "qits", RepoName: "new"}); err != nil || !res.Found || asked != 1 {
+		t.Fatalf("%+v %v, asked %d times", res, err, asked)
+	}
+	for _, ref := range []RepositoryRef{{RepoID: uuidID}, {ProjectID: "qits", RepoName: "old"}} { // nothing to ask by
+		if res, err := read(ref); err != nil || res.Found || asked != 1 {
+			t.Fatalf("%+v %v, asked %d times", res, err, asked)
+		}
+	}
+	for _, now = range []string{"", "old"} { // deleted, or never renamed: there is no file
+		if res, err := read(stale); err != nil || res.Found {
+			t.Fatalf("%q: %+v %v", now, res, err)
+		}
+	}
+	fails = errors.New("away")
+	_, err := read(stale)
+	if be := asBlobError(t, err); !be.Retryable {
+		t.Fatalf("whether the file is missing is not known: %+v", be)
+	}
+}
+
 func TestProjectWrapperProjectIDIsOnePathSegment(t *testing.T) {
 	host := newStub(t, reply(http.StatusOK, `{"wrapper":{"repositoryName":"w"}}`))
 	if _, err := gitHost(host.URL()).ProjectWrapper(context.Background(), "a b/c"); err != nil {

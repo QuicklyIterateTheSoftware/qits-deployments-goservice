@@ -254,7 +254,7 @@ func TestARequestNamesItsRepositoryAndProjectAsTheyAreNow(t *testing.T) {
 	h.busRelease("01a295e7-0000-7000-8000-000000004897", bus.SoftwareReleasePayload{
 		RepoID: repo, Version: "1", PackageName: "qits/qits-demo", RepoName: sp("old"), ProjectID: sp("alpha"),
 	})
-	if err := h.q.RenameOwedReleaseRepository(h.ctx, store.RenameOwedReleaseRepositoryParams{RepoID: sp(repo), RepoName: sp("new")}); err != nil {
+	if _, err := h.q.ReplaceRepositoryName(h.ctx, store.ReplaceRepositoryNameParams{RepoID: repo, Was: "old", Name: "new"}); err != nil {
 		t.Fatal(err)
 	}
 	h.seedRequest(reqSeed{app: "qits-unnamed", version: "1", repo: unnamed, noProject: true})

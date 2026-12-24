@@ -9,17 +9,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
-
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/certs"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
-	"qits.wohlben.eu/qits-deployments-goservice/migrations"
 	"qits.wohlben.eu/qits-eventstream-golib"
-	"qits.wohlben.eu/qits-integrations-golib/db"
-	"qits.wohlben.eu/qits-integrations-golib/ids"
 	"qits.wohlben.eu/qits-integrations-golib/pgtest"
 )
 
@@ -58,7 +51,7 @@ func listener(t *testing.T, ls []eventstream.Listener, consumer string) eventstr
 }
 
 func TestSubscribersAreTheFourDurableConsumers(t *testing.T) {
-	ls := Subscribers(nil, nil, nil, nil) // nil logger defaults
+	ls := Subscribers(nil, nil, nil, nil, nil) // nil logger defaults
 	if len(ls) != 4 {
 		t.Fatalf("listeners = %d", len(ls))
 	}
@@ -88,7 +81,7 @@ func TestSubscribersAreTheFourDurableConsumers(t *testing.T) {
 
 // Ported from PdBusReleaseIntakeTest.onlyDockerArtifactsAreEvenLookedAt.
 func TestOnlyDockerReleasesAreSelected(t *testing.T) {
-	l := listener(t, Subscribers(nil, nil, nil, quiet), ConsumerSoftwareReleased)
+	l := listener(t, Subscribers(nil, nil, nil, nil, quiet), ConsumerSoftwareReleased)
 	frame := func(payload string) eventstream.Frame {
 		return eventstream.Frame{ID: "e-1", Name: "SoftwareRelease", Payload: payload}
 	}
@@ -111,7 +104,7 @@ func TestOnlyDockerReleasesAreSelected(t *testing.T) {
 func TestADockerReleaseIsHandedToTheReceiverDecoded(t *testing.T) {
 	ctx := context.Background()
 	rec := &fakeReleases{}
-	l := listener(t, Subscribers(nil, rec, nil, quiet), ConsumerSoftwareReleased)
+	l := listener(t, Subscribers(nil, rec, nil, nil, quiet), ConsumerSoftwareReleased)
 
 	err := l.Handle(ctx, nil, eventstream.Frame{ID: "e-1", Name: "SoftwareRelease", Payload: `{"repoId":"6d0c2b1e-3a44-4b0e-9a5b-2b1c0d9e4f88",` +
 		`"projectId":"qits","repoName":"bus-named-repo","version":"2026.903.113443","packageType":"docker",` +
@@ -146,7 +139,7 @@ func TestADockerReleaseIsHandedToTheReceiverDecoded(t *testing.T) {
 func TestReleaseHandlerSwallowsAnUnreadablePayloadAndPassesReceiverErrors(t *testing.T) {
 	ctx := context.Background()
 	rec := &fakeReleases{}
-	l := listener(t, Subscribers(nil, rec, nil, quiet), ConsumerSoftwareReleased)
+	l := listener(t, Subscribers(nil, rec, nil, nil, quiet), ConsumerSoftwareReleased)
 
 	// A throw would leave the poison event owed forever.
 	if err := l.Handle(ctx, nil, eventstream.Frame{ID: "poison", Payload: "not json"}); err != nil {
@@ -162,157 +155,44 @@ func TestReleaseHandlerSwallowsAnUnreadablePayloadAndPassesReceiverErrors(t *tes
 	}
 
 	// No receiver wired: nothing to do.
-	none := listener(t, Subscribers(nil, nil, nil, quiet), ConsumerSoftwareReleased)
+	none := listener(t, Subscribers(nil, nil, nil, nil, quiet), ConsumerSoftwareReleased)
 	if err := none.Handle(ctx, nil, eventstream.Frame{ID: "e-4", Payload: `{"packageType":"docker"}`}); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// --- RepositoryRenamed (ported from PdRepositoryRenameTest) ------------------------------------
+// --- RepositoryRenamed --------------------------------------------------------------------------
 
-func openPool(t *testing.T) *db.Pool {
-	t.Helper()
-	ctx := context.Background()
-	cfg, err := pgxpool.ParseConfig(pgtest.DSN(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	pool, err := db.Open(ctx, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
-	if _, err := db.Migrate(ctx, pool, migrations.FS, db.MigrateOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	return pool
+type fakeNames struct {
+	got []string
+	err error
 }
 
-type owedRow struct {
-	repoID    *string
-	projectID *string
-	repoName  *string
-	settledAt *time.Time
+func (f *fakeNames) Renamed(_ context.Context, project, repoID string) error {
+	f.got = append(f.got, project+"/"+repoID)
+	return f.err
 }
 
-func owe(t *testing.T, pool *db.Pool, repoID string, projectID *string, repoName string) string {
-	t.Helper()
-	id := ids.New().String()
-	_, err := store.New(pool).UpsertOwedRelease(context.Background(), store.UpsertOwedReleaseParams{
-		ID: id, EventID: ids.New().String(), ApplicationName: "app", Version: "1",
-		RepoID: &repoID, ProjectID: projectID, RepoName: &repoName, AcceptedAt: time.Now().UTC(),
-	})
-	if err != nil {
-		t.Fatal(err)
+// The event only says which repository it is. One that says nothing is settled, one whose correction
+// failed is not.
+func TestARenameNamesItsRepository(t *testing.T) {
+	names := &fakeNames{}
+	l := listener(t, Subscribers(nil, nil, names, nil, quiet), ConsumerRepositoryRenamed)
+	hear := func(payload string) error {
+		return l.Handle(context.Background(), nil, eventstream.Frame{ID: "e", Name: "RepositoryRenamed", Payload: payload})
 	}
-	return id
-}
-
-func rowOf(t *testing.T, pool *db.Pool, id string) owedRow {
-	t.Helper()
-	var r owedRow
-	if err := pool.QueryRow(context.Background(),
-		`SELECT repo_id, project_id, repo_name, settled_at FROM pd_owed_release WHERE id = $1`, id,
-	).Scan(&r.repoID, &r.projectID, &r.repoName, &r.settledAt); err != nil {
-		t.Fatal(err)
-	}
-	return r
-}
-
-func renamed(projectID, repoID, oldName, newName string) eventstream.Frame {
-	return eventstream.Frame{ID: ids.New().String(), Name: "RepositoryRenamed", Payload: `{"projectId":"` + projectID +
-		`","repositoryId":"` + repoID + `","oldName":"` + oldName + `","newName":"` + newName + `"}`}
-}
-
-func TestAnOwedReleaseOfARenamedRepositoryAddressesTheNewName(t *testing.T) {
-	pool := openPool(t)
-	l := listener(t, Subscribers(pool, nil, nil, quiet), ConsumerRepositoryRenamed)
-	repoID := ids.New().String()
-	id := owe(t, pool, repoID, s("qits"), "rename-plain-old")
-
-	if err := l.Handle(context.Background(), nil, renamed("qits", repoID, "rename-plain-old", " rename-plain-new ")); err != nil {
-		t.Fatal(err)
-	}
-	r := rowOf(t, pool, id)
-	if *r.repoName != "rename-plain-new" || *r.repoID != repoID {
-		t.Fatalf("row: name %q id %q", *r.repoName, *r.repoID)
-	}
-}
-
-func TestARenameFillsANullProjectAndLeavesADifferentOne(t *testing.T) {
-	pool := openPool(t)
-	l := listener(t, Subscribers(pool, nil, nil, quiet), ConsumerRepositoryRenamed)
-	repoID := ids.New().String()
-	half := owe(t, pool, repoID, nil, "rename-project-old")
-	other := owe(t, pool, repoID, s("elsewhere"), "rename-project-old")
-
-	if err := l.Handle(context.Background(), nil, renamed("qits", repoID, "rename-project-old", "rename-project-new")); err != nil {
-		t.Fatal(err)
-	}
-	if r := rowOf(t, pool, half); r.projectID == nil || *r.projectID != "qits" || *r.repoName != "rename-project-new" {
-		t.Fatalf("a null project is the one thing filled in: %+v", r)
-	}
-	if r := rowOf(t, pool, other); *r.projectID != "elsewhere" || *r.repoName != "rename-project-new" {
-		t.Fatalf("a rename is not a move: %+v", r)
-	}
-}
-
-func TestASettledRowIsRenamedToo(t *testing.T) {
-	pool := openPool(t)
-	ctx := context.Background()
-	l := listener(t, Subscribers(pool, nil, nil, quiet), ConsumerRepositoryRenamed)
-	repoID := ids.New().String()
-	settled := owe(t, pool, repoID, s("qits"), "rename-settled-old")
-	if _, err := pool.Exec(ctx, `UPDATE pd_owed_release SET settled_at = now(), outcome = 'EXHAUSTED' WHERE id = $1`, settled); err != nil {
-		t.Fatal(err)
-	}
-	stillOwed := owe(t, pool, repoID, s("qits"), "rename-settled-old")
-
-	if err := l.Handle(ctx, nil, renamed("qits", repoID, "rename-settled-old", "rename-settled-new")); err != nil {
-		t.Fatal(err)
-	}
-	r := rowOf(t, pool, settled)
-	if *r.repoName != "rename-settled-new" || r.settledAt == nil {
-		t.Fatalf("renamed, not resurrected: %+v", r)
-	}
-	if r := rowOf(t, pool, stillOwed); *r.repoName != "rename-settled-new" {
-		t.Fatalf("owed row: %+v", r)
-	}
-}
-
-func TestARenameOfAnotherRepositoryTouchesNoRows(t *testing.T) {
-	pool := openPool(t)
-	l := listener(t, Subscribers(pool, nil, nil, quiet), ConsumerRepositoryRenamed)
-	bystander := owe(t, pool, ids.New().String(), s("qits"), "rename-bystander-name")
-
-	if err := l.Handle(context.Background(), nil, renamed("qits", ids.New().String(), "x", "y")); err != nil {
-		t.Fatal(err)
-	}
-	if r := rowOf(t, pool, bystander); *r.repoName != "rename-bystander-name" || *r.projectID != "qits" {
-		t.Fatalf("bystander touched: %+v", r)
-	}
-}
-
-func TestAnUnreadableOrIncompleteRenameIsSettledAndWritesNothing(t *testing.T) {
-	pool := openPool(t)
-	ctx := context.Background()
-	l := listener(t, Subscribers(pool, nil, nil, quiet), ConsumerRepositoryRenamed)
-	repoID := ids.New().String()
-	id := owe(t, pool, repoID, s("qits"), "rename-poison-old")
-
-	frames := []eventstream.Frame{
-		{ID: "poison", Payload: "not json"},
-		{ID: "no-repo", Payload: `{"projectId":"qits","newName":"rename-poison-new"}`},
-		{ID: "no-name", Payload: `{"projectId":"qits","repositoryId":"` + repoID + `"}`},
-		{ID: "blank-name", Payload: `{"projectId":"qits","repositoryId":"` + repoID + `","newName":"  "}`},
-	}
-	for _, f := range frames {
-		if err := l.Handle(ctx, nil, f); err != nil {
-			t.Fatalf("%s: must be settled, got %v", f.ID, err)
+	for _, payload := range []string{"not json", `{"projectId":"qits","newName":"b"}`, `{"projectId":"qits","repositoryId":" "}`,
+		`{"projectId":" qits ","repositoryId":" r1 ","oldName":"a","newName":"b"}`} {
+		if err := hear(payload); err != nil {
+			t.Fatalf("%s: %v", payload, err)
 		}
 	}
-	if r := rowOf(t, pool, id); *r.repoName != "rename-poison-old" {
-		t.Fatalf("nothing is written: %+v", r)
+	if !slices.Equal(names.got, []string{"qits/r1"}) {
+		t.Fatalf("got %v", names.got)
+	}
+	names.err = errors.New("the githost is away")
+	if err := hear(`{"projectId":"qits","repositoryId":"r1"}`); !errors.Is(err, names.err) {
+		t.Fatalf("the event must come again: %v", err)
 	}
 }
 
@@ -345,7 +225,7 @@ func TestCertificateEventsAreRoutedByName(t *testing.T) {
 		QueueRedeploy: func(context.Context, string, string, string) error { return nil },
 		Log:           quiet,
 	}
-	l := listener(t, Subscribers(nil, nil, mgr, quiet), ConsumerCertificateRollout)
+	l := listener(t, Subscribers(nil, nil, nil, mgr, quiet), ConsumerCertificateRollout)
 
 	// Issued: a real serial reaches the rollout, which lists the swarm services.
 	if err := l.Handle(ctx, nil, eventstream.Frame{Name: "CertificateIssued", Payload: `{"kind":"public","serial":"0a1b"}`}); err != nil {
@@ -386,7 +266,7 @@ func TestCertificateEventsAreRoutedByName(t *testing.T) {
 	}
 
 	// No manager wired: nothing to do.
-	none := listener(t, Subscribers(nil, nil, nil, quiet), ConsumerCertificateRollout)
+	none := listener(t, Subscribers(nil, nil, nil, nil, quiet), ConsumerCertificateRollout)
 	if err := none.Handle(ctx, nil, eventstream.Frame{Name: "CertificateIssued", Payload: `{"serial":"0a1b"}`}); err != nil {
 		t.Fatal(err)
 	}

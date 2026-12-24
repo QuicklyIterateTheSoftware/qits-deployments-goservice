@@ -35,9 +35,8 @@ ORDER BY e.name, d.application_name;
 
 -- name: ListKnownRepositories :many
 -- The newest name and project of each of these repositories, by the ids that releases gave them; an
--- id that none gave is left out. A rename reaches the owed releases only
--- (RenameOwedReleaseRepository), so theirs win over the requests'. Each value is a step or two in an
--- index (V0010, V0011), however long the history is.
+-- id that none gave is left out. A rename reaches both tables (ReplaceRepositoryName). Each value is a
+-- step or two in an index (V0010, V0011), however long the history is.
 SELECT k.id::text AS id,
        COALESCE(
            (SELECT o.repo_name FROM pd_owed_release o WHERE o.repo_id = k.id AND o.repo_name <> '' ORDER BY o.seq DESC LIMIT 1),

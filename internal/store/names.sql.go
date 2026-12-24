@@ -105,9 +105,8 @@ type ListKnownRepositoriesRow struct {
 }
 
 // The newest name and project of each of these repositories, by the ids that releases gave them; an
-// id that none gave is left out. A rename reaches the owed releases only
-// (RenameOwedReleaseRepository), so theirs win over the requests'. Each value is a step or two in an
-// index (V0010, V0011), however long the history is.
+// id that none gave is left out. A rename reaches both tables (ReplaceRepositoryName). Each value is a
+// step or two in an index (V0010, V0011), however long the history is.
 // No EXISTS: for that the planner reads the whole table when it expects to find the id soon.
 func (q *Queries) ListKnownRepositories(ctx context.Context, ids []string) ([]ListKnownRepositoriesRow, error) {
 	rows, err := q.db.Query(ctx, listKnownRepositories, ids)
