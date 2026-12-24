@@ -11,7 +11,6 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/certs"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/projects"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 	"qits.wohlben.eu/qits-eventstream-golib"
 	"qits.wohlben.eu/qits-integrations-golib/db"
 )
@@ -41,18 +40,23 @@ type SoftwareReleasePayload struct {
 	ReleaseRequestQualifiedID *string `json:"releaseRequestQualifiedId"`
 }
 
-// RepositoryRenamedPayload matches Java's RepositoryRenamedPayload.
+// RepositoryRenamedPayload is what is read of a RepositoryRenamed: which repository it is. Its name is
+// the one the git host has when the event is handled.
 type RepositoryRenamedPayload struct {
 	ProjectID    string `json:"projectId"`
 	RepositoryID string `json:"repositoryId"`
-	OldName      string `json:"oldName"`
-	NewName      string `json:"newName"`
+}
+
+// RepositoryNames corrects the stored names of a renamed repository.
+type RepositoryNames interface {
+	Renamed(ctx context.Context, project, repoID string) error
 }
 
 // Subscribers constructs the 4 durable eventstream listeners.
 func Subscribers(
 	pool *db.Pool,
 	releases ReleaseReceiver,
+	names RepositoryNames,
 	certMgr *certs.Manager,
 	log *slog.Logger,
 ) []eventstream.Listener {
@@ -90,15 +94,10 @@ func Subscribers(
 					log.Warn("ignoring malformed RepositoryRenamed payload", "eventId", f.ID, "error", err)
 					return nil
 				}
-				if strings.TrimSpace(p.RepositoryID) == "" || strings.TrimSpace(p.NewName) == "" {
+				if names == nil || strings.TrimSpace(p.RepositoryID) == "" {
 					return nil
 				}
-				newName := strings.TrimSpace(p.NewName)
-				return store.New(pool).RenameOwedReleaseRepository(ctx, store.RenameOwedReleaseRepositoryParams{
-					RepoID:   &p.RepositoryID,
-					RepoName: &newName,
-					Column3:  strings.TrimSpace(p.ProjectID),
-				})
+				return names.Renamed(ctx, strings.TrimSpace(p.ProjectID), strings.TrimSpace(p.RepositoryID))
 			},
 		},
 		projects.Listener(pool, log),

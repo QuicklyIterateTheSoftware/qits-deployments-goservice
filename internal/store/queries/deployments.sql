@@ -410,11 +410,37 @@ UPDATE pd_owed_release
 SET detail = $2
 WHERE id = $1;
 
--- name: RenameOwedReleaseRepository :exec
+-- name: FillOwedReleaseProject :exec
+-- The project of a repository's owed releases that name none.
 UPDATE pd_owed_release
-SET repo_name = $2,
-    project_id = COALESCE(project_id, NULLIF($3::text, ''))
-WHERE repo_id = $1;
+SET project_id = @project_id
+WHERE repo_id = @repo_id AND project_id IS NULL;
+
+-- name: ListStoredRepositoryNames :many
+-- Every name a repository is stored under (qits-5162), with its project: of one repository, or of all
+-- when repo is empty.
+SELECT repo_id::text AS repo_id, repo_name::text AS repo_name, COALESCE(project_id, '')::text AS project_id
+FROM pd_owed_release
+WHERE repo_id <> '' AND repo_name <> '' AND (@repo::text = '' OR repo_id = @repo::text)
+UNION
+SELECT repo_id::text, repo_name::text, COALESCE(project_id, '')::text
+FROM pd_deployment_request
+WHERE repo_id <> '' AND repo_name <> '' AND (@repo::text = '' OR repo_id = @repo::text)
+ORDER BY repo_id, repo_name, project_id;
+
+-- name: ReplaceRepositoryName :one
+-- Replaces the name of a repository, settled releases and old requests included, and counts the rows. A
+-- row without a name keeps none.
+WITH owed AS (
+    UPDATE pd_owed_release SET repo_name = @name::text
+    WHERE repo_id = @repo_id::text AND repo_name = @was::text
+    RETURNING id
+), requested AS (
+    UPDATE pd_deployment_request SET repo_name = @name::text
+    WHERE repo_id = @repo_id::text AND repo_name = @was::text
+    RETURNING id
+)
+SELECT ((SELECT count(*) FROM owed) + (SELECT count(*) FROM requested))::bigint AS rows;
 
 -- name: ListRepositoryNamesForPackage :many
 -- Who released a package: each repository with its project, by id or slug as it was stored.

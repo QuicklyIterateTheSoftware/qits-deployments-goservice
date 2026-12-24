@@ -69,8 +69,8 @@ func TestRepositoriesAreReadByTheirIDsAndNames(t *testing.T) {
 	owed(renamed, "old", "")
 	requested(renamed, "old", "alpha")
 	requested(renamed, "", "") // a newer one that says nothing hides nothing
-	if err := q.RenameOwedReleaseRepository(ctx, RenameOwedReleaseRepositoryParams{RepoID: &renamed, RepoName: ptr("new")}); err != nil {
-		t.Fatal(err)
+	if rows, err := q.ReplaceRepositoryName(ctx, ReplaceRepositoryNameParams{RepoID: renamed, Was: "old", Name: "new"}); err != nil || rows != 2 {
+		t.Fatal(rows, err)
 	}
 	requested(renamed, "old", "alpha") // written with the name its release had
 	requested(moved, "moved", "alpha")

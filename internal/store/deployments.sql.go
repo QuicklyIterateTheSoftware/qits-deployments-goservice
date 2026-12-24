@@ -164,6 +164,23 @@ func (q *Queries) ExplainOwedAttempt(ctx context.Context, arg ExplainOwedAttempt
 	return err
 }
 
+const fillOwedReleaseProject = `-- name: FillOwedReleaseProject :exec
+UPDATE pd_owed_release
+SET project_id = $1
+WHERE repo_id = $2 AND project_id IS NULL
+`
+
+type FillOwedReleaseProjectParams struct {
+	ProjectID *string
+	RepoID    *string
+}
+
+// The project of a repository's owed releases that name none.
+func (q *Queries) FillOwedReleaseProject(ctx context.Context, arg FillOwedReleaseProjectParams) error {
+	_, err := q.db.Exec(ctx, fillOwedReleaseProject, arg.ProjectID, arg.RepoID)
+	return err
+}
+
 const findApprovedDeploymentRequest = `-- name: FindApprovedDeploymentRequest :one
 SELECT id, approved_by
 FROM pd_deployment_request
@@ -1807,6 +1824,45 @@ func (q *Queries) ListRequestsOfRelease(ctx context.Context, arg ListRequestsOfR
 	return items, nil
 }
 
+const listStoredRepositoryNames = `-- name: ListStoredRepositoryNames :many
+SELECT repo_id::text AS repo_id, repo_name::text AS repo_name, COALESCE(project_id, '')::text AS project_id
+FROM pd_owed_release
+WHERE repo_id <> '' AND repo_name <> '' AND ($1::text = '' OR repo_id = $1::text)
+UNION
+SELECT repo_id::text, repo_name::text, COALESCE(project_id, '')::text
+FROM pd_deployment_request
+WHERE repo_id <> '' AND repo_name <> '' AND ($1::text = '' OR repo_id = $1::text)
+ORDER BY repo_id, repo_name, project_id
+`
+
+type ListStoredRepositoryNamesRow struct {
+	RepoID    string
+	RepoName  string
+	ProjectID string
+}
+
+// Every name a repository is stored under (qits-5162), with its project: of one repository, or of all
+// when repo is empty.
+func (q *Queries) ListStoredRepositoryNames(ctx context.Context, repo string) ([]ListStoredRepositoryNamesRow, error) {
+	rows, err := q.db.Query(ctx, listStoredRepositoryNames, repo)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListStoredRepositoryNamesRow
+	for rows.Next() {
+		var i ListStoredRepositoryNamesRow
+		if err := rows.Scan(&i.RepoID, &i.RepoName, &i.ProjectID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listUnsettledDeploymentRequestsForApp = `-- name: ListUnsettledDeploymentRequestsForApp :many
 SELECT id, environment_id
 FROM pd_deployment_request
@@ -1838,22 +1894,32 @@ func (q *Queries) ListUnsettledDeploymentRequestsForApp(ctx context.Context, app
 	return items, nil
 }
 
-const renameOwedReleaseRepository = `-- name: RenameOwedReleaseRepository :exec
-UPDATE pd_owed_release
-SET repo_name = $2,
-    project_id = COALESCE(project_id, NULLIF($3::text, ''))
-WHERE repo_id = $1
+const replaceRepositoryName = `-- name: ReplaceRepositoryName :one
+WITH owed AS (
+    UPDATE pd_owed_release SET repo_name = $1::text
+    WHERE repo_id = $2::text AND repo_name = $3::text
+    RETURNING id
+), requested AS (
+    UPDATE pd_deployment_request SET repo_name = $1::text
+    WHERE repo_id = $2::text AND repo_name = $3::text
+    RETURNING id
+)
+SELECT ((SELECT count(*) FROM owed) + (SELECT count(*) FROM requested))::bigint AS rows
 `
 
-type RenameOwedReleaseRepositoryParams struct {
-	RepoID   *string
-	RepoName *string
-	Column3  string
+type ReplaceRepositoryNameParams struct {
+	Name   string
+	RepoID string
+	Was    string
 }
 
-func (q *Queries) RenameOwedReleaseRepository(ctx context.Context, arg RenameOwedReleaseRepositoryParams) error {
-	_, err := q.db.Exec(ctx, renameOwedReleaseRepository, arg.RepoID, arg.RepoName, arg.Column3)
-	return err
+// Replaces the name of a repository, settled releases and old requests included, and counts the rows. A
+// row without a name keeps none.
+func (q *Queries) ReplaceRepositoryName(ctx context.Context, arg ReplaceRepositoryNameParams) (int64, error) {
+	row := q.db.QueryRow(ctx, replaceRepositoryName, arg.Name, arg.RepoID, arg.Was)
+	var rows int64
+	err := row.Scan(&rows)
+	return rows, err
 }
 
 const resolveDeploymentRequestHoldIssue = `-- name: ResolveDeploymentRequestHoldIssue :exec

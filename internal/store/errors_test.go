@@ -115,7 +115,9 @@ func TestEveryQueryFailsOnAClosedPool(t *testing.T) {
 		"ListProjectsOfVersion":                 func() error { _, e := q.ListProjectsOfVersion(ctx, ListProjectsOfVersionParams{}); return e },
 		"ListRepositoryNamesForPackage":         func() error { _, e := q.ListRepositoryNamesForPackage(ctx, nil); return e },
 		"ListUnsettledDeploymentRequestsForApp": func() error { _, e := q.ListUnsettledDeploymentRequestsForApp(ctx, ""); return e },
-		"RenameOwedReleaseRepository":           func() error { return q.RenameOwedReleaseRepository(ctx, RenameOwedReleaseRepositoryParams{}) },
+		"FillOwedReleaseProject":                func() error { return q.FillOwedReleaseProject(ctx, FillOwedReleaseProjectParams{}) },
+		"ListStoredRepositoryNames":             func() error { _, e := q.ListStoredRepositoryNames(ctx, ""); return e },
+		"ReplaceRepositoryName":                 func() error { _, e := q.ReplaceRepositoryName(ctx, ReplaceRepositoryNameParams{}); return e },
 		"ResolveDeploymentRequestHoldIssue": func() error {
 			return q.ResolveDeploymentRequestHoldIssue(ctx, ResolveDeploymentRequestHoldIssueParams{})
 		},
@@ -199,8 +201,8 @@ func TestEveryQueryFailsOnAClosedPool(t *testing.T) {
 		},
 		"UnmarkLiveResourceDrops": func() error { _, e := q.UnmarkLiveResourceDrops(ctx); return e },
 	}
-	if len(calls) != 130 {
-		t.Fatalf("expected one entry per generated method (130), have %d", len(calls))
+	if len(calls) != 132 {
+		t.Fatalf("expected one entry per generated method (132), have %d", len(calls))
 	}
 	for name, call := range calls {
 		if err := call(); err == nil {

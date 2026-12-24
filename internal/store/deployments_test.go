@@ -617,7 +617,10 @@ func TestOwedReleaseRenameAndRepositoryLookups(t *testing.T) {
 	upsertOwed(t, q, UpsertOwedReleaseParams{EventID: "e1", ApplicationName: "svc", Version: "1", PackageName: ptr("pkg"), RepoID: ptr("repo-1"), RepoName: ptr("old-name")})
 	upsertOwed(t, q, UpsertOwedReleaseParams{EventID: "e2", ApplicationName: "svc2", Version: "1", PackageName: ptr("pkg"), RepoID: ptr("repo-1"), RepoName: ptr("old-name"), ProjectID: ptr("kept")})
 
-	if err := q.RenameOwedReleaseRepository(ctx, RenameOwedReleaseRepositoryParams{RepoID: ptr("repo-1"), RepoName: ptr("new-name"), Column3: "proj-new"}); err != nil {
+	if rows, err := q.ReplaceRepositoryName(ctx, ReplaceRepositoryNameParams{RepoID: "repo-1", Was: "old-name", Name: "new-name"}); err != nil || rows != 2 {
+		t.Fatal(rows, err)
+	}
+	if err := q.FillOwedReleaseProject(ctx, FillOwedReleaseProjectParams{RepoID: ptr("repo-1"), ProjectID: ptr("proj-new")}); err != nil {
 		t.Fatal(err)
 	}
 	names, err := q.ListRepositoryNamesForPackage(ctx, ptr("pkg"))
@@ -631,7 +634,7 @@ func TestOwedReleaseRenameAndRepositoryLookups(t *testing.T) {
 	if len(names) != 2 || projectsOf["proj-new"] != "new-name" || projectsOf["kept"] != "new-name" {
 		t.Fatalf("names: %v", names)
 	}
-	// COALESCE keeps an existing project and fills a missing one.
+	// It keeps an existing project and fills a missing one.
 	var filled, kept string
 	pool := q.db
 	if err := pool.QueryRow(ctx, "select project_id from pd_owed_release where event_id = 'e1'").Scan(&filled); err != nil {

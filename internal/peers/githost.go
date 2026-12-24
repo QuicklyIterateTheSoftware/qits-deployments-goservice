@@ -46,6 +46,10 @@ type GitHostClient struct {
 	// SlugOf is the slug of a project given by its id, or "" when it is not known or none was given.
 	// Without it a project is named as it came.
 	SlugOf func(ctx context.Context, project string) string
+	// NameOf is the name a repository has now, or "" when the git host does not have it. It is asked
+	// when nothing is at a stored name, which a rename leaves behind (qits-5162). Without it that
+	// answer is that there is no file.
+	NameOf func(ctx context.Context, ref RepositoryRef) (string, error)
 }
 
 func (c *GitHostClient) httpClient() *http.Client {
@@ -68,8 +72,25 @@ func (c *GitHostClient) bearer(ctx context.Context) (string, error) {
 
 // ReadBlob fetches path at rev (e.g. "refs/tags/<ver>" or "refs/heads/main").
 // The project is named by its slug where SlugOf knows it. Uses name-addressed path when ProjectID and RepoName are both present, else id-addressed,
-// with NO 404 fallback between them (qits-883).
+// with NO 404 fallback between them (qits-883). A repository that has another name by now is read
+// under that one: a file is only known to be missing once the name is known to be right.
 func (c *GitHostClient) ReadBlob(ctx context.Context, ref RepositoryRef, rev, path string) (BlobResult, error) {
+	blob, err := c.readBlob(ctx, ref, rev, path)
+	if err != nil || blob.Found || c.NameOf == nil || ref.RepoID == "" || ref.ProjectID == "" || ref.RepoName == "" {
+		return blob, err
+	}
+	name, err := c.NameOf(ctx, ref)
+	if err != nil {
+		return BlobResult{}, &BlobError{Message: fmt.Sprintf("githost has no %s of %s, and whether that repository was renamed is not known: %v", path, ref.RepoName, err), Retryable: true}
+	}
+	if name == "" || name == ref.RepoName {
+		return blob, nil
+	}
+	ref.RepoName = name
+	return c.readBlob(ctx, ref, rev, path)
+}
+
+func (c *GitHostClient) readBlob(ctx context.Context, ref RepositoryRef, rev, path string) (BlobResult, error) {
 	if strings.TrimSpace(c.BaseURL) == "" {
 		return BlobResult{}, &BlobError{Message: "githost URL is not configured", Retryable: true}
 	}
@@ -145,25 +166,6 @@ const wrapperArchetype = "PROJECT"
 // among them ("wrapper": null). project is its slug, or its id. An answer without the field, a wrapper
 // without a name and a project without repositories (ErrNoRepositories) are errors.
 func (c *GitHostClient) ProjectWrapper(ctx context.Context, project string) (string, error) {
-	tok, err := c.bearer(ctx)
-	if err != nil {
-		return "", err
-	}
-	target := strings.TrimRight(c.BaseURL, "/") + "/githost/api/projects/" + url.PathEscape(project) + "/repositories"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Authorization", "Bearer "+tok)
-	req.Header.Set("Accept", "application/json")
-	resp, err := c.httpClient().Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("githost repositories answered %d", resp.StatusCode)
-	}
 	var payload struct {
 		Wrapper json.RawMessage `json:"wrapper"`
 		Entries []struct {
@@ -173,7 +175,7 @@ func (c *GitHostClient) ProjectWrapper(ctx context.Context, project string) (str
 			} `json:"repository"`
 		} `json:"entries"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+	if err := c.projectRepositories(ctx, project, &payload); err != nil {
 		return "", err
 	}
 	if payload.Wrapper == nil {
@@ -206,4 +208,50 @@ func (c *GitHostClient) ProjectWrapper(ctx context.Context, project string) (str
 		return "", errors.New("githost repositories answered a wrapper without its name")
 	}
 	return name, nil
+}
+
+// RepositoryNames is the name of each of a project's repositories, archived ones included, by its id,
+// by the listing ProjectWrapper reads. project is its slug, or its id.
+func (c *GitHostClient) RepositoryNames(ctx context.Context, project string) (map[string]string, error) {
+	if c.SlugOf != nil {
+		project = cmp.Or(c.SlugOf(ctx, project), project)
+	}
+	var payload struct {
+		Repositories []struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		} `json:"repositories"`
+	}
+	if err := c.projectRepositories(ctx, project, &payload); err != nil {
+		return nil, err
+	}
+	names := make(map[string]string, len(payload.Repositories))
+	for _, r := range payload.Repositories {
+		names[r.ID] = strings.TrimSpace(r.Name)
+	}
+	return names, nil
+}
+
+// projectRepositories reads GET /githost/api/projects/{project}/repositories into payload.
+func (c *GitHostClient) projectRepositories(ctx context.Context, project string, payload any) error {
+	tok, err := c.bearer(ctx)
+	if err != nil {
+		return err
+	}
+	target := strings.TrimRight(c.BaseURL, "/") + "/githost/api/projects/" + url.PathEscape(project) + "/repositories"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Accept", "application/json")
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("githost repositories answered %d", resp.StatusCode)
+	}
+	return json.NewDecoder(resp.Body).Decode(payload)
 }

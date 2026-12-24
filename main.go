@@ -32,6 +32,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicingress"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/reads"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/repositorynames"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/resources"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/settings"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/splitcheck"
@@ -233,6 +234,8 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 		DropSweepEvery: cfg.DatabaseDropSweepInterval, Log: log,
 	})
 	readsSvc.Projects = engine.ProjectDirectory
+	repositoryNames := &repositorynames.Service{Pool: pool, GitHost: githostClient, Log: telemetry.Logger("repository-names")}
+	githostClient.NameOf = repositoryNames.NameOf
 
 	// Wire cross-service rollout callbacks.
 	settingsSvc.Driver = engine
@@ -243,7 +246,7 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 	certMgr.QueueRedeploy = engine.QueueRedeployLive
 
 	// Build eventstream bus with TLS cert listener + 4 durable listeners.
-	listeners := bus.Subscribers(pool, engine, certMgr, telemetry.Logger("subscribers"))
+	listeners := bus.Subscribers(pool, engine, repositoryNames, certMgr, telemetry.Logger("subscribers"))
 	if certHolder != nil {
 		listeners = append(listeners, certificate.Listener(certHolder))
 	}
@@ -264,6 +267,7 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 	announcer.Bus = eventBus
 	go eventBus.Run(ctx)
 	engine.Run(ctx)
+	go repositoryNames.Run(ctx, repositorynames.CompareEvery)
 
 	var probes health.Registry
 	probes.AddReadiness("database", pool.Ping)
