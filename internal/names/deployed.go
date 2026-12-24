@@ -16,7 +16,7 @@ import (
 )
 
 // NodeHost is the platform host's name under the platform domain, which qits-dns answers. Every
-// public name points there.
+// public name here points there.
 const NodeHost = "node"
 
 var hostLabel = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)

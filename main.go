@@ -267,6 +267,7 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 	announcer.Bus = eventBus
 	go eventBus.Run(ctx)
 	engine.Run(ctx)
+	go publicIngress.KeepTarget(ctx, time.Minute)
 	go repositoryNames.Run(ctx, repositorynames.CompareEvery)
 
 	var probes health.Registry

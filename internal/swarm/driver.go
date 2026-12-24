@@ -375,6 +375,25 @@ func (d *Driver) Observe(ctx context.Context, name string) Poll {
 	return Poll{State: "exited/unhealthy"}
 }
 
+// TaskNode is the hostname of the node that runs the service's only task. False while it is not known,
+// also with tasks on several nodes.
+func (d *Driver) TaskNode(ctx context.Context, service string) (string, bool) {
+	res, err := d.docker(ctx, "service", "ps", service, "--filter", "desired-state=running", "--no-trunc", "--format", "{{.Node}} {{.CurrentState}}")
+	if err != nil || res.ExitCode != 0 {
+		return "", false
+	}
+	node := ""
+	for line := range strings.Lines(res.Stdout) {
+		if f := strings.Fields(line); len(f) > 1 && f[1] == "Running" {
+			if node != "" && node != f[0] {
+				return "", false
+			}
+			node = f[0]
+		}
+	}
+	return node, node != ""
+}
+
 // RunningImage reads the current image & update status of a service (checking <name>, then qits_<name>).
 func (d *Driver) RunningImage(ctx context.Context, name string) (RunningImageInfo, bool) {
 	format := `{{.Spec.TaskTemplate.ContainerSpec.Image}}|{{if .UpdateStatus}}{{.UpdateStatus.State}}|{{.UpdateStatus.Message}}{{else}}|{{end}}|{{index .Spec.Labels "qits.platform.deployments.deployment"}}`

@@ -9,6 +9,17 @@ import (
 	"context"
 )
 
+const getPublicIngressNode = `-- name: GetPublicIngressNode :one
+SELECT COALESCE((SELECT node FROM pd_public_ingress_node), '')::text AS node
+`
+
+func (q *Queries) GetPublicIngressNode(ctx context.Context) (string, error) {
+	row := q.db.QueryRow(ctx, getPublicIngressNode)
+	var node string
+	err := row.Scan(&node)
+	return node, err
+}
+
 const isProjectOfReleases = `-- name: IsProjectOfReleases :one
 SELECT (EXISTS (SELECT 1 FROM pd_deployment_request r WHERE r.project_id = $1::text)
      OR EXISTS (SELECT 1 FROM pd_owed_release o WHERE o.project_id = $1::text))::bool AS known
@@ -229,5 +240,14 @@ func (q *Queries) RecordDeploymentAccess(ctx context.Context, arg RecordDeployme
 		arg.PublicName,
 		arg.Replaces,
 	)
+	return err
+}
+
+const setPublicIngressNode = `-- name: SetPublicIngressNode :exec
+INSERT INTO pd_public_ingress_node (node) VALUES ($1) ON CONFLICT (one) DO UPDATE SET node = excluded.node
+`
+
+func (q *Queries) SetPublicIngressNode(ctx context.Context, node string) error {
+	_, err := q.db.Exec(ctx, setPublicIngressNode, node)
 	return err
 }

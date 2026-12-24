@@ -190,6 +190,11 @@ type PdPublicDeclaration struct {
 	ReadAt          time.Time
 }
 
+type PdPublicIngressNode struct {
+	One  bool
+	Node string
+}
+
 type PdPublishOwner struct {
 	ID              string
 	EnvironmentID   string

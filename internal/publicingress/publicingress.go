@@ -108,7 +108,8 @@ type Service struct {
 	QueueRedeploy func(ctx context.Context, app, envName, why string) error
 	Log           *slog.Logger
 
-	now      func() time.Time // the tests' clock
+	now      func() time.Time             // the tests' clock
+	dial     func(name, host string) bool // the tests' answers
 	mu       sync.Mutex
 	rollouts map[string]*rollout // by environment and application
 }
@@ -241,8 +242,12 @@ func (s *Service) List(ctx context.Context, slug string) (names.List, error) {
 	if err != nil {
 		return names.List{}, err
 	}
+	node, err := store.New(s.Pool).GetPublicIngressNode(ctx)
+	if err != nil {
+		return names.List{}, err
+	}
 	for _, h := range table.Hosts {
-		out.Names = append(out.Names, names.Name{Name: h.Project, Exposure: names.Public, Target: names.Target{CNAME: names.NodeHost + "." + s.Domain}})
+		out.Names = append(out.Names, names.Name{Name: h.Project, Exposure: names.Public, Target: names.Target{CNAME: s.target(node)}})
 	}
 	return out, nil
 }

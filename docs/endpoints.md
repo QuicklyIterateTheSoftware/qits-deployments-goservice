@@ -122,6 +122,17 @@ It is on no private network, so its deployment hands it everything:
   deployment stays QUEUED and asks again for ten minutes.
 - The deployer is the name source of the hosts: `GET /deployments/api/public-names`
   ([name-sources.md](name-sources.md)). The wrapper of the project `public` has to list it.
+- **The hosts point to the public name of the node that the ingress runs on**,
+  `public.<node>.nodes.<domain>` (qits-5017). `<node>` is the node's swarm hostname in lower case, and
+  the project `nodes` has to know the machine by the same name. They point to `node.<domain>` before that.
+  - Once a minute the deployer asks whether the ingress answers there: a TLS connection to port 8443 with a
+    valid certificate for one of its hosts. Only then the hosts change to that name. So the node's
+    public address is recorded and in the DNS before anything points to it.
+  - They go back to `node.<domain>` only when the ingress answers there and no longer at the node's name.
+    While it is dark or DNS fails, nothing changes. A change is in the DNS within a few minutes, since
+    qits-dns reads the names every three.
+  - Before the recorded address of the ingress's node is changed or taken away, expect the hosts to be out
+    of reach for these minutes. A move to another node is the same as a first one.
 - Only the platform's environment has public hosts.
 - Browsers count the cookies of all hosts of a domain together. So the names in `public.yml` and those
   of the public paths may be 31 together. A path whose cookies are above that is not public, and a

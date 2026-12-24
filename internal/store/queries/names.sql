@@ -76,3 +76,9 @@ CROSS JOIN LATERAL (
     ORDER BY r.seq DESC
     LIMIT 1
 ) l;
+
+-- name: GetPublicIngressNode :one
+SELECT COALESCE((SELECT node FROM pd_public_ingress_node), '')::text AS node;
+
+-- name: SetPublicIngressNode :exec
+INSERT INTO pd_public_ingress_node (node) VALUES ($1) ON CONFLICT (one) DO UPDATE SET node = excluded.node;
