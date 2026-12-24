@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
@@ -444,6 +445,48 @@ func TestGetReleaseRequestStatusPaths(t *testing.T) {
 	}
 }
 
+func TestOnlyDependencyBumps(t *testing.T) {
+	const bump, none = `{"dependencies":[{"name":"lib"}]}`, `{"dependencies":[]}`
+	for name, c := range map[string]struct {
+		request, changes string
+		only, fails      bool
+	}{
+		"a bump that the platform opened":             {request: `{"participants":["p"],"sources":[{"name":"main","addedBy":"p"}]}`, changes: bump, only: true},
+		"no bump at all":                              {request: `{"participants":["p"],"sources":[{"name":"main","addedBy":"p"}]}`, changes: none},
+		"somebody opened it and the bump joined":      {request: `{"participants":["alice","p"],"sources":[{"name":"main","addedBy":"alice"}]}`, changes: bump},
+		"a branch of somebody else was moved here":    {request: `{"participants":["p"],"sources":[{"addedBy":"p"},{"addedBy":"alice"}]}`, changes: bump},
+		"a source that nobody is known to have added": {request: `{"participants":["p"],"sources":[{"addedBy":"p"},{"addedBy":null}]}`, changes: bump},
+		"an answer without participants":              {request: `{"sources":[{"addedBy":"p"}]}`, changes: bump, fails: true},
+		"an answer without sources":                   {request: `{"participants":["p"]}`, changes: bump, fails: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/repositories/r/release-requests/x-rr-1":
+					_, _ = w.Write([]byte(`{"request":` + c.request + `}`))
+				case "/repositories/r/release-requests/x-rr-1/dependency-changes":
+					_, _ = w.Write([]byte(c.changes))
+				default:
+					t.Errorf("asked %s", r.URL.Path)
+				}
+			}))
+			defer srv.Close()
+			only, found, err := (&ReleaseClient{BaseURL: srv.URL, Tokens: goodTokens}).OnlyDependencyBumps(context.Background(), "r", "x-rr-1")
+			if only != c.only || (err != nil) != c.fails || found == c.fails {
+				t.Fatalf("only %v, found %v, %v", only, found, err)
+			}
+		})
+	}
+	host := newStub(t, reply(http.StatusNotFound, ""))
+	c := &ReleaseClient{BaseURL: host.URL(), Tokens: goodTokens}
+	if _, found, err := c.OnlyDependencyBumps(context.Background(), "r", "x"); found || err != nil {
+		t.Fatalf("404: %v %v", found, err)
+	}
+	host.answer(reply(http.StatusServiceUnavailable, ""))
+	_, _, err := c.OnlyDependencyBumps(context.Background(), "r", "x")
+	requireErrContains(t, err, "qits-release answered 503")
+}
+
 // --- the failures every client shares ------------------------------------------------------------
 
 // call invokes one client method against base with tokens and returns its error.
@@ -488,6 +531,10 @@ func everyBearerCall() map[string]call {
 		},
 		"GetReleaseRequest": func(b string, tok TokenSource) error {
 			_, _, err := (&ReleaseClient{BaseURL: b, Tokens: tok}).GetReleaseRequest(ctx, "r", "q")
+			return err
+		},
+		"OnlyDependencyBumps": func(b string, tok TokenSource) error {
+			_, _, err := (&ReleaseClient{BaseURL: b, Tokens: tok}).OnlyDependencyBumps(ctx, "r", "q")
 			return err
 		},
 	}

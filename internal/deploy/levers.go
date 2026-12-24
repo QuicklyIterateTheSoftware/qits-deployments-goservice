@@ -327,7 +327,7 @@ func (e *Engine) Rollback(ctx context.Context, applicationID string, req *Rollba
 			}
 			continue
 		}
-		if (d.Status == "ACTIVE" || d.Status == "DECOMMISSIONED") && d.Version != nil && *d.Version != "" && *d.Version != fromVer {
+		if (d.Status == "ACTIVE" || d.Status == "DECOMMISSIONED") && !neverRan(d) && d.Version != nil && *d.Version != "" && *d.Version != fromVer {
 			served[*d.Version] = true
 		}
 	}

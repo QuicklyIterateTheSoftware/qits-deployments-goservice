@@ -144,6 +144,15 @@ func (e *Engine) deployVariants(ctx context.Context, in ReleaseInput, mainApp st
 			}
 			continue
 		}
+		left, unknown := e.skipRetired(ctx, in, v.app, v.name, v.spec, v.commitSha, tiers)
+		if unknown != "" {
+			e.log().Warn("holding a variant", "application", v.app, "version", in.Version, "why", unknown)
+			owed = append(owed, v.name)
+			continue
+		}
+		if len(left) == 0 {
+			continue
+		}
 		if e.Egress != nil {
 			e.Egress.Record(ctx, in.Repo, v.app, in.Version, v.name)
 		}
@@ -151,7 +160,7 @@ func (e *Engine) deployVariants(ctx context.Context, in ReleaseInput, mainApp st
 			e.PublicClaims.Record(ctx, in.Repo, v.app, in.Version, v.name)
 		}
 		e.recordEndpoints(ctx, in.Repo, v.app, in.Version, v.name, v.spec)
-		for _, tier := range tiers {
+		for _, tier := range left {
 			if !e.deployInTier(ctx, in, v.app, tier, v.spec, v.commitSha, v.name) {
 				owed = append(owed, v.name)
 				break
