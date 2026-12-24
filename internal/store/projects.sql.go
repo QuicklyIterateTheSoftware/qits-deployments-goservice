@@ -71,6 +71,38 @@ func (q *Queries) ListApplicationProjects(ctx context.Context) ([]ListApplicatio
 	return items, nil
 }
 
+const listProjects = `-- name: ListProjects :many
+SELECT slug, project_id
+FROM pd_project
+ORDER BY present ASC, occurred_at ASC
+`
+
+type ListProjectsRow struct {
+	Slug      string
+	ProjectID string
+}
+
+// Every project, the deleted ones and the older ones first.
+func (q *Queries) ListProjects(ctx context.Context) ([]ListProjectsRow, error) {
+	rows, err := q.db.Query(ctx, listProjects)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListProjectsRow
+	for rows.Next() {
+		var i ListProjectsRow
+		if err := rows.Scan(&i.Slug, &i.ProjectID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const projectOfApplication = `-- name: ProjectOfApplication :one
 SELECT r.project_id
 FROM pd_deployment_request r

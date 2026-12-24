@@ -25,6 +25,7 @@ paths:
           - environmentName
           - environmentId
           - repoId
+          - repositoryName
           - branch
           - createdAt
       responses:
@@ -2809,13 +2810,23 @@ components:
           type: string
     PdApplicationDto:
       type: object
-      required: [id, repoId, name, environmentId, environmentName, availableOnEnv, branch,
-        healthPath, createdAt]
+      required: [id, repoId, repositoryName, projectSlug, name, environmentId, environmentName,
+        availableOnEnv, branch, healthPath, createdAt]
       properties:
         id:
           type: string
         repoId:
           type: string
+          description: "The application's name, whatever its repository is called. The repository is repositoryName"
+        repositoryName:
+          type: [string, "null"]
+          description: "The repository the application was last deployed from in this environment, by\
+            \ its present name; it is often not the application's name. Null until a first\
+            \ deployment of it succeeded"
+        projectSlug:
+          type: [string, "null"]
+          description: "The project of that repository: a repository's name is unique in its project\
+            \ only. Null when no release named one"
         name:
           type: string
         environmentId:
@@ -2930,6 +2941,7 @@ components:
           type: [string, "null"]
         environmentName:
           type: [string, "null"]
+          description: "Null when the environment was deleted since"
         packageName:
           type: [string, "null"]
         priority:
@@ -2938,8 +2950,11 @@ components:
           type: [string, "null"]
         repositoryName:
           type: [string, "null"]
+          description: "The present name of the release's repository, also after a rename. Null when\
+            \ no release of it told its name"
         projectSlug:
           type: [string, "null"]
+          description: "The project of the repository. Null when no release named one"
         qualityGate:
           $ref: "#/components/schemas/PdQualityGate"
         gateDetail:

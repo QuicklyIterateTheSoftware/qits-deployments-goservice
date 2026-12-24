@@ -1,6 +1,7 @@
 package deploy
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1695,7 +1696,7 @@ func (e *Engine) ListRequests(ctx context.Context, envID, appName, projectID, re
 	}
 
 	out := make([]DeploymentRequestDTO, 0, len(rows))
-	names, err := q.EnvironmentNames(ctx)
+	names, err := requestNamesOf(ctx, q)
 	if err != nil {
 		return nil, err
 	}
@@ -1722,12 +1723,31 @@ func (e *Engine) ListRequests(ctx context.Context, envID, appName, projectID, re
 	return out, nil
 }
 
+// requestNames are the names of what requests hold by id.
+type requestNames struct {
+	environments map[string]string
+	repositories store.Repositories
+	projects     map[string]string // slugs, by id and slug
+}
+
+// requestNamesOf reads the names. With an error it has those that could be read.
+func requestNamesOf(ctx context.Context, q *store.Queries) (requestNames, error) {
+	environments, envErr := q.EnvironmentNames(ctx)
+	repositories, repoErr := q.Repositories(ctx)
+	projects, projErr := q.ProjectSlugs(ctx)
+	return requestNames{environments, repositories, projects}, cmp.Or(envErr, repoErr, projErr)
+}
+
 // named adds the names of what a request shows by id.
-func (e *Engine) named(ctx context.Context, dto DeploymentRequestDTO, environments map[string]string) DeploymentRequestDTO {
-	dto.EnvironmentName = store.NameOf(environments, dto.EnvironmentID)
+func (e *Engine) named(ctx context.Context, dto DeploymentRequestDTO, names requestNames) DeploymentRequestDTO {
+	dto.EnvironmentName = store.NameOf(names.environments, dto.EnvironmentID)
+	dto.RepositoryName = names.repositories.NameOf(dto.RepoID, dto.RepositoryName)
+	project := names.repositories.ProjectOf(dto.RepoID, dto.ProjectID)
+	slug := ""
 	if e.ProjectSlugs != nil && dto.ProjectID != nil {
-		dto.ProjectSlug = strPtrOrNil(e.ProjectSlugs.SlugOf(ctx, *dto.ProjectID))
+		slug = e.ProjectSlugs.SlugOf(ctx, *dto.ProjectID)
 	}
+	dto.ProjectSlug = strPtrOrNil(cmp.Or(slug, names.projects[project]))
 	return dto
 }
 
@@ -1753,7 +1773,7 @@ func (e *Engine) GetRequest(ctx context.Context, id string) (DeploymentRequestDe
 		}
 	}
 	// Without the names the answer is right too, and an approval must go on.
-	names, _ := q.EnvironmentNames(ctx)
+	names, _ := requestNamesOf(ctx, q)
 	return DeploymentRequestDetailResponse{
 		DeploymentRequest: e.named(ctx, toRequestDTO(r, depStatus), names),
 		Deployment:        depDTO,

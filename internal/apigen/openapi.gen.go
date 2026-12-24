@@ -451,8 +451,15 @@ type StartResponse struct {
 
 // PdApplicationDto is the document's schema.
 type PdApplicationDto struct {
-	ID              string  `json:"id"`
-	RepoID          string  `json:"repoId"`
+	ID string `json:"id"`
+	// The application's name, whatever its repository is called. The repository is repositoryName
+	RepoID string `json:"repoId"`
+	// The repository the application was last deployed from in this environment, by its present
+	// name; it is often not the application's name. Null until a first deployment of it succeeded
+	RepositoryName *string `json:"repositoryName"`
+	// The project of that repository: a repository's name is unique in its project only. Null
+	// when no release named one
+	ProjectSlug     *string `json:"projectSlug"`
 	Name            string  `json:"name"`
 	EnvironmentID   *string `json:"environmentId"`
 	EnvironmentName *string `json:"environmentName"`
@@ -504,17 +511,21 @@ type PdDeploymentDto struct {
 
 // PdDeploymentRequestDto is the document's schema.
 type PdDeploymentRequestDto struct {
-	ID               string              `json:"id"`
-	ApplicationName  string              `json:"applicationName"`
-	Variant          *string             `json:"variant"`
-	Variants         []string            `json:"variants"`
-	Version          string              `json:"version"`
-	EnvironmentID    *string             `json:"environmentId"`
-	EnvironmentName  *string             `json:"environmentName"`
-	PackageName      *string             `json:"packageName"`
-	Priority         *string             `json:"priority"`
-	RepoID           *string             `json:"repoId"`
-	RepositoryName   *string             `json:"repositoryName"`
+	ID              string   `json:"id"`
+	ApplicationName string   `json:"applicationName"`
+	Variant         *string  `json:"variant"`
+	Variants        []string `json:"variants"`
+	Version         string   `json:"version"`
+	EnvironmentID   *string  `json:"environmentId"`
+	// Null when the environment was deleted since
+	EnvironmentName *string `json:"environmentName"`
+	PackageName     *string `json:"packageName"`
+	Priority        *string `json:"priority"`
+	RepoID          *string `json:"repoId"`
+	// The present name of the release's repository, also after a rename. Null when no release of
+	// it told its name
+	RepositoryName *string `json:"repositoryName"`
+	// The project of the repository. Null when no release named one
 	ProjectSlug      *string             `json:"projectSlug"`
 	QualityGate      PdQualityGate       `json:"qualityGate"`
 	GateDetail       *string             `json:"gateDetail"`

@@ -39,3 +39,9 @@ WHERE r.application_name = $1
   AND d.status IN ('ACTIVE', 'SUPERSEDED', 'SCALED_TO_ZERO', 'DECOMMISSIONED', 'GONE')
 ORDER BY r.seq DESC
 LIMIT 1;
+
+-- name: ListProjects :many
+-- Every project, the deleted ones and the older ones first.
+SELECT slug, project_id
+FROM pd_project
+ORDER BY present ASC, occurred_at ASC;
