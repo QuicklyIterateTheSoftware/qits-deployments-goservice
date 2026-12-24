@@ -415,6 +415,44 @@
       ]
     },
     {
+      "name": "a project with deployment requests asked for by its slug",
+      "slug": "a-project-with-deployment-requests-asked-for-by-its-slug",
+      "params": {
+        "projectSlug": "contract-project"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "listDeploymentRequests",
+          "method": "GET",
+          "path": "/deployments/api/deployment-requests",
+          "query": {
+            "projectId": "{projectSlug}"
+          },
+          "status": 200,
+          "file": "a-project-with-deployment-requests-asked-for-by-its-slug/listDeploymentRequests.json",
+          "frozen": {
+            "ids": [
+              "$.deploymentRequests[*].id",
+              "$.deploymentRequests[*].environmentId",
+              "$.deploymentRequests[*].repoId",
+              "$.deploymentRequests[*].deploymentId"
+            ],
+            "instants": [
+              "$.deploymentRequests[*].createdAt",
+              "$.deploymentRequests[*].gateSettledAt"
+            ],
+            "strings": [
+              "$.deploymentRequests[*].applicationName",
+              "$.deploymentRequests[*].environmentName",
+              "$.deploymentRequests[*].repositoryName"
+            ],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
       "name": "a project with names",
       "slug": "a-project-with-names",
       "params": {
@@ -457,6 +495,35 @@
           },
           "status": 200,
           "file": "a-project-with-no-deployment-requests/listDeploymentRequests.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [
+              "$.deploymentRequests[*].environmentName",
+              "$.deploymentRequests[*].repositoryName"
+            ],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a project with no deployment requests asked for by its slug",
+      "slug": "a-project-with-no-deployment-requests-asked-for-by-its-slug",
+      "params": {
+        "projectSlug": "contract-project"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "listDeploymentRequests",
+          "method": "GET",
+          "path": "/deployments/api/deployment-requests",
+          "query": {
+            "projectId": "{projectSlug}"
+          },
+          "status": 200,
+          "file": "a-project-with-no-deployment-requests-asked-for-by-its-slug/listDeploymentRequests.json",
           "frozen": {
             "ids": [],
             "instants": [],
@@ -567,6 +634,50 @@
       ]
     },
     {
+      "name": "a release with a variant asked for by its repository name",
+      "slug": "a-release-with-a-variant-asked-for-by-its-repository-name",
+      "params": {
+        "applicationName": "contract-app-00000001",
+        "projectSlug": "contract-project",
+        "repositoryName": "contract-app-00000001",
+        "version": "2026.101.120000"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "listDeploymentRequests",
+          "method": "GET",
+          "path": "/deployments/api/deployment-requests",
+          "query": {
+            "includeVariants": "true",
+            "projectId": "{projectSlug}",
+            "repoId": "{repositoryName}",
+            "version": "{version}"
+          },
+          "status": 200,
+          "file": "a-release-with-a-variant-asked-for-by-its-repository-name/listDeploymentRequests.json",
+          "frozen": {
+            "ids": [
+              "$.deploymentRequests[*].id",
+              "$.deploymentRequests[*].environmentId",
+              "$.deploymentRequests[*].repoId",
+              "$.deploymentRequests[*].deploymentId"
+            ],
+            "instants": [
+              "$.deploymentRequests[*].createdAt",
+              "$.deploymentRequests[*].gateSettledAt"
+            ],
+            "strings": [
+              "$.deploymentRequests[*].applicationName",
+              "$.deploymentRequests[*].environmentName",
+              "$.deploymentRequests[*].repositoryName"
+            ],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
       "name": "a release with a variant deployed",
       "slug": "a-release-with-a-variant-deployed",
       "params": {
@@ -655,6 +766,40 @@
       ]
     },
     {
+      "name": "a release with no deployment requests asked for by its repository name",
+      "slug": "a-release-with-no-deployment-requests-asked-for-by-its-repository-name",
+      "params": {
+        "projectSlug": "contract-project",
+        "repositoryName": "contract-app-no-requests",
+        "version": "2026.104.120000"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "listDeploymentRequests",
+          "method": "GET",
+          "path": "/deployments/api/deployment-requests",
+          "query": {
+            "includeVariants": "true",
+            "projectId": "{projectSlug}",
+            "repoId": "{repositoryName}",
+            "version": "{version}"
+          },
+          "status": 200,
+          "file": "a-release-with-no-deployment-requests-asked-for-by-its-repository-name/listDeploymentRequests.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [
+              "$.deploymentRequests[*].environmentName",
+              "$.deploymentRequests[*].repositoryName"
+            ],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
       "name": "a release with one deployment request",
       "slug": "a-release-with-one-deployment-request",
       "params": {
@@ -688,6 +833,50 @@
             "strings": [
               "$.deploymentRequests[*].applicationName",
               "$.deploymentRequests[*].repoId",
+              "$.deploymentRequests[*].environmentName",
+              "$.deploymentRequests[*].repositoryName"
+            ],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a release with one deployment request asked for by its repository name",
+      "slug": "a-release-with-one-deployment-request-asked-for-by-its-repository-name",
+      "params": {
+        "deploymentRequestId": "00000000-0000-4000-8000-000000000001",
+        "projectSlug": "contract-project",
+        "repositoryName": "contract-app-00000001",
+        "version": "2026.101.120000"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "listDeploymentRequests",
+          "method": "GET",
+          "path": "/deployments/api/deployment-requests",
+          "query": {
+            "includeVariants": "true",
+            "projectId": "{projectSlug}",
+            "repoId": "{repositoryName}",
+            "version": "{version}"
+          },
+          "status": 200,
+          "file": "a-release-with-one-deployment-request-asked-for-by-its-repository-name/listDeploymentRequests.json",
+          "frozen": {
+            "ids": [
+              "$.deploymentRequests[*].id",
+              "$.deploymentRequests[*].environmentId",
+              "$.deploymentRequests[*].repoId",
+              "$.deploymentRequests[*].deploymentId"
+            ],
+            "instants": [
+              "$.deploymentRequests[*].createdAt",
+              "$.deploymentRequests[*].gateSettledAt"
+            ],
+            "strings": [
+              "$.deploymentRequests[*].applicationName",
               "$.deploymentRequests[*].environmentName",
               "$.deploymentRequests[*].repositoryName"
             ],
@@ -974,6 +1163,7 @@
       "params": {
         "applicationName": "contract-app-00000001",
         "environmentId": "00000000-0000-4000-8000-000000000001",
+        "environmentName": "contract-00000001",
         "repoId": "contract-app-00000001",
         "version": "2026.101.120000"
       },
@@ -1391,6 +1581,84 @@
       ]
     },
     {
+      "name": "an application that was never deployed asked for by its name",
+      "slug": "an-application-that-was-never-deployed-asked-for-by-its-name",
+      "params": {
+        "applicationName": "contract-app-00000001",
+        "environmentName": "contract-00000001",
+        "repositoryName": "contract-app-00000001-daemon"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "decommissionApplication",
+          "method": "POST",
+          "path": "/deployments/api/applications/{environmentName}:{applicationName}/decommission",
+          "body": {
+            "repositories": [
+              "{repositoryName}"
+            ]
+          },
+          "status": 200,
+          "file": "an-application-that-was-never-deployed-asked-for-by-its-name/decommissionApplication.json",
+          "frozen": {
+            "ids": [
+              "$.environmentId"
+            ],
+            "instants": [],
+            "strings": [
+              "$.applicationName",
+              "$.removedArtifacts[*].name",
+              "$.environmentName"
+            ],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "an application to roll back asked for by its name",
+      "slug": "an-application-to-roll-back-asked-for-by-its-name",
+      "params": {
+        "applicationName": "contract-app-00000001",
+        "environmentName": "contract-00000001",
+        "version": "2026.101.120000"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "rollbackApplication",
+          "method": "POST",
+          "path": "/deployments/api/applications/{applicationName}/rollback",
+          "query": {
+            "environment": "{environmentName}"
+          },
+          "body": {
+            "version": "{version}",
+            "reason": "the newer version answers 500"
+          },
+          "status": 202,
+          "file": "an-application-to-roll-back-asked-for-by-its-name/rollbackApplication.json",
+          "frozen": {
+            "ids": [
+              "$.environmentId",
+              "$.deploymentId"
+            ],
+            "instants": [],
+            "strings": [
+              "$.applicationName",
+              "$.environmentName"
+            ],
+            "listFilteredTo": null
+          },
+          "publishes": [
+            "ApplicationRollbackRequested",
+            "DeploymentQueued"
+          ]
+        }
+      ]
+    },
+    {
       "name": "an application whose only deployment failed",
       "slug": "an-application-whose-only-deployment-failed",
       "params": {
@@ -1670,6 +1938,42 @@
       ]
     },
     {
+      "name": "an environment asked for by its name",
+      "slug": "an-environment-asked-for-by-its-name",
+      "params": {
+        "environmentName": "contract-00000001"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "updateEnvironment",
+          "method": "PATCH",
+          "path": "/deployments/api/environments/{environmentName}",
+          "body": {
+            "platform": true
+          },
+          "status": 200,
+          "file": "an-environment-asked-for-by-its-name/updateEnvironment.json",
+          "frozen": {
+            "ids": [
+              "$.environment.id"
+            ],
+            "instants": [
+              "$.environment.createdAt"
+            ],
+            "strings": [
+              "$.environment.name",
+              "$.environment.network"
+            ],
+            "listFilteredTo": null
+          },
+          "publishes": [
+            "EnvironmentChanged"
+          ]
+        }
+      ]
+    },
+    {
       "name": "an environment to tear down",
       "slug": "an-environment-to-tear-down",
       "params": {
@@ -1798,6 +2102,43 @@
             "ids": [],
             "instants": [],
             "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "the deployments of an environment asked for by its name",
+      "slug": "the-deployments-of-an-environment-asked-for-by-its-name",
+      "params": {
+        "applicationName": "contract-app-00000001",
+        "environmentName": "contract-00000001"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "listDeployments",
+          "method": "GET",
+          "path": "/deployments/api/deployments",
+          "query": {
+            "environmentId": "{environmentName}"
+          },
+          "status": 200,
+          "file": "the-deployments-of-an-environment-asked-for-by-its-name/listDeployments.json",
+          "frozen": {
+            "ids": [
+              "$.deployments[*].id"
+            ],
+            "instants": [
+              "$.deployments[*].createdAt",
+              "$.deployments[*].finishedAt"
+            ],
+            "strings": [
+              "$.deployments[*].applicationId",
+              "$.deployments[*].applicationName",
+              "$.deployments[*].containerName",
+              "$.deployments[*].environmentName"
+            ],
             "listFilteredTo": null
           }
         }

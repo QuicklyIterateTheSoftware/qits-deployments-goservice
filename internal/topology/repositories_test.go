@@ -25,11 +25,15 @@ func TestAnApplicationNamesTheRepositoryItWasLastDeployedFrom(t *testing.T) {
 	}
 	deployed := func(env, app, status, repoID, repoName, projectID string) {
 		dep, version := ids.New().String(), "1"
-		if _, err := q.InsertDeployment(ctx, store.InsertDeploymentParams{ID: dep, ApplicationName: app, EnvironmentID: &env, Status: status, CreatedAt: time.Now().UTC(), Version: &version}); err != nil {
+		environment := &env
+		if env == "" {
+			environment = nil
+		}
+		if _, err := q.InsertDeployment(ctx, store.InsertDeploymentParams{ID: dep, ApplicationName: app, EnvironmentID: environment, Status: status, CreatedAt: time.Now().UTC(), Version: &version}); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := q.InsertDeploymentRequest(ctx, store.InsertDeploymentRequestParams{
-			ID: ids.New().String(), ApplicationName: app, Version: version, EnvironmentID: &env, DeploymentID: &dep,
+			ID: ids.New().String(), ApplicationName: app, Version: version, EnvironmentID: environment, DeploymentID: &dep,
 			RepoID: &repoID, RepoName: &repoName, ProjectID: &projectID, QualityGate: "MET", CreatedAt: time.Now().UTC(),
 		}); err != nil {
 			t.Fatal(err)
@@ -41,12 +45,14 @@ func TestAnApplicationNamesTheRepositoryItWasLastDeployedFrom(t *testing.T) {
 	deployed(live.ID, "repo-ci", "ACTIVE", renamed, "before", "alpha")
 	deployed(dev.ID, "repo-retired", "DECOMMISSIONED", "retired-service", "", "gone-id")
 	deployed(dev.ID, "repo-new", "FAILED", repo, "ci-service", project)
+	deployed("", "repo-platform", "GONE", repo, "ci-service", project) // from when an application could be on no environment
+	deployed(dev.ID, "repo-platform", "ACTIVE", ids.New().String(), "elsewhere", project)
 	if _, err := q.UpsertOwedRelease(ctx, store.UpsertOwedReleaseParams{
 		ID: ids.New().String(), EventID: ids.New().String(), ApplicationName: "repo-ci", Version: "1", RepoID: &renamed, RepoName: ptr("after"), AcceptedAt: time.Now().UTC(),
 	}); err != nil {
 		t.Fatal(err)
 	}
-	for app, envs := range map[string][]string{"repo-ci": {dev.ID, live.ID}, "repo-retired": {dev.ID}, "repo-new": {dev.ID}, "repo-nowhere": nil} {
+	for app, envs := range map[string][]string{"repo-ci": {dev.ID, live.ID}, "repo-retired": {dev.ID}, "repo-new": {dev.ID}, "repo-nowhere": nil, "repo-platform": nil} {
 		if _, _, err := s.UpsertService(ctx, app, UpsertServiceRequest{EnvironmentIds: envs}); err != nil {
 			t.Fatal(err)
 		}
@@ -67,6 +73,7 @@ func TestAnApplicationNamesTheRepositoryItWasLastDeployedFrom(t *testing.T) {
 		dev.ID + ":repo-retired": "retired-service gone",
 		dev.ID + ":repo-new":     "- -",
 		":repo-nowhere":          "- -",
+		":repo-platform":         "ci-service alpha",
 	}
 	apps, err := s.AllApplications(ctx)
 	if err != nil {

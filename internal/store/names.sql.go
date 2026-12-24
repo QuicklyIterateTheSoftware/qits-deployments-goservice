@@ -9,28 +9,55 @@ import (
 	"context"
 )
 
-const listApplicationRepositories = `-- name: ListApplicationRepositories :many
-SELECT DISTINCT ON (r.application_name, r.environment_id)
-       r.application_name, r.environment_id, r.repo_id, r.repo_name, r.project_id
-FROM pd_deployment_request r
-JOIN pd_deployment d ON d.id = r.deployment_id
-WHERE (r.repo_id <> '' OR r.repo_name <> '')
-  AND d.status IN ('ACTIVE', 'SUPERSEDED', 'SCALED_TO_ZERO', 'DECOMMISSIONED', 'GONE')
-ORDER BY r.application_name, r.environment_id, r.seq DESC
+const isProjectOfReleases = `-- name: IsProjectOfReleases :one
+SELECT (EXISTS (SELECT 1 FROM pd_deployment_request r WHERE r.project_id = $1::text)
+     OR EXISTS (SELECT 1 FROM pd_owed_release o WHERE o.project_id = $1::text))::bool AS known
 `
+
+// Whether a release ever named this project. It reads both tables whole: only for a project that no
+// event told of.
+func (q *Queries) IsProjectOfReleases(ctx context.Context, project string) (bool, error) {
+	row := q.db.QueryRow(ctx, isProjectOfReleases, project)
+	var known bool
+	err := row.Scan(&known)
+	return known, err
+}
+
+const listApplicationRepositories = `-- name: ListApplicationRepositories :many
+SELECT p.application_name::text AS application_name, p.environment_id::text AS environment_id,
+       l.repo_id, l.repo_name, l.project_id
+FROM (SELECT unnest($1::text[]) AS application_name, unnest($2::text[]) AS environment_id) p
+CROSS JOIN LATERAL (
+    SELECT r.repo_id, r.repo_name, r.project_id
+    FROM pd_deployment_request r
+    JOIN pd_deployment d ON d.id = r.deployment_id
+    WHERE r.application_name = p.application_name
+      AND (r.environment_id = p.environment_id OR (p.environment_id = '' AND r.environment_id IS NULL))
+      AND (r.repo_id <> '' OR r.repo_name <> '')
+      AND d.status IN ('ACTIVE', 'SUPERSEDED', 'SCALED_TO_ZERO', 'DECOMMISSIONED', 'GONE')
+    ORDER BY r.seq DESC
+    LIMIT 1
+) l
+`
+
+type ListApplicationRepositoriesParams struct {
+	ApplicationNames []string
+	EnvironmentIds   []string
+}
 
 type ListApplicationRepositoriesRow struct {
 	ApplicationName string
-	EnvironmentID   *string
+	EnvironmentID   string
 	RepoID          *string
 	RepoName        *string
 	ProjectID       *string
 }
 
-// The repository that each application was last deployed from in each environment. A refused or failed
+// The repository that each of these applications was last deployed from, each in the environment at
+// the same place in the other list, which is empty for one on no environment. A refused or failed
 // request is left out, as in ListApplicationProjects: its repository may be a stranger's.
-func (q *Queries) ListApplicationRepositories(ctx context.Context) ([]ListApplicationRepositoriesRow, error) {
-	rows, err := q.db.Query(ctx, listApplicationRepositories)
+func (q *Queries) ListApplicationRepositories(ctx context.Context, arg ListApplicationRepositoriesParams) ([]ListApplicationRepositoriesRow, error) {
+	rows, err := q.db.Query(ctx, listApplicationRepositories, arg.ApplicationNames, arg.EnvironmentIds)
 	if err != nil {
 		return nil, err
 	}
@@ -56,16 +83,19 @@ func (q *Queries) ListApplicationRepositories(ctx context.Context) ([]ListApplic
 }
 
 const listKnownRepositories = `-- name: ListKnownRepositories :many
-SELECT k.repo_id::text AS id,
-       COALESCE((array_agg(k.repo_name ORDER BY k.source, k.seq DESC) FILTER (WHERE k.repo_name <> ''))[1], '')::text AS name,
-       COALESCE((array_agg(k.project_id ORDER BY k.source, k.seq DESC) FILTER (WHERE k.project_id <> ''))[1], '')::text AS project
-FROM (
-    SELECT repo_id, repo_name, project_id, seq, 0 AS source FROM pd_owed_release
-    UNION ALL
-    SELECT repo_id, repo_name, project_id, seq, 1 AS source FROM pd_deployment_request
-) k
-WHERE k.repo_id <> ''
-GROUP BY k.repo_id
+SELECT k.id::text AS id,
+       COALESCE(
+           (SELECT o.repo_name FROM pd_owed_release o WHERE o.repo_id = k.id AND o.repo_name <> '' ORDER BY o.seq DESC LIMIT 1),
+           (SELECT r.repo_name FROM pd_deployment_request r WHERE r.repo_id = k.id AND r.repo_name <> '' ORDER BY r.seq DESC LIMIT 1),
+           '')::text AS name,
+       COALESCE(
+           (SELECT o.project_id FROM pd_owed_release o WHERE o.repo_id = k.id AND o.project_id <> '' ORDER BY o.seq DESC LIMIT 1),
+           (SELECT r.project_id FROM pd_deployment_request r WHERE r.repo_id = k.id AND r.project_id <> '' ORDER BY r.seq DESC LIMIT 1),
+           '')::text AS project
+FROM unnest($1::text[]) AS k(id)
+WHERE COALESCE(
+    (SELECT o.seq FROM pd_owed_release o WHERE o.repo_id = k.id ORDER BY o.seq DESC LIMIT 1),
+    (SELECT r.seq FROM pd_deployment_request r WHERE r.repo_id = k.id ORDER BY r.seq DESC LIMIT 1)) IS NOT NULL
 `
 
 type ListKnownRepositoriesRow struct {
@@ -74,10 +104,13 @@ type ListKnownRepositoriesRow struct {
 	Project string
 }
 
-// Every repository that a release named by an id, with its newest name and project. A rename reaches
-// the owed releases only (RenameOwedReleaseRepository), so their name wins over the requests'.
-func (q *Queries) ListKnownRepositories(ctx context.Context) ([]ListKnownRepositoriesRow, error) {
-	rows, err := q.db.Query(ctx, listKnownRepositories)
+// The newest name and project of each of these repositories, by the ids that releases gave them; an
+// id that none gave is left out. A rename reaches the owed releases only
+// (RenameOwedReleaseRepository), so theirs win over the requests'. Each value is a step or two in an
+// index (V0010, V0011), however long the history is.
+// No EXISTS: for that the planner reads the whole table when it expects to find the id soon.
+func (q *Queries) ListKnownRepositories(ctx context.Context, ids []string) ([]ListKnownRepositoriesRow, error) {
+	rows, err := q.db.Query(ctx, listKnownRepositories, ids)
 	if err != nil {
 		return nil, err
 	}

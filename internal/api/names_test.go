@@ -44,6 +44,7 @@ func newPlaces(t *testing.T, validator *auth.Validator) places {
 	}
 	deployed(p.dev, "both", "FAILED")
 	deployed(p.live, "both", "ACTIVE")
+	deployed(p.live, "elsewhere", "ACTIVE")
 	deployed(p.dev, "retired", "DECOMMISSIONED")
 	if err := q.InsertDecommission(ctx, store.InsertDecommissionParams{
 		ID: ids.New().String(), ApplicationName: "purged", EnvironmentID: &p.dev, DecommissionedAt: now,
@@ -126,6 +127,34 @@ func TestANameNeverStandsForAnId(t *testing.T) {
 	}
 }
 
+// A decommission takes <environment>:<name> for a name the deployer never had, too.
+func TestADecommissionTakesTheEnvironmentsName(t *testing.T) {
+	p := newPlaces(t, nil)
+	impostor, err := p.hh.h.Topology.CreateEnvironment(context.Background(), topology.CreateEnvironmentRequest{Name: p.live})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for ref, want := range map[string]string{
+		"dev:never":            p.dev + ":never",
+		p.dev + ":never":       p.dev + ":never",
+		"dev:both":             p.dev + ":both",
+		p.live + ":never":      p.live + ":never", // the id, not the environment that is named like it
+		impostor.ID + ":never": impostor.ID + ":never",
+		"platform:never":       "platform:never",
+		"nowhere:never":        "nowhere:never", // the engine knows no such environment
+	} {
+		if got, err := p.hh.h.decommissionID(in(), ref); err != nil || got != want {
+			t.Errorf("%s: %q, %v, want %s", ref, got, err, want)
+		}
+	}
+	_, err = p.hh.h.decommissionID(in("dev"), "never")
+	wantHTTP(t, err, 404)
+	// No other operation takes it so.
+	if got, err := p.hh.h.applicationID(in(), "dev:never"); err != nil || got != "dev:never" {
+		t.Errorf("the others: %q, %v", got, err)
+	}
+}
+
 func TestEveryRouteTakesNames(t *testing.T) {
 	p := newPlaces(t, nil)
 	const base = "/deployments/api/"
@@ -165,7 +194,21 @@ func TestEveryRouteTakesNames(t *testing.T) {
 		// A name nobody has purges nothing, although the body names a repository.
 		{"POST", "applications/both/decommission?environment=dev", `{"repositories":[]}`, 400, "repositories is empty"},
 		{"POST", "applications/nobody/decommission?environment=dev", `{"repositories":["both"]}`, 404, "nobody"},
-		{"POST", "applications/dev:nobody/decommission", `{"repositories":["both"]}`, 404, "No such environment: dev"},
+		// What was never deployed is purged only as <environment>:<name>, and never by half of it.
+		{"POST", "applications/nowhere:nobody/decommission", `{"repositories":["other"]}`, 404, "No such environment: nowhere"},
+		{"POST", "applications/de:nobody/decommission", `{"repositories":["other"]}`, 404, "No such environment: de"},
+		{"POST", "applications/DEV:nobody/decommission", `{"repositories":["other"]}`, 404, "No such environment: DEV"},
+		{"POST", "applications/:nobody/decommission", `{"repositories":["other"]}`, 400, "not an application id"},
+		{"POST", "applications/dev:/decommission", `{"repositories":["other"]}`, 400, "not an application id"},
+		{"POST", "applications/dev:nobody:both/decommission", `{"repositories":["other"]}`, 400, "Invalid application name"},
+		{"POST", "applications/dev:nobody/decommission", "", 404, "nothing has ever been deployed"},
+		{"POST", "applications/dev:nobody/decommission?environment=dev", `{"repositories":["other"]}`, 400, "leave environment out"},
+		{"POST", "applications/dev:listed/retire", "", 404, ""},
+		// It is deployed in live: its packages are shared by name.
+		{"POST", "applications/live:both/decommission", `{"repositories":["other"]}`, 409, "still deployed"},
+		{"POST", "applications/dev:elsewhere/decommission", `{"repositories":["other"]}`, 409, "in other tiers"},
+		{"POST", "applications/dev:never/decommission", `{"repositories":["other"]}`, 200, `"environmentName":"dev"`},
+		{"GET", "applications/never/decommissions?environment=dev", "", 200, `"repositories":["other"]`},
 		{"PATCH", "environments/live", `{"name":"prod"}`, 409, "is in use"},
 		{"PATCH", "environments/dev", `{"name":"prod"}`, 200, p.dev},
 		{"DELETE", "environments/dev", "", 404, "dev"},
@@ -213,6 +256,14 @@ func TestTheRequestsOfAReleaseAreFoundByTheRepositorysName(t *testing.T) {
 	request("twin-a", twinA, "twin", projects["alpha"])
 	request("twin-b", twinB, "twin", projects["beta"])
 	request("old-app", "old", "old", projects["alpha"]) // from before the ids
+	renamed := ids.New().String()
+	request("renamed-app", renamed, "before", projects["alpha"])
+	request("ghost-app", ids.New().String(), "haunted", "ghost") // a project that no event told of
+	if _, err := q.UpsertOwedRelease(ctx, store.UpsertOwedReleaseParams{
+		ID: ids.New().String(), EventID: ids.New().String(), ApplicationName: "renamed-app", Version: "1", RepoID: &renamed, RepoName: &[]string{"after"}[0], AcceptedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
 
 	for _, c := range []struct {
 		query  string
@@ -231,6 +282,10 @@ func TestTheRequestsOfAReleaseAreFoundByTheRepositorysName(t *testing.T) {
 		{"repoId=twin", 409, nil, "alpha, beta"},
 		{"repoId=twin&projectId=beta", 200, []string{"twin-b"}, `"projectSlug":"beta"`},
 		{"repoId=" + twinA, 200, []string{"twin-a"}, ""},
+		{"repoId=after", 200, []string{"renamed-app"}, `"repositoryName":"after","projectSlug":"alpha"`},
+		{"repoId=after&projectId=alpha", 200, []string{"renamed-app"}, ""},
+		{"repoId=before", 200, nil, ""},
+		{"repoId=nobody&projectId=ghost", 200, nil, ""},
 		{"repoId=nobody", 200, nil, `"deploymentRequests":[]`},
 		{"repoId=nobody&projectId=idle", 200, nil, `"deploymentRequests":[]`},
 		// As before: beside a repository's id the project asks for all it has.

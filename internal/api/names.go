@@ -72,9 +72,22 @@ func (h *Handlers) applicationID(ctx context.Context, ref string) (string, error
 		known = "it is in " + strings.Join(names, ", ")
 	}
 	if environment == "" {
-		return "", domain.BadRequest(fmt.Sprintf("%s is an application's name, so name its environment too (%s), or give its id <environmentId>:<name>", name, known))
+		return "", domain.BadRequest(fmt.Sprintf("%s is an application's name, so name its environment too (%s)", name, known))
 	}
 	return "", domain.NotFound(fmt.Sprintf("No application %s in the environment %s: %s", name, environment, known))
+}
+
+// decommissionID is applicationID for a decommission. That one also takes a name the deployer never
+// had, since its packages may be there all the same: only as <environment>:<name>, with the
+// environment's exact name or its id, so that a mistyped name beside an environment purges nothing.
+func (h *Handlers) decommissionID(ctx context.Context, ref string) (string, error) {
+	id, err := h.applicationID(ctx, ref)
+	environment, name, whole := strings.Cut(ref, ":")
+	if err != nil || !whole || environment == "platform" { // platform:<name> is on no environment
+		return id, err
+	}
+	environment, err = h.environmentID(ctx, environment)
+	return environment + ":" + name, err
 }
 
 // grantPrincipal is the principal whose egress grants are asked for; "" asks for all.

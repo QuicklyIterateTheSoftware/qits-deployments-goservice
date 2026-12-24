@@ -478,7 +478,7 @@ func (h *Handlers) DecommissionApplication(ctx context.Context, call apigen.Deco
 	if repositories != nil && len(repositories) == 0 {
 		return apigen.DecommissionApplication400(apigen.Message{Message: "repositories is empty: name a repository, or leave the field out"}), nil
 	}
-	id, err := h.applicationID(ctx, call.ApplicationID())
+	id, err := h.decommissionID(ctx, call.ApplicationID())
 	if err != nil {
 		return refuse(err, refused)
 	}
