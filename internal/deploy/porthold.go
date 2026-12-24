@@ -37,24 +37,36 @@ func (d Decider) name() string {
 	return d.Name
 }
 
-// deployInTier deploys a release in one tier, or holds or refuses it.
-func (e *Engine) deployInTier(ctx context.Context, in ReleaseInput, appName string, tier store.PdEnvironment, s spec.Spec, commitSha, variant string) {
+// deployInTier deploys a release in one tier, or holds or refuses it, unless that was done before. It
+// reports whether it is done.
+func (e *Engine) deployInTier(ctx context.Context, in ReleaseInput, appName string, tier store.PdEnvironment, s spec.Spec, commitSha, variant string) bool {
+	p := place{variant, tier.ID}
+	if in.state.isDone(p) {
+		return true
+	}
 	ports, err := e.undecidedPorts(ctx, in, appName, tier, s)
 	if stopping(ctx) {
-		return // the owed release stays, and the next process asks again
+		return false // the owed release stays, and the next process asks again
 	}
 	refusal := portRefusal(ports)
 	if err != nil {
 		refusal = portsUnknown(err)
 	}
 	if refusal != "" {
-		e.refuseInTiers(ctx, in, appName, []store.PdEnvironment{tier}, s, commitSha, variant, refusal)
-		return
+		return e.refuseInTiers(ctx, in, appName, []store.PdEnvironment{tier}, s, commitSha, variant, refusal)
 	}
-	depID, queued := e.queueForTier(ctx, in, appName, tier, s, commitSha, variant, ports)
-	if queued && depID != "" {
-		e.executeDeployment(ctx, depID, appName, tier, in.Repo.ProjectID, in.Repo.RepoID, s, in.Version, commitSha, variant)
+	depID, queued, err := e.queueForTier(ctx, in, appName, tier, s, commitSha, variant, ports, "")
+	if err != nil {
+		return false
 	}
+	if queued {
+		in.state.redeployed = in.state.redeployed || in.state.again
+		if !e.executeDeployment(ctx, depID, appName, tier, in.Repo.ProjectID, in.Repo.RepoID, s, in.Version, commitSha, variant) {
+			return false // its row stays QUEUED, and the next attempt goes on with it
+		}
+	}
+	in.state.finished(p)
+	return true
 }
 
 // undecidedPorts is which published ports of a release no person has approved. It is empty for a

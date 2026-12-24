@@ -53,6 +53,9 @@ const (
 	// redeployRetryBudget bounds the time one tick spends on held redeploys, so that a git host
 	// that times out does not keep the worker from other deployments.
 	redeployRetryBudget = 15 * time.Second
+	// restartPatience is the least time that a file which was not readable before a start is asked for
+	// after it.
+	restartPatience = 10 * time.Minute
 )
 
 var (
@@ -124,15 +127,17 @@ type ReleaseInput struct {
 	ReleaseRequestQualifiedID *string
 	CausationID               *string
 	Door                      Door
+
+	state *releaseState // what came of it so far; set once it runs
 }
 
+// specRetry is a release that waits, for a file or for the tables (owed.go).
 type specRetry struct {
 	input    ReleaseInput
-	heldRows []string
+	heldRows map[string]string // the rows that say so, by environment
 	firstAt  time.Time
-	attempts int
-	// forVariant: the main file answered and a variant's did not.
-	forVariant bool
+	// forMain: the main file did not answer. forVariant: it did, and a variant's did not.
+	forMain, forVariant bool
 	// variants are the only ones that wait, by name, since the main application was dealt with; nil
 	// is the whole release.
 	variants []string
@@ -439,7 +444,7 @@ func ValidateSoftwareReleased(req SoftwareReleasedRequest) (ReleaseInput, error)
 // Announce queues a manual release announcement onto the worker.
 func (e *Engine) Announce(ctx context.Context, in ReleaseInput) {
 	e.Enqueue(func(wctx context.Context) {
-		e.processRelease(wctx, in, nil)
+		e.processRelease(wctx, in)
 	})
 }
 
@@ -458,7 +463,7 @@ func (e *Engine) HandleSoftwareRelease(ctx context.Context, eventID string, p bu
 	}
 	hold := p.DeployHold != nil && *p.DeployHold
 	pkg := p.PackageName
-	return e.AnnounceDurably(ctx, ReleaseInput{
+	err = e.AnnounceDurably(ctx, ReleaseInput{
 		EventID:                   eventID,
 		Repo:                      peers.RepositoryRef{RepoID: p.RepoID, ProjectID: deref(p.ProjectID), RepoName: deref(p.RepoName)},
 		ApplicationName:           appName,
@@ -470,6 +475,10 @@ func (e *Engine) HandleSoftwareRelease(ctx context.Context, eventID string, p bu
 		CausationID:               strPtrOrNil(eventID),
 		Door:                      DoorReleaseEvent,
 	})
+	if err != nil {
+		e.Tips.Unclaim(appName, p.Version) // the event comes again
+	}
+	return err
 }
 
 // AnnounceDurably records pd_owed_release first (for bus events), then queues onto the worker.
@@ -479,8 +488,7 @@ func (e *Engine) AnnounceDurably(ctx context.Context, in ReleaseInput) error {
 		return err
 	}
 	e.Enqueue(func(wctx context.Context) {
-		e.processRelease(wctx, in, nil)
-		e.discharge(wctx, in)
+		e.attempt(wctx, in, func(in ReleaseInput) { e.processRelease(wctx, in) })
 	})
 	return nil
 }
@@ -512,59 +520,49 @@ func (e *Engine) accept(ctx context.Context, in ReleaseInput) (ReleaseInput, err
 	return in, nil
 }
 
-// discharge settles an owed release that was dealt with, unless it is held. A process that is being
-// stopped settles nothing: its context has ended.
-func (e *Engine) discharge(ctx context.Context, in ReleaseInput) {
-	if in.OwedID == "" || e.isHeldOnSpec(in.ApplicationName) {
+// processRelease deploys what is left to do of a release. When something cannot be done now, it holds
+// the release, which is then tried again.
+func (e *Engine) processRelease(ctx context.Context, in ReleaseInput) {
+	if in.state == nil {
+		in.state = &releaseState{}
+	}
+	waited := e.takeSpecHold(ctx, in)
+
+	tiers, err := e.designatedTiers(ctx)
+	if err != nil {
+		e.wait(ctx, in, waited, "the environments could not be read: "+err.Error())
 		return
 	}
-	settled := time.Now().UTC()
-	outcome := "DISCHARGED"
-	_ = store.New(e.Pool).SettleOwedRelease(ctx, store.SettleOwedReleaseParams{
-		ID:        in.OwedID,
-		SettledAt: &settled,
-		Outcome:   &outcome,
-	})
-}
-
-func (e *Engine) isHeldOnSpec(releasedName string) bool {
-	e.retryMu.Lock()
-	defer e.retryMu.Unlock()
-	_, ok := e.specRetries[releasedName]
-	return ok
-}
-
-func (e *Engine) holdOnSpec(r *specRetry) {
-	e.retryMu.Lock()
-	e.specRetries[r.input.ApplicationName] = r
-	e.retryMu.Unlock()
-}
-
-// takeSpecHold ends the hold of a released name and returns it, or nil.
-func (e *Engine) takeSpecHold(releasedName string) *specRetry {
-	e.retryMu.Lock()
-	defer e.retryMu.Unlock()
-	held := e.specRetries[releasedName]
-	delete(e.specRetries, releasedName)
-	return held
-}
-
-func (e *Engine) processRelease(ctx context.Context, in ReleaseInput, heldRows []string) {
-	waited := e.takeSpecHold(in.ApplicationName)
+	if len(tiers) == 0 && in.OwedID != "" {
+		// A new installation before its first environment.
+		e.wait(ctx, in, waited, noEnvironment)
+		return
+	}
+	if err := e.readRecorded(ctx, in); err != nil {
+		e.wait(ctx, in, waited, "what is on record for it could not be read: "+err.Error())
+		return
+	}
+	if in.state.declined() {
+		return
+	}
 
 	var parsed spec.Spec
 	declared := false
 	commitSha := ""
 	if e.GitHost != nil {
 		blob, err := e.GitHost.ReadBlob(ctx, in.Repo, "refs/tags/"+in.Version, ".config/qits/deployments.yml")
+		if err != nil && mayAnswerLater(err) {
+			e.waitForMainFile(ctx, in, waited, tiers, err.Error())
+			return
+		}
 		if err != nil {
-			e.recordUnreadableSpec(ctx, in, err.Error(), mayAnswerLater(err))
+			e.refuseRelease(ctx, in, waited, in.ApplicationName, tiers, "[deployment spec unreadable: "+err.Error()+"]", true)
 			return
 		}
 		if blob.Found {
 			p, pErr := spec.Parse(blob.Content, ".config/qits/deployments.yml of "+in.ApplicationName)
 			if pErr != nil {
-				e.recordUnreadableSpec(ctx, in, pErr.Error(), false)
+				e.refuseRelease(ctx, in, waited, in.ApplicationName, tiers, "[deployment spec unreadable: "+pErr.Error()+"]", true)
 				return
 			}
 			parsed = p
@@ -578,64 +576,93 @@ func (e *Engine) processRelease(ctx context.Context, in ReleaseInput, heldRows [
 	}
 
 	if !declared && in.Door == DoorReleaseEvent {
-		e.refuseUndeclared(ctx, in, heldRows)
+		e.refuseRelease(ctx, in, waited, in.ApplicationName, tiers, "repository declares no .config/qits/deployments.yml", false)
 		return
 	}
 
 	appName := hostclaims.ApplicationName(in.ApplicationName, parsed)
+	if in.state.replayed && appName != in.ApplicationName {
+		// The sweep knows the newer releases by the released name only.
+		tip, err := e.Tips.IsTip(ctx, appName, in.Version)
+		if err != nil {
+			e.wait(ctx, in, waited, "the newest release could not be read: "+err.Error())
+			return
+		}
+		if !tip {
+			if e.settle(ctx, in, "SUPERSEDED", nil) != nil {
+				e.wait(ctx, in, waited, "it could not be settled")
+			}
+			return
+		}
+	}
 	variants := e.readVariants(ctx, in, appName, parsed, parsed.Variants)
-	if e.holdForVariants(ctx, in, appName, variants, waited) {
+	if e.holdForVariants(ctx, in, appName, tiers, variants, waited) {
 		return
 	}
+	if len(tiers) == 0 {
+		e.log().Warn("a release is not deployed", "application", appName, "version", in.Version, "why", noEnvironment)
+		return
+	}
+	if len(in.state.left("", tiers)) > 0 && !e.deployMain(ctx, in, waited, appName, tiers, parsed, commitSha) {
+		return
+	}
+	e.deployVariants(ctx, in, appName, tiers, variants, nil)
+}
+
+// deployMain deploys the main application of a release, and reports whether its variants come next.
+func (e *Engine) deployMain(ctx context.Context, in ReleaseInput, waited *specRetry, appName string, tiers []store.PdEnvironment, parsed spec.Spec, commitSha string) bool {
 	if e.Egress != nil {
 		e.Egress.Record(ctx, in.Repo, appName, in.Version, "")
 	}
 	if e.PublicClaims != nil {
 		e.PublicClaims.Record(ctx, in.Repo, appName, in.Version, "")
 	}
-
-	tiers, err := e.designatedTiers(ctx)
-	if err != nil || len(tiers) == 0 {
-		return
-	}
 	envIDs := make([]string, len(tiers))
 	for i, t := range tiers {
 		envIDs[i] = t.ID
 	}
 	// The release's repository is the identity the file cannot choose
-	// (qits-3259). A variant is checked below, where its main application is known.
+	// (qits-3259). A variant is checked later, where its main application is known.
 	if err := e.checkRepositoryBinding(ctx, appName, "", parsed, in.Repo, ".config/qits/deployments.yml of "+appName); err != nil {
 		if stopping(ctx) {
-			return // the owed release stays, and the next process asks again
+			return false // the owed release stays, and the next process asks again
 		}
-		e.refuseInTiers(ctx, in, appName, tiers, parsed, commitSha, "", "["+err.Error()+"]")
-	} else {
-		if e.PublicClaims != nil {
-			if refusal := e.PublicClaims.CookieRefusal(ctx, appName, in.Version, envIDs); refusal != "" {
-				e.recordRefusedRequest(ctx, in, appName, refusal)
-				return
-			}
+		if !e.refuseInTiers(ctx, in, appName, tiers, parsed, commitSha, "", "["+err.Error()+"]") {
+			e.wait(ctx, in, waited, requestNotStored)
+			return false
 		}
-
-		// Only now: the release is known to be of the application's own repository.
-		e.recordEndpoints(ctx, in.Repo, appName, in.Version, "", parsed)
-
-		// Register in service catalog and link to entry tiers.
-		if e.Topology != nil {
-			hp := resolveHealthPath(appName, parsed)
-			_, _, _ = e.Topology.UpsertService(ctx, appName, topology.UpsertServiceRequest{
-				AvailableOnEnv: &parsed.AvailableOnEnv,
-				HealthPath:     &hp,
-				EnvironmentIds: envIDs,
-			})
-		}
-
-		for _, tier := range tiers {
-			e.deployInTier(ctx, in, appName, tier, parsed, commitSha, "")
+		return true
+	}
+	if e.PublicClaims != nil {
+		if refusal := e.PublicClaims.CookieRefusal(ctx, appName, in.Version, envIDs); refusal != "" {
+			e.refuseRelease(ctx, in, waited, appName, tiers, refusal, true)
+			return false
 		}
 	}
-	e.deployVariants(ctx, in, appName, tiers, variants, nil)
+
+	// Only now: the release is known to be of the application's own repository.
+	e.recordEndpoints(ctx, in.Repo, appName, in.Version, "", parsed)
+
+	// Register in service catalog and link to entry tiers.
+	if e.Topology != nil {
+		hp := resolveHealthPath(appName, parsed)
+		_, _, _ = e.Topology.UpsertService(ctx, appName, topology.UpsertServiceRequest{
+			AvailableOnEnv: &parsed.AvailableOnEnv,
+			HealthPath:     &hp,
+			EnvironmentIds: envIDs,
+		})
+	}
+
+	for _, tier := range tiers {
+		if !e.deployInTier(ctx, in, appName, tier, parsed, commitSha, "") {
+			e.wait(ctx, in, waited, requestNotStored)
+			return false
+		}
+	}
+	return true
 }
+
+const requestNotStored = "its deployment request could not be stored"
 
 // recordEndpoints reads the endpoints.yml of a release beside its deployments.yml, which is s.
 func (e *Engine) recordEndpoints(ctx context.Context, repo peers.RepositoryRef, appName, version, variant string, s spec.Spec) {
@@ -645,15 +672,43 @@ func (e *Engine) recordEndpoints(ctx context.Context, repo peers.RepositoryRef, 
 }
 
 // queueForTier records the request of a release, and its deployment unless it is held: because the
-// release asked for it, or for the ports, which no person has approved.
-func (e *Engine) queueForTier(ctx context.Context, in ReleaseInput, appName string, tier store.PdEnvironment, s spec.Spec, commitSha, variant string, ports []endpoints.Undecided) (string, bool) {
+// release asked for it, or for the ports, which no person has approved. With refused its deployment is
+// recorded as failed for that reason. One that an earlier try stored is not stored again.
+func (e *Engine) queueForTier(ctx context.Context, in ReleaseInput, appName string, tier store.PdEnvironment, s spec.Spec, commitSha, variant string, ports []endpoints.Undecided, refused string) (string, bool, error) {
+	o := in.state.opened(place{variant, tier.ID})
+	announced := o.stored
+	if o.stored && refused == "" {
+		return o.deploymentID, o.queued, nil
+	}
 	now := time.Now().UTC()
 	storedProject := e.storedProjectID(ctx, in.Repo.ProjectID)
-	var depID string
+	depID := o.deploymentID
 	queued := false
+	status := "QUEUED"
+	var detail *string
+	var finishedAt *time.Time
+	if refused != "" {
+		// Never QUEUED: a restart would deploy it.
+		status, detail, finishedAt = "FAILED", &refused, &now
+	}
 
 	err := domain.InTx(ctx, e.Pool, func(tx pgx.Tx) error {
 		q := store.New(tx)
+		queued = false
+		fail := store.UpdateDeploymentStatusParams{ID: depID, Status: status, Detail: detail, FinishedAt: finishedAt}
+		if o.tried {
+			earlier, err := q.GetDeploymentRequestByID(ctx, o.requestID)
+			if err == nil {
+				if queued = deref(earlier.DeploymentID) == depID; queued && refused != "" {
+					return q.UpdateDeploymentStatus(ctx, fail)
+				}
+				return nil
+			}
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+		}
+		o.tried = true
 		gate := "MET"
 		var gateDetail *string
 		var settledAt *time.Time
@@ -689,7 +744,6 @@ func (e *Engine) queueForTier(ctx context.Context, in ReleaseInput, appName stri
 
 		var depIDPtr *string
 		if !pendingHold && gate == "MET" && len(ports) == 0 {
-			depID = ids.New().String()
 			depIDPtr = &depID
 			queued = true
 			routesStr := strings.Join(s.Routes, ",")
@@ -710,14 +764,20 @@ func (e *Engine) queueForTier(ctx context.Context, in ReleaseInput, appName stri
 				joined := strings.Join(parts, ",")
 				navStr = &joined
 			}
-			_, err := q.InsertDeployment(ctx, store.InsertDeploymentParams{
+			if o.waited {
+				if err := q.UpdateDeploymentStatus(ctx, fail); err != nil {
+					return err
+				}
+			} else if _, err := q.InsertDeployment(ctx, store.InsertDeploymentParams{
 				ID:                depID,
 				ApplicationName:   appName,
 				EnvironmentID:     &tier.ID,
 				CommitSha:         strPtrOrNil(commitSha),
 				RunID:             in.RunID,
-				Status:            "QUEUED",
+				Status:            status,
+				Detail:            detail,
 				CreatedAt:         now,
+				FinishedAt:        finishedAt,
 				CausationID:       in.CausationID,
 				Routes:            strPtrOrNil(routesStr),
 				UpstreamPort:      &port,
@@ -726,8 +786,7 @@ func (e *Engine) queueForTier(ctx context.Context, in ReleaseInput, appName stri
 				ApiDocs:           strPtrOrNil(s.ApiDocs),
 				Version:           &in.Version,
 				Interrupted:       false,
-			})
-			if err != nil {
+			}); err != nil {
 				return err
 			}
 		}
@@ -738,7 +797,7 @@ func (e *Engine) queueForTier(ctx context.Context, in ReleaseInput, appName stri
 			declVariants = &dv
 		}
 		request := store.InsertDeploymentRequestParams{
-			ID:                        ids.New().String(),
+			ID:                        o.requestID,
 			CausationID:               in.CausationID,
 			ApplicationName:           appName,
 			Version:                   in.Version,
@@ -766,11 +825,12 @@ func (e *Engine) queueForTier(ctx context.Context, in ReleaseInput, appName stri
 		return err
 	})
 	if err != nil {
-		e.log().Error("failed queuing deployment", "application", appName, "error", err)
-		return "", false
+		e.unstored(in, appName, err)
+		return "", false, err
 	}
+	o.stored, o.queued = true, queued
 
-	if queued && e.Announcer != nil {
+	if queued && !announced && e.Announcer != nil {
 		envName := tier.Name
 		envID := tier.ID
 		_ = e.Announcer.DeploymentQueued(causedBy(ctx, in.CausationID), domain.DeploymentQueuedEvent{
@@ -788,7 +848,7 @@ func (e *Engine) queueForTier(ctx context.Context, in ReleaseInput, appName stri
 	if in.DeployHold || queued || len(ports) > 0 {
 		e.HoldIssues.Nudge()
 	}
-	return depID, queued
+	return depID, queued, nil
 }
 
 // causedBy is ctx for the events of a row whose causation_id is cause, so each names the event that
@@ -798,12 +858,17 @@ func causedBy(ctx context.Context, cause *string) context.Context {
 	return httpx.WithCausation(ctx, deref(cause))
 }
 
-// executeDeployment deploys one row. projectNamed is the project its release names, by id or slug.
-func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, tier store.PdEnvironment, projectNamed, repoID string, s spec.Spec, version, commitSha, variant string) {
+// executeDeployment deploys one row. projectNamed is the project its release names, by id or slug. It
+// reports whether the deployment began, now or before; else the tables did not answer, nothing was
+// changed, and the row is still QUEUED.
+func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, tier store.PdEnvironment, projectNamed, repoID string, s spec.Spec, version, commitSha, variant string) (began bool) {
 	q := store.New(e.Pool)
 	row, err := q.GetDeploymentByID(ctx, depID)
-	if err != nil || row.Status != "QUEUED" {
-		return
+	if err != nil {
+		return false
+	}
+	if row.Status != "QUEUED" {
+		return true
 	}
 	// Every event of one deployment names the same cause, the row's.
 	evCtx := causedBy(ctx, row.CausationID)
@@ -811,8 +876,9 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 	if err := q.UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
 		ID: depID, Status: "STARTING",
 	}); err != nil {
-		return
+		return false
 	}
+	began = true
 	if e.Announcer != nil {
 		envName := tier.Name
 		envID := tier.ID
@@ -1253,6 +1319,7 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 	if e.Egress != nil {
 		e.Egress.Reconcile(ctx)
 	}
+	return true
 }
 
 // specToDeploy is the service a deployment of s runs, as far as it is known without changing or
@@ -1392,13 +1459,23 @@ func (e *Engine) announceActive(ctx context.Context, depID, appName string, tier
 	})
 }
 
-// SweepHeldSpecReads settles orphaned SPEC_UNREADABLE rows at startup.
+// SweepHeldSpecReads settles orphaned SPEC_UNREADABLE rows at startup. The row of a release that is
+// still owed stays, since that release goes on waiting on it.
 func (e *Engine) SweepHeldSpecReads(ctx context.Context) {
 	q := store.New(e.Pool)
 	held, err := q.ListHeldSpecDeployments(ctx)
 	if err != nil {
 		return
 	}
+	orphans, err := q.ListOrphanedOwedReleases(ctx, &e.instanceID)
+	if err != nil {
+		return
+	}
+	owed := map[string]bool{}
+	for _, o := range orphans {
+		owed[deref(o.CausationID)] = o.CausationID != nil
+	}
+	kept := map[string]bool{}
 	now := time.Now().UTC()
 	for _, r := range held {
 		if e.isHeldOnSpec(r.ApplicationName) {
@@ -1421,6 +1498,13 @@ func (e *Engine) SweepHeldSpecReads(ctx context.Context) {
 				break
 			}
 		}
+		if cause := deref(r.CausationID); owed[cause] && !superseded {
+			if key := cause + " " + r.ApplicationName + " " + deref(r.EnvironmentID); !kept[key] {
+				kept[key] = true
+				continue
+			}
+			superseded = true // by the older row of the same release
+		}
 		st := "FAILED"
 		if superseded {
 			st = "SUPERSEDED"
@@ -1428,109 +1512,6 @@ func (e *Engine) SweepHeldSpecReads(ctx context.Context) {
 		_ = q.UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
 			ID: r.ID, Status: st, Detail: r.Detail, FinishedAt: &now,
 		})
-	}
-}
-
-// RetrySpecReads re-attempts temporarily unreadable specs held in memory.
-func (e *Engine) RetrySpecReads(ctx context.Context) {
-	e.retryMu.Lock()
-	items := make([]*specRetry, 0, len(e.specRetries))
-	for _, it := range e.specRetries {
-		items = append(items, it)
-	}
-	e.retryMu.Unlock()
-
-	for _, it := range items {
-		if len(it.variants) > 0 {
-			e.deployOwedVariants(ctx, it.input, it.variants, it.variants)
-			e.discharge(ctx, it.input)
-			continue
-		}
-		if !it.forVariant && time.Since(it.firstAt) > SpecRetryDeadline {
-			e.retryMu.Lock()
-			delete(e.specRetries, it.input.ApplicationName)
-			e.retryMu.Unlock()
-			now := time.Now().UTC()
-			for _, id := range it.heldRows {
-				_ = store.New(e.Pool).UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
-					ID: id, Status: "FAILED", FinishedAt: &now,
-				})
-			}
-			continue
-		}
-		e.processRelease(ctx, it.input, it.heldRows)
-		e.discharge(ctx, it.input)
-	}
-}
-
-// OwedReleaseSweep replays orphaned pd_owed_release entries.
-func (e *Engine) OwedReleaseSweep(ctx context.Context) {
-	q := store.New(e.Pool)
-	orphans, err := q.ListOrphanedOwedReleases(ctx, &e.instanceID)
-	if err != nil {
-		return
-	}
-	now := time.Now().UTC()
-	for _, o := range orphans {
-		in := ReleaseInput{
-			EventID:                   o.EventID,
-			RunID:                     o.RunID,
-			Repo:                      peers.RepositoryRef{RepoID: deref(o.RepoID), ProjectID: deref(o.ProjectID), RepoName: deref(o.RepoName)},
-			ApplicationName:           o.ApplicationName,
-			Version:                   o.Version,
-			PackageName:               o.PackageName,
-			Priority:                  o.Priority,
-			DeployHold:                o.DeployHold,
-			ReleaseRequestQualifiedID: o.ReleaseRequestQualifiedID,
-			CausationID:               o.CausationID,
-			Door:                      DoorReleaseEvent,
-		}
-		if o.Attempts >= MaxOwedAttempts {
-			out := "EXHAUSTED"
-			_ = q.SettleOwedRelease(ctx, store.SettleOwedReleaseParams{ID: o.ID, SettledAt: &now, Outcome: &out})
-			continue
-		}
-		total, _ := q.CountRequestsForAppVersion(ctx, store.CountRequestsForAppVersionParams{
-			ApplicationName: o.ApplicationName, Version: o.Version,
-		})
-		decided, _ := q.CountDecidedRequestsForAppVersion(ctx, store.CountDecidedRequestsForAppVersionParams{
-			ApplicationName: o.ApplicationName, Version: o.Version,
-		})
-		if total > 0 && decided > 0 {
-			out := "ALREADY_REQUESTED"
-			owed, err := e.variantsWithoutRequest(ctx, o)
-			if err != nil {
-				continue // the next sweep asks again
-			}
-			if len(owed) > 0 {
-				tip, err := e.Tips.IsTip(ctx, o.ApplicationName, o.Version)
-				if err != nil {
-					continue
-				}
-				if tip {
-					if in, err = e.accept(ctx, in); err == nil {
-						e.deployOwedVariants(ctx, in, owed, nil)
-						e.discharge(ctx, in)
-					}
-					continue
-				}
-				out = "SUPERSEDED"
-			}
-			_ = q.SettleOwedRelease(ctx, store.SettleOwedReleaseParams{ID: o.ID, SettledAt: &now, Outcome: &out})
-			continue
-		}
-		var ok bool
-		if total > 0 {
-			ok, _ = e.Tips.Reclaim(ctx, o.ApplicationName, o.Version)
-		} else {
-			ok, _ = e.Tips.Claim(ctx, o.ApplicationName, o.Version)
-		}
-		if !ok {
-			out := "SUPERSEDED"
-			_ = q.SettleOwedRelease(ctx, store.SettleOwedReleaseParams{ID: o.ID, SettledAt: &now, Outcome: &out})
-			continue
-		}
-		_ = e.AnnounceDurably(ctx, in)
 	}
 }
 
@@ -2129,85 +2110,90 @@ func requireHeld(r store.PdDeploymentRequest, verb string) error {
 	return nil
 }
 
-func (e *Engine) recordUnreadableSpec(ctx context.Context, in ReleaseInput, msg string, retryable bool) {
+// waitForMainFile holds a release whose main file the git host does not answer for, and gives it up
+// after SpecRetryDeadline.
+func (e *Engine) waitForMainFile(ctx context.Context, in ReleaseInput, waited *specRetry, tiers []store.PdEnvironment, msg string) {
 	if stopping(ctx) {
 		return // the owed release stays, and the next process reads the file again
 	}
-	if !retryable {
-		e.recordRefusedRequest(ctx, in, in.ApplicationName, "[deployment spec unreadable: "+msg+"]")
+	hold := &specRetry{input: in, firstAt: time.Now().UTC(), forMain: true}
+	if waited != nil {
+		hold.heldRows = waited.heldRows
+	}
+	rows, since := e.recordWaiting(ctx, in, in.ApplicationName, in.state.left("", tiers), "[deployment spec unreadable: "+msg+"]", hold.heldRows)
+	hold.heldRows = rows
+	switch {
+	case waited != nil && waited.forMain:
+		hold.firstAt = waited.firstAt
+	case !since.IsZero():
+		hold.firstAt = since
+	}
+	if time.Since(hold.firstAt) > SpecRetryDeadline {
+		e.giveUp(ctx, in, rows, fmt.Sprintf("its .config/qits/deployments.yml could not be read for %d minutes: %s", int(SpecRetryDeadline.Minutes()), msg))
 		return
 	}
-	tiers, _ := e.designatedTiers(ctx)
-	rows := e.recordHeldRows(ctx, in, in.ApplicationName, tiers, "[deployment spec unreadable: "+msg+"]")
-	e.holdOnSpec(&specRetry{input: in, heldRows: rows, firstAt: time.Now().UTC(), attempts: 1})
-}
-
-// recordHeldRows records in each tier that an application waits for a file of its release.
-func (e *Engine) recordHeldRows(ctx context.Context, in ReleaseInput, appName string, tiers []store.PdEnvironment, detail string) []string {
-	var heldIDs []string
-	now := time.Now().UTC()
-	for _, t := range tiers {
-		id := ids.New().String()
-		_, err := store.New(e.Pool).InsertDeployment(ctx, store.InsertDeploymentParams{
-			ID: id, ApplicationName: appName, EnvironmentID: &t.ID,
-			RunID: in.RunID, Status: "SPEC_UNREADABLE", Detail: &detail,
-			CreatedAt: now, CausationID: in.CausationID, Version: &in.Version,
-		})
-		if err == nil {
-			heldIDs = append(heldIDs, id)
-		}
+	if waited == nil || !waited.forMain {
+		e.log().Warn("holding a release until its file can be read", "application", in.ApplicationName, "version", in.Version, "detail", msg)
 	}
-	return heldIDs
+	e.holdOnSpec(hold)
 }
 
-func (e *Engine) recordRefusedRequest(ctx context.Context, in ReleaseInput, appName, reason string) {
+// refuseRelease records a release that is not deployed at all as a refused request in each tier, or as
+// one without a tier when there is none.
+func (e *Engine) refuseRelease(ctx context.Context, in ReleaseInput, waited *specRetry, appName string, tiers []store.PdEnvironment, reason string, announce bool) {
 	if stopping(ctx) {
 		return // what refused it may be this process's own end; the next one asks again
 	}
+	worker := ctx
 	ctx, done := outlivingStop(ctx)
 	defer done()
+	if len(tiers) == 0 {
+		tiers = []store.PdEnvironment{{}}
+	}
+	project := strPtrOrNil(e.storedProjectID(ctx, in.Repo.ProjectID))
+	for _, tier := range in.state.left("", tiers) {
+		now := time.Now().UTC()
+		p := place{"", tier.ID}
+		o := in.state.opened(p)
+		request := store.InsertDeploymentRequestParams{
+			ID: o.requestID, CausationID: in.CausationID, ApplicationName: appName, Version: in.Version,
+			EnvironmentID: strPtrOrNil(tier.ID), PackageName: in.PackageName, RepoID: strPtrOrNil(in.Repo.RepoID),
+			ProjectID: project, QualityGate: "UNMET", GateDetail: &reason,
+			CreatedAt: now, GateSettledAt: &now, Priority: in.Priority, DeployHold: in.DeployHold,
+			ReleaseRequestQualifiedID: in.ReleaseRequestQualifiedID, RepoName: strPtrOrNil(in.Repo.RepoName),
+		}
+		if announce {
+			request.RefusalAnnouncedAt = &now
+		}
+		if err := domain.InTx(ctx, e.Pool, func(tx pgx.Tx) error {
+			q := store.New(tx)
+			if o.tried {
+				if _, err := q.GetDeploymentRequestByID(ctx, o.requestID); !errors.Is(err, pgx.ErrNoRows) {
+					return err // stored by an earlier try, or not known
+				}
+			}
+			o.tried = true
+			_, err := q.InsertDeploymentRequest(ctx, request)
+			return err
+		}); err != nil {
+			e.unstored(in, appName, err)
+			e.wait(worker, in, waited, requestNotStored)
+			return
+		}
+		in.state.finished(p)
+		if announce && e.Announcer != nil {
+			_ = e.Announcer.DeploymentFailed(causedBy(ctx, in.CausationID), domain.DeploymentFailedEvent{
+				ApplicationName: appName, Detail: &reason, EnvironmentID: strPtrOrNil(tier.ID), EnvironmentName: strPtrOrNil(tier.Name),
+				FinishedAt: now, ProjectID: strPtrOrNil(in.Repo.ProjectID), RunID: in.RunID,
+				Status: "DECLARATION_REFUSED", Version: in.Version,
+			})
+		}
+	}
+	if waited == nil {
+		return
+	}
 	now := time.Now().UTC()
-	tiers, _ := e.designatedTiers(ctx)
-	var envID *string
-	var envName *string
-	if len(tiers) > 0 {
-		id, n := tiers[0].ID, tiers[0].Name
-		envID, envName = &id, &n
-	}
-	_, _ = store.New(e.Pool).InsertDeploymentRequest(ctx, store.InsertDeploymentRequestParams{
-		ID: ids.New().String(), CausationID: in.CausationID, ApplicationName: appName, Version: in.Version,
-		EnvironmentID: envID, PackageName: in.PackageName, RepoID: strPtrOrNil(in.Repo.RepoID),
-		ProjectID: strPtrOrNil(e.storedProjectID(ctx, in.Repo.ProjectID)), QualityGate: "UNMET", GateDetail: &reason,
-		CreatedAt: now, GateSettledAt: &now, Priority: in.Priority, DeployHold: in.DeployHold,
-		ReleaseRequestQualifiedID: in.ReleaseRequestQualifiedID, RepoName: strPtrOrNil(in.Repo.RepoName),
-		RefusalAnnouncedAt: &now,
-	})
-	if e.Announcer != nil {
-		_ = e.Announcer.DeploymentFailed(causedBy(ctx, in.CausationID), domain.DeploymentFailedEvent{
-			ApplicationName: appName, Detail: &reason, EnvironmentID: envID, EnvironmentName: envName,
-			FinishedAt: now, ProjectID: strPtrOrNil(in.Repo.ProjectID), RunID: in.RunID,
-			Status: "DECLARATION_REFUSED", Version: in.Version,
-		})
-	}
-}
-
-func (e *Engine) refuseUndeclared(ctx context.Context, in ReleaseInput, heldRows []string) {
-	now := time.Now().UTC()
-	tiers, _ := e.designatedTiers(ctx)
-	var envID *string
-	if len(tiers) > 0 {
-		id := tiers[0].ID
-		envID = &id
-	}
-	reason := "repository declares no .config/qits/deployments.yml"
-	_, _ = store.New(e.Pool).InsertDeploymentRequest(ctx, store.InsertDeploymentRequestParams{
-		ID: ids.New().String(), CausationID: in.CausationID, ApplicationName: in.ApplicationName, Version: in.Version,
-		EnvironmentID: envID, PackageName: in.PackageName, RepoID: strPtrOrNil(in.Repo.RepoID),
-		ProjectID: strPtrOrNil(e.storedProjectID(ctx, in.Repo.ProjectID)), QualityGate: "UNMET", GateDetail: &reason,
-		CreatedAt: now, GateSettledAt: &now, Priority: in.Priority, DeployHold: in.DeployHold,
-		ReleaseRequestQualifiedID: in.ReleaseRequestQualifiedID, RepoName: strPtrOrNil(in.Repo.RepoName),
-	})
-	for _, id := range heldRows {
+	for _, id := range waited.heldRows {
 		_ = store.New(e.Pool).UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
 			ID: id, Status: "FAILED", Detail: &reason, FinishedAt: &now,
 		})

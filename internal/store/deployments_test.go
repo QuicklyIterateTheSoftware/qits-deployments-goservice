@@ -407,11 +407,6 @@ func TestDeploymentRequestListings(t *testing.T) {
 	}
 	eq(t, "unsettled id", unsettled[0].ID, "r1")
 	sval(t, "unsettled env", unsettled[0].EnvironmentID, "env")
-
-	n, err := q.CountRequestsForAppVersion(ctx, CountRequestsForAppVersionParams{ApplicationName: "app", Version: "1"})
-	if err != nil || n != 1 {
-		t.Fatalf("count: %d %v", n, err)
-	}
 }
 
 func TestApproveDeclineAndDecidedCount(t *testing.T) {
@@ -451,12 +446,16 @@ func TestApproveDeclineAndDecidedCount(t *testing.T) {
 		t.Fatalf("declined at: %v", no.DeclinedAt)
 	}
 
-	// A decided request counts unless its deployment failed because the process was interrupted.
-	decided, err := q.CountDecidedRequestsForAppVersion(ctx, CountDecidedRequestsForAppVersionParams{ApplicationName: "app", Version: "1"})
-	if err != nil {
-		t.Fatal(err)
+	// What is on record for a release: here that of its application, no repository being named.
+	recorded, err := q.ListRequestsOfRelease(ctx, ListRequestsOfReleaseParams{ApplicationName: "app", Version: "1", RepoID: "elsewhere"})
+	if err != nil || len(recorded) != 4 {
+		t.Fatalf("recorded: %+v %v", recorded, err)
 	}
-	eq(t, "decided", decided, int64(3))
+	for i, wantInterrupted := range []bool{false, true, false, false} { // the newest first
+		if r := recorded[i]; r.Interrupted != wantInterrupted || r.Own || r.Declined || r.EnvironmentID == nil || *r.EnvironmentID != "env" {
+			t.Fatalf("recorded %d: %+v", i, r)
+		}
+	}
 
 	found, err := q.FindApprovedDeploymentRequest(ctx, FindApprovedDeploymentRequestParams{ApplicationName: "app", Version: "1", EnvironmentID: env})
 	if err != nil {
@@ -537,7 +536,7 @@ func TestOwedReleasesAreUniquePerEventAndOnlyUnsettledOnesAreOwed(t *testing.T) 
 	o1 := upsertOwed(t, q, UpsertOwedReleaseParams{ID: "o-1", EventID: "ev-1", ApplicationName: "qits-ci", Version: "2026.903.93059", AcceptedBy: ptr("a-dead-process"),
 		PackageName: ptr("pkg"), RepoID: ptr("repo-1"), ProjectID: ptr("proj"), RepoName: ptr("qits-ci-service"), RunID: ptr("run"), Priority: ptr("HIGHER"),
 		DeployHold: true, ReleaseRequestQualifiedID: ptr("qci-rr-1"), CausationID: ptr(newID())})
-	eq(t, "first accept", o1.Attempts, int32(1))
+	eq(t, "nothing was tried yet", o1.Attempts, int32(0))
 	sval(t, "priority", o1.Priority, "HIGHER")
 	eq(t, "hold", o1.DeployHold, true)
 	sval(t, "release request", o1.ReleaseRequestQualifiedID, "qci-rr-1")
@@ -545,10 +544,10 @@ func TestOwedReleasesAreUniquePerEventAndOnlyUnsettledOnesAreOwed(t *testing.T) 
 		t.Fatal("seq is the database's")
 	}
 
-	// One obligation per event: a re-drive re-takes the same row and counts the attempt.
+	// One obligation per event: a re-drive re-takes the same row, which is no attempt.
 	again := upsertOwed(t, q, UpsertOwedReleaseParams{ID: "o-2", EventID: "ev-1", ApplicationName: "qits-ci", Version: "2026.903.93059", AcceptedBy: ptr("another-process")})
 	eq(t, "same row", again.ID, "o-1")
-	eq(t, "attempt counted", again.Attempts, int32(2))
+	eq(t, "attempts", again.Attempts, int32(0))
 	sval(t, "re-taken by", again.AcceptedBy, "another-process")
 	var n int
 	if err := pool.QueryRow(ctx, "select count(*) from pd_owed_release").Scan(&n); err != nil || n != 1 {
@@ -581,15 +580,26 @@ func TestOwedReleasesAreUniquePerEventAndOnlyUnsettledOnesAreOwed(t *testing.T) 
 	owed, _ = q.ListOrphanedOwedReleases(ctx, ptr("me"))
 	sameIDs(t, "mine is skipped", idsOf(owed, func(o PdOwedRelease) string { return o.ID }), []string{"o-4"})
 
-	// Releasing hands a row back (accepted_by null) with a reason.
-	if err := q.ReleaseOwedRelease(ctx, ReleaseOwedReleaseParams{ID: "o-1", Detail: ptr("handed back")}); err != nil {
+	// An attempt is counted when it begins, and may be uncounted, but never below none.
+	if err := q.ExplainOwedAttempt(ctx, ExplainOwedAttemptParams{ID: "o-1", Detail: ptr("why")}); err != nil {
 		t.Fatal(err)
 	}
-	owed, _ = q.ListOrphanedOwedReleases(ctx, ptr("me"))
-	sameIDs(t, "released rows are owed again", idsOf(owed, func(o PdOwedRelease) string { return o.ID }), []string{"o-1", "o-4"})
-	sval(t, "detail", owed[0].Detail, "handed back")
-	if owed[0].AcceptedBy != nil {
-		t.Fatalf("accepted_by should be cleared: %v", *owed[0].AcceptedBy)
+	for _, want := range []int32{1, 2} {
+		row, err := q.BeginOwedAttempt(ctx, "o-1")
+		if err != nil || row.Attempts != want || row.Detail == nil || *row.Detail != "why" {
+			t.Fatalf("attempt: %+v %v, want %d", row, err, want)
+		}
+	}
+	for range 3 {
+		if err := q.UncountOwedAttempt(ctx, "o-1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if row, err := q.BeginOwedAttempt(ctx, "o-1"); err != nil || row.Attempts != 1 {
+		t.Fatalf("attempt: %+v %v", row, err)
+	}
+	if _, err := q.BeginOwedAttempt(ctx, "o-3"); err == nil {
+		t.Fatal("a settled release has no further attempt")
 	}
 
 	// Settled rows keep what they were settled with.

@@ -510,12 +510,16 @@ func (h *harness) seedOrphan(s owedSeed) string {
 	h.t.Helper()
 	eventID := ids.New().String()
 	pkg := "qits/" + s.app
-	for i := 0; i < max(1, s.attempts); i++ {
-		if _, err := h.q.UpsertOwedRelease(h.ctx, store.UpsertOwedReleaseParams{
-			ID: ids.New().String(), EventID: eventID, ApplicationName: s.app, Version: s.version, PackageName: &pkg,
-			RepoID: sp("repo-" + s.app), ProjectID: sp(domain.PlatformProject), RepoName: sp(s.app), AcceptedBy: sp("dead-instance"), AcceptedAt: time.Now().UTC(),
-			Priority: s.priority, DeployHold: s.hold, ReleaseRequestQualifiedID: s.qid, CausationID: &eventID,
-		}); err != nil {
+	o, err := h.q.UpsertOwedRelease(h.ctx, store.UpsertOwedReleaseParams{
+		ID: ids.New().String(), EventID: eventID, ApplicationName: s.app, Version: s.version, PackageName: &pkg,
+		RepoID: sp("repo-" + s.app), ProjectID: sp(domain.PlatformProject), RepoName: sp(s.app), AcceptedBy: sp("dead-instance"), AcceptedAt: time.Now().UTC(),
+		Priority: s.priority, DeployHold: s.hold, ReleaseRequestQualifiedID: s.qid, CausationID: &eventID,
+	})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	for range s.attempts {
+		if _, err := h.q.BeginOwedAttempt(h.ctx, o.ID); err != nil {
 			h.t.Fatal(err)
 		}
 	}
@@ -553,7 +557,7 @@ func TestOwedReleaseSweep(t *testing.T) {
 		ev := h.seedOrphan(owedSeed{app: "qits-x", version: "1.0.0", priority: sp("HIGH")})
 		h.e.OwedReleaseSweep(h.ctx)
 		h.drain()
-		if out := owedOutcome(h, ev); out != "DISCHARGED" || owedAttempts(h, ev) != 2 {
+		if out := owedOutcome(h, ev); out != "DISCHARGED" || owedAttempts(h, ev) != 1 {
 			t.Fatalf("outcome %q attempts %d", out, owedAttempts(h, ev))
 		}
 		reqs := h.requests("qits-x")
@@ -628,7 +632,7 @@ func TestOwedReleaseSweep(t *testing.T) {
 		ev := h.seedOrphan(owedSeed{app: "qits-x", version: "1.0.0", attempts: MaxOwedAttempts})
 		h.e.OwedReleaseSweep(h.ctx)
 		h.drain()
-		if owedOutcome(h, ev) != "EXHAUSTED" || len(h.requests("qits-x")) != 0 {
+		if r := h.requests("qits-x"); owedOutcome(h, ev) != "EXHAUSTED" || len(r) != 1 || deref(r[0].DeploymentStatus) != "FAILED" {
 			t.Fatal()
 		}
 	})

@@ -46,11 +46,10 @@ func TestEveryQueryFailsOnAClosedPool(t *testing.T) {
 		"UpsertSetting":                         func() error { _, e := q.UpsertSetting(ctx, UpsertSettingParams{}); return e },
 		// deployments
 		"ApproveDeploymentRequestRow": func() error { return q.ApproveDeploymentRequestRow(ctx, ApproveDeploymentRequestRowParams{}) },
-		"CountDecidedRequestsForAppVersion": func() error {
-			_, e := q.CountDecidedRequestsForAppVersion(ctx, CountDecidedRequestsForAppVersionParams{})
-			return e
-		},
-		"CountRequestsForAppVersion":  func() error { _, e := q.CountRequestsForAppVersion(ctx, CountRequestsForAppVersionParams{}); return e },
+		"BeginOwedAttempt":            func() error { _, e := q.BeginOwedAttempt(ctx, ""); return e },
+		"UncountOwedAttempt":          func() error { return q.UncountOwedAttempt(ctx, "") },
+		"ExplainOwedAttempt":          func() error { return q.ExplainOwedAttempt(ctx, ExplainOwedAttemptParams{}) },
+		"ListRequestsOfRelease":       func() error { _, e := q.ListRequestsOfRelease(ctx, ListRequestsOfReleaseParams{}); return e },
 		"DeclineDeploymentRequestRow": func() error { return q.DeclineDeploymentRequestRow(ctx, DeclineDeploymentRequestRowParams{}) },
 		"DecommissionActiveDeploymentsForPlace": func() error {
 			return q.DecommissionActiveDeploymentsForPlace(ctx, DecommissionActiveDeploymentsForPlaceParams{})
@@ -115,7 +114,6 @@ func TestEveryQueryFailsOnAClosedPool(t *testing.T) {
 		"ListOrphanedOwedReleases":              func() error { _, e := q.ListOrphanedOwedReleases(ctx, nil); return e },
 		"ListRepositoryNamesForPackage":         func() error { _, e := q.ListRepositoryNamesForPackage(ctx, nil); return e },
 		"ListUnsettledDeploymentRequestsForApp": func() error { _, e := q.ListUnsettledDeploymentRequestsForApp(ctx, ""); return e },
-		"ReleaseOwedRelease":                    func() error { return q.ReleaseOwedRelease(ctx, ReleaseOwedReleaseParams{}) },
 		"RenameOwedReleaseRepository":           func() error { return q.RenameOwedReleaseRepository(ctx, RenameOwedReleaseRepositoryParams{}) },
 		"ResolveDeploymentRequestHoldIssue": func() error {
 			return q.ResolveDeploymentRequestHoldIssue(ctx, ResolveDeploymentRequestHoldIssueParams{})
@@ -201,8 +199,8 @@ func TestEveryQueryFailsOnAClosedPool(t *testing.T) {
 		},
 		"UnmarkLiveResourceDrops": func() error { _, e := q.UnmarkLiveResourceDrops(ctx); return e },
 	}
-	if len(calls) != 129 {
-		t.Fatalf("expected one entry per generated method (129), have %d", len(calls))
+	if len(calls) != 130 {
+		t.Fatalf("expected one entry per generated method (130), have %d", len(calls))
 	}
 	for name, call := range calls {
 		if err := call(); err == nil {

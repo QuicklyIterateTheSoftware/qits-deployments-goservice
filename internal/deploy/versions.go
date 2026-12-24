@@ -96,6 +96,7 @@ type ReleaseTips struct {
 
 	mu        sync.Mutex
 	announced map[string]string
+	before    map[string]string // the tip that the last claim replaced
 }
 
 func (t *ReleaseTips) newestRequested(ctx context.Context, app string) (string, error) {
@@ -126,7 +127,7 @@ func (t *ReleaseTips) advance(ctx context.Context, app, version string, allowEqu
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.announced == nil {
-		t.announced = map[string]string{}
+		t.announced, t.before = map[string]string{}, map[string]string{}
 	}
 	floor, ok := t.announced[app]
 	if !ok {
@@ -146,8 +147,23 @@ func (t *ReleaseTips) advance(ctx context.Context, app, version string, allowEqu
 			return false, nil
 		}
 	}
-	t.announced[app] = version
+	t.announced[app], t.before[app] = version, floor
 	return true, nil
+}
+
+// Unclaim takes back the claim of a release that could not be recorded, so that it can be claimed when
+// it comes again.
+func (t *ReleaseTips) Unclaim(app, version string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.announced[app] != version {
+		return
+	}
+	if t.before[app] == "" {
+		delete(t.announced, app)
+	} else {
+		t.announced[app] = t.before[app]
+	}
 }
 
 // IsTip reports whether version is >= the newest known release of app.

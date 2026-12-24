@@ -159,26 +159,25 @@ func (e *Engine) checkRepositoryBinding(ctx context.Context, application, mainAp
 }
 
 // refuseInTiers records a refused application as a FAILED deployment in each
-// tier, with its request, so the refusal is where an operator looks.
-func (e *Engine) refuseInTiers(ctx context.Context, in ReleaseInput, appName string, tiers []store.PdEnvironment, s spec.Spec, commitSha, variant, detail string) {
+// tier, with its request, so the refusal is where an operator looks. It
+// reports whether each tier has one.
+func (e *Engine) refuseInTiers(ctx context.Context, in ReleaseInput, appName string, tiers []store.PdEnvironment, s spec.Spec, commitSha, variant, detail string) bool {
+	if tiers = in.state.left(variant, tiers); len(tiers) == 0 {
+		return true
+	}
 	e.log().Warn("refusing a release", "application", appName, "version", in.Version, "detail", detail)
 	unheld := in
 	unheld.DeployHold = false
-	// A refused row must not be left QUEUED by a stop: the next process would deploy it.
 	ctx, done := outlivingStop(ctx)
 	defer done()
+	recorded := true
 	for _, tier := range tiers {
-		depID, queued := e.queueForTier(ctx, unheld, appName, tier, s, commitSha, variant, nil)
-		if !queued || depID == "" {
+		depID, _, err := e.queueForTier(ctx, unheld, appName, tier, s, commitSha, variant, nil, detail)
+		if err != nil {
+			recorded = false
 			continue
 		}
-		fin := time.Now().UTC()
-		if err := store.New(e.Pool).UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
-			ID: depID, Status: "FAILED", Detail: &detail, FinishedAt: &fin,
-		}); err != nil {
-			e.log().Error("failed recording a refusal", "application", appName, "error", err)
-			continue
-		}
+		in.state.finished(place{variant, tier.ID})
 		if e.Announcer != nil {
 			envName, envID := tier.Name, tier.ID
 			_ = e.Announcer.DeploymentFailed(causedBy(ctx, in.CausationID), domain.DeploymentFailedEvent{
@@ -188,7 +187,7 @@ func (e *Engine) refuseInTiers(ctx context.Context, in ReleaseInput, appName str
 				Detail:          &detail,
 				EnvironmentID:   &envID,
 				EnvironmentName: &envName,
-				FinishedAt:      fin,
+				FinishedAt:      time.Now().UTC(),
 				RunID:           in.RunID,
 				Status:          "FAILED",
 				Variant:         strPtrOrNil(variant),
@@ -196,4 +195,5 @@ func (e *Engine) refuseInTiers(ctx context.Context, in ReleaseInput, appName str
 			})
 		}
 	}
+	return recorded
 }

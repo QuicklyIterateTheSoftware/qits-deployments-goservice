@@ -40,24 +40,24 @@ func (q *Queries) ApproveDeploymentRequestRow(ctx context.Context, arg ApproveDe
 	return err
 }
 
-const countDecidedRequestsForAppVersion = `-- name: CountDecidedRequestsForAppVersion :one
-SELECT count(*)
-FROM pd_deployment_request r
-LEFT JOIN pd_deployment d ON d.id = r.deployment_id
-WHERE r.application_name = $1 AND r.version = $2
-  AND NOT (d.id IS NOT NULL AND d.interrupted = true AND d.status = 'FAILED')
+const beginOwedAttempt = `-- name: BeginOwedAttempt :one
+UPDATE pd_owed_release
+SET attempts = attempts + 1
+WHERE id = $1 AND settled_at IS NULL
+RETURNING attempts, detail
 `
 
-type CountDecidedRequestsForAppVersionParams struct {
-	ApplicationName string
-	Version         string
+type BeginOwedAttemptRow struct {
+	Attempts int32
+	Detail   *string
 }
 
-func (q *Queries) CountDecidedRequestsForAppVersion(ctx context.Context, arg CountDecidedRequestsForAppVersionParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countDecidedRequestsForAppVersion, arg.ApplicationName, arg.Version)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
+// Counted before the attempt runs, so that one which ends the process is counted too.
+func (q *Queries) BeginOwedAttempt(ctx context.Context, id string) (BeginOwedAttemptRow, error) {
+	row := q.db.QueryRow(ctx, beginOwedAttempt, id)
+	var i BeginOwedAttemptRow
+	err := row.Scan(&i.Attempts, &i.Detail)
+	return i, err
 }
 
 const countDecommissionsSince = `-- name: CountDecommissionsSince :one
@@ -73,24 +73,6 @@ type CountDecommissionsSinceParams struct {
 
 func (q *Queries) CountDecommissionsSince(ctx context.Context, arg CountDecommissionsSinceParams) (int64, error) {
 	row := q.db.QueryRow(ctx, countDecommissionsSince, arg.ApplicationName, arg.DecommissionedAt)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
-const countRequestsForAppVersion = `-- name: CountRequestsForAppVersion :one
-SELECT count(*)
-FROM pd_deployment_request
-WHERE application_name = $1 AND version = $2
-`
-
-type CountRequestsForAppVersionParams struct {
-	ApplicationName string
-	Version         string
-}
-
-func (q *Queries) CountRequestsForAppVersion(ctx context.Context, arg CountRequestsForAppVersionParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countRequestsForAppVersion, arg.ApplicationName, arg.Version)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -162,6 +144,23 @@ type DeleteSettingsForPlaceParams struct {
 
 func (q *Queries) DeleteSettingsForPlace(ctx context.Context, arg DeleteSettingsForPlaceParams) error {
 	_, err := q.db.Exec(ctx, deleteSettingsForPlace, arg.ApplicationName, arg.EnvironmentName)
+	return err
+}
+
+const explainOwedAttempt = `-- name: ExplainOwedAttempt :exec
+UPDATE pd_owed_release
+SET detail = $2
+WHERE id = $1
+`
+
+type ExplainOwedAttemptParams struct {
+	ID     string
+	Detail *string
+}
+
+// Why the counted attempt failed.
+func (q *Queries) ExplainOwedAttempt(ctx context.Context, arg ExplainOwedAttemptParams) error {
+	_, err := q.db.Exec(ctx, explainOwedAttempt, arg.ID, arg.Detail)
 	return err
 }
 
@@ -1755,6 +1754,71 @@ func (q *Queries) ListRepositoryNamesForPackage(ctx context.Context, packageName
 	return items, nil
 }
 
+const listRequestsOfRelease = `-- name: ListRequestsOfRelease :many
+SELECT r.application_name, r.environment_id, r.variant, r.declared_variants,
+       COALESCE(r.repo_id = $1::varchar AND r.package_name IS NOT DISTINCT FROM $2::varchar, false)::bool AS own,
+       (r.deploy_hold AND r.declined_at IS NOT NULL)::bool AS declined,
+       COALESCE(d.interrupted AND d.status = 'FAILED', false)::bool AS interrupted
+FROM pd_deployment_request r
+LEFT JOIN pd_deployment d ON d.id = r.deployment_id
+WHERE r.version = $3
+  AND (r.application_name = $4
+       OR (r.repo_id = $1::varchar AND r.package_name IS NOT DISTINCT FROM $2::varchar))
+ORDER BY r.seq DESC
+`
+
+type ListRequestsOfReleaseParams struct {
+	RepoID          string
+	PackageName     *string
+	Version         string
+	ApplicationName string
+}
+
+type ListRequestsOfReleaseRow struct {
+	ApplicationName  string
+	EnvironmentID    *string
+	Variant          *string
+	DeclaredVariants *string
+	Own              bool
+	Declined         bool
+	Interrupted      bool
+}
+
+// What is recorded for a release: the requests of its package (own), and those that its application
+// has at this version from elsewhere, such as the manual door.
+func (q *Queries) ListRequestsOfRelease(ctx context.Context, arg ListRequestsOfReleaseParams) ([]ListRequestsOfReleaseRow, error) {
+	rows, err := q.db.Query(ctx, listRequestsOfRelease,
+		arg.RepoID,
+		arg.PackageName,
+		arg.Version,
+		arg.ApplicationName,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListRequestsOfReleaseRow
+	for rows.Next() {
+		var i ListRequestsOfReleaseRow
+		if err := rows.Scan(
+			&i.ApplicationName,
+			&i.EnvironmentID,
+			&i.Variant,
+			&i.DeclaredVariants,
+			&i.Own,
+			&i.Declined,
+			&i.Interrupted,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRequestsWaitingForEndpoints = `-- name: ListRequestsWaitingForEndpoints :many
 SELECT id, application_name, version, environment_id, deploy_hold, waiting_endpoints, replaces_deployment_id
 FROM pd_deployment_request
@@ -1830,22 +1894,6 @@ func (q *Queries) ListUnsettledDeploymentRequestsForApp(ctx context.Context, app
 		return nil, err
 	}
 	return items, nil
-}
-
-const releaseOwedRelease = `-- name: ReleaseOwedRelease :exec
-UPDATE pd_owed_release
-SET accepted_by = NULL, detail = $2
-WHERE id = $1
-`
-
-type ReleaseOwedReleaseParams struct {
-	ID     string
-	Detail *string
-}
-
-func (q *Queries) ReleaseOwedRelease(ctx context.Context, arg ReleaseOwedReleaseParams) error {
-	_, err := q.db.Exec(ctx, releaseOwedRelease, arg.ID, arg.Detail)
-	return err
 }
 
 const renameOwedReleaseRepository = `-- name: RenameOwedReleaseRepository :exec
@@ -1952,6 +2000,18 @@ func (q *Queries) SettleOwedRelease(ctx context.Context, arg SettleOwedReleasePa
 	return err
 }
 
+const uncountOwedAttempt = `-- name: UncountOwedAttempt :exec
+UPDATE pd_owed_release
+SET attempts = attempts - 1
+WHERE id = $1 AND attempts > 0
+`
+
+// The attempt came to its end and only has to wait.
+func (q *Queries) UncountOwedAttempt(ctx context.Context, id string) error {
+	_, err := q.db.Exec(ctx, uncountOwedAttempt, id)
+	return err
+}
+
 const updateDeploymentContainerName = `-- name: UpdateDeploymentContainerName :exec
 UPDATE pd_deployment
 SET container_name = $2
@@ -2034,10 +2094,9 @@ INSERT INTO pd_owed_release (
     repo_id, project_id, repo_name, run_id, accepted_by, accepted_at,
     attempts, priority, deploy_hold, release_request_qualified_id
 )
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 1, $13, $14, $15)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 0, $13, $14, $15)
 ON CONFLICT (event_id) DO UPDATE
-SET accepted_by = EXCLUDED.accepted_by,
-    attempts = pd_owed_release.attempts + 1
+SET accepted_by = EXCLUDED.accepted_by
 RETURNING id, causation_id, event_id, application_name, version, package_name,
           repo_id, project_id, repo_name, run_id, accepted_by, accepted_at,
           attempts, settled_at, outcome, detail, seq, priority, deploy_hold,

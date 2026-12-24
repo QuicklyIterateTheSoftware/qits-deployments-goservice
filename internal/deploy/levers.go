@@ -218,7 +218,7 @@ func (e *Engine) Start(ctx context.Context, applicationID string) (StartResponse
 			ApplicationName: appName,
 			Version:         ver,
 			Door:            DoorManual,
-		}, nil)
+		})
 	})
 	return StartResponse{
 		ApplicationID:   applicationID,

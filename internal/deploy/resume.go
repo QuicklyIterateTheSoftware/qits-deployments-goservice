@@ -222,17 +222,34 @@ func (e *Engine) deployAgain(ctx context.Context, r store.PdDeployment) {
 		// rows. Nothing is announced: the new rows speak for the release. Not so for a release that
 		// was held, for approval or for a port: each of its variants has a request of its own by
 		// then, so only the approved row is deployed again.
+		req := job.reqRow
+		var state *releaseState
+		if r.CausationID != nil {
+			// What the release has elsewhere is not deployed a second time.
+			recorded, err := q.ListRequestsOfRelease(ctx, store.ListRequestsOfReleaseParams{
+				RepoID: deref(req.RepoID), PackageName: req.PackageName, Version: job.version, ApplicationName: r.ApplicationName,
+			})
+			if err != nil {
+				refuse("what is on record for its release could not be read: " + err.Error())
+				return
+			}
+			for i := range recorded {
+				if recorded[i].Variant == nil && deref(recorded[i].EnvironmentID) == tier.ID {
+					recorded[i].Interrupted = true // this row
+				}
+			}
+			state = &releaseState{recorded: recorded, again: true}
+		}
 		now, detail := time.Now().UTC(), interruptedBecause("its release is deployed again with its variants")
 		if err := q.UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{ID: r.ID, Status: "FAILED", Detail: &detail, FinishedAt: &now, Interrupted: true}); err != nil {
 			return
 		}
-		req := job.reqRow
 		e.processRelease(ctx, ReleaseInput{
 			RunID: r.RunID, Repo: peers.RepositoryRef{RepoID: deref(req.RepoID), ProjectID: deref(req.ProjectID), RepoName: deref(req.RepoName)},
 			ApplicationName: cmp.Or(PackageAppName(deref(req.PackageName)), r.ApplicationName), Version: job.version,
 			PackageName: req.PackageName, Priority: req.Priority, ReleaseRequestQualifiedID: req.ReleaseRequestQualifiedID,
-			CausationID: r.CausationID, Door: DoorManual,
-		}, nil)
+			CausationID: r.CausationID, Door: DoorManual, state: state,
+		})
 		return
 	}
 	if err := q.UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{ID: r.ID, Status: "QUEUED"}); err != nil {

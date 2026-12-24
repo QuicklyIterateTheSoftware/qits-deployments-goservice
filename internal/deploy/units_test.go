@@ -226,7 +226,7 @@ func TestDatabaseErrorsSurface(t *testing.T) {
 	h.e.OwedReleaseSweep(h.ctx)
 	h.e.Observer.ObserveOnce(h.ctx)
 	h.e.HoldIssues.Sweep(h.ctx)
-	h.e.processRelease(h.ctx, ReleaseInput{ApplicationName: "qits-x", Version: "1", Repo: repoRef("r")}, nil)
+	h.e.processRelease(h.ctx, ReleaseInput{ApplicationName: "qits-x", Version: "1", Repo: repoRef("r")})
 }
 
 func TestAnnounceDurablyRecordsTheObligationBeforeQueuing(t *testing.T) {

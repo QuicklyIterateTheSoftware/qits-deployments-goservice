@@ -160,7 +160,7 @@ func TestAnInterruptedApprovedReleaseLeavesItsVariantsHeld(t *testing.T) {
 	h := newHarness(t)
 	h.spec(vNew, "routes: /x\nvariants: blue\n")
 	h.git.file(vNew, ".config/qits/deployments.blue.yml", "routes: /blue\n", "sha")
-	h.e.processRelease(h.ctx, h.input(rel{app: "qits-x", version: vNew, hold: true}), nil)
+	h.e.processRelease(h.ctx, h.input(rel{app: "qits-x", version: vNew, hold: true}))
 	if _, err := h.e.ApproveRequest(h.ctx, h.requests("qits-x")[0].ID, Decider{Name: "alice"}); err != nil {
 		t.Fatal(err)
 	}
@@ -203,7 +203,7 @@ func TestAStopWhileAReleaseIsReadRefusesNothing(t *testing.T) {
 	ctx, cancel := contextWithCancel(h)
 	cancel()
 	(<-h.e.workCh)(ctx)
-	h.e.recordRefusedRequest(ctx, h.input(rel{app: "qits-x", version: "1.0.0"}), "qits-x", "[refused]")
+	h.e.refuseRelease(ctx, h.input(rel{app: "qits-x", version: "1.0.0"}), nil, "qits-x", nil, "[refused]", true)
 	if n := len(h.events.all()); n != 0 || len(h.requests("qits-x")) != 0 || owedOutcome(h, event) != "" {
 		t.Fatalf("%d events, requests %v", n, h.requests("qits-x"))
 	}

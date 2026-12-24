@@ -290,17 +290,19 @@ SELECT id, environment_id
 FROM pd_deployment_request
 WHERE application_name = $1 AND gate_settled_at IS NULL;
 
--- name: CountRequestsForAppVersion :one
-SELECT count(*)
-FROM pd_deployment_request
-WHERE application_name = $1 AND version = $2;
-
--- name: CountDecidedRequestsForAppVersion :one
-SELECT count(*)
+-- name: ListRequestsOfRelease :many
+-- What is recorded for a release: the requests of its package (own), and those that its application
+-- has at this version from elsewhere, such as the manual door.
+SELECT r.application_name, r.environment_id, r.variant, r.declared_variants,
+       COALESCE(r.repo_id = sqlc.arg(repo_id)::varchar AND r.package_name IS NOT DISTINCT FROM sqlc.narg(package_name)::varchar, false)::bool AS own,
+       (r.deploy_hold AND r.declined_at IS NOT NULL)::bool AS declined,
+       COALESCE(d.interrupted AND d.status = 'FAILED', false)::bool AS interrupted
 FROM pd_deployment_request r
 LEFT JOIN pd_deployment d ON d.id = r.deployment_id
-WHERE r.application_name = $1 AND r.version = $2
-  AND NOT (d.id IS NOT NULL AND d.interrupted = true AND d.status = 'FAILED');
+WHERE r.version = sqlc.arg(version)
+  AND (r.application_name = sqlc.arg(application_name)
+       OR (r.repo_id = sqlc.arg(repo_id)::varchar AND r.package_name IS NOT DISTINCT FROM sqlc.narg(package_name)::varchar))
+ORDER BY r.seq DESC;
 
 -- name: ApproveDeploymentRequestRow :exec
 UPDATE pd_deployment_request
@@ -359,10 +361,9 @@ INSERT INTO pd_owed_release (
     repo_id, project_id, repo_name, run_id, accepted_by, accepted_at,
     attempts, priority, deploy_hold, release_request_qualified_id
 )
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 1, $13, $14, $15)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 0, $13, $14, $15)
 ON CONFLICT (event_id) DO UPDATE
-SET accepted_by = EXCLUDED.accepted_by,
-    attempts = pd_owed_release.attempts + 1
+SET accepted_by = EXCLUDED.accepted_by
 RETURNING id, causation_id, event_id, application_name, version, package_name,
           repo_id, project_id, repo_name, run_id, accepted_by, accepted_at,
           attempts, settled_at, outcome, detail, seq, priority, deploy_hold,
@@ -382,9 +383,23 @@ UPDATE pd_owed_release
 SET settled_at = $2, outcome = $3, detail = $4
 WHERE id = $1;
 
--- name: ReleaseOwedRelease :exec
+-- name: BeginOwedAttempt :one
+-- Counted before the attempt runs, so that one which ends the process is counted too.
 UPDATE pd_owed_release
-SET accepted_by = NULL, detail = $2
+SET attempts = attempts + 1
+WHERE id = $1 AND settled_at IS NULL
+RETURNING attempts, detail;
+
+-- name: UncountOwedAttempt :exec
+-- The attempt came to its end and only has to wait.
+UPDATE pd_owed_release
+SET attempts = attempts - 1
+WHERE id = $1 AND attempts > 0;
+
+-- name: ExplainOwedAttempt :exec
+-- Why the counted attempt failed.
+UPDATE pd_owed_release
+SET detail = $2
 WHERE id = $1;
 
 -- name: RenameOwedReleaseRepository :exec

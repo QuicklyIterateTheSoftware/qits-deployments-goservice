@@ -166,11 +166,11 @@ func TestANewerReleaseReplacesOneThatWaitsForAVariant(t *testing.T) {
 	h.expire("qits-x") // the older one's wait does not shorten the newer one's
 	newer = h.takeRelease("qits-x", "1.0.1")
 	h.drain()
-	h.wantRows("qits-x", "1.0.1 SPEC_UNREADABLE", "1.0.0 SPEC_UNREADABLE")
+	h.wantRows("qits-x", "1.0.1 SPEC_UNREADABLE", "1.0.0 SUPERSEDED")
 	h.git.file("1.0.0", bluePath, "routes: /blue\n", "sha")
 	h.git.file("1.0.1", bluePath, "routes: /blue\n", "sha")
 	h.e.RetrySpecReads(h.ctx)
-	h.wantRows("qits-x", "1.0.1 ACTIVE", "1.0.1 SPEC_UNREADABLE", "1.0.0 SPEC_UNREADABLE")
+	h.wantRows("qits-x", "1.0.1 ACTIVE", "1.0.1 SPEC_UNREADABLE", "1.0.0 SUPERSEDED")
 	h.wantRows("qits-x-blue", "1.0.1 ACTIVE")
 	if out := owedOutcome(h, newer); out != "DISCHARGED" {
 		t.Fatalf("newer %q", out)
@@ -199,10 +199,10 @@ func TestARestartKeepsAReleaseThatWaitsForAVariant(t *testing.T) {
 	h.e.SweepHeldSpecReads(h.ctx)
 	h.e.OwedReleaseSweep(h.ctx) // still out
 	h.drain()
-	h.wantRows("qits-x", "1.0.0 SPEC_UNREADABLE", "1.0.0 FAILED")
+	h.wantRows("qits-x", "1.0.0 SPEC_UNREADABLE")
 	h.git.file("1.0.0", bluePath, "routes: /blue\n", "sha")
 	h.e.RetrySpecReads(h.ctx)
-	h.wantRows("qits-x", "1.0.0 ACTIVE", "1.0.0 SPEC_UNREADABLE", "1.0.0 FAILED")
+	h.wantRows("qits-x", "1.0.0 ACTIVE", "1.0.0 SPEC_UNREADABLE")
 	h.wantRows("qits-x-blue", "1.0.0 ACTIVE")
 	h.wantRows("qits-x-green", "1.0.0 ACTIVE")
 	if out := owedOutcome(h, ev); out != "DISCHARGED" {
@@ -237,12 +237,12 @@ func TestAVariantDelaysItsMainApplicationByTheDeadlineAndIsDeployedLater(t *test
 	h.drain()
 	h.git.answer("1.0.0", specPath, http.StatusServiceUnavailable, "") // now the main file does not answer either
 	h.e.RetrySpecReads(h.ctx)
-	h.wantRows("qits-x-blue", "1.0.0 SPEC_UNREADABLE", "1.0.0 FAILED")
+	h.wantRows("qits-x-blue", "1.0.0 SPEC_UNREADABLE")
 	h.spec("1.0.0", "routes: /x\nvariants: blue,green\n")
 	h.git.file("1.0.0", bluePath, "routes: /blue\n", "sha")
 	h.e.RetrySpecReads(h.ctx)
 	h.e.RetrySpecReads(h.ctx)
-	h.wantRows("qits-x-blue", "1.0.0 ACTIVE", "1.0.0 SPEC_UNREADABLE", "1.0.0 FAILED")
+	h.wantRows("qits-x-blue", "1.0.0 ACTIVE", "1.0.0 SPEC_UNREADABLE")
 	h.wantRows("qits-x", "1.0.0 ACTIVE", "1.0.0 SUPERSEDED") // the main application was not deployed again
 	h.wantRows("qits-x-green", "1.0.0 ACTIVE")
 	if out := owedOutcome(h, ev); out != "DISCHARGED" {
@@ -267,7 +267,7 @@ func TestANewerReleaseReplacesAVariantThatWaitsAlone(t *testing.T) {
 	h.newProcess()
 	h.e.OwedReleaseSweep(h.ctx)
 	h.drain()
-	h.wantRows("qits-x-blue", "1.0.1 ACTIVE", "1.0.0 SPEC_UNREADABLE")
+	h.wantRows("qits-x-blue", "1.0.1 ACTIVE", "1.0.0 SUPERSEDED")
 	if out := owedOutcome(h, ev); out != "SUPERSEDED" {
 		t.Fatalf("%q", out)
 	}
@@ -351,7 +351,7 @@ func TestAStopWhileAVariantIsReadRecordsNothing(t *testing.T) {
 	cancel()
 	in := h.input(rel{app: "qits-x", version: "1.0.0"})
 	vs := h.e.readVariants(ctx, in, "qits-x", spec.Defaults(), []string{"blue"})
-	if !h.e.holdForVariants(ctx, in, "qits-x", vs, nil) || h.e.isHeldOnSpec("qits-x") || len(h.deployments("qits-x")) != 0 {
+	if !h.e.holdForVariants(ctx, in, "qits-x", nil, vs, nil) || h.e.isHeldOnSpec("qits-x") || len(h.deployments("qits-x")) != 0 {
 		t.Fatal("a stopped process neither deploys nor records")
 	}
 }

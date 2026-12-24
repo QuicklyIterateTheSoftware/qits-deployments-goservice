@@ -13,7 +13,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"strings"
 	"time"
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/hostclaims"
@@ -80,7 +79,7 @@ func (e *Engine) readVariants(ctx context.Context, in ReleaseInput, mainApp stri
 
 // holdForVariants holds a release while the file of one of its variants does not answer, and reports
 // whether it did. waited is the release's hold until now.
-func (e *Engine) holdForVariants(ctx context.Context, in ReleaseInput, mainApp string, variants []declaredVariant, waited *specRetry) bool {
+func (e *Engine) holdForVariants(ctx context.Context, in ReleaseInput, mainApp string, tiers []store.PdEnvironment, variants []declaredVariant, waited *specRetry) bool {
 	i := slices.IndexFunc(variants, func(v declaredVariant) bool { return v.unanswered != "" })
 	if i < 0 {
 		return false
@@ -89,27 +88,38 @@ func (e *Engine) holdForVariants(ctx context.Context, in ReleaseInput, mainApp s
 		return true // the owed release stays, and the next process reads the files again
 	}
 	hold := &specRetry{input: in, firstAt: time.Now().UTC(), forVariant: true}
-	if waited != nil && waited.forVariant && waited.input.Version == in.Version {
-		if time.Since(waited.firstAt) > SpecRetryDeadline {
-			return false
-		}
-		hold.firstAt, hold.heldRows = waited.firstAt, waited.heldRows
-	} else {
-		tiers, _ := e.designatedTiers(ctx)
+	if waited != nil {
+		hold.heldRows = waited.heldRows
+	}
+	rows, since := e.recordWaiting(ctx, in, mainApp, in.state.left("", tiers), "[deployment spec unreadable: "+variants[i].unanswered+"]", hold.heldRows)
+	hold.heldRows = rows
+	switch {
+	case waited != nil && waited.forVariant:
+		hold.firstAt = waited.firstAt
+	case !since.IsZero():
+		hold.firstAt = since
+	}
+	if time.Since(hold.firstAt) > SpecRetryDeadline {
+		return false
+	}
+	if waited == nil || !waited.forVariant {
 		e.log().Warn("holding a release until the file of its variant can be read", "application", mainApp, "version", in.Version, "detail", variants[i].unanswered)
-		hold.heldRows = e.recordHeldRows(ctx, in, mainApp, tiers, "[deployment spec unreadable: "+variants[i].unanswered+"]")
 	}
 	e.holdOnSpec(hold)
 	return true
 }
 
 // deployVariants deploys the variants of a release whose main application was dealt with. One whose
-// file still does not answer is held alone; recorded are those that have a row saying so.
+// file still does not answer, or whose request cannot be stored, is held alone; recorded are those
+// that have a row saying so.
 func (e *Engine) deployVariants(ctx context.Context, in ReleaseInput, mainApp string, tiers []store.PdEnvironment, variants []declaredVariant, recorded []string) {
 	var owed []string
 	for _, v := range variants {
 		if stopping(ctx) {
 			return // the owed release stays, and the next process deploys what has no request yet
+		}
+		if len(tiers) > 0 && len(in.state.left(v.name, tiers)) == 0 {
+			continue
 		}
 		refusal := v.refused
 		switch {
@@ -117,7 +127,7 @@ func (e *Engine) deployVariants(ctx context.Context, in ReleaseInput, mainApp st
 			owed = append(owed, v.name)
 			if !slices.Contains(recorded, v.name) {
 				e.log().Warn("holding a variant until its file can be read", "application", v.app, "version", in.Version, "detail", v.unanswered)
-				e.recordHeldRows(ctx, in, v.app, tiers, "[deployment spec unreadable: "+v.unanswered+"]")
+				e.recordWaiting(ctx, in, v.app, in.state.left(v.name, tiers), "[deployment spec unreadable: "+v.unanswered+"]", nil)
 			}
 			continue
 		case refusal == "":
@@ -129,7 +139,9 @@ func (e *Engine) deployVariants(ctx context.Context, in ReleaseInput, mainApp st
 			}
 		}
 		if refusal != "" {
-			e.refuseInTiers(ctx, in, v.app, tiers, v.spec, v.commitSha, v.name, "[variant "+v.name+" unusable: "+refusal+"]")
+			if !e.refuseInTiers(ctx, in, v.app, tiers, v.spec, v.commitSha, v.name, "[variant "+v.name+" unusable: "+refusal+"]") {
+				owed = append(owed, v.name)
+			}
 			continue
 		}
 		if e.Egress != nil {
@@ -140,8 +152,14 @@ func (e *Engine) deployVariants(ctx context.Context, in ReleaseInput, mainApp st
 		}
 		e.recordEndpoints(ctx, in.Repo, v.app, in.Version, v.name, v.spec)
 		for _, tier := range tiers {
-			e.deployInTier(ctx, in, v.app, tier, v.spec, v.commitSha, v.name)
+			if !e.deployInTier(ctx, in, v.app, tier, v.spec, v.commitSha, v.name) {
+				owed = append(owed, v.name)
+				break
+			}
 		}
+	}
+	if stopping(ctx) {
+		return
 	}
 	if len(owed) > 0 {
 		e.holdOnSpec(&specRetry{input: in, firstAt: time.Now().UTC(), forVariant: true, variants: owed})
@@ -151,7 +169,7 @@ func (e *Engine) deployVariants(ctx context.Context, in ReleaseInput, mainApp st
 // deployOwedVariants deploys the named variants of a release without its main application, which was
 // dealt with before.
 func (e *Engine) deployOwedVariants(ctx context.Context, in ReleaseInput, names, recorded []string) {
-	e.takeSpecHold(in.ApplicationName)
+	e.takeSpecHold(ctx, in)
 	const path = ".config/qits/deployments.yml"
 	mainApp, main := in.ApplicationName, spec.Defaults()
 	refused, unanswered := "", ""
@@ -172,6 +190,8 @@ func (e *Engine) deployOwedVariants(ctx context.Context, in ReleaseInput, names,
 	tiers, err := e.designatedTiers(ctx)
 	if err != nil {
 		unanswered = "the environments could not be read: " + err.Error()
+	} else if err := e.readRecorded(ctx, in); err != nil {
+		unanswered = "what is on record could not be read: " + err.Error()
 	}
 	var variants []declaredVariant
 	if refused == "" && unanswered == "" {
@@ -182,31 +202,4 @@ func (e *Engine) deployOwedVariants(ctx context.Context, in ReleaseInput, names,
 		}
 	}
 	e.deployVariants(ctx, in, mainApp, tiers, variants, recorded)
-}
-
-// variantsWithoutRequest are the variants that a release's main request declares and that have no
-// request of their own: the process that deployed the main application ended before them, or held
-// them.
-func (e *Engine) variantsWithoutRequest(ctx context.Context, o store.PdOwedRelease) ([]string, error) {
-	rows, err := store.New(e.Pool).ListDeploymentRequestsByRepoVersion(ctx, store.ListDeploymentRequestsByRepoVersionParams{
-		RepoID: o.RepoID, Version: o.Version, Column3: true,
-	})
-	if err != nil {
-		return nil, err
-	}
-	var declared, requested []string
-	for _, r := range rows {
-		if deref(r.PackageName) != deref(o.PackageName) {
-			continue
-		}
-		switch {
-		case r.Variant != nil:
-			requested = append(requested, *r.Variant)
-		case r.DeployHold && r.DeclinedAt != nil:
-			return nil, nil // a person said no to the release, its variants included
-		case declared == nil && deref(r.DeclaredVariants) != "":
-			declared = strings.Split(*r.DeclaredVariants, ",")
-		}
-	}
-	return slices.DeleteFunc(declared, func(v string) bool { return slices.Contains(requested, v) }), nil
 }

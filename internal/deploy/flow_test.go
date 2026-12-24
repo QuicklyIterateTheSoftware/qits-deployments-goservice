@@ -858,7 +858,8 @@ func TestNoDesignatedTierQueuesNothing(t *testing.T) {
 	}
 	h.spec("1.0.0", "routes: /demo\n")
 	h.announce(rel{app: "qits-demo", version: "1.0.0"})
-	n, _ := h.q.CountRequestsForAppVersion(h.ctx, store.CountRequestsForAppVersionParams{ApplicationName: "qits-demo", Version: "1.0.0"})
+	var n int
+	_ = h.pool.QueryRow(h.ctx, "SELECT count(*) FROM pd_deployment_request").Scan(&n)
 	if n != 0 || len(h.docker.calls) != 0 {
 		t.Fatalf("nothing expected: %d requests, calls %v", n, h.docker.calls)
 	}
