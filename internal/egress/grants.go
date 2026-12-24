@@ -1,6 +1,7 @@
 package egress
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -214,22 +215,29 @@ func (s *Service) RefreshProjectsIfDue(ctx context.Context) {
 
 	next := make(map[string]ProjectGrants, len(projects))
 	for _, proj := range projects {
-		wrap, err := s.GitHost.ProjectWrapper(ctx, proj.ID)
+		address := cmp.Or(proj.Slug, proj.ID) // the git host takes both
+		wrapper, err := s.GitHost.ProjectWrapper(ctx, address)
 		if err != nil {
-			s.log().Warn("failed reading project wrapper for egress grants", "project", proj.Slug, "error", err)
-			if existing, ok := prev[proj.ID]; ok {
-				next[proj.ID] = existing
+			existing, had := prev[proj.ID]
+			if !had && errors.Is(err, peers.ErrNoRepositories) {
+				continue // a new project, whose repositories are not made yet
 			}
+			s.log().Warn("failed reading project wrapper for egress grants", "project", proj.Slug, "error", err)
+			if !had {
+				// Without the error, which is in the log: a new text is a new version of the table.
+				msg := "the project's wrapper repository could not be read, so its routes are not known"
+				existing = ProjectGrants{ProjectID: proj.ID, Slug: proj.Slug, Refused: &msg}
+			}
+			next[proj.ID] = existing
 			continue
 		}
-		if wrap.WrapperRepoID == "" {
+		// Kept as read, with nothing in it: what cannot be read later is then no news.
+		nothing := ProjectGrants{ProjectID: proj.ID, Slug: proj.Slug}
+		if wrapper == "" {
+			next[proj.ID] = nothing
 			continue
 		}
-		repoName := wrap.WrapperName
-		if repoName == "" {
-			repoName, _ = s.GitHost.RepositoryName(ctx, wrap.WrapperRepoID)
-		}
-		ref := peers.RepositoryRef{RepoID: wrap.WrapperRepoID, ProjectID: proj.ID, RepoName: repoName}
+		ref := peers.RepositoryRef{ProjectID: address, RepoName: wrapper}
 		blob, err := s.GitHost.ReadBlob(ctx, ref, "refs/heads/main", ".config/qits/egress.yml")
 		if err != nil {
 			var be *peers.BlobError
@@ -244,6 +252,7 @@ func (s *Service) RefreshProjectsIfDue(ctx context.Context) {
 			continue
 		}
 		if !blob.Found {
+			next[proj.ID] = nothing
 			continue
 		}
 		var shortSha *string
@@ -526,7 +535,7 @@ func (s *Service) Shown(ctx context.Context, principal string) (ShownTable, erro
 	return out, nil
 }
 
-// projectSlugs is the slug of each project with an egress.yml, by the project's id.
+// projectSlugs is the slug of each project whose wrapper was read, by the project's id.
 func (s *Service) projectSlugs() map[string]string {
 	s.mu.Lock()
 	defer s.mu.Unlock()

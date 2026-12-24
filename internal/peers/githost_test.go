@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -252,43 +253,73 @@ func TestReadBlobWhenTheInternalAddressFailsTooTheReadStaysRetryable(t *testing.
 	}
 }
 
-// --- ported from HttpProjectDirectoryTest: wrapper and repository name from the githost ---------
+// --- ported from HttpProjectDirectoryTest: the wrapper from the githost --------------------------
 
-func TestProjectWrapperIsReadWithItsNameOffItsEntry(t *testing.T) {
-	host := newStub(t, reply(http.StatusOK, `{"wrapper":{"repositoryId":"`+wrapper+`"},"entries":[`+
-		`{"repository":{"id":"other","name":"not-it"}},{"repository":{"id":"`+wrapper+`","name":"contract-qits"}}]}`))
-	info, err := gitHost(host.URL()).ProjectWrapper(context.Background(), project)
-	if err != nil || info != (ProjectWrapperInfo{WrapperRepoID: wrapper, WrapperName: "contract-qits"}) {
-		t.Fatalf("got %+v %v", info, err)
+func TestProjectWrapperIsReadByItsName(t *testing.T) {
+	host := newStub(t, reply(http.StatusOK, `{"wrapper":{"repositoryId":"`+wrapper+`","repositoryName":" contract-qits "},"entries":[`+
+		`{"repository":{"id":"`+wrapper+`","name":"not-it","archetype":"SERVICE"}}]}`))
+	name, err := gitHost(host.URL()).ProjectWrapper(context.Background(), "contract")
+	if err != nil || name != "contract-qits" {
+		t.Fatalf("got %q %v", name, err)
 	}
 	req := host.only(t)
-	if req.Method != http.MethodGet || req.RawPath != "/githost/api/projects/"+project+"/repositories" ||
+	if req.Method != http.MethodGet || req.RawPath != "/githost/api/projects/contract/repositories" ||
 		req.Header.Get("Authorization") != "Bearer "+bearer || req.Header.Get("Accept") != "application/json" {
 		t.Fatalf("request = %+v", req)
 	}
 }
 
 func TestProjectWrapperShapes(t *testing.T) {
-	cases := map[string]struct {
-		body string
-		want ProjectWrapperInfo
-	}{
-		"no entry, no name":  {`{"wrapper":{"repositoryId":"` + wrapper + `"},"entries":[]}`, ProjectWrapperInfo{WrapperRepoID: wrapper}},
-		"entry with no name": {`{"wrapper":{"repositoryId":"` + wrapper + `"},"entries":[{"repository":{"id":"` + wrapper + `","name":""}}]}`, ProjectWrapperInfo{WrapperRepoID: wrapper}},
-		"null wrapper":       {`{"entries":[],"wrapper":null}`, ProjectWrapperInfo{}},
-		"blank wrapper id":   {`{"wrapper":{"repositoryId":""}}`, ProjectWrapperInfo{}},
+	row := func(name, archetype string) string {
+		return `{"repository":{"id":"` + wrapper + `","name":` + name + `,"archetype":"` + archetype + `"}}`
+	}
+	const unnamed = `{"wrapper":{"repositoryId":"` + wrapper + `"},"entries":[`
+	cases := map[string]struct{ body, want, err string }{
+		// As a githost before 2026.1224.31924 answers it.
+		"named in its row only":         {unnamed + row(`"a"`, "SERVICE") + "," + row(`"w"`, "PROJECT") + `]}`, "w", ""},
+		"no row of a wrapper":           {unnamed + row(`"a"`, "SERVICE") + `]}`, "", "without its name"},
+		"no rows":                       {unnamed + `]}`, "", "without its name"},
+		"a row without a name":          {unnamed + row("null", "PROJECT") + `]}`, "", "without its name"},
+		"two rows of a wrapper":         {unnamed + row(`"v"`, "PROJECT") + "," + row(`"w"`, "PROJECT") + `]}`, "", "without its name"},
+		"an empty wrapper":              {`{"wrapper":{},"entries":[]}`, "", "without its name"},
+		"no wrapper among repositories": {`{"wrapper":null,"entries":[` + row(`"a"`, "SERVICE") + `]}`, "", ""},
+		"no repositories":               {`{"entries":[],"wrapper":null}`, "", ErrNoRepositories.Error()},
 	}
 	for name, c := range cases {
 		host := newStub(t, reply(http.StatusOK, c.body))
-		info, err := gitHost(host.URL()).ProjectWrapper(context.Background(), project)
-		if err != nil || info != c.want {
-			t.Fatalf("%s: got %+v %v", name, info, err)
+		got, err := gitHost(host.URL()).ProjectWrapper(context.Background(), project)
+		if got != c.want || (err == nil) != (c.err == "") || err != nil && !strings.Contains(err.Error(), c.err) {
+			t.Errorf("%s: got %q %v", name, got, err)
 		}
 	}
 }
 
+func TestReadBlobNamesAProjectByItsSlugWhereThatIsKnown(t *testing.T) {
+	host := blobHost(t)
+	c := gitHost(host.URL())
+	c.SlugOf = func(_ context.Context, id string) string { return map[string]string{project: "contract"}[id] }
+	for _, ref := range []RepositoryRef{
+		{RepoID: uuidID, ProjectID: project, RepoName: "gw"},
+		{RepoID: uuidID, ProjectID: "contract", RepoName: "gw"},
+		{RepoID: uuidID, ProjectID: uuidID, RepoName: "gw"}, // not known: as it came
+		{RepoID: uuidID, ProjectID: project},                // no name: by its id
+	} {
+		if _, err := c.ReadBlob(context.Background(), ref, "main", "f"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var got []string
+	for _, r := range host.requests() {
+		got = append(got, r.RawPath)
+	}
+	want := []string{"/git/contract/gw/blob/main/f", "/git/contract/gw/blob/main/f", "/git/" + uuidID + "/gw/blob/main/f", "/git/" + uuidID + "/blob/main/f"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("paths %v", got)
+	}
+}
+
 func TestProjectWrapperProjectIDIsOnePathSegment(t *testing.T) {
-	host := newStub(t, reply(http.StatusOK, `{"entries":[],"wrapper":null}`))
+	host := newStub(t, reply(http.StatusOK, `{"wrapper":{"repositoryName":"w"}}`))
 	if _, err := gitHost(host.URL()).ProjectWrapper(context.Background(), "a b/c"); err != nil {
 		t.Fatal(err)
 	}
@@ -321,49 +352,6 @@ func TestProjectWrapperFailures(t *testing.T) {
 	before := len(host.requests())
 	if _, err := noBearer.ProjectWrapper(ctx, project); err == nil || len(host.requests()) != before {
 		t.Fatalf("no bearer is no request: %v", err)
-	}
-}
-
-func TestRepositoryNameIsReadFromTheGithost(t *testing.T) {
-	host := newStub(t, reply(http.StatusOK, `{"repository":{"id":"`+wrapper+`","name":" contract-qits "}}`))
-	name, err := gitHost(host.URL()).RepositoryName(context.Background(), wrapper)
-	if err != nil || name != "contract-qits" {
-		t.Fatalf("got %q %v", name, err)
-	}
-	req := host.only(t)
-	if req.RawPath != "/githost/api/repository-records/"+wrapper || req.Header.Get("Authorization") != "Bearer "+bearer {
-		t.Fatalf("request = %+v", req)
-	}
-}
-
-func TestRepositoryNameAnswers(t *testing.T) {
-	ctx := context.Background()
-	// Go answers "" for an unknown repository (Java threw); the callers treat "" as unknown.
-	host := newStub(t, reply(http.StatusNotFound, `{"error":"no-such-repository"}`))
-	if name, err := gitHost(host.URL()).RepositoryName(ctx, wrapper); err != nil || name != "" {
-		t.Fatalf("404: %q %v", name, err)
-	}
-	host.answer(reply(http.StatusOK, `{"repository":{"id":"x","name":null}}`))
-	if name, err := gitHost(host.URL()).RepositoryName(ctx, wrapper); err != nil || name != "" {
-		t.Fatalf("no name: %q %v", name, err)
-	}
-	host.answer(reply(http.StatusInternalServerError, "boom"))
-	_, err := gitHost(host.URL()).RepositoryName(ctx, wrapper)
-	requireErrContains(t, err, "answered 500")
-	host.answer(reply(http.StatusOK, "not json"))
-	if _, err := gitHost(host.URL()).RepositoryName(ctx, wrapper); err == nil {
-		t.Fatal("malformed answer is a failure")
-	}
-	if _, err := gitHost(deadURL(t)).RepositoryName(ctx, wrapper); err == nil {
-		t.Fatal("unreachable githost is a failure")
-	}
-	if _, err := gitHost(badURL).RepositoryName(ctx, wrapper); err == nil {
-		t.Fatal("unbuildable URL is a failure")
-	}
-	noBearer := gitHost(host.URL())
-	noBearer.Tokens = tokens{err: errors.New("no")}
-	if _, err := noBearer.RepositoryName(ctx, wrapper); err == nil {
-		t.Fatal("no bearer is a failure")
 	}
 }
 

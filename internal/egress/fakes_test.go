@@ -85,17 +85,16 @@ type staticTokens struct{}
 
 func (staticTokens) Token(context.Context) (string, error) { return "test-token", nil }
 
-// fakeGitHost answers the git host's blob, project-repositories and repository-record doors.
+// fakeGitHost answers the git host's blob and project-repositories doors. It knows projects by slug only.
 type fakeGitHost struct {
-	mu        sync.Mutex
-	blobs     map[string]fakeBlob // escaped path after /git/
-	wrappers  map[string][2]string
-	names     map[string]string
-	wrapFail  map[string]int
-	wrapRaw   string // answered as it is by the project-repositories door
-	reads     map[string]int
-	srv       *httptest.Server
-	nameCalls int
+	mu       sync.Mutex
+	blobs    map[string]fakeBlob // escaped path after /git/
+	wrappers map[string]string   // the wrapper's name by the project's slug
+	before   bool                // as a git host that names the wrapper in its row only
+	wrapFail map[string]int
+	wrapRaw  string // answered as it is by the project-repositories door
+	reads    map[string]int
+	srv      *httptest.Server
 }
 
 type fakeBlob struct {
@@ -106,7 +105,7 @@ type fakeBlob struct {
 
 func newFakeGitHost(t *testing.T) *fakeGitHost {
 	g := &fakeGitHost{
-		blobs: map[string]fakeBlob{}, wrappers: map[string][2]string{}, names: map[string]string{},
+		blobs: map[string]fakeBlob{}, wrappers: map[string]string{},
 		wrapFail: map[string]int{}, reads: map[string]int{},
 	}
 	g.srv = httptest.NewServer(http.HandlerFunc(g.serve))
@@ -124,10 +123,10 @@ func (g *fakeGitHost) blob(key string, b fakeBlob) {
 	g.blobs[key] = b
 }
 
-func (g *fakeGitHost) project(projectID, repoID, name string) {
+func (g *fakeGitHost) project(slug, wrapper string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.wrappers[projectID] = [2]string{repoID, name}
+	g.wrappers[slug] = wrapper
 }
 
 func (g *fakeGitHost) readsOf(key string) int {
@@ -169,19 +168,17 @@ func (g *fakeGitHost) serve(w http.ResponseWriter, r *http.Request) {
 		wr, ok := g.wrappers[pid]
 		payload := map[string]any{"entries": []any{}, "wrapper": nil} // as qits-githost answers it
 		if ok {
-			payload["wrapper"] = map[string]any{"repositoryId": wr[0]}
-			payload["entries"] = []any{map[string]any{"repository": map[string]any{"id": wr[0], "name": wr[1]}}}
+			view := map[string]any{"repositoryId": "not-read"}
+			if !g.before {
+				view["repositoryName"] = wr
+			}
+			payload["wrapper"] = view
+			payload["entries"] = []any{
+				map[string]any{"repository": map[string]any{"name": "a-service", "archetype": "SERVICE"}},
+				map[string]any{"repository": map[string]any{"name": wr, "archetype": "PROJECT"}},
+			}
 		}
 		_ = json.NewEncoder(w).Encode(payload)
-	case strings.HasPrefix(path, "/githost/api/repository-records/"):
-		g.nameCalls++
-		id := strings.TrimPrefix(path, "/githost/api/repository-records/")
-		name, ok := g.names[id]
-		if !ok {
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"repository": map[string]any{"name": name}})
 	default:
 		w.WriteHeader(http.StatusNotFound)
 	}
