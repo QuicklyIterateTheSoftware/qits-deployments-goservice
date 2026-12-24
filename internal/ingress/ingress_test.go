@@ -51,13 +51,16 @@ func newIdp(t *testing.T) *fakeIdp {
 			Token *string `json:"token"`
 		}{&in.Token})
 		if in.Token != "live" {
-			w.WriteHeader(http.StatusUnauthorized)
+			http.Error(w, `{"error":"not_found"}`, http.StatusNotFound)
 			return
 		}
 		_, _ = w.Write([]byte(`{"userId":"u1","username":"alice","roles":["qits:admin"]}`))
 	})
 	mux.HandleFunc("/api/tokens/introspect", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusUnauthorized)
+		http.Error(w, `{"error":"not_found"}`, http.StatusNotFound)
+	})
+	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, `{"error":"invalid_client"}`, http.StatusUnauthorized)
 	})
 	f.Server = httptest.NewServer(mux)
 	t.Cleanup(f.Close)
