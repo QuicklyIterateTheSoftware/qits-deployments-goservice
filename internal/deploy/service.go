@@ -542,7 +542,10 @@ func (e *Engine) processRelease(ctx context.Context, in ReleaseInput) {
 		e.wait(ctx, in, waited, "what is on record for it could not be read: "+err.Error())
 		return
 	}
-	if in.state.declined() {
+	if in.OwedID != "" && len(in.state.left("", tiers)) == 0 {
+		if variants := in.state.variantsLeft(tiers); len(variants) > 0 {
+			e.deployOwedVariants(ctx, in, variants, nil)
+		}
 		return
 	}
 

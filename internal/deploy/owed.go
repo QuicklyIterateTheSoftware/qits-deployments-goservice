@@ -68,7 +68,7 @@ func (st *releaseState) declined() bool {
 // all of it.
 func (st *releaseState) isDone(p place) bool {
 	if st.open[p] != nil {
-		return false
+		return st.declined()
 	}
 	return st.done[p] || st.declined() || slices.ContainsFunc(st.recorded, func(r store.ListRequestsOfReleaseRow) bool {
 		// A request without an environment was refused when there was none.
@@ -163,12 +163,16 @@ func (e *Engine) attempt(ctx context.Context, in ReleaseInput, work func(Release
 func (e *Engine) begin(ctx context.Context, in ReleaseInput) bool {
 	st := in.state
 	st.trouble = nil
+	if st.gaveUp != "" {
+		var held map[string]string
+		if hold := e.holdOf(in); hold != nil {
+			held = hold.heldRows
+		}
+		e.giveUp(ctx, in, held, st.gaveUp)
+		return false
+	}
 	if in.OwedID == "" {
 		return true
-	}
-	if st.gaveUp != "" {
-		e.giveUp(ctx, in, nil, st.gaveUp)
-		return false
 	}
 	if st.counted {
 		return true
@@ -206,7 +210,7 @@ func (e *Engine) finish(ctx context.Context, in ReleaseInput) {
 		}
 		return
 	}
-	if !e.isHeld(in) {
+	if e.holdOf(in) == nil {
 		missing, err := e.unrecorded(ctx, in)
 		switch {
 		case err != nil:
@@ -282,9 +286,13 @@ func (e *Engine) settle(ctx context.Context, in ReleaseInput, outcome string, de
 	if outcome == "DISCHARGED" {
 		return nil
 	}
-	rows, err := e.waitingRows(ctx, in)
-	if err != nil {
-		return nil // the next start settles them
+	rows, _ := e.waitingRows(ctx, in) // else the next start settles them
+	if in.state != nil {
+		for _, o := range in.state.open {
+			if o.stored && o.queued { // a deployment that never began
+				rows = append(rows, store.PdDeployment{ID: o.deploymentID})
+			}
+		}
 	}
 	for _, r := range rows {
 		_ = store.New(e.Pool).UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{ID: r.ID, Status: "SUPERSEDED", Detail: r.Detail, FinishedAt: &now})
@@ -310,6 +318,9 @@ func (e *Engine) giveUp(ctx context.Context, in ReleaseInput, held map[string]st
 	st := in.state
 	why = strings.ReplaceAll(strings.ToValidUTF8(why, "?"), "\x00", "")
 	st.gaveUp = why
+	notYet := func(err error) {
+		e.wait(ctx, in, &specRetry{heldRows: held, firstAt: time.Now().UTC()}, "it is given up, and that could not be recorded: "+err.Error())
+	}
 	tiers, err := e.designatedTiers(ctx)
 	if err == nil && len(tiers) == 0 {
 		err = errors.New(noEnvironment)
@@ -323,7 +334,7 @@ func (e *Engine) giveUp(ctx context.Context, in ReleaseInput, held map[string]st
 		held = rowsByEnvironment(rows, in.ApplicationName)
 	}
 	if err != nil {
-		e.wait(ctx, in, nil, "it is given up, and that could not be recorded: "+err.Error())
+		notYet(err)
 		return
 	}
 	detail := "[not deployed: " + why + ". It is given up: release it again to deploy it]"
@@ -340,12 +351,14 @@ func (e *Engine) giveUp(ctx context.Context, in ReleaseInput, held map[string]st
 		recorded = e.refuseInTiers(ctx, in, name[:min(len(name), 64)], tiers, spec.Defaults(), "", v, detail) && recorded
 	}
 	if !recorded {
-		e.wait(ctx, in, nil, "it is given up, and that could not be recorded")
+		notYet(errors.New(requestNotStored))
 		return
 	}
-	if in.OwedID != "" && !st.settled && e.settle(ctx, in, "EXHAUSTED", &detail) != nil {
-		e.wait(ctx, in, nil, "it is given up, and that could not be recorded")
-		return
+	if in.OwedID != "" {
+		if err := e.settle(ctx, in, "EXHAUSTED", &detail); err != nil {
+			notYet(err)
+			return
+		}
 	}
 	e.dropHold(in)
 	e.log().Error("a release is given up and not deployed", "application", mainApp, "version", in.Version, "reason", why)
@@ -370,15 +383,18 @@ func (e *Engine) isHeldOnSpec(releasedName string) bool {
 	return ok
 }
 
-func (e *Engine) isHeld(in ReleaseInput) bool {
+// holdOf is the hold of this very release, or nil.
+func (e *Engine) holdOf(in ReleaseInput) *specRetry {
 	e.retryMu.Lock()
 	defer e.retryMu.Unlock()
-	held := e.specRetries[in.ApplicationName]
-	return held != nil && held.input.OwedID == in.OwedID && held.input.Version == in.Version
+	if held := e.specRetries[in.ApplicationName]; held != nil && held.input.OwedID == in.OwedID && held.input.Version == in.Version {
+		return held
+	}
+	return nil
 }
 
 func (e *Engine) dropHold(in ReleaseInput) {
-	if e.isHeld(in) {
+	if e.holdOf(in) != nil {
 		e.retryMu.Lock()
 		delete(e.specRetries, in.ApplicationName)
 		e.retryMu.Unlock()
@@ -426,7 +442,7 @@ func (e *Engine) takeSpecHold(ctx context.Context, in ReleaseInput) *specRetry {
 	return held
 }
 
-// wait holds a release until the next RetrySpecReads. waited is its hold until now, or nil.
+// wait holds a release until the next RetrySpecReads. waited is its hold that was taken, or nil.
 func (e *Engine) wait(ctx context.Context, in ReleaseInput, waited *specRetry, why string) {
 	if stopping(ctx) {
 		return // the owed release stays, and the next process takes it up
@@ -434,6 +450,9 @@ func (e *Engine) wait(ctx context.Context, in ReleaseInput, waited *specRetry, w
 	if in.state.said != why {
 		in.state.said = why
 		e.log().Warn("a release waits", "application", in.ApplicationName, "version", in.Version, "why", why)
+	}
+	if waited == nil {
+		waited = e.holdOf(in)
 	}
 	if waited == nil {
 		waited = &specRetry{firstAt: time.Now().UTC()}
