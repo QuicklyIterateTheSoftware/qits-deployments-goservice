@@ -28,6 +28,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/reads"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/settings"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/splitcheck"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/topology"
 	"qits.wohlben.eu/qits-deployments-goservice/migrations"
@@ -272,4 +273,20 @@ func wantHTTP(t *testing.T, err error, status int) {
 	if !errors.As(err, &he) || he.Status != status {
 		t.Fatalf("want HTTP %d, got %v", status, err)
 	}
+}
+
+// createdEnvironment is the stored id of the environment that rec answers, which the answer itself
+// does not have: a door takes it all the same.
+func createdEnvironment(t *testing.T, pool *db.Pool, rec *httptest.ResponseRecorder) string {
+	t.Helper()
+	answer := decode[struct{ Environment map[string]any }](t, rec).Environment
+	name, _ := answer["name"].(string)
+	env, err := store.New(pool).GetEnvironmentByName(context.Background(), name)
+	if err != nil {
+		t.Fatalf("%s: %v", rec.Body, err)
+	}
+	if _, ok := answer["id"]; ok || strings.Contains(rec.Body.String(), env.ID) {
+		t.Errorf("the answer has the environment's id: %s", rec.Body)
+	}
+	return env.ID
 }

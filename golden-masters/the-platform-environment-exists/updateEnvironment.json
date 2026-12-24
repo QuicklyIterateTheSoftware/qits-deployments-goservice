@@ -1,6 +1,5 @@
 {
   "environment": {
-    "id": "00000000-0000-4000-8000-000000000001",
     "name": "contract-00000001",
     "network": "qits-env-contract-00000001",
     "designated": true,

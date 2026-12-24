@@ -68,12 +68,12 @@ func TestAnApplicationNamesTheRepositoryItWasLastDeployedFrom(t *testing.T) {
 		return text(app.RepositoryName) + " " + text(app.ProjectSlug)
 	}
 	want := map[string]string{
-		dev.ID + ":repo-ci":      "ci-service alpha",
-		live.ID + ":repo-ci":     "after alpha",
-		dev.ID + ":repo-retired": "retired-service gone",
-		dev.ID + ":repo-new":     "- -",
-		":repo-nowhere":          "- -",
-		":repo-platform":         "ci-service alpha",
+		dev.Name + ":repo-ci":      "ci-service alpha",
+		live.Name + ":repo-ci":     "after alpha",
+		dev.Name + ":repo-retired": "retired-service gone",
+		dev.Name + ":repo-new":     "- -",
+		":repo-nowhere":            "- -",
+		":repo-platform":           "ci-service alpha",
 	}
 	apps, err := s.AllApplications(ctx)
 	if err != nil {
@@ -81,10 +81,10 @@ func TestAnApplicationNamesTheRepositoryItWasLastDeployedFrom(t *testing.T) {
 	}
 	seen := 0
 	for _, app := range apps {
-		if w, ok := want[app.ID]; ok {
+		if w, ok := want[placeOf(app)]; ok {
 			seen++
-			if got := shown(app); got != w || app.RepoID != app.Name {
-				t.Errorf("%s: %s, want %s; repoId %s", app.ID, got, w, app.RepoID)
+			if got := shown(app); got != w {
+				t.Errorf("%s: %s, want %s", placeOf(app), got, w)
 			}
 		}
 	}

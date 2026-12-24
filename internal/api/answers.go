@@ -32,7 +32,7 @@ func each[From, To any](in []From, convert func(From) (To, error)) ([]To, error)
 func deploymentOf(d reads.DeploymentDTO) (apigen.PdDeploymentDto, error) {
 	status, err := apigen.ParsePdDeploymentStatus(d.Status)
 	return apigen.PdDeploymentDto{
-		ID: d.ID, ApplicationID: d.ApplicationID, ApplicationName: d.ApplicationName, EnvironmentName: d.EnvironmentName,
+		ID: d.ID, ApplicationName: d.ApplicationName, EnvironmentName: d.EnvironmentName,
 		Version: d.Version, CommitSha: d.CommitSha, RunID: d.RunID, Status: status, ContainerName: d.ContainerName,
 		Detail: d.Detail, CreatedAt: d.CreatedAt, FinishedAt: d.FinishedAt, RetiredSettings: d.RetiredSettings,
 	}, err
@@ -53,8 +53,8 @@ func requestOf(r deploy.DeploymentRequestDTO) (none apigen.PdDeploymentRequestDt
 	}
 	return apigen.PdDeploymentRequestDto{
 		ID: r.ID, ApplicationName: r.ApplicationName, Variant: r.Variant, Variants: r.Variants, Version: r.Version,
-		EnvironmentID: r.EnvironmentID, EnvironmentName: r.EnvironmentName, PackageName: r.PackageName, Priority: r.Priority,
-		RepoID: r.RepoID, RepositoryName: r.RepositoryName, ProjectSlug: r.ProjectSlug, QualityGate: gate, GateDetail: r.GateDetail,
+		EnvironmentName: r.EnvironmentName, PackageName: r.PackageName, Priority: r.Priority,
+		RepositoryName: r.RepositoryName, ProjectSlug: r.ProjectSlug, QualityGate: gate, GateDetail: r.GateDetail,
 		DeploymentID: r.DeploymentID, CreatedAt: r.CreatedAt, GateSettledAt: r.GateSettledAt, DeploymentStatus: status,
 		DeployHold: r.DeployHold, ReleaseRequestQualifiedID: r.ReleaseRequestQualifiedID,
 		ApprovedBy: r.ApprovedBy, ApprovedAt: r.ApprovedAt, DeclinedBy: r.DeclinedBy, DeclinedAt: r.DeclinedAt,
@@ -86,7 +86,7 @@ func decommissionOf(d reads.DecommissionDTO) (none apigen.PdDecommissionDto, _ e
 
 func retirementOf(d deploy.DecommissionResponse) apigen.RetirementResponse {
 	out := apigen.RetirementResponse{
-		ApplicationName: d.ApplicationName, EnvironmentID: d.EnvironmentID, EnvironmentName: d.EnvironmentName,
+		ApplicationName: d.ApplicationName, EnvironmentName: d.EnvironmentName,
 		CurrentDeploymentID: d.CurrentDeploymentID, PreviousStatus: d.PreviousStatus, DecommissionedIds: d.DecommissionedIDs,
 		RemovedArtifacts: nil,
 	}
@@ -102,13 +102,13 @@ func retirementOf(d deploy.DecommissionResponse) apigen.RetirementResponse {
 func egressTableOf(t egress.ShownTable) apigen.EgressGrantTableDto {
 	routes, _ := each(t.Routes, func(r egress.ShownRoute) (apigen.Route, error) {
 		return apigen.Route{
-			Principal: r.Principal, Application: r.Application, Environment: r.Environment, DeployedVersion: r.DeployedVersion,
+			Application: r.Application, Environment: r.Environment, DeployedVersion: r.DeployedVersion,
 			Name: r.Name, Target: r.Target, Secret: r.Secret, Inject: r.Inject, Methods: r.Methods, ProjectSlug: r.ProjectSlug,
 		}, nil
 	})
 	refused, _ := each(t.Refused, func(r egress.ShownRefused) (apigen.Refused, error) {
 		return apigen.Refused{
-			Principal: r.Principal, Application: r.Application, DeployedVersion: r.DeployedVersion, Reason: r.Reason, ProjectSlug: r.ProjectSlug,
+			Application: r.Application, DeployedVersion: r.DeployedVersion, Reason: r.Reason, ProjectSlug: r.ProjectSlug,
 		}, nil
 	})
 	return apigen.EgressGrantTableDto{Version: t.Version, Routes: routes, Refused: refused, RefusedText: t.RefusedText}

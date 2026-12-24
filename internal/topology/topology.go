@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -64,7 +65,6 @@ type Service struct {
 
 // The shapes of the API, as docs/openapi.yml has them.
 type (
-	EnvironmentDTO           = apigen.PdEnvironmentDto
 	ApplicationDTO           = apigen.PdApplicationDto
 	LinkedServiceDTO         = apigen.PdLinkedServiceDto
 	ServiceDTO               = apigen.PdServiceDto
@@ -72,6 +72,13 @@ type (
 	UpdateEnvironmentRequest = apigen.UpdateEnvironmentRequest
 	UpsertServiceRequest     = apigen.UpsertServiceRequest
 )
+
+// EnvironmentDTO is an environment as the API answers it, with the id that it is stored under. No
+// answer has the id.
+type EnvironmentDTO struct {
+	ID string
+	apigen.PdEnvironmentDto
+}
 
 func (s *Service) log() *slog.Logger {
 	if s.Log != nil {
@@ -89,26 +96,25 @@ func causationFrom(ctx context.Context) *string {
 }
 
 func envToDTO(row store.PdEnvironment, apps []ApplicationDTO) EnvironmentDTO {
-	return EnvironmentDTO{
-		ID:           row.ID,
+	return EnvironmentDTO{ID: row.ID, PdEnvironmentDto: apigen.PdEnvironmentDto{
 		Name:         row.Name,
 		Network:      row.Network,
 		Designated:   row.Designated,
 		Platform:     row.Designated,
 		CreatedAt:    row.CreatedAt.UTC(),
 		Applications: apps,
-	}
+	}}
 }
 
 // ListEnvironments implements GET /deployments/api/environments (applications is explicitly null).
-func (s *Service) ListEnvironments(ctx context.Context) ([]EnvironmentDTO, error) {
+func (s *Service) ListEnvironments(ctx context.Context) ([]apigen.PdEnvironmentDto, error) {
 	rows, err := store.New(s.Pool).ListEnvironments(ctx)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]EnvironmentDTO, 0, len(rows))
+	out := make([]apigen.PdEnvironmentDto, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, envToDTO(r, nil))
+		out = append(out, envToDTO(r, nil).PdEnvironmentDto)
 	}
 	return out, nil
 }
@@ -125,7 +131,7 @@ func (s *Service) GetEnvironment(ctx context.Context, envID string) (Environment
 	}
 	apps, err := s.environmentApplications(ctx, q, row)
 	if err == nil {
-		err = nameRepositories(ctx, q, apps)
+		err = nameRepositories(ctx, q, apps, inEnvironment(row.ID, apps))
 	}
 	if err != nil {
 		return EnvironmentDTO{}, err
@@ -134,15 +140,16 @@ func (s *Service) GetEnvironment(ctx context.Context, envID string) (Environment
 }
 
 // nameRepositories adds the repository, and its project, that each application was last deployed from.
-func nameRepositories(ctx context.Context, q *store.Queries, apps []ApplicationDTO) error {
+// environmentIDs has the environment of each application, nil for one on none.
+func nameRepositories(ctx context.Context, q *store.Queries, apps []ApplicationDTO, environmentIDs []*string) error {
 	if len(apps) == 0 {
 		return nil
 	}
 	var places store.ListApplicationRepositoriesParams
-	for _, app := range apps {
+	for i, app := range apps {
 		environment := ""
-		if app.EnvironmentID != nil {
-			environment = *app.EnvironmentID
+		if environmentIDs[i] != nil {
+			environment = *environmentIDs[i]
 		}
 		places.ApplicationNames = append(places.ApplicationNames, app.Name)
 		places.EnvironmentIds = append(places.EnvironmentIds, environment)
@@ -168,7 +175,7 @@ func nameRepositories(ctx context.Context, q *store.Queries, apps []ApplicationD
 		from[r.EnvironmentID+":"+r.ApplicationName] = r // as ApplicationKeyOf, of no environment too
 	}
 	for i := range apps {
-		r, ok := from[apps[i].ID]
+		r, ok := from[domain.ApplicationKeyOf(environmentIDs[i], apps[i].Name)]
 		if !ok {
 			continue
 		}
@@ -180,22 +187,23 @@ func nameRepositories(ctx context.Context, q *store.Queries, apps []ApplicationD
 	return nil
 }
 
+// inEnvironment is the environment id for each of these applications, which are all in it.
+func inEnvironment(id string, apps []ApplicationDTO) []*string {
+	return slices.Repeat([]*string{&id}, len(apps))
+}
+
 func (s *Service) environmentApplications(ctx context.Context, q *store.Queries, env store.PdEnvironment) ([]ApplicationDTO, error) {
 	links, err := q.ListServiceLinksByEnvironment(ctx, env.ID)
 	if err != nil {
 		return nil, err
 	}
 	apps := make([]ApplicationDTO, 0, len(links))
-	envID := env.ID
 	envName := env.Name
 	for _, l := range links {
 		apps = append(apps, ApplicationDTO{
-			ID:              domain.ApplicationKeyOf(&envID, l.ServiceName),
-			RepoID:          l.ServiceName,
 			RepositoryName:  nil,
 			ProjectSlug:     nil, // nameRepositories fills both
 			Name:            l.ServiceName,
-			EnvironmentID:   &envID,
 			EnvironmentName: &envName,
 			AvailableOnEnv:  l.ServiceAvailableOnEnv,
 			Branch:          l.ServiceBranch,
@@ -354,7 +362,7 @@ func (s *Service) UpdateEnvironment(ctx context.Context, envID string, req Updat
 	}
 
 	// The environment is changed; without the repositories the answer is right too.
-	if err := nameRepositories(ctx, store.New(s.Pool), apps); err != nil {
+	if err := nameRepositories(ctx, store.New(s.Pool), apps, inEnvironment(updated.ID, apps)); err != nil {
 		s.log().Warn("could not read the repositories of an environment's applications", "environmentId", updated.ID, "error", err)
 	}
 
@@ -717,16 +725,15 @@ func (s *Service) AllApplications(ctx context.Context) ([]ApplicationDTO, error)
 		bySvc[l.ServiceID] = append(bySvc[l.ServiceID], l.EnvironmentID)
 	}
 	out := make([]ApplicationDTO, 0, len(svcs))
+	environmentIDs := make([]*string, 0, len(svcs)) // of the applications in out
 	for _, svc := range svcs {
 		eids := bySvc[svc.ID]
 		if len(eids) == 0 {
+			environmentIDs = append(environmentIDs, nil)
 			out = append(out, ApplicationDTO{
-				ID:              domain.ApplicationKeyOf(nil, svc.Name),
-				RepoID:          svc.Name,
 				RepositoryName:  nil,
 				ProjectSlug:     nil, // nameRepositories fills both
 				Name:            svc.Name,
-				EnvironmentID:   nil,
 				EnvironmentName: nil,
 				AvailableOnEnv:  svc.AvailableOnEnv,
 				Branch:          svc.Branch,
@@ -736,19 +743,16 @@ func (s *Service) AllApplications(ctx context.Context) ([]ApplicationDTO, error)
 			continue
 		}
 		for _, eid := range eids {
-			eidCopy := eid
 			var enPtr *string
 			if en, ok := envNames[eid]; ok {
 				enCopy := en
 				enPtr = &enCopy
 			}
+			environmentIDs = append(environmentIDs, &eid)
 			out = append(out, ApplicationDTO{
-				ID:              domain.ApplicationKeyOf(&eidCopy, svc.Name),
-				RepoID:          svc.Name,
 				RepositoryName:  nil,
 				ProjectSlug:     nil, // nameRepositories fills both
 				Name:            svc.Name,
-				EnvironmentID:   &eidCopy,
 				EnvironmentName: enPtr,
 				AvailableOnEnv:  svc.AvailableOnEnv,
 				Branch:          svc.Branch,
@@ -757,5 +761,5 @@ func (s *Service) AllApplications(ctx context.Context) ([]ApplicationDTO, error)
 			})
 		}
 	}
-	return out, nameRepositories(ctx, q, out)
+	return out, nameRepositories(ctx, q, out, environmentIDs)
 }

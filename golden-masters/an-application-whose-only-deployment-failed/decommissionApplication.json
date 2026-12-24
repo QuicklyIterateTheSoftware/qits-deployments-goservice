@@ -1,6 +1,5 @@
 {
   "applicationName": "contract-app-00000001",
-  "environmentId": "00000000-0000-4000-8000-000000000001",
   "environmentName": "contract-00000001",
   "currentDeploymentId": "00000000-0000-4000-8000-000000000002",
   "previousStatus": "FAILED",

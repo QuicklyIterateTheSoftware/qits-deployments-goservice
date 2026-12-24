@@ -77,18 +77,18 @@ type (
 	SoftwareReleasedRequest = apigen.SoftwareReleasedEvent
 )
 
-// DeploymentRequestDTO matches Java's PdDeploymentRequestDto byte-for-byte.
+// DeploymentRequestDTO is what PdDeploymentRequestDto is made from.
 type DeploymentRequestDTO struct {
 	ID                        string     `json:"id"`
 	ApplicationName           string     `json:"applicationName"`
 	Variant                   *string    `json:"variant"`
 	Variants                  []string   `json:"variants"`
 	Version                   string     `json:"version"`
-	EnvironmentID             *string    `json:"environmentId"`
+	EnvironmentID             *string    `json:"-"` // finds the name
 	EnvironmentName           *string    `json:"environmentName"`
 	PackageName               *string    `json:"packageName"`
 	Priority                  *string    `json:"priority"`
-	RepoID                    *string    `json:"repoId"`
+	RepoID                    *string    `json:"-"` // finds the name
 	RepositoryName            *string    `json:"repositoryName"`
 	ProjectID                 *string    `json:"-"` // finds the slug
 	ProjectSlug               *string    `json:"projectSlug"`
@@ -2267,7 +2267,6 @@ func deploymentRowToDTO(d store.PdDeployment) reads.DeploymentDTO {
 	}
 	return reads.DeploymentDTO{
 		ID:              d.ID,
-		ApplicationID:   domain.ApplicationKeyOf(d.EnvironmentID, d.ApplicationName),
 		ApplicationName: d.ApplicationName,
 		Version:         d.Version,
 		CommitSha:       d.CommitSha,

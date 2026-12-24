@@ -509,11 +509,13 @@ func (s *Service) Current(ctx context.Context) (GrantTableDTO, error) {
 // Shown is the table for a reader: only the grants of principal, or all when it is "", with what
 // was refused as a text. A project's principal is found by its id or its slug.
 func (s *Service) Shown(ctx context.Context, principal string) (ShownTable, error) {
+	// Read before and after, so that a project that a refresh takes away meanwhile has its slug too.
+	slugs := s.projectSlugs()
 	table, err := s.Current(ctx)
 	if err != nil {
 		return ShownTable{}, err
 	}
-	slugs := s.projectSlugs()
+	maps.Copy(slugs, s.projectSlugs())
 	if named, ok := strings.CutPrefix(principal, "project:"); ok {
 		for id, slug := range slugs {
 			if slug == named && slugs[named] == "" {

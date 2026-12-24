@@ -437,9 +437,8 @@ type Message struct {
 
 // OperationResponse is the document's schema.
 type OperationResponse struct {
-	ApplicationID   string  `json:"applicationId"`
-	ApplicationName string  `json:"applicationName"`
-	EnvironmentID   string  `json:"environmentId"`
+	ApplicationName string `json:"applicationName"`
+	// Null for an application on no environment, and when the name could not be read
 	EnvironmentName *string `json:"environmentName"`
 	ServiceName     string  `json:"serviceName"`
 	DeploymentID    string  `json:"deploymentId"`
@@ -449,9 +448,7 @@ type OperationResponse struct {
 
 // StartResponse is the document's schema.
 type StartResponse struct {
-	ApplicationID   string  `json:"applicationId"`
 	ApplicationName string  `json:"applicationName"`
-	EnvironmentID   string  `json:"environmentId"`
 	EnvironmentName *string `json:"environmentName"`
 	DeploymentID    string  `json:"deploymentId"`
 	Version         string  `json:"version"`
@@ -459,17 +456,14 @@ type StartResponse struct {
 
 // PdApplicationDto is the document's schema.
 type PdApplicationDto struct {
-	ID string `json:"id"`
-	// The application's name, whatever its repository is called. The repository is repositoryName
-	RepoID string `json:"repoId"`
 	// The repository the application was last deployed from in this environment, by its present
 	// name; it is often not the application's name. Null until a first deployment of it succeeded
 	RepositoryName *string `json:"repositoryName"`
 	// The project of that repository: a repository's name is unique in its project only. Null
 	// when no release named one
-	ProjectSlug     *string `json:"projectSlug"`
-	Name            string  `json:"name"`
-	EnvironmentID   *string `json:"environmentId"`
+	ProjectSlug *string `json:"projectSlug"`
+	Name        string  `json:"name"`
+	// Null for an application that is linked into no environment
 	EnvironmentName *string `json:"environmentName"`
 	AvailableOnEnv  bool    `json:"availableOnEnv"`
 	Branch          *string `json:"branch"`
@@ -502,9 +496,9 @@ type PdDecommissionDto struct {
 
 // PdDeploymentDto is the document's schema.
 type PdDeploymentDto struct {
-	ID              string             `json:"id"`
-	ApplicationID   string             `json:"applicationId"`
-	ApplicationName string             `json:"applicationName"`
+	ID              string `json:"id"`
+	ApplicationName string `json:"applicationName"`
+	// Null when the environment was deleted since, or its name could not be read
 	EnvironmentName *string            `json:"environmentName"`
 	Version         *string            `json:"version"`
 	CommitSha       *string            `json:"commitSha"`
@@ -524,12 +518,10 @@ type PdDeploymentRequestDto struct {
 	Variant         *string  `json:"variant"`
 	Variants        []string `json:"variants"`
 	Version         string   `json:"version"`
-	EnvironmentID   *string  `json:"environmentId"`
 	// Null when the environment was deleted since
 	EnvironmentName *string `json:"environmentName"`
 	PackageName     *string `json:"packageName"`
 	Priority        *string `json:"priority"`
-	RepoID          *string `json:"repoId"`
 	// The present name of the release's repository, also after a rename. Null when no release of
 	// it told its name
 	RepositoryName *string `json:"repositoryName"`
@@ -622,7 +614,6 @@ func (e *PdDeploymentStatus) UnmarshalText(text []byte) (err error) {
 
 // PdEnvironmentDto is the document's schema.
 type PdEnvironmentDto struct {
-	ID           string             `json:"id"`
 	Name         string             `json:"name"`
 	Network      string             `json:"network"`
 	Designated   bool               `json:"designated"`
@@ -816,7 +807,6 @@ type PutSettingRequest struct {
 // RedeployResponse is the document's schema.
 type RedeployResponse struct {
 	ApplicationName       string   `json:"applicationName"`
-	EnvironmentID         string   `json:"environmentId"`
 	EnvironmentName       *string  `json:"environmentName"`
 	DeploymentID          string   `json:"deploymentId"`
 	Version               string   `json:"version"`
@@ -829,11 +819,11 @@ type RedeployResponse struct {
 
 // Refused is the document's schema.
 type Refused struct {
-	Principal       string  `json:"principal"`
+	// Null when the declaration is a project's: projectSlug names the project
 	Application     *string `json:"application"`
 	DeployedVersion *string `json:"deployedVersion"`
 	Reason          string  `json:"reason"`
-	// The slug of the project, when the principal is one.
+	// The slug of the project that the grant is for. Null when it is an application's
 	ProjectSlug *string `json:"projectSlug"`
 }
 
@@ -874,7 +864,6 @@ type ResolverDriftDto struct {
 // RetireResponse is the document's schema.
 type RetireResponse struct {
 	ApplicationName string  `json:"applicationName"`
-	EnvironmentID   string  `json:"environmentId"`
 	EnvironmentName *string `json:"environmentName"`
 	ServiceName     string  `json:"serviceName"`
 	DeploymentID    string  `json:"deploymentId"`
@@ -883,8 +872,8 @@ type RetireResponse struct {
 
 // RetirementResponse is the document's schema.
 type RetirementResponse struct {
-	ApplicationName     string            `json:"applicationName"`
-	EnvironmentID       string            `json:"environmentId"`
+	ApplicationName string `json:"applicationName"`
+	// Null for an application on no environment, and when the name could not be read
 	EnvironmentName     *string           `json:"environmentName"`
 	CurrentDeploymentID *string           `json:"currentDeploymentId"`
 	PreviousStatus      *string           `json:"previousStatus"`
@@ -905,7 +894,6 @@ type RollbackRequest struct {
 // RollbackResponse is the document's schema.
 type RollbackResponse struct {
 	ApplicationName string  `json:"applicationName"`
-	EnvironmentID   string  `json:"environmentId"`
 	EnvironmentName *string `json:"environmentName"`
 	FromVersion     string  `json:"fromVersion"`
 	ToVersion       string  `json:"toVersion"`
@@ -914,7 +902,7 @@ type RollbackResponse struct {
 
 // Route is the document's schema.
 type Route struct {
-	Principal       string   `json:"principal"`
+	// Null when the route is a project's: projectSlug names the project
 	Application     *string  `json:"application"`
 	Environment     *string  `json:"environment"`
 	DeployedVersion *string  `json:"deployedVersion"`
@@ -923,7 +911,7 @@ type Route struct {
 	Secret          *string  `json:"secret"`
 	Inject          *string  `json:"inject"`
 	Methods         []string `json:"methods"`
-	// The slug of the project, when the principal is one.
+	// The slug of the project that the grant is for. Null when it is an application's
 	ProjectSlug *string `json:"projectSlug"`
 }
 

@@ -2,7 +2,6 @@
   "version": 1764061200001,
   "routes": [
     {
-      "principal": "project:00000000-0000-4000-8000-000000000001",
       "application": null,
       "environment": null,
       "deployedVersion": "0f1e2d3c4b5a",
@@ -17,7 +16,6 @@
       "projectSlug": "contract-project"
     },
     {
-      "principal": "application:qits-edge",
       "application": "qits-edge",
       "environment": "contract-00000001",
       "deployedVersion": "2026.1201.101010",

@@ -163,7 +163,7 @@ func TestEveryRouteTakesNames(t *testing.T) {
 		status             int
 		says               string
 	}{
-		{"GET", "environments/dev", "", 200, p.dev},
+		{"GET", "environments/dev", "", 200, `"environmentName":"dev"`},
 		{"GET", "environments/" + p.dev, "", 200, `"name":"dev"`},
 		{"GET", "environments/nowhere", "", 404, "nowhere"},
 		{"GET", "environments/NO_WAY", "", 404, "NO_WAY"},
@@ -218,7 +218,7 @@ func TestEveryRouteTakesNames(t *testing.T) {
 		{"POST", "applications/dev:never/decommission", `{"project":"qits","repositories":["other"]}`, 200, `"environmentName":"dev"`},
 		{"GET", "applications/never/decommissions?environment=dev", "", 200, `"repositories":["other"]`},
 		{"PATCH", "environments/live", `{"name":"prod"}`, 409, "is in use"},
-		{"PATCH", "environments/dev", `{"name":"prod"}`, 200, p.dev},
+		{"PATCH", "environments/dev", `{"name":"prod"}`, 200, `"environmentName":"prod"`},
 		{"DELETE", "environments/dev", "", 404, "dev"},
 		{"DELETE", "environments/prod", "", 204, ""},
 	} {
@@ -229,6 +229,10 @@ func TestEveryRouteTakesNames(t *testing.T) {
 		rec := call(t, p.hh.mux, c.method, base+c.path, body, nil)
 		if rec.Code != c.status || !strings.Contains(rec.Body.String(), c.says) {
 			t.Errorf("%s %s: %d %s", c.method, c.path, rec.Code, rec.Body)
+		}
+		// An environment is named by its name in every answer, also when it was asked for by its id.
+		if answer := rec.Body.String(); rec.Code < 300 && (strings.Contains(answer, p.dev) || strings.Contains(answer, p.live)) {
+			t.Errorf("%s %s answers an environment's id: %s", c.method, c.path, answer)
 		}
 	}
 	runs, err := store.New(p.hh.pool).ListDecommissionsByAppAndEnv(context.Background(), store.ListDecommissionsByAppAndEnvParams{ApplicationName: "nobody", EnvironmentID: &p.dev})

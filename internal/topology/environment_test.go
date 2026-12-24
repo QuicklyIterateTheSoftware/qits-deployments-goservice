@@ -162,8 +162,8 @@ func TestTheEnvironmentReadShowsTheTiersOwnServices(t *testing.T) {
 		t.Fatalf("applications = %+v, want only svc-in", got.Applications)
 	}
 	app := got.Applications[0]
-	if app.ID != env.ID+":svc-in" || app.Name != "svc-in" || app.RepoID != "svc-in" ||
-		*app.EnvironmentID != env.ID || *app.EnvironmentName != "env-read" || !app.AvailableOnEnv ||
+	if app.Name != "svc-in" ||
+		*app.EnvironmentName != "env-read" || !app.AvailableOnEnv ||
 		*app.Branch != "main" || *app.HealthPath != "/in/q/health" {
 		t.Fatalf("application = %+v", app)
 	}

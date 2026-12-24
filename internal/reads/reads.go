@@ -26,10 +26,9 @@ type Service struct {
 	Projects *projects.Directory
 }
 
-// DeploymentDTO matches Java's PdDeploymentDto byte-for-byte.
+// DeploymentDTO is what PdDeploymentDto is made from.
 type DeploymentDTO struct {
 	ID              string     `json:"id"`
-	ApplicationID   string     `json:"applicationId"`
 	ApplicationName string     `json:"applicationName"`
 	EnvironmentName *string    `json:"environmentName"`
 	Version         *string    `json:"version"`
@@ -86,7 +85,6 @@ func deploymentToDTO(d store.PdDeployment) DeploymentDTO {
 	}
 	return DeploymentDTO{
 		ID:              d.ID,
-		ApplicationID:   domain.ApplicationKeyOf(d.EnvironmentID, d.ApplicationName),
 		ApplicationName: d.ApplicationName,
 		Version:         d.Version,
 		CommitSha:       d.CommitSha,

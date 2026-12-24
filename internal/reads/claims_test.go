@@ -216,7 +216,7 @@ func TestListDeployments(t *testing.T) {
 		t.Fatalf("newest first, only this tier: %+v", got)
 	}
 	d := got[1]
-	if d.ApplicationID != e+":svc" || d.ApplicationName != "svc" || *d.Version != "2026.1.0" || *d.CommitSha != shaA ||
+	if d.ApplicationName != "svc" || *d.EnvironmentName != "deps-env" || *d.Version != "2026.1.0" || *d.CommitSha != shaA ||
 		d.Status != "DECOMMISSIONED" || *d.ContainerName != "deps-env-svc" || *d.Detail != "replaced" ||
 		d.FinishedAt == nil || d.FinishedAt.Location() != time.UTC || d.CreatedAt.Location() != time.UTC ||
 		!reflect.DeepEqual(d.RetiredSettings, []string{"OLD_A", "OLD_B"}) {
@@ -242,7 +242,7 @@ func TestListDeploymentsRefusals(t *testing.T) {
 
 func TestDeploymentToDTOWithoutAnEnvironment(t *testing.T) {
 	d := deploymentToDTO(store.PdDeployment{ID: "x", ApplicationName: "svc", Status: "ACTIVE"})
-	if d.ApplicationID != ":svc" || d.RetiredSettings != nil || d.FinishedAt != nil {
+	if d.ApplicationName != "svc" || d.EnvironmentName != nil || d.RetiredSettings != nil || d.FinishedAt != nil {
 		t.Fatalf("dto = %+v", d)
 	}
 }

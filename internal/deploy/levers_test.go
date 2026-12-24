@@ -77,7 +77,7 @@ func TestScalingToZeroStopsTheWorkloadAndTheRowSaysSo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.ServiceName != "dev-qits-x" || res.DeploymentID != d.ID || *res.Replicas != 0 || res.EnvironmentID != h.env.ID {
+	if res.ServiceName != "dev-qits-x" || res.DeploymentID != d.ID || *res.Replicas != 0 || deref(res.EnvironmentName) != h.env.Name {
 		t.Fatalf("response %+v", res)
 	}
 	h.drain()
@@ -142,7 +142,7 @@ func TestAPlatformApplicationIsAddressedByPlatformColonName(t *testing.T) {
 	h.e.Driver = nil
 	d := h.seedDeployment(depSeed{app: "qits-x", status: "ACTIVE", version: "1", container: "qits-x", noEnv: true})
 	res, err := h.e.Scale(h.ctx, "platform:qits-x", ip(1), "a")
-	if err != nil || res.EnvironmentID != "" {
+	if err != nil || res.EnvironmentName != nil || res.ApplicationName != "qits-x" {
 		t.Fatalf("%v %+v", err, res)
 	}
 	h.drain()
@@ -342,7 +342,7 @@ func TestTheStartRedeploysTheNewestActiveVersionOnTheClaimsAsTheyAre(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.DeploymentID != active.ID || res.Version != "1.0.0" || res.EnvironmentID != h.env.ID {
+	if res.DeploymentID != active.ID || res.Version != "1.0.0" || deref(res.EnvironmentName) != h.env.Name {
 		t.Fatalf("response %+v", res)
 	}
 	h.drain()

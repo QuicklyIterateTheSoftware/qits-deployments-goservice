@@ -38,7 +38,7 @@ func (h *Handlers) CreateEnvironment(ctx context.Context, call apigen.CreateEnvi
 	if err != nil {
 		return refuse(err, refused)
 	}
-	return apigen.CreateEnvironment201(apigen.EnvironmentResponse{Environment: env}), nil
+	return apigen.CreateEnvironment201(apigen.EnvironmentResponse{Environment: env.PdEnvironmentDto}), nil
 }
 
 func (h *Handlers) GetEnvironment(ctx context.Context, call apigen.GetEnvironmentCall) (apigen.GetEnvironmentAnswer, error) {
@@ -51,7 +51,7 @@ func (h *Handlers) GetEnvironment(ctx context.Context, call apigen.GetEnvironmen
 		if err != nil {
 			return refuse(err, refusals[apigen.GetEnvironmentAnswer]{404: apigen.GetEnvironment404})
 		}
-		return apigen.GetEnvironment200(apigen.EnvironmentResponse{Environment: res}), nil
+		return apigen.GetEnvironment200(apigen.EnvironmentResponse{Environment: res.PdEnvironmentDto}), nil
 	})
 }
 
@@ -69,7 +69,7 @@ func (h *Handlers) UpdateEnvironment(ctx context.Context, call apigen.UpdateEnvi
 	if err != nil {
 		return refuse(err, refused)
 	}
-	return apigen.UpdateEnvironment200(apigen.EnvironmentResponse{Environment: env}), nil
+	return apigen.UpdateEnvironment200(apigen.EnvironmentResponse{Environment: env.PdEnvironmentDto}), nil
 }
 
 func (h *Handlers) DeleteEnvironment(ctx context.Context, call apigen.DeleteEnvironmentCall) (apigen.DeleteEnvironmentAnswer, error) {

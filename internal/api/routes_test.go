@@ -132,9 +132,7 @@ func TestTopologyAndReadDoorsAnswerTheirEnvelopes(t *testing.T) {
 	hh := newHarness(t, migratedPool(t), nil, true)
 	m := hh.mux
 	rec := call(t, m, "POST", "/deployments/api/environments", []byte(`{"name":"rt-env"}`), nil)
-	envID := decode[struct {
-		Environment struct{ ID string } `json:"environment"`
-	}](t, rec).Environment.ID
+	envID := createdEnvironment(t, hh.pool, rec)
 
 	steps := []struct {
 		method, path, body string

@@ -241,3 +241,11 @@ func failOn(t *testing.T, pool *db.Pool, table, op string) {
 		}
 	})
 }
+
+// placeOf is <environment name>:<name>, which tells two listed applications apart.
+func placeOf(app ApplicationDTO) string {
+	if app.EnvironmentName == nil {
+		return ":" + app.Name
+	}
+	return *app.EnvironmentName + ":" + app.Name
+}

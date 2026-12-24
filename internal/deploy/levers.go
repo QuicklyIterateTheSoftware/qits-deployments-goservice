@@ -37,7 +37,6 @@ type (
 // DecommissionResponse is returned by POST /decommission.
 type DecommissionResponse struct {
 	ApplicationName     string                  `json:"applicationName"`
-	EnvironmentID       string                  `json:"environmentId"`
 	EnvironmentName     *string                 `json:"environmentName"`
 	CurrentDeploymentID *string                 `json:"currentDeploymentId"`
 	PreviousStatus      *string                 `json:"previousStatus"`
@@ -140,9 +139,7 @@ func (e *Engine) Scale(ctx context.Context, applicationID string, replicas *int,
 	})
 	shown := int32(n) // 0 or 1
 	return OperationResponse{
-		ApplicationID:   applicationID,
 		ApplicationName: appName,
-		EnvironmentID:   deref(envID),
 		EnvironmentName: e.environmentName(ctx, envID),
 		ServiceName:     svcName,
 		DeploymentID:    depID,
@@ -185,9 +182,7 @@ func (e *Engine) Restart(ctx context.Context, applicationID, actor string) (Oper
 		}
 	})
 	return OperationResponse{
-		ApplicationID:   applicationID,
 		ApplicationName: appName,
-		EnvironmentID:   deref(envID),
 		EnvironmentName: e.environmentName(ctx, envID),
 		ServiceName:     svcName,
 		DeploymentID:    depID,
@@ -221,9 +216,7 @@ func (e *Engine) Start(ctx context.Context, applicationID string) (StartResponse
 		})
 	})
 	return StartResponse{
-		ApplicationID:   applicationID,
 		ApplicationName: appName,
-		EnvironmentID:   *envID,
 		EnvironmentName: &tier.Name,
 		DeploymentID:    active.ID,
 		Version:         ver,
@@ -262,7 +255,6 @@ func (e *Engine) Redeploy(ctx context.Context, applicationID string) (RedeployRe
 	})
 	return RedeployResponse{
 		ApplicationName:       appName,
-		EnvironmentID:         *envID,
 		EnvironmentName:       &tier.Name,
 		DeploymentID:          newDepID,
 		Version:               ver,
@@ -386,7 +378,6 @@ func (e *Engine) Rollback(ctx context.Context, applicationID string, req *Rollba
 	}
 	return RollbackResponse{
 		ApplicationName: appName,
-		EnvironmentID:   tier.ID,
 		EnvironmentName: &tier.Name,
 		FromVersion:     fromVer,
 		ToVersion:       targetVer,
@@ -455,7 +446,6 @@ func (e *Engine) Retire(ctx context.Context, applicationID, actor string) (Retir
 	})
 	return RetireResponse{
 		ApplicationName: appName,
-		EnvironmentID:   tier.ID,
 		EnvironmentName: &tier.Name,
 		ServiceName:     svcName,
 		DeploymentID:    depID,
@@ -699,7 +689,6 @@ func (e *Engine) Decommission(ctx context.Context, applicationID string, askedPr
 
 	return DecommissionResponse{
 		ApplicationName:     appName,
-		EnvironmentID:       deref(envID),
 		EnvironmentName:     e.environmentName(ctx, envID),
 		CurrentDeploymentID: currentDepID,
 		PreviousStatus:      prevStatus,

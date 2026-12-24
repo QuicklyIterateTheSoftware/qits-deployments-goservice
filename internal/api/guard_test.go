@@ -208,9 +208,7 @@ func TestTheRightTokenDrivesTheTopologyWritesEndToEnd(t *testing.T) {
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create = %d %s", rec.Code, rec.Body)
 	}
-	envID := decode[struct {
-		Environment struct{ ID string } `json:"environment"`
-	}](t, rec).Environment.ID
+	envID := createdEnvironment(t, hh.pool, rec)
 	steps := []struct {
 		method, path, body string
 		want               int
@@ -301,9 +299,7 @@ func TestAnAgentReadsAndCannotWrite(t *testing.T) {
 	agent := bearer(idp.mint(t, "agent", auth.Audience, "qits:agent"))
 	machine := bearer(idp.mint(t, "qits-ci", auth.Audience, "qits:system"))
 	rec := call(t, hh.mux, "POST", "/deployments/api/environments", []byte(`{"name":"agt-env"}`), machine)
-	envID := decode[struct {
-		Environment struct{ ID string } `json:"environment"`
-	}](t, rec).Environment.ID
+	envID := createdEnvironment(t, hh.pool, rec)
 	reads := []string{
 		"/deployments/api/deployments?environmentId=" + envID, "/deployments/api/deployment-requests?environmentId=" + envID,
 		"/deployments/api/environments/" + envID, "/deployments/api/environments/" + envID + "/links",

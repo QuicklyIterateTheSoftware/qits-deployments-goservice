@@ -1,12 +1,9 @@
 {
   "applications": [
     {
-      "id": "00000000-0000-4000-8000-000000000001:contract-app-00000001",
-      "repoId": "contract-app-00000001",
       "repositoryName": "contract-app-00000001",
       "projectSlug": "contract-project",
       "name": "contract-app-00000001",
-      "environmentId": "00000000-0000-4000-8000-000000000001",
       "environmentName": "contract-00000001",
       "availableOnEnv": false,
       "branch": null,

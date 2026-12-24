@@ -1032,9 +1032,8 @@ func TestBrowserHostOf(t *testing.T) {
 }
 
 func TestDeploymentRowToDTOSplitsRetiredSettings(t *testing.T) {
-	env := "e1"
-	dto := deploymentRowToDTO(store.PdDeployment{ID: "d1", ApplicationName: "qits-a", EnvironmentID: &env, RetiredSettings: sp("A, ,B"), Status: "ACTIVE"})
-	if dto.ApplicationID != "e1:qits-a" || !slices.Equal(dto.RetiredSettings, []string{"A", "B"}) {
+	dto := deploymentRowToDTO(store.PdDeployment{ID: "d1", ApplicationName: "qits-a", RetiredSettings: sp("A, ,B"), Status: "ACTIVE"})
+	if dto.ApplicationName != "qits-a" || !slices.Equal(dto.RetiredSettings, []string{"A", "B"}) {
 		t.Fatalf("%+v", dto)
 	}
 	raw, _ := json.Marshal(dto)

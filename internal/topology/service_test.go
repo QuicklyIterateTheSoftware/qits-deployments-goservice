@@ -157,20 +157,20 @@ func TestAllApplicationsListsOneRowPerLinkAndOneForAServiceLinkedNowhere(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	byID := map[string]ApplicationDTO{}
+	byPlace := map[string]ApplicationDTO{}
 	for _, app := range apps {
-		byID[app.ID] = app
+		byPlace[placeOf(app)] = app
 	}
 	if len(apps) != 3 {
 		t.Fatalf("apps = %+v", apps)
 	}
-	none, ok := byID[":apps-none"]
-	if !ok || none.EnvironmentID != nil || none.EnvironmentName != nil || none.RepoID != "apps-none" {
+	none, ok := byPlace[":apps-none"]
+	if !ok || none.EnvironmentName != nil {
 		t.Fatalf("unlinked application = %+v", none)
 	}
 	for _, env := range []EnvironmentDTO{a, b} {
-		app, ok := byID[env.ID+":apps-two"]
-		if !ok || *app.EnvironmentID != env.ID || *app.EnvironmentName != env.Name || !app.AvailableOnEnv ||
+		app, ok := byPlace[env.Name+":apps-two"]
+		if !ok || !app.AvailableOnEnv ||
 			*app.Branch != "main" || *app.HealthPath != "/two/q/health" {
 			t.Fatalf("application in %s = %+v", env.Name, app)
 		}

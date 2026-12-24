@@ -2793,17 +2793,13 @@ components:
           type: string
     OperationResponse:
       type: object
-      required: [applicationId, applicationName, environmentId, environmentName, serviceName,
-        deploymentId, replicas]
+      required: [applicationName, environmentName, serviceName, deploymentId, replicas]
       properties:
-        applicationId:
-          type: string
         applicationName:
-          type: string
-        environmentId:
           type: string
         environmentName:
           type: [string, "null"]
+          description: "Null for an application on no environment, and when the name could not be read"
         serviceName:
           type: string
         deploymentId:
@@ -2814,14 +2810,9 @@ components:
           description: The task count asked for; null for a restart
     StartResponse:
       type: object
-      required: [applicationId, applicationName, environmentId, environmentName, deploymentId,
-        version]
+      required: [applicationName, environmentName, deploymentId, version]
       properties:
-        applicationId:
-          type: string
         applicationName:
-          type: string
-        environmentId:
           type: string
         environmentName:
           type: [string, "null"]
@@ -2831,14 +2822,9 @@ components:
           type: string
     PdApplicationDto:
       type: object
-      required: [id, repoId, repositoryName, projectSlug, name, environmentId, environmentName,
-        availableOnEnv, branch, healthPath, createdAt]
+      required: [repositoryName, projectSlug, name, environmentName, availableOnEnv, branch,
+        healthPath, createdAt]
       properties:
-        id:
-          type: string
-        repoId:
-          type: string
-          description: "The application's name, whatever its repository is called. The repository is repositoryName"
         repositoryName:
           type: [string, "null"]
           description: "The repository the application was last deployed from in this environment, by\
@@ -2850,10 +2836,9 @@ components:
             \ only. Null when no release named one"
         name:
           type: string
-        environmentId:
-          type: [string, "null"]
         environmentName:
           type: [string, "null"]
+          description: "Null for an application that is linked into no environment"
         availableOnEnv:
           type: boolean
         branch:
@@ -2907,17 +2892,16 @@ components:
           type: [string, "null"]
     PdDeploymentDto:
       type: object
-      required: [id, applicationId, applicationName, environmentName, version, commitSha, runId,
-        status, containerName, detail, createdAt, finishedAt, retiredSettings]
+      required: [id, applicationName, environmentName, version, commitSha, runId, status,
+        containerName, detail, createdAt, finishedAt, retiredSettings]
       properties:
         id:
-          type: string
-        applicationId:
           type: string
         applicationName:
           type: string
         environmentName:
           type: [string, "null"]
+          description: "Null when the environment was deleted since, or its name could not be read"
         version:
           type: [string, "null"]
         commitSha:
@@ -2941,10 +2925,10 @@ components:
             type: string
     PdDeploymentRequestDto:
       type: object
-      required: [id, applicationName, variant, variants, version, environmentId, environmentName,
-        packageName, priority, repoId, repositoryName, projectSlug, qualityGate, gateDetail,
-        deploymentId, createdAt, gateSettledAt, deploymentStatus, deployHold,
-        releaseRequestQualifiedId, approvedBy, approvedAt, declinedBy, declinedAt]
+      required: [id, applicationName, variant, variants, version, environmentName, packageName,
+        priority, repositoryName, projectSlug, qualityGate, gateDetail, deploymentId,
+        createdAt, gateSettledAt, deploymentStatus, deployHold, releaseRequestQualifiedId,
+        approvedBy, approvedAt, declinedBy, declinedAt]
       properties:
         id:
           type: string
@@ -2958,16 +2942,12 @@ components:
             type: string
         version:
           type: string
-        environmentId:
-          type: [string, "null"]
         environmentName:
           type: [string, "null"]
           description: "Null when the environment was deleted since"
         packageName:
           type: [string, "null"]
         priority:
-          type: [string, "null"]
-        repoId:
           type: [string, "null"]
         repositoryName:
           type: [string, "null"]
@@ -3023,10 +3003,8 @@ components:
       - DECOMMISSIONED
     PdEnvironmentDto:
       type: object
-      required: [id, name, network, designated, platform, createdAt, applications]
+      required: [name, network, designated, platform, createdAt, applications]
       properties:
-        id:
-          type: string
         name:
           type: string
         network:
@@ -3224,12 +3202,10 @@ components:
           type: boolean
     RedeployResponse:
       type: object
-      required: [applicationName, environmentId, environmentName, deploymentId, version, services,
+      required: [applicationName, environmentName, deploymentId, version, services,
         variantsNotRedeployed]
       properties:
         applicationName:
-          type: string
-        environmentId:
           type: string
         environmentName:
           type: [string, "null"]
@@ -3250,18 +3226,17 @@ components:
           type: string
     Refused:
       type: object
-      required: [principal, application, deployedVersion, reason, projectSlug]
+      required: [application, deployedVersion, reason, projectSlug]
       properties:
-        principal:
-          type: string
         application:
           type: [string, "null"]
+          description: "Null when the declaration is a project's: projectSlug names the project"
         deployedVersion:
           type: [string, "null"]
         reason:
           type: string
         projectSlug:
-          description: "The slug of the project, when the principal is one."
+          description: "The slug of the project that the grant is for. Null when it is an application's"
           type: [string, "null"]
     Refused1:
       type: object
@@ -3329,12 +3304,9 @@ components:
             $ref: "#/components/schemas/DriftedService"
     RetireResponse:
       type: object
-      required: [applicationName, environmentId, environmentName, serviceName, deploymentId,
-        previousStatus]
+      required: [applicationName, environmentName, serviceName, deploymentId, previousStatus]
       properties:
         applicationName:
-          type: string
-        environmentId:
           type: string
         environmentName:
           type: [string, "null"]
@@ -3346,15 +3318,14 @@ components:
           type: string
     RetirementResponse:
       type: object
-      required: [applicationName, environmentId, environmentName, currentDeploymentId,
-        previousStatus, decommissionedIds, removedArtifacts]
+      required: [applicationName, environmentName, currentDeploymentId, previousStatus,
+        decommissionedIds, removedArtifacts]
       properties:
         applicationName:
           type: string
-        environmentId:
-          type: string
         environmentName:
           type: [string, "null"]
+          description: "Null for an application on no environment, and when the name could not be read"
         currentDeploymentId:
           type: [string, "null"]
         previousStatus:
@@ -3379,12 +3350,9 @@ components:
           type: string
     RollbackResponse:
       type: object
-      required: [applicationName, environmentId, environmentName, fromVersion, toVersion,
-        deploymentId]
+      required: [applicationName, environmentName, fromVersion, toVersion, deploymentId]
       properties:
         applicationName:
-          type: string
-        environmentId:
           type: string
         environmentName:
           type: [string, "null"]
@@ -3396,13 +3364,12 @@ components:
           type: string
     Route:
       type: object
-      required: [principal, application, environment, deployedVersion, name, target, secret,
-        inject, methods, projectSlug]
+      required: [application, environment, deployedVersion, name, target, secret, inject,
+        methods, projectSlug]
       properties:
-        principal:
-          type: string
         application:
           type: [string, "null"]
+          description: "Null when the route is a project's: projectSlug names the project"
         environment:
           type: [string, "null"]
         deployedVersion:
@@ -3420,7 +3387,7 @@ components:
           items:
             type: string
         projectSlug:
-          description: "The slug of the project, when the principal is one."
+          description: "The slug of the project that the grant is for. Null when it is an application's"
           type: [string, "null"]
     ScaleRequest:
       type: object

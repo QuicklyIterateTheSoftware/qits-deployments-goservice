@@ -12,6 +12,7 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 
+	"qits.wohlben.eu/qits-deployments-goservice/internal/apigen"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/reads"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/settings"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/topology"
@@ -71,12 +72,12 @@ func TestEnvironmentsServicesSettingsClaimsAndPins(t *testing.T) {
 		t.Fatalf("create dev = %d %s", rec.Code, rec.Body.String())
 	}
 	var envResp struct {
-		Environment topology.EnvironmentDTO `json:"environment"`
+		Environment apigen.PdEnvironmentDto `json:"environment"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &envResp); err != nil {
 		t.Fatal(err)
 	}
-	devID := envResp.Environment.ID
+	devID := createdEnvironment(t, pool, rec)
 	if !envResp.Environment.Designated || !envResp.Environment.Platform || envResp.Environment.Network != "qits-env-dev" {
 		t.Fatalf("unexpected dev env: %+v", envResp.Environment)
 	}
@@ -90,7 +91,7 @@ func TestEnvironmentsServicesSettingsClaimsAndPins(t *testing.T) {
 		t.Fatalf("list envs = %d %s", rec.Code, rec.Body.String())
 	}
 	var listEnvResp struct {
-		Environments []topology.EnvironmentDTO `json:"environments"`
+		Environments []apigen.PdEnvironmentDto `json:"environments"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &listEnvResp); err != nil {
 		t.Fatal(err)
