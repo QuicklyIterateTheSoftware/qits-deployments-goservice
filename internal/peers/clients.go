@@ -27,8 +27,9 @@ type ArtifactsClient struct {
 	HTTP    *http.Client
 }
 
-// Purge calls POST /artifacts/api/applications/{application}/purge.
-func (c *ArtifactsClient) Purge(ctx context.Context, application string, repositories []string) ([]RemovedArtifact, error) {
+// Purge calls POST /artifacts/api/applications/{application}/purge. It
+// removes what those repositories of the project, named by its slug, published.
+func (c *ArtifactsClient) Purge(ctx context.Context, application, project string, repositories []string) ([]RemovedArtifact, error) {
 	client := c.HTTP
 	if client == nil {
 		client = &http.Client{Timeout: 60 * time.Second}
@@ -40,7 +41,7 @@ func (c *ArtifactsClient) Purge(ctx context.Context, application string, reposit
 	if repositories == nil {
 		repositories = []string{}
 	}
-	rawBody, _ := json.Marshal(map[string]any{"repositories": repositories})
+	rawBody, _ := json.Marshal(map[string]any{"project": project, "repositories": repositories})
 	target := strings.TrimRight(c.BaseURL, "/") + "/artifacts/api/applications/" + url.PathEscape(application) + "/purge"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(rawBody))
 	if err != nil {

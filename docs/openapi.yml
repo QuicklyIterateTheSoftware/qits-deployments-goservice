@@ -54,19 +54,21 @@ paths:
       x-qits-action:
         version: 1
         command: deployments decommission
-        summary: "Retire what is left of one application in one environment and DELETE FOR GOOD the packages its repositories published: images, maven, npm and the other artifacts in qits-artifacts. Nothing restores them. The deployer marks its deployments DECOMMISSIONED and purges the artifacts of every repository its release ledger knows, plus each --repository. It prints what it deleted; an empty table means that no published artifact was left."
+        summary: "Retire what is left of one application in one environment and DELETE FOR GOOD the packages its repositories published: images, maven, npm and the other artifacts in qits-artifacts. Nothing restores them. The deployer marks its deployments DECOMMISSIONED and purges what the application's own project published: the artifacts of every repository of that project its release ledger knows, plus each --repository. It prints what it deleted; an empty table means that no published artifact was left."
         notes:
         - "It takes the name after `retire` too. `qits deployments decommissions` shows every run."
         - "The deleted packages are gone for good. Run it only for an application nothing will deploy again."
         - "Calling it again retries a purge that failed; it deletes nothing a first run already deleted."
         - "A name that the deployer never deployed is taken only together with its environment's name, as --application dev:qits-stt, without --environment and with --repository."
-        - "HTTP 400: not an application's name, or no --environment, or not a repository name. HTTP 404: no such application in that environment, or nothing was ever deployed for it. HTTP 409: it is still deployed, or a deployment of it is in flight. HTTP 502: retired, but qits-artifacts could not purge; call it again. Each is exit 1."
+        - "--project settles whose artifacts are purged where the records do not: for a name that was never deployed and that no project, or more than one, released. It cannot name another project than the one on record."
+        - "HTTP 400: not an application's name, or no --environment, or not a repository name, or not a project's slug. HTTP 404: no such application in that environment, or nothing was ever deployed for it. HTTP 409: it is still deployed, or a deployment of it is in flight, or its project cannot be determined without --project, or --project names another one; nothing was retired or purged then. HTTP 502: retired, but qits-artifacts could not purge; call it again. Each is exit 1."
         examples:
         - "qits deployments decommission --application qits-stt --environment dev"
         - "qits deployments decommission --application qits-stt --environment dev --repository qits-stt-service"
         args:
           applicationId: { option: --application, completes: deployments applications }
           environment: { completes: deployments environments }
+          body.project: { option: --project, completes: projects list }
           body.repositories: { option: --repository }
         output:
           rows: removedArtifacts
@@ -85,9 +87,9 @@ paths:
           type: string
       - $ref: "#/components/parameters/ApplicationEnvironment"
       requestBody:
-        description: Repositories to purge beside the ones the release ledger knows;
-          may be omitted. Naming at least one lets a never-deployed application be
-          purged
+        description: "The application's project, where the records do not name one, and\
+          \ repositories to purge beside the ones the release ledger knows; may be omitted.\
+          \ Naming at least one repository lets a never-deployed application be purged"
         content:
           application/json:
             schema:
@@ -104,7 +106,7 @@ paths:
                 $ref: "#/components/schemas/RetirementResponse"
         "400":
           description: "Not an application's name, or a repository that is not a repository\
-            \ name"
+            \ name, or a project that is not a slug"
           content:
             application/json:
               schema:
@@ -119,7 +121,9 @@ paths:
         "409":
           description: "It is still deployed, or the deploy worker still has work\
             \ for it, or it was never deployed here but has deployments or a request\
-            \ waiting for approval elsewhere"
+            \ waiting for approval elsewhere, or its project cannot be determined and the\
+            \ body names none, or the body names another project than the one on record.\
+            \ Nothing was retired or purged"
           content:
             application/json:
               schema:
@@ -2591,8 +2595,11 @@ components:
     DecommissionRequest:
       type: object
       properties:
+        project:
+          description: "The slug of the project whose artifacts are purged. Needed only where neither a deployment nor the release ledger names one project; another project than the one on record is refused."
+          type: [string, "null"]
         repositories:
-          description: "A repository whose published artifacts are the application's too, by name. Repeat it for more. The repositories the release ledger knows are purged without it."
+          description: "A repository whose published artifacts are the application's too, by name. Repeat it for more. The repositories of the application's project that the release ledger knows are purged without it."
           type: array
           items:
             type: string

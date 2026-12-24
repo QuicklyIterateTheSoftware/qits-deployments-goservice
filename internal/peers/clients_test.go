@@ -23,7 +23,7 @@ func requireBearer(t *testing.T, req recorded) {
 func TestPurgePostsTheNameAndRepositoriesAndReadsTheRemovedList(t *testing.T) {
 	host := newStub(t, reply(http.StatusOK, `{"removed":[{"type":"docker","repository":"qits-old","name":"qits/retired-app","versions":["1","2"]}]}`))
 	c := &ArtifactsClient{BaseURL: host.URL() + "/", Tokens: goodTokens}
-	removed, err := c.Purge(context.Background(), "retired-app", []string{"qits-old", "qits-older"})
+	removed, err := c.Purge(context.Background(), "retired-app", "acme", []string{"qits-old", "qits-older"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +35,7 @@ func TestPurgePostsTheNameAndRepositoriesAndReadsTheRemovedList(t *testing.T) {
 	requireBearer(t, req)
 	// The purge path hangs off the base with one slash.
 	if req.Method != http.MethodPost || req.RawPath != "/artifacts/api/applications/retired-app/purge" ||
-		req.Body != `{"repositories":["qits-old","qits-older"]}` || req.Header.Get("Content-Type") != "application/json" {
+		req.Body != `{"project":"acme","repositories":["qits-old","qits-older"]}` || req.Header.Get("Content-Type") != "application/json" {
 		t.Fatalf("request = %+v", req)
 	}
 }
@@ -45,22 +45,22 @@ func TestPurgeAnswers(t *testing.T) {
 	// An empty removed list is an answer, and nil repositories go out as [].
 	host := newStub(t, reply(http.StatusOK, `{"removed":[]}`))
 	c := &ArtifactsClient{BaseURL: host.URL(), Tokens: goodTokens}
-	if removed, err := c.Purge(ctx, "retired-app", nil); err != nil || removed == nil || len(removed) != 0 {
+	if removed, err := c.Purge(ctx, "retired-app", "acme", nil); err != nil || removed == nil || len(removed) != 0 {
 		t.Fatalf("got %v %v", removed, err)
 	}
-	if body := host.only(t).Body; body != `{"repositories":[]}` {
+	if body := host.only(t).Body; body != `{"project":"acme","repositories":[]}` {
 		t.Fatalf("body = %s", body)
 	}
 	host.answer(reply(http.StatusOK, `{}`))
-	if removed, err := c.Purge(ctx, "retired-app", nil); err != nil || removed == nil || len(removed) != 0 {
+	if removed, err := c.Purge(ctx, "retired-app", "acme", nil); err != nil || removed == nil || len(removed) != 0 {
 		t.Fatalf("absent list: %v %v", removed, err)
 	}
 	// A non-2xx names the status and carries the store's detail.
 	host.answer(reply(http.StatusInternalServerError, " the store is down "))
-	_, err := c.Purge(ctx, "retired-app", nil)
+	_, err := c.Purge(ctx, "retired-app", "acme", nil)
 	requireErrContains(t, err, "answered 500", "the store is down")
 	host.answer(reply(http.StatusOK, "not json"))
-	if _, err := c.Purge(ctx, "retired-app", nil); err == nil {
+	if _, err := c.Purge(ctx, "retired-app", "acme", nil); err == nil {
 		t.Fatal("malformed answer")
 	}
 }
@@ -453,7 +453,7 @@ func everyBearerCall() map[string]call {
 	ctx := context.Background()
 	return map[string]call{
 		"Purge": func(b string, tok TokenSource) error {
-			_, err := (&ArtifactsClient{BaseURL: b, Tokens: tok}).Purge(ctx, "a", nil)
+			_, err := (&ArtifactsClient{BaseURL: b, Tokens: tok}).Purge(ctx, "a", "p", nil)
 			return err
 		},
 		"HeldVersion": func(b string, tok TokenSource) error {

@@ -471,7 +471,7 @@ func (h *Handlers) DecommissionApplication(ctx context.Context, call apigen.Deco
 	refused := refusals[apigen.DecommissionApplicationAnswer]{400: apigen.DecommissionApplication400, 404: apigen.DecommissionApplication404, 409: apigen.DecommissionApplication409, 502: apigen.DecommissionApplication502}
 	req, err := call.Body(maxBody)
 	if err != nil {
-		return apigen.DecommissionApplication400(apigen.Message{Message: `the decommission body must be {"repositories":["<repository>",…]} or absent: ` + unreadable(err, `struct { Repositories []string "json:\"repositories\"" }`).Error()}), nil
+		return apigen.DecommissionApplication400(apigen.Message{Message: `the decommission body must be {"project":"<project>","repositories":["<repository>",…]} or absent: ` + unreadable(err, `struct { Project *string "json:\"project\""; Repositories []string "json:\"repositories\"" }`).Error()}), nil
 	}
 	repositories := orZero(req).Repositories
 	// An empty list is a name that got lost on the way. What a decommission deletes is gone for good.
@@ -482,7 +482,7 @@ func (h *Handlers) DecommissionApplication(ctx context.Context, call apigen.Deco
 	if err != nil {
 		return refuse(err, refused)
 	}
-	res, err := h.Deploy.Decommission(ctx, id, repositories, actorStr(ctx))
+	res, err := h.Deploy.Decommission(ctx, id, orZero(req).Project, repositories, actorStr(ctx))
 	if err != nil {
 		return refuse(err, refused)
 	}

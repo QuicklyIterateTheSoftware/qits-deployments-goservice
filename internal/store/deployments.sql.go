@@ -1728,25 +1728,68 @@ func (q *Queries) ListOrphanedOwedReleases(ctx context.Context, acceptedBy *stri
 	return items, nil
 }
 
-const listRepositoryNamesForPackage = `-- name: ListRepositoryNamesForPackage :many
-SELECT DISTINCT repo_name
-FROM pd_owed_release
-WHERE package_name = $1 AND repo_name IS NOT NULL
+const listProjectsOfVersion = `-- name: ListProjectsOfVersion :many
+SELECT DISTINCT r.project_id
+FROM pd_deployment_request r
+LEFT JOIN pd_deployment d ON d.id = r.deployment_id
+WHERE r.application_name = $1 AND r.version = $2
+  AND r.project_id IS NOT NULL
+  AND (NOT $3::bool OR COALESCE(d.container_name, '') <> '')
 `
 
-func (q *Queries) ListRepositoryNamesForPackage(ctx context.Context, packageName *string) ([]*string, error) {
-	rows, err := q.db.Query(ctx, listRepositoryNamesForPackage, packageName)
+type ListProjectsOfVersionParams struct {
+	ApplicationName string
+	Version         string
+	Ran             bool
+}
+
+// The projects that released a version of an application, by id or slug as they were stored. With ran,
+// only by requests whose deployment reached the orchestrator, so not by a refused one.
+func (q *Queries) ListProjectsOfVersion(ctx context.Context, arg ListProjectsOfVersionParams) ([]*string, error) {
+	rows, err := q.db.Query(ctx, listProjectsOfVersion, arg.ApplicationName, arg.Version, arg.Ran)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var items []*string
 	for rows.Next() {
-		var repo_name *string
-		if err := rows.Scan(&repo_name); err != nil {
+		var project_id *string
+		if err := rows.Scan(&project_id); err != nil {
 			return nil, err
 		}
-		items = append(items, repo_name)
+		items = append(items, project_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRepositoryNamesForPackage = `-- name: ListRepositoryNamesForPackage :many
+SELECT DISTINCT repo_name, project_id
+FROM pd_owed_release
+WHERE package_name = $1
+`
+
+type ListRepositoryNamesForPackageRow struct {
+	RepoName  *string
+	ProjectID *string
+}
+
+// Who released a package: each repository with its project, by id or slug as it was stored.
+func (q *Queries) ListRepositoryNamesForPackage(ctx context.Context, packageName *string) ([]ListRepositoryNamesForPackageRow, error) {
+	rows, err := q.db.Query(ctx, listRepositoryNamesForPackage, packageName)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListRepositoryNamesForPackageRow
+	for rows.Next() {
+		var i ListRepositoryNamesForPackageRow
+		if err := rows.Scan(&i.RepoName, &i.ProjectID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

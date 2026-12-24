@@ -285,6 +285,16 @@ WHERE application_name = $1 AND version = $2
 ORDER BY seq DESC
 LIMIT 1;
 
+-- name: ListProjectsOfVersion :many
+-- The projects that released a version of an application, by id or slug as they were stored. With ran,
+-- only by requests whose deployment reached the orchestrator, so not by a refused one.
+SELECT DISTINCT r.project_id
+FROM pd_deployment_request r
+LEFT JOIN pd_deployment d ON d.id = r.deployment_id
+WHERE r.application_name = sqlc.arg(application_name) AND r.version = sqlc.arg(version)
+  AND r.project_id IS NOT NULL
+  AND (NOT sqlc.arg(ran)::bool OR COALESCE(d.container_name, '') <> '');
+
 -- name: ListUnsettledDeploymentRequestsForApp :many
 SELECT id, environment_id
 FROM pd_deployment_request
@@ -409,9 +419,10 @@ SET repo_name = $2,
 WHERE repo_id = $1;
 
 -- name: ListRepositoryNamesForPackage :many
-SELECT DISTINCT repo_name
+-- Who released a package: each repository with its project, by id or slug as it was stored.
+SELECT DISTINCT repo_name, project_id
 FROM pd_owed_release
-WHERE package_name = $1 AND repo_name IS NOT NULL;
+WHERE package_name = $1;
 
 -- name: InsertDecommission :exec
 INSERT INTO pd_decommission (

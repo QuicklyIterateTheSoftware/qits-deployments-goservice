@@ -189,8 +189,14 @@ func TestEveryRouteTakesNames(t *testing.T) {
 		{"POST", "applications/both/decommission", "", 400, "dev, live"},
 		// Only the place that is named is touched: in live the application is deployed.
 		{"POST", "applications/both/decommission?environment=live", "", 409, "still deployed"},
-		{"POST", "applications/both/decommission?environment=dev", "", 200, `"environmentName":"dev"`},
-		{"POST", "applications/retired/decommission?environment=dev", "", 200, `"previousStatus":"DECOMMISSIONED"`},
+		// Its records name no project, so the body has to.
+		{"POST", "applications/both/decommission?environment=dev", "", 409, "with --project"},
+		{"POST", "applications/both/decommission?environment=dev", `{"project":"No Slug"}`, 400, "Invalid project slug"},
+		{"POST", "applications/both/decommission?environment=dev", `{"project":""}`, 400, "Invalid project slug"},
+		{"POST", "applications/both/decommission?environment=dev", `{"project":"` + p.dev + `"}`, 400, "not its id"},
+		{"POST", "applications/both/decommission?environment=dev", `{"project":7}`, 400, "the decommission body must be"},
+		{"POST", "applications/both/decommission?environment=dev", `{"project":"qits"}`, 200, `"environmentName":"dev"`},
+		{"POST", "applications/retired/decommission?environment=dev", `{"project":"qits"}`, 200, `"previousStatus":"DECOMMISSIONED"`},
 		// A name nobody has purges nothing, although the body names a repository.
 		{"POST", "applications/both/decommission?environment=dev", `{"repositories":[]}`, 400, "repositories is empty"},
 		{"POST", "applications/nobody/decommission?environment=dev", `{"repositories":["both"]}`, 404, "nobody"},
@@ -207,7 +213,9 @@ func TestEveryRouteTakesNames(t *testing.T) {
 		// It is deployed in live: its packages are shared by name.
 		{"POST", "applications/live:both/decommission", `{"repositories":["other"]}`, 409, "still deployed"},
 		{"POST", "applications/dev:elsewhere/decommission", `{"repositories":["other"]}`, 409, "in other tiers"},
-		{"POST", "applications/dev:never/decommission", `{"repositories":["other"]}`, 200, `"environmentName":"dev"`},
+		{"POST", "applications/dev:never/decommission", `{"repositories":["other"]}`, 409, "with --project"},
+		{"GET", "applications/never/decommissions?environment=dev", "", 404, ""},
+		{"POST", "applications/dev:never/decommission", `{"project":"qits","repositories":["other"]}`, 200, `"environmentName":"dev"`},
 		{"GET", "applications/never/decommissions?environment=dev", "", 200, `"repositories":["other"]`},
 		{"PATCH", "environments/live", `{"name":"prod"}`, 409, "is in use"},
 		{"PATCH", "environments/dev", `{"name":"prod"}`, 200, p.dev},

@@ -624,7 +624,11 @@ func TestOwedReleaseRenameAndRepositoryLookups(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(names) != 1 || *names[0] != "new-name" {
+	projectsOf := map[string]string{}
+	for _, n := range names {
+		projectsOf[*n.ProjectID] = *n.RepoName
+	}
+	if len(names) != 2 || projectsOf["proj-new"] != "new-name" || projectsOf["kept"] != "new-name" {
 		t.Fatalf("names: %v", names)
 	}
 	// COALESCE keeps an existing project and fills a missing one.
