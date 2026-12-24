@@ -119,6 +119,19 @@ func (d *Directory) Resolve(ctx context.Context, named string) (domain.Project, 
 	return domain.Project{Slug: row.Slug, Environments: row.SupportsEnvironments}, nil
 }
 
+// SlugOf is the slug of the project with this id, or "" when named is not an id, or its project is
+// not known, was deleted or could not be read.
+func (d *Directory) SlugOf(ctx context.Context, named string) string {
+	if named = strings.TrimSpace(named); !store.IsUUID(named) {
+		return ""
+	}
+	project, err := d.Resolve(ctx, named)
+	if err != nil {
+		return ""
+	}
+	return project.Slug
+}
+
 // OfApplication is the project of what is deployed as application in an environment, by the newest
 // of its requests that names one.
 func (d *Directory) OfApplication(ctx context.Context, application, environmentID string) (domain.Project, error) {

@@ -115,3 +115,32 @@ func TestAFailedReadIsNotAnUnknownProject(t *testing.T) {
 		t.Fatal("OfPlaces: no error")
 	}
 }
+
+func TestTheSlugOfAnIDIsGivenOnlyForAProjectThatIsKnown(t *testing.T) {
+	const acme, gone, renamed, unknown = "00000000-0000-4000-8000-00000000000a", "00000000-0000-4000-8000-00000000000b", "00000000-0000-4000-8000-00000000000c", "00000000-0000-4000-8000-00000000000d"
+	pool := openPool(t)
+	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	for i, f := range []eventstream.Frame{
+		{Name: "ProjectCreated", Payload: `{"projectId":"` + acme + `","slug":"acme"}`},
+		{Name: "ProjectCreated", Payload: `{"projectId":"` + gone + `","slug":"gone"}`},
+		{Name: "ProjectDeleted", Payload: `{"projectId":"` + gone + `","slug":"gone"}`},
+		{Name: "ProjectCreated", Payload: `{"projectId":"` + renamed + `","slug":"before"}`},
+		{Name: "ProjectChanged", Payload: `{"projectId":"` + renamed + `","slug":"now"}`},
+	} {
+		f.ID, f.OccurredAt = "s"+string(rune('0'+i)), at.Add(time.Duration(i)*time.Hour)
+		if err := Listener(pool, quiet).Handle(context.Background(), nil, f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d := &Directory{Pool: pool, Slugs: &projectslugs.Slugs{Directory: listing(nil), Log: quiet}}
+	for named, want := range map[string]string{acme: "acme", renamed: "now", gone: "", unknown: "", "acme": "", "": ""} {
+		if got := d.SlugOf(context.Background(), named); got != want {
+			t.Errorf("SlugOf(%q) = %q, want %q", named, got, want)
+		}
+	}
+	pool.Close()
+	if got := d.SlugOf(context.Background(), acme); got != "" {
+		t.Errorf("SlugOf without a database = %q", got)
+	}
+}

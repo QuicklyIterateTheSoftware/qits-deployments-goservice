@@ -947,6 +947,34 @@ func TestRegistration(t *testing.T) {
 			t.Fatal("deployed under the name")
 		}
 	})
+	t.Run("repositories of one name in two projects are each read in their own, by the slug", func(t *testing.T) {
+		const one, two = "00000000-0000-4000-8000-0000000000a1", "00000000-0000-4000-8000-0000000000a2"
+		h := newHarness(t)
+		h.seedProject(one, "one", false)
+		h.seedProject(two, "two", false)
+		h.git.file("1.0.0", specPath, "health_cmd: 'true'\n", "sha")
+		h.git.file("1.0.1", specPath, "health_cmd: 'true'\n", "sha")
+		h.announce(rel{app: "app-one", version: "1.0.0", repo: "id-one", project: one, repoName: "demo"})
+		h.announce(rel{app: "app-two", version: "1.0.1", repo: "id-two", project: two, repoName: "demo"})
+		// A read of what the request stored, which is the project's id.
+		row := h.deployments("app-one")
+		if len(row) != 1 {
+			t.Fatalf("rows %+v", row)
+		}
+		before := len(h.git.seenAddresses())
+		if _, req, _, err := h.e.declaredBy(h.ctx, row[0]); err != nil || deref(req.ProjectID) != one {
+			t.Fatalf("project %q, %v", deref(req.ProjectID), err)
+		}
+		seen := h.git.seenAddresses()
+		if seen[0] != "one/demo" || !slices.Contains(seen, "two/demo") || !slices.Equal(seen[before:], []string{"one/demo"}) {
+			t.Fatalf("addresses %v", seen)
+		}
+		for _, a := range seen {
+			if a != "one/demo" && a != "two/demo" {
+				t.Fatalf("read at %s", a)
+			}
+		}
+	})
 }
 
 func TestEachDeploymentCarriesTheCauseThatProducedIt(t *testing.T) {
