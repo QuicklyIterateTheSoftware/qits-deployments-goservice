@@ -245,6 +245,28 @@ func TestARepositoryDeployingUnderAnotherApplicationNameIsResolvedViaOwedRelease
 	}
 }
 
+// A known fault: the answer has no project, so repositories of one name count as one. It errs on the
+// side of "active": it never hides a deployment, but a repository without any looks deployed.
+func TestRepositoriesOfOneNameInTwoProjectsAreAnsweredAsOne(t *testing.T) {
+	s := newReads(t)
+	e := env(t, s, "act-namesakes")
+	name := "namesake"
+	first, second := ids.New().String(), ids.New().String()
+	live := request(t, s, "first-app", &e, &first, &name, nil, false, true)
+	idle := request(t, s, "second-app", &e, &second, &name, nil, false, true)
+	for id, project := range map[string]string{live: "one", idle: "two"} {
+		if _, err := s.Pool.Exec(context.Background(), `UPDATE pd_deployment_request SET project_id = $2 WHERE id = $1`, id, project); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deploy(t, s, dep{app: "first-app", status: "ACTIVE", envID: &e})
+	deploy(t, s, dep{app: "second-app", status: "DECOMMISSIONED", envID: &e})
+	got := active(t, s, name)
+	if !got.Active || len(got.Applications) != 1 || got.Applications[0].ApplicationName != "first-app" {
+		t.Fatalf("got %+v", got)
+	}
+}
+
 func TestRepositoryActiveDatabaseErrorsSurface(t *testing.T) {
 	ctx := context.Background()
 	_, err := closedReads(t).GetRepositoryActiveDeployments(ctx, "repo")
