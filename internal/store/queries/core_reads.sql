@@ -96,7 +96,7 @@ FROM pd_deployment_request
 WHERE repo_name = $1 OR repo_id = $1 OR repo_id = ANY($2::text[]);
 
 -- name: ListPendingRequestsForRepo :many
-SELECT r.id, r.application_name, r.environment_id, r.deploy_hold, r.gate_settled_at, r.deployment_id, r.seq
+SELECT r.id, r.application_name, r.environment_id, r.deploy_hold, r.gate_settled_at, r.deployment_id, r.seq, r.project_id
 FROM pd_deployment_request r
 WHERE (r.repo_name = $1 OR r.repo_id = $1 OR r.repo_id = ANY($2::text[]) OR r.application_name = ANY($3::text[]))
   AND (
@@ -107,6 +107,13 @@ WHERE (r.repo_name = $1 OR r.repo_id = $1 OR r.repo_id = ANY($2::text[]) OR r.ap
     )
   )
 ORDER BY r.seq DESC;
+
+-- name: ListRequestProjectsOfApplications :many
+-- What the requests of these applications say about the project of a deployment: by its id and, for a
+-- redeploy or a rollback, which has no request of its own, by its version.
+SELECT DISTINCT application_name, version, deployment_id, project_id
+FROM pd_deployment_request
+WHERE application_name = ANY($1::text[]);
 
 -- name: ListLatestDecommissions :many
 SELECT application_name, environment_id, max(decommissioned_at)::timestamptz AS decommissioned_at

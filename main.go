@@ -232,6 +232,7 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 		OwedSweepEvery: cfg.OwedSweepInterval, HoldSweepEvery: cfg.HoldSweepInterval,
 		DropSweepEvery: cfg.DatabaseDropSweepInterval, Log: log,
 	})
+	readsSvc.Projects = engine.ProjectDirectory
 
 	// Wire cross-service rollout callbacks.
 	settingsSvc.Driver = engine

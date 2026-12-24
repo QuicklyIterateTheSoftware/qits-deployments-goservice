@@ -23,6 +23,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/egress"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/endpoints"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/hostclaims"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/projects"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/reads"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/settings"
@@ -202,7 +203,7 @@ func newHarness(t *testing.T, pool *db.Pool, validator *auth.Validator, disableA
 		DisableAuth:  disableAuth,
 		Topology:     &topology.Service{Pool: pool},
 		Settings:     &settings.Service{Pool: pool},
-		Reads:        &reads.Service{Pool: pool},
+		Reads:        &reads.Service{Pool: pool, Projects: &projects.Directory{Pool: pool}},
 		HostChecker:  hosts,
 		SplitChecker: split,
 		Deploy:       deploy.NewEngine(&deploy.Engine{Pool: pool, Endpoints: endpointsSvc, PlatformDomain: "example.test"}),

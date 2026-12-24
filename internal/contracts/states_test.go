@@ -207,6 +207,7 @@ func newStateBackend(t testing.TB, validator *auth.Validator) *stateBackend {
 		PlatformDomain: "wohlben.eu",
 	})
 	settingsSvc.Driver = eng
+	readsSvc.Projects = eng.ProjectDirectory
 
 	handlers := &api.Handlers{
 		Validator:    validator,
