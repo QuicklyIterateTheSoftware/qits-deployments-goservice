@@ -38,6 +38,37 @@ people then choose when the release deploys, to coordinate it with other work:
 `qits deployments requests approve`, or `decline`. It is not a review; that happens on the release
 request.
 
+### Starting by itself
+
+A held deployment can wait for one thing and then start by itself (qits-5209):
+
+```bash
+qits deployments requests auto-resolve --request <id> --when-request qits-ci-rr-141       # is FINALIZED
+qits deployments requests auto-resolve --request <id> --when-toggle new-ui --value true   # has this value
+qits deployments requests auto-resolve off --request <id>
+```
+
+- It blocks nothing: `approve` and `decline` work as before. Setting it again replaces it.
+- A release request that was replaced is followed to its successor. One that was withdrawn, or a toggle
+  that is gone, can never be met: the deployment stays held, and an issue says why.
+- A toggle is read as "everybody else". USER rules do not apply, STATIC and TIME rules do.
+- Deployments that would wait for each other are refused with a 409 that says how.
+- Nothing is polled. The durable listener `pd-auto-resolve` hears `ReleaseRequestStateChanged` and
+  `ToggleChanged`, and what the event names is then read from its owner. Every criterion is read once at
+  the start of the service, and again with growing pauses after a read that failed. `pd-auto-resolve` is one
+  of the six durable listeners: five in `internal/bus`, and the one of the public certificate. Its name is
+  stored; never change it.
+- qits-toggles is found at `QITS_DEPLOYMENTS_TOGGLES_URL`, or without it at `https://toggles.qits.<QITS_DOMAIN>`.
+- `GET /deployments/api/claims/toggles` lists the toggles that are waited for, so that none of them is
+  retired.
+- The check for deployments that wait for each other relies on a single instance of this service
+  (`update_order: stop-first`).
+
+**Rolling this service back** to a version that does not know this: look at the held deployments that wait
+first. They stay held and no longer start by themselves. Their issues are filed again within minutes, and
+starting them by hand works. What they wait for is kept: once this version or a newer one runs again, it is
+read again, and what was met meanwhile starts.
+
 ## Retired applications
 
 `qits deployments retire` stops an application; its repository stays and goes on releasing. A release
