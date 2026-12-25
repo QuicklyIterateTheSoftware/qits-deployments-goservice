@@ -8,6 +8,21 @@ import (
 	"time"
 )
 
+type PdAutoResolve struct {
+	RequestID      string
+	Revision       string
+	ReleaseRequest *string
+	Follows        *string
+	Toggle         *string
+	ToggleValue    *bool
+	State          string
+	Detail         *string
+	SetBy          string
+	SetAt          time.Time
+	EndedAt        *time.Time
+	Issue          *string
+}
+
 type PdDecommission struct {
 	ID               string
 	ApplicationName  string

@@ -1318,6 +1318,8 @@ SELECT id, causation_id, application_name, version, environment_id,
        hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id
 FROM pd_deployment_request
 WHERE deploy_hold AND gate_settled_at IS NULL AND quality_gate <> 'MET' AND hold_issue IS NULL
+  -- one that starts by itself needs nobody
+  AND NOT EXISTS (SELECT 1 FROM pd_auto_resolve a WHERE a.request_id = pd_deployment_request.id AND a.state = 'WAITING')
 ORDER BY seq ASC
 `
 

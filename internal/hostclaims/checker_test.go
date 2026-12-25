@@ -435,7 +435,7 @@ func TestCheckAHostIsComparedWithinItsProject(t *testing.T) {
 	p := newPreflight(t)
 	ctx := context.Background()
 	q := store.New(p.pool)
-	if _, err := p.pool.Exec(ctx, "TRUNCATE pd_project, pd_deployment, pd_deployment_request"); err != nil {
+	if _, err := p.pool.Exec(ctx, "TRUNCATE pd_project, pd_deployment, pd_deployment_request, pd_auto_resolve"); err != nil {
 		t.Fatal(err)
 	}
 	at := time.Now().UTC()

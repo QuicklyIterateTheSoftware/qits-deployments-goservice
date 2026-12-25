@@ -92,7 +92,7 @@ func start(t *testing.T) *fixture {
 	if _, err := db.Migrate(ctx, pool, migrations.FS, db.MigrateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, "TRUNCATE pd_owed_release, pd_deployment_request"); err != nil {
+	if _, err := pool.Exec(ctx, "TRUNCATE pd_owed_release, pd_deployment_request, pd_auto_resolve"); err != nil {
 		t.Fatal(err)
 	}
 	h := &host{names: map[string]map[string]string{}}

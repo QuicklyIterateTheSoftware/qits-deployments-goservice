@@ -291,7 +291,7 @@ func TestTheFileChangesNothingOfTheDeployedService(t *testing.T) {
 		got = append(got, h.withoutIDs("one"))
 		if entries == "" {
 			// The same first deployment again, in the same environment.
-			if _, err := h.pool.Exec(h.ctx, "TRUNCATE pd_deployment, pd_deployment_request, pd_deployment_access"); err != nil {
+			if _, err := h.pool.Exec(h.ctx, "TRUNCATE pd_deployment, pd_deployment_request, pd_auto_resolve, pd_deployment_access"); err != nil {
 				t.Fatal(err)
 			}
 			h.docker.Answer([]string{"service", "rm", "dev-one"})

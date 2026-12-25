@@ -199,10 +199,24 @@ func TestEveryQueryFailsOnAClosedPool(t *testing.T) {
 			_, e := q.MarkRetiredResourcesForDrop(ctx, MarkRetiredResourcesForDropParams{})
 			return e
 		},
+		// auto_resolve
+		"SetAutoResolve":          func() error { return q.SetAutoResolve(ctx, SetAutoResolveParams{}) },
+		"DeleteAutoResolve":       func() error { return q.DeleteAutoResolve(ctx, "") },
+		"ListAutoResolves":        func() error { _, e := q.ListAutoResolves(ctx, nil); return e },
+		"GetWaitingAutoResolve":   func() error { _, e := q.GetWaitingAutoResolve(ctx, ""); return e },
+		"ListWaitingAutoResolves": func() error { _, e := q.ListWaitingAutoResolves(ctx, ListWaitingAutoResolvesParams{}); return e },
+		"MeetAutoResolve":         func() error { _, e := q.MeetAutoResolve(ctx, MeetAutoResolveParams{}); return e },
+		"EndAutoResolve":          func() error { _, e := q.EndAutoResolve(ctx, EndAutoResolveParams{}); return e },
+		"NoteAutoResolve":         func() error { return q.NoteAutoResolve(ctx, NoteAutoResolveParams{}) },
+		"ExplainAutoResolve":      func() error { return q.ExplainAutoResolve(ctx, ExplainAutoResolveParams{}) },
+		"ListHeldReleaseRequests": func() error { _, e := q.ListHeldReleaseRequests(ctx); return e },
+		"ListToggleWaits":         func() error { _, e := q.ListToggleWaits(ctx); return e },
+		"ForgetHoldIssue":         func() error { return q.ForgetHoldIssue(ctx, ForgetHoldIssueParams{}) },
+		"SetAutoResolveIssue":     func() error { return q.SetAutoResolveIssue(ctx, SetAutoResolveIssueParams{}) },
 		"UnmarkLiveResourceDrops": func() error { _, e := q.UnmarkLiveResourceDrops(ctx); return e },
 	}
-	if len(calls) != 132 {
-		t.Fatalf("expected one entry per generated method (132), have %d", len(calls))
+	if len(calls) != 145 {
+		t.Fatalf("expected one entry per generated method (145), have %d", len(calls))
 	}
 	for name, call := range calls {
 		if err := call(); err == nil {
