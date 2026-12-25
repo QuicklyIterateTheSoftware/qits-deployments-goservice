@@ -915,7 +915,7 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 		envID := seedEnv("dev", true)
 		id := ids.New().String()
 		if err := q.UpsertEndpoint(ctx, store.UpsertEndpointParams{ID: id, EnvironmentID: envID, ProjectSlug: "contract", ApplicationName: "contract-app",
-			Kind: "port", Target: "27812/udp", Cookies: []string{}, DeclaredAt: now, Access: "open"}); err != nil {
+			Kind: "port", Target: "27812/udp", Cookies: []string{}, DeclaredAt: now, Access: "open", Refused: refusedByPerson("27812/udp", now)}); err != nil {
 			t.Fatal(err)
 		}
 		if err := q.DecideEndpoint(ctx, store.DecideEndpointParams{EndpointID: id, Approved: false, DecidedBy: "a-person", DecidedAt: now}); err != nil {
@@ -927,11 +927,15 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 		envID := seedEnv("dev", true)
 		for _, target := range []string{"/closed", "/down", "/join"} {
 			id := ids.New().String()
+			var refused *string
+			if target == "/closed" {
+				refused = refusedByPerson(target, now)
+			}
 			if err := q.UpsertEndpoint(ctx, store.UpsertEndpointParams{ID: id, EnvironmentID: envID, ProjectSlug: "contract", ApplicationName: "contract-app",
-				Kind: "https", Target: target, Cookies: []string{}, Deployed: true, DeclaredAt: now, Access: "open"}); err != nil {
+				Kind: "https", Target: target, Cookies: []string{}, Deployed: true, DeclaredAt: now, Access: "open", Refused: refused}); err != nil {
 				t.Fatal(err)
 			}
-			if target == "/closed" {
+			if refused != nil {
 				if err := q.DecideEndpoint(ctx, store.DecideEndpointParams{EndpointID: id, Approved: false, DecidedBy: "a-person", DecidedAt: now}); err != nil {
 					t.Fatal(err)
 				}
@@ -967,4 +971,12 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 
 	t.Fatalf("unknown provider state %q", state)
 	return nil, false
+}
+
+// refusedByPerson is what endpoints.Service stores on an endpoint when a person refuses it. A state
+// without it answers a second refusal, which changes nothing, with no reason (qits-5273): a recording
+// that approves first does not show that.
+func refusedByPerson(target string, at time.Time) *string {
+	why := fmt.Sprintf("%s was refused by a-person at %s", target, at.UTC().Format(time.RFC3339))
+	return &why
 }
