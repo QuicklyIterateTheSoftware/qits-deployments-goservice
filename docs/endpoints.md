@@ -191,8 +191,8 @@ to five until it is deployed.
   qits-observability, for which the desk is asked to file a second ticket.
 - Two services whose credentials state one path are a conflict, which the ingress reports (`conflicts` in
   `-o json`; none from an ingress that is too old for it). The first one keeps the path. The gauge
-  `qits.public.edge.paths.conflicting` counts the conflicts, and the rule `public-path-conflict` opens a
-  ticket at once. The log has a WARN when one begins and a line when it is over.
+  `qits.public.edge.paths.conflicting` counts those that last for three minutes, since a renamed service
+  runs beside its predecessor for a moment, and the rule `public-path-conflict` opens a ticket. The log has a WARN when one begins and a line when it is over.
 - While the ingress cannot be asked, the gauges of the paths have no value, and an open ticket on them
   closes. An ingress that gives no answer for three minutes has an alarm of its own: the gauge
   `qits.public.edge.silent` and the rule `public-edge-silent`.

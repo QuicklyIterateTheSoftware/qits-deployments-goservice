@@ -32,7 +32,8 @@ const (
 	pollUnsupported = 5 * time.Minute
 	pollWithin      = 45 * time.Second
 
-	// downGrace is how long a path may be down before the alarm: a restart takes less.
+	// downGrace is how long a path may be down, or claimed by two services, before the alarm: a restart
+	// takes less.
 	downGrace = 3 * time.Minute
 	// tableGrace is what a changed table needs until the ingress has it: publicingress waits up to 5
 	// minutes for further changes, and then deploys it.
@@ -261,11 +262,17 @@ func (c conflict) url() string { return row{key: key{host: c.Host, path: c.Path}
 
 func application(principal string) string { return strings.TrimPrefix(principal, "application:") }
 
-// conflicting counts the conflicts. It is not known while the ingress cannot be asked.
+// conflicting counts the conflicts that last: a service that is renamed runs beside its predecessor for a
+// moment, and both have its paths. It is not known while the ingress cannot be asked.
 func (s *Service) conflicting() (n int64, known bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return int64(len(s.conflicts)), s.state == apigen.PublicEdgeStateOk
+	for _, c := range s.conflicts {
+		if s.time().Sub(c.Since) >= downGrace {
+			n++
+		}
+	}
+	return n, s.state == apigen.PublicEdgeStateOk
 }
 
 // watch keeps since when each difference lasts, and raises the alarm once for each that lasts too long.

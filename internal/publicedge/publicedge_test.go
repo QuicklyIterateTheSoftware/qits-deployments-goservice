@@ -396,14 +396,16 @@ func TestAConflictIsCountedAndSaidOnce(t *testing.T) {
 		return conflict{Host: edgeHost, Path: "/join", Holder: "application:nodes-control", Claimant: "application:" + claimant, Since: since}
 	}
 	b.conflicts = []conflict{of("a"), of("b")}
-	b.polls(10 * time.Minute)
+	b.polls(2 * time.Minute)
+	wants(0, 2, 0) // a renamed service runs beside its predecessor
+	b.polls(8 * time.Minute)
 	wants(2, 2, 0)
 	if got := b.answer().Conflicts; len(got) != 2 || got[0].URL != "https://nodes.public.example.org:8443/join" || got[0].Holder != "nodes-control" || got[0].Claimant != "a" || !got[0].Since.Equal(since) {
 		t.Errorf("%+v", got)
 	}
 	since = b.now // the ingress is deployed again
 	b.conflicts = []conflict{of("a"), of("b")}
-	b.polls(time.Minute)
+	b.polls(3 * time.Minute)
 	wants(2, 2, 0)
 
 	b.fails = errors.New("no route")
