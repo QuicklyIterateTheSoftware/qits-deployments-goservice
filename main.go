@@ -47,6 +47,7 @@ import (
 	"qits.wohlben.eu/qits-integrations-golib/telemetry"
 	"qits.wohlben.eu/qits-integrations-golib/tlscert"
 	"qits.wohlben.eu/qits-integrations-golib/tlsserve"
+	"qits.wohlben.eu/qits-integrations-golib/toggles"
 )
 
 // Publisher names this service on every event it publishes.
@@ -166,6 +167,10 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 	certsClient := &peers.CertificatesClient{PublicCertURL: cfg.CertificatesURL, Tokens: tokens, HTTP: httpClient}
 	projectsClient := &peers.ProjectsClient{BaseURL: cfg.ProjectsURL, Tokens: tokens, HTTP: httpClient}
 	releaseClient := &peers.ReleaseClient{BaseURL: cfg.ReleaseURL, Tokens: tokens, HTTP: httpClient}
+	toggleValues, err := toggleReader(cfg, tokens)
+	if err != nil {
+		log.Warn("no toggle can be read, so a deployment that waits for one stays held", "error", err)
+	}
 	idpBaseURL, idpClientID, idpClientSecret := idpPair(cfg)
 	idpClient := &peers.IdpServiceClient{
 		BaseURL:      idpBaseURL + "/api/service-clients",
@@ -228,7 +233,7 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 		Topology: topoSvc, Settings: settingsSvc, HostClaims: hostChecker, SplitCheck: splitChecker,
 		Resources: resProv, DBDrops: dbDropsSvc, Egress: egressSvc, PublicClaims: publicSvc, Endpoints: endpointsSvc, PublicIngress: publicIngress,
 		Certs: certMgr, Announcer: announcer, GitHost: githostClient, Artifacts: artifactsClient,
-		Projects: projectsClient, Release: releaseClient, PlatformDomain: cfg.Domain,
+		Projects: projectsClient, Release: releaseClient, Toggles: toggleValues, PlatformDomain: cfg.Domain,
 		ImageRepository: cfg.ImageRepository, PullRetryDelays: cfg.PullRetryDelays, ObserveEvery: cfg.ObserveInterval,
 		OwedSweepEvery: cfg.OwedSweepInterval, HoldSweepEvery: cfg.HoldSweepInterval,
 		DropSweepEvery: cfg.DatabaseDropSweepInterval, Log: log,
@@ -245,8 +250,8 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 	publicIngress.QueueRedeploy = engine.QueueRedeployLive
 	certMgr.QueueRedeploy = engine.QueueRedeployLive
 
-	// Build eventstream bus with TLS cert listener + 4 durable listeners.
-	listeners := bus.Subscribers(pool, engine, repositoryNames, certMgr, telemetry.Logger("subscribers"))
+	// Build eventstream bus with TLS cert listener + 5 durable listeners.
+	listeners := bus.Subscribers(pool, engine, repositoryNames, certMgr, engine.AutoResolve, telemetry.Logger("subscribers"))
 	if certHolder != nil {
 		listeners = append(listeners, certificate.Listener(certHolder))
 	}
@@ -335,6 +340,21 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 		engine.WaitStopped(10 * time.Second)
 	}
 	return err
+}
+
+// toggleReader reads the toggles that held deployments wait for. It keeps no answer: each read has to
+// see the value of now. Without qits-toggles' address the service runs all the same.
+func toggleReader(cfg config.Config, tokens toggles.TokenSource) (deploy.ToggleReader, error) {
+	if cfg.TogglesURL == "" {
+		return nil, errors.New("neither QITS_DEPLOYMENTS_TOGGLES_URL nor QITS_DOMAIN is set")
+	}
+	client, err := toggles.New(toggles.Options{
+		URL: cfg.TogglesURL, Tokens: tokens, HTTP: httpx.NewClient(nil), CacheFor: -1, AllowedHosts: []string{cfg.TogglesURL},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &peers.Toggles{Client: client}, nil
 }
 
 // idpPair is the idp's service-clients base (QITS_RESOURCE_IDP_URL, else the platform domain's idp)

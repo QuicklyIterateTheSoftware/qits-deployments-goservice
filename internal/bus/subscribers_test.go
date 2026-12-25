@@ -50,9 +50,9 @@ func listener(t *testing.T, ls []eventstream.Listener, consumer string) eventstr
 	return eventstream.Listener{}
 }
 
-func TestSubscribersAreTheFourDurableConsumers(t *testing.T) {
-	ls := Subscribers(nil, nil, nil, nil, nil) // nil logger defaults
-	if len(ls) != 4 {
+func TestSubscribersAreTheFiveDurableConsumers(t *testing.T) {
+	ls := Subscribers(nil, nil, nil, nil, nil, nil) // nil logger defaults
+	if len(ls) != 5 {
 		t.Fatalf("listeners = %d", len(ls))
 	}
 	// pd-software-released starts at the head: an epoch replay would redeploy the release history.
@@ -74,14 +74,18 @@ func TestSubscribersAreTheFourDurableConsumers(t *testing.T) {
 	if !slices.Equal(cert.Names, []string{"CertificateIssued", "CertificateExpiring"}) || cert.ReplayFromEpoch {
 		t.Fatalf("certificate rollout: %+v", cert)
 	}
-	if ConsumerSoftwareReleased != "pd-software-released" || ConsumerRepositoryRenamed != "pd-repository-rename" || ConsumerCertificateRollout != "pd-certificate-rollout" {
+	auto := listener(t, ls, ConsumerAutoResolve)
+	if !slices.Equal(auto.Names, []string{"ReleaseRequestStateChanged", "ToggleChanged"}) || auto.ReplayFromEpoch {
+		t.Fatalf("auto-resolve: %+v", auto)
+	}
+	if ConsumerAutoResolve != "pd-auto-resolve" || ConsumerSoftwareReleased != "pd-software-released" || ConsumerRepositoryRenamed != "pd-repository-rename" || ConsumerCertificateRollout != "pd-certificate-rollout" {
 		t.Fatal("consumer ids are storage and must not drift")
 	}
 }
 
 // Ported from PdBusReleaseIntakeTest.onlyDockerArtifactsAreEvenLookedAt.
 func TestOnlyDockerReleasesAreSelected(t *testing.T) {
-	l := listener(t, Subscribers(nil, nil, nil, nil, quiet), ConsumerSoftwareReleased)
+	l := listener(t, Subscribers(nil, nil, nil, nil, nil, quiet), ConsumerSoftwareReleased)
 	frame := func(payload string) eventstream.Frame {
 		return eventstream.Frame{ID: "e-1", Name: "SoftwareRelease", Payload: payload}
 	}
@@ -104,7 +108,7 @@ func TestOnlyDockerReleasesAreSelected(t *testing.T) {
 func TestADockerReleaseIsHandedToTheReceiverDecoded(t *testing.T) {
 	ctx := context.Background()
 	rec := &fakeReleases{}
-	l := listener(t, Subscribers(nil, rec, nil, nil, quiet), ConsumerSoftwareReleased)
+	l := listener(t, Subscribers(nil, rec, nil, nil, nil, quiet), ConsumerSoftwareReleased)
 
 	err := l.Handle(ctx, nil, eventstream.Frame{ID: "e-1", Name: "SoftwareRelease", Payload: `{"repoId":"6d0c2b1e-3a44-4b0e-9a5b-2b1c0d9e4f88",` +
 		`"projectId":"qits","repoName":"bus-named-repo","version":"2026.903.113443","packageType":"docker",` +
@@ -139,7 +143,7 @@ func TestADockerReleaseIsHandedToTheReceiverDecoded(t *testing.T) {
 func TestReleaseHandlerSwallowsAnUnreadablePayloadAndPassesReceiverErrors(t *testing.T) {
 	ctx := context.Background()
 	rec := &fakeReleases{}
-	l := listener(t, Subscribers(nil, rec, nil, nil, quiet), ConsumerSoftwareReleased)
+	l := listener(t, Subscribers(nil, rec, nil, nil, nil, quiet), ConsumerSoftwareReleased)
 
 	// A throw would leave the poison event owed forever.
 	if err := l.Handle(ctx, nil, eventstream.Frame{ID: "poison", Payload: "not json"}); err != nil {
@@ -155,7 +159,7 @@ func TestReleaseHandlerSwallowsAnUnreadablePayloadAndPassesReceiverErrors(t *tes
 	}
 
 	// No receiver wired: nothing to do.
-	none := listener(t, Subscribers(nil, nil, nil, nil, quiet), ConsumerSoftwareReleased)
+	none := listener(t, Subscribers(nil, nil, nil, nil, nil, quiet), ConsumerSoftwareReleased)
 	if err := none.Handle(ctx, nil, eventstream.Frame{ID: "e-4", Payload: `{"packageType":"docker"}`}); err != nil {
 		t.Fatal(err)
 	}
@@ -177,7 +181,7 @@ func (f *fakeNames) Renamed(_ context.Context, project, repoID string) error {
 // failed is not.
 func TestARenameNamesItsRepository(t *testing.T) {
 	names := &fakeNames{}
-	l := listener(t, Subscribers(nil, nil, names, nil, quiet), ConsumerRepositoryRenamed)
+	l := listener(t, Subscribers(nil, nil, names, nil, nil, quiet), ConsumerRepositoryRenamed)
 	hear := func(payload string) error {
 		return l.Handle(context.Background(), nil, eventstream.Frame{ID: "e", Name: "RepositoryRenamed", Payload: payload})
 	}
@@ -225,7 +229,7 @@ func TestCertificateEventsAreRoutedByName(t *testing.T) {
 		QueueRedeploy: func(context.Context, string, string, string) error { return nil },
 		Log:           quiet,
 	}
-	l := listener(t, Subscribers(nil, nil, nil, mgr, quiet), ConsumerCertificateRollout)
+	l := listener(t, Subscribers(nil, nil, nil, mgr, nil, quiet), ConsumerCertificateRollout)
 
 	// Issued: a real serial reaches the rollout, which lists the swarm services.
 	if err := l.Handle(ctx, nil, eventstream.Frame{Name: "CertificateIssued", Payload: `{"kind":"public","serial":"0a1b"}`}); err != nil {
@@ -266,8 +270,58 @@ func TestCertificateEventsAreRoutedByName(t *testing.T) {
 	}
 
 	// No manager wired: nothing to do.
-	none := listener(t, Subscribers(nil, nil, nil, nil, quiet), ConsumerCertificateRollout)
+	none := listener(t, Subscribers(nil, nil, nil, nil, nil, quiet), ConsumerCertificateRollout)
 	if err := none.Handle(ctx, nil, eventstream.Frame{Name: "CertificateIssued", Payload: `{"serial":"0a1b"}`}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type fakeCriteria struct {
+	got []string
+	err error
+}
+
+func (f *fakeCriteria) ReleaseRequestChanged(_ context.Context, id string) error {
+	f.got = append(f.got, "request "+id)
+	return f.err
+}
+
+func (f *fakeCriteria) ToggleChanged(_ context.Context, slug string) error {
+	f.got = append(f.got, "toggle "+slug)
+	return f.err
+}
+
+func TestWhatHeldDeploymentsWaitForIsHandedOn(t *testing.T) {
+	ctx := context.Background()
+	rec := &fakeCriteria{}
+	l := listener(t, Subscribers(nil, nil, nil, nil, rec, quiet), ConsumerAutoResolve)
+	frame := func(name, payload string) eventstream.Frame {
+		return eventstream.Frame{ID: "e-1", Name: name, Payload: payload}
+	}
+	for _, f := range []eventstream.Frame{
+		frame("ReleaseRequestStateChanged", `{"releaseRequestId":"1","releaseRequestQualifiedId":"qits-rr-7","state":"FINALIZED","previousState":"RELEASED"}`),
+		frame("ToggleChanged", `{"slug":"new-ui","version":3,"change":"RULES","changedAt":"2026-12-25T10:00:00Z"}`),
+		frame("ToggleChanged", `{"slug":"old-ui","version":null,"change":"DELETED","changedAt":"2026-12-25T10:00:00Z"}`),
+		// These name nothing, and must not stop the events behind them.
+		frame("ReleaseRequestStateChanged", `{}`),
+		frame("ToggleChanged", `{}`),
+		frame("ReleaseRequestStateChanged", `no json`),
+		frame("ToggleChanged", `no json`),
+	} {
+		if err := l.Handle(ctx, nil, f); err != nil {
+			t.Fatalf("%s: %v", f.Payload, err)
+		}
+	}
+	if !slices.Equal(rec.got, []string{"request qits-rr-7", "toggle new-ui", "toggle old-ui"}) {
+		t.Fatalf("handed on %v", rec.got)
+	}
+	// The database's error is returned, so that the event comes again.
+	rec.err = errors.New("the database is away")
+	if err := l.Handle(ctx, nil, frame("ToggleChanged", `{"slug":"new-ui"}`)); !errors.Is(err, rec.err) {
+		t.Fatal(err)
+	}
+	none := listener(t, Subscribers(nil, nil, nil, nil, nil, quiet), ConsumerAutoResolve)
+	if err := none.Handle(ctx, nil, frame("ToggleChanged", `{"slug":"new-ui"}`)); err != nil {
 		t.Fatal(err)
 	}
 }

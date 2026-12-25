@@ -20,6 +20,7 @@ const (
 	ConsumerSoftwareReleased   = "pd-software-released"
 	ConsumerRepositoryRenamed  = "pd-repository-rename"
 	ConsumerCertificateRollout = "pd-certificate-rollout"
+	ConsumerAutoResolve        = "pd-auto-resolve"
 )
 
 // ReleaseReceiver receives SoftwareRelease events from the bus when Go is active.
@@ -52,12 +53,31 @@ type RepositoryNames interface {
 	Renamed(ctx context.Context, project, repoID string) error
 }
 
-// Subscribers constructs the 4 durable eventstream listeners.
+// ReleaseRequestStateChangedPayload is what is read of qits-release's event: which request it is. Its
+// state is asked for.
+type ReleaseRequestStateChangedPayload struct {
+	QualifiedID string `json:"releaseRequestQualifiedId"`
+}
+
+// ToggleChangedPayload is what is read of qits-toggles' event: which toggle it is. Its value is asked for.
+type ToggleChangedPayload struct {
+	Slug string `json:"slug"`
+}
+
+// CriteriaReceiver is told what may have changed of the things that held deployments wait for
+// (qits-5209). It only plans to look, so its error is the database's, and the event comes again.
+type CriteriaReceiver interface {
+	ReleaseRequestChanged(ctx context.Context, qualifiedID string) error
+	ToggleChanged(ctx context.Context, slug string) error
+}
+
+// Subscribers constructs the 5 durable eventstream listeners.
 func Subscribers(
 	pool *db.Pool,
 	releases ReleaseReceiver,
 	names RepositoryNames,
 	certMgr *certs.Manager,
+	criteria CriteriaReceiver,
 	log *slog.Logger,
 ) []eventstream.Listener {
 	if log == nil {
@@ -120,6 +140,35 @@ func Subscribers(
 					if json.Unmarshal([]byte(f.Payload), &p) == nil {
 						certMgr.OnExpiring(ctx, p)
 					}
+				}
+				return nil
+			},
+		},
+		{
+			// A new consumer starts at the head. It misses nothing: there is no criterion yet, and each
+			// start of the service reads them all.
+			ConsumerID:      ConsumerAutoResolve,
+			Names:           []string{"ReleaseRequestStateChanged", "ToggleChanged"},
+			ReplayFromEpoch: false,
+			Handle: func(ctx context.Context, _ pgx.Tx, f eventstream.Frame) error {
+				if criteria == nil {
+					return nil
+				}
+				var err error
+				switch f.Name {
+				case "ReleaseRequestStateChanged":
+					var p ReleaseRequestStateChangedPayload
+					if err = json.Unmarshal([]byte(f.Payload), &p); err == nil && p.QualifiedID != "" {
+						return criteria.ReleaseRequestChanged(ctx, p.QualifiedID)
+					}
+				case "ToggleChanged":
+					var p ToggleChangedPayload
+					if err = json.Unmarshal([]byte(f.Payload), &p); err == nil && p.Slug != "" {
+						return criteria.ToggleChanged(ctx, p.Slug)
+					}
+				}
+				if err != nil {
+					log.Warn("ignoring malformed "+f.Name+" payload", "eventId", f.ID, "error", err)
 				}
 				return nil
 			},
