@@ -43,6 +43,24 @@ type message struct {
 type status struct {
 	StartedAt time.Time    `json:"startedAt"`
 	Paths     []pathStatus `json:"paths"`
+	// Conflicts is missing in the answer of an ingress from before qits-5263.
+	Conflicts []conflict `json:"conflicts"`
+}
+
+// conflict is a path that one service holds and that another one, whose certificate states it too,
+// asks for in vain.
+type conflict struct {
+	Host     string    `json:"host"`
+	Path     string    `json:"path"`
+	Holder   string    `json:"holder"`
+	Claimant string    `json:"claimant"`
+	Since    time.Time `json:"since"`
+}
+
+// between is c without its time, which another start of the ingress begins again.
+func (c conflict) between() conflict {
+	c.Since = time.Time{}
+	return c
 }
 
 type pathStatus struct {

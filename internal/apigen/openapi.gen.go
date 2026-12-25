@@ -203,6 +203,19 @@ type PublicEdge struct {
 	Port int32 `json:"port"`
 	// Sorted by host, path and application
 	Paths []PublicEdgePath `json:"paths"`
+	// Paths that two services of one project claim, by the last good answer. Always empty while
+	// the ingress is too old to say so
+	Conflicts []PublicEdgeConflict `json:"conflicts"`
+}
+
+// PublicEdgeConflict is the document's schema.
+type PublicEdgeConflict struct {
+	URL string `json:"url"`
+	// The application that has the path
+	Holder string `json:"holder"`
+	// The application that gets it once the holder is gone
+	Claimant string    `json:"claimant"`
+	Since    time.Time `json:"since"`
 }
 
 // PublicEdgePathDifference: down: expected and not live. undeclared: live and not expected.

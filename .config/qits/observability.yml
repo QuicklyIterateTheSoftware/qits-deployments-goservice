@@ -29,7 +29,17 @@ rules:
     window: 20m
     crit: 0
 
-  # The other two have no value while the ingress gives no answer, so this one speaks for all its paths.
+  # Two services of one project claim the same path (qits-5263): the first one keeps it. Unlike the paths
+  # above there is no grace period: the ingress says so as long as the other one asks. The window is for a
+  # restart of this service or of the ingress, after which the other one has to ask again.
+  - id: public-path-conflict
+    description: "Two services claim one public path. See `qits deployments public-edge show -o json`"
+    metric: qits.public.edge.paths.conflicting
+    aggregation: max
+    window: 10m
+    crit: 0
+
+  # The others have no value while the ingress gives no answer, so this one speaks for all its paths.
   - id: public-edge-silent
     description: "The public ingress gives no answer. See `qits deployments public-edge show`"
     metric: qits.public.edge.silent

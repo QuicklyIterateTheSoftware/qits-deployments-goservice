@@ -22,14 +22,15 @@ import (
 // bench is the service with a clock, declared endpoints and an ingress that a test sets.
 type bench struct {
 	*testing.T
-	s        *Service
-	now      time.Time
-	started  time.Time
-	paths    []pathStatus
-	declared []endpoints.Shown
-	fails    error
-	absent   bool
-	log      bytes.Buffer
+	s         *Service
+	now       time.Time
+	started   time.Time
+	paths     []pathStatus
+	conflicts []conflict
+	declared  []endpoints.Shown
+	fails     error
+	absent    bool
+	log       bytes.Buffer
 }
 
 func newBench(t *testing.T) *bench {
@@ -45,7 +46,7 @@ func newBench(t *testing.T) *bench {
 		if b.fails != nil {
 			return nil, b.fails
 		}
-		return &status{StartedAt: b.started, Paths: append([]pathStatus{}, b.paths...)}, nil
+		return &status{StartedAt: b.started, Paths: append([]pathStatus{}, b.paths...), Conflicts: b.conflicts}, nil
 	}
 	return b
 }
@@ -296,6 +297,7 @@ func TestWhatFailsIsOnlySaid(t *testing.T) {
 func TestTheRulesReadTheGauges(t *testing.T) {
 	b := newBench(t)
 	b.declared, b.paths = []endpoints.Shown{declares("/join")}, []pathStatus{serves("/join", false), serves("/gone", true)}
+	b.conflicts = []conflict{{Host: edgeHost, Path: "/join", Holder: "application:nodes-control", Claimant: "application:other", Since: b.now}}
 	reader := sdkmetric.NewManualReader()
 	if err := b.s.RegisterGauges(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)).Meter("test")); err != nil {
 		t.Fatal(err)
@@ -337,7 +339,7 @@ func TestTheRulesReadTheGauges(t *testing.T) {
 	if err := yaml.Unmarshal(raw, &file); err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 3 || len(file.Rules) != 3 {
+	if len(got) != 4 || len(file.Rules) != 4 {
 		t.Fatalf("gauges %v, rules %v", got, file.Rules)
 	}
 	for _, r := range file.Rules {
@@ -373,4 +375,46 @@ func TestAnIngressThatStaysSilentIsAnAlarm(t *testing.T) {
 	if quiet != 0 || b.s.silence() != 0 {
 		t.Errorf("docker away: %d, unsupported: %d", quiet, b.s.silence())
 	}
+}
+
+// qits-5263: two services of one project whose certificates state the same path.
+func TestAConflictIsCountedAndSaidOnce(t *testing.T) {
+	b := newBench(t)
+	b.declared, b.paths = []endpoints.Shown{declares("/join")}, []pathStatus{serves("/join", true)}
+	wants := func(n int64, begun, over int) {
+		t.Helper()
+		got, known := b.s.conflicting()
+		log := b.log.String()
+		if !known || got != n || strings.Count(log, "two services claim one public path") != begun || strings.Count(log, "by one service again") != over || strings.Contains(log, "level=ERROR") {
+			t.Fatalf("known %v, %d; want %d, %d begun, %d over\n%s", known, got, n, begun, over, log)
+		}
+	}
+	b.polls(time.Minute)
+	wants(0, 0, 0) // as from an ingress that does not know conflicts
+	since := b.now
+	of := func(claimant string) conflict {
+		return conflict{Host: edgeHost, Path: "/join", Holder: "application:nodes-control", Claimant: "application:" + claimant, Since: since}
+	}
+	b.conflicts = []conflict{of("a"), of("b")}
+	b.polls(10 * time.Minute)
+	wants(2, 2, 0)
+	if got := b.answer().Conflicts; len(got) != 2 || got[0].URL != "https://nodes.public.example.org:8443/join" || got[0].Holder != "nodes-control" || got[0].Claimant != "a" || !got[0].Since.Equal(since) {
+		t.Errorf("%+v", got)
+	}
+	since = b.now // the ingress is deployed again
+	b.conflicts = []conflict{of("a"), of("b")}
+	b.polls(time.Minute)
+	wants(2, 2, 0)
+
+	b.fails = errors.New("no route")
+	b.polls(time.Minute)
+	if _, known := b.s.conflicting(); known {
+		t.Error("it is known while the ingress cannot be asked")
+	}
+	b.fails, b.conflicts = nil, []conflict{of("b")}
+	b.polls(time.Minute)
+	wants(1, 2, 1)
+	b.conflicts = nil
+	b.polls(time.Minute)
+	wants(0, 2, 2)
 }

@@ -911,7 +911,7 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 		}
 		return map[string]string{}, false
 
-	case "a public ingress with a path that is down": // beside one with traffic, a refused one and an undeclared one
+	case "a public ingress with a path that is down": // beside one with traffic, a refused one, an undeclared one and one that two services claim
 		envID := seedEnv("dev", true)
 		for _, target := range []string{"/closed", "/down", "/join"} {
 			id := ids.New().String()
@@ -934,8 +934,9 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 				return fmt.Sprintf(`{"host":"contract.public.wohlben.eu","path":%q,"principal":"application:contract-app","live":%v%s}`, path, live, more)
 			}
 			traffic := fmt.Sprintf(`,"liveSince":%q,"requests":%d,"lastRequestAt":%q`, at, requests, at)
-			return fmt.Appendf(nil, `{"startedAt":%q,"paths":[%s,%s,%s]}`, now.Format(time.RFC3339),
-				path("/down", false, ""), path("/join", true, traffic), path("/old", true, traffic)), nil
+			return fmt.Appendf(nil, `{"startedAt":%q,"paths":[%s,%s,%s],"conflicts":[{"host":"contract.public.wohlben.eu","path":"/join",`+
+				`"holder":"application:contract-app","claimant":"application:contract-other","since":%q}]}`, now.Format(time.RFC3339),
+				path("/down", false, ""), path("/join", true, traffic), path("/old", true, traffic), now.Format(time.RFC3339)), nil
 		})
 		b.edge.Poll(ctx)
 		clock = clock.Add(30 * time.Second)

@@ -72,5 +72,13 @@
       "lastRequestAt": "2026-01-01T00:00:00Z",
       "refused": false
     }
+  ],
+  "conflicts": [
+    {
+      "url": "https://contract.public.wohlben.eu:8443/join",
+      "holder": "contract-app",
+      "claimant": "contract-other",
+      "since": "2026-01-01T00:00:00Z"
+    }
   ]
 }

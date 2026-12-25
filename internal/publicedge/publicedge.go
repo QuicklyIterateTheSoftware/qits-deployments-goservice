@@ -48,6 +48,7 @@ const (
 	MetricDown       = "qits.public.edge.paths.down"
 	MetricUndeclared = "qits.public.edge.paths.undeclared"
 	MetricSilent     = "qits.public.edge.silent"
+	MetricConflicts  = "qits.public.edge.paths.conflicting"
 )
 
 // Service asks the ingress and keeps its last good answer, in memory.
@@ -69,7 +70,9 @@ type Service struct {
 	last    *status
 	samples []sample
 	clocks  map[key]*clock
-	silent  time.Time // since when the ingress was asked and gave no answer, zero while it does
+	// conflicts are those of last, by what they are between.
+	conflicts map[conflict]conflict
+	silent    time.Time // since when the ingress was asked and gave no answer, zero while it does
 }
 
 // key is one path of one application: two may have the same one while the ingress waits for its table.
@@ -217,6 +220,7 @@ func (s *Service) answered(answer *status, at time.Time, declared []endpoints.Sh
 	again := restarted || at.Sub(s.askedAt) > maxGap
 	s.state, s.last, s.askedAt, s.silent = apigen.PublicEdgeStateOk, answer, at, time.Time{}
 
+	s.contend(answer.Conflicts)
 	if restarted {
 		s.samples = nil
 	}
@@ -229,6 +233,39 @@ func (s *Service) answered(answer *status, at time.Time, declared []endpoints.Sh
 	if compare {
 		s.watch(at, again, s.rows(declared))
 	}
+}
+
+// contend keeps which conflicts there are. Each has one line when it begins, a WARN like the paths that
+// are down, and one when it is over. The ingress says so in its own log, which nobody collects.
+func (s *Service) contend(now []conflict) {
+	conflicts := map[conflict]conflict{}
+	for _, c := range now {
+		conflicts[c.between()] = c
+		if _, had := s.conflicts[c.between()]; !had {
+			s.log().Warn("two services claim one public path, and the first one keeps it", c.attributes()...)
+		}
+	}
+	for k, c := range s.conflicts {
+		if _, still := conflicts[k]; !still {
+			s.log().Info("a public path is claimed by one service again", c.attributes()...)
+		}
+	}
+	s.conflicts = conflicts
+}
+
+func (c conflict) attributes() []any {
+	return []any{"path", c.url(), "holder", application(c.Holder), "claimant", application(c.Claimant), "since", c.Since}
+}
+
+func (c conflict) url() string { return row{key: key{host: c.Host, path: c.Path}}.url() }
+
+func application(principal string) string { return strings.TrimPrefix(principal, "application:") }
+
+// conflicting counts the conflicts. It is not known while the ingress cannot be asked.
+func (s *Service) conflicting() (n int64, known bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return int64(len(s.conflicts)), s.state == apigen.PublicEdgeStateOk
 }
 
 // watch keeps since when each difference lasts, and raises the alarm once for each that lasts too long.
@@ -312,6 +349,11 @@ func (s *Service) RegisterGauges(meter metric.Meter) error {
 	if err != nil {
 		return err
 	}
+	conflicts, err := meter.Int64ObservableGauge(MetricConflicts, metric.WithUnit("{conflict}"),
+		metric.WithDescription("Public paths that a service claims while another one holds them"))
+	if err != nil {
+		return err
+	}
 	silent, err := meter.Int64ObservableGauge(MetricSilent, metric.WithUnit("1"),
 		metric.WithDescription("1 when the public ingress gives no answer and stays so"))
 	if err != nil {
@@ -323,8 +365,11 @@ func (s *Service) RegisterGauges(meter metric.Meter) error {
 			o.ObserveInt64(down, d)
 			o.ObserveInt64(undeclared, u)
 		}
+		if n, known := s.conflicting(); known {
+			o.ObserveInt64(conflicts, n)
+		}
 		return nil
-	}, down, undeclared, silent)
+	}, down, undeclared, conflicts, silent)
 	return err
 }
 
@@ -402,7 +447,13 @@ func (s *Service) Answer(ctx context.Context) (apigen.PublicEdge, error) {
 	for _, r := range s.rows(declared) {
 		paths = append(paths, s.shown(r, state == apigen.PublicEdgeStateOk))
 	}
-	return apigen.PublicEdge{State: state, AskedAt: askedAt, EdgeStartedAt: startedAt, Port: spec.PublicIngressPort, Paths: paths}, nil
+	conflicts := []apigen.PublicEdgeConflict{}
+	if s.last != nil {
+		for _, c := range s.last.Conflicts {
+			conflicts = append(conflicts, apigen.PublicEdgeConflict{URL: c.url(), Holder: application(c.Holder), Claimant: application(c.Claimant), Since: c.Since.UTC()})
+		}
+	}
+	return apigen.PublicEdge{State: state, AskedAt: askedAt, EdgeStartedAt: startedAt, Port: spec.PublicIngressPort, Paths: paths, Conflicts: conflicts}, nil
 }
 
 // shown is r as it is answered; asked is false while the ingress cannot be asked. The caller holds mu.

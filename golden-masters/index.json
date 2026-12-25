@@ -1125,7 +1125,8 @@
               "$.paths[2].lastRequestAt",
               "$.paths[3].liveSince",
               "$.paths[3].differenceSince",
-              "$.paths[3].lastRequestAt"
+              "$.paths[3].lastRequestAt",
+              "$.conflicts[0].since"
             ],
             "strings": [],
             "listFilteredTo": null

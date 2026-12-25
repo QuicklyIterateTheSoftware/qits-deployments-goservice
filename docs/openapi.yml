@@ -1790,6 +1790,7 @@ paths:
         - "DIFFERENCE: down is a path that is declared, deployed and not refused, but its service holds no session with the ingress. undeclared is a path that is live although it is not expected. none is no difference."
         - "unknown, with LIVE empty: the ingress could not be asked just now. The figures are those of its last good answer. -o json says why in state (unreachable, unsupported, absent) and the time of that answer in askedAt."
         - "A path that stays down or undeclared opens a ticket, which closes by itself once it is over."
+        - "Two services that claim one path are in conflicts of -o json. The first one keeps it, and a ticket opens."
         - "The ingress counts REQUESTS from its own start (edgeStartedAt). REQUESTS PER SECOND is over the last 5 minutes, and empty until it was asked twice."
         examples:
         - "qits deployments public-edge show"
@@ -2599,7 +2600,7 @@ components:
           description: "Null for an open port that no release declares, and for a path that is still served and declared no more"
     PublicEdge:
       type: object
-      required: [state, askedAt, edgeStartedAt, port, paths]
+      required: [state, askedAt, edgeStartedAt, port, paths, conflicts]
       properties:
         state:
           type: string
@@ -2625,6 +2626,27 @@ components:
           description: "Sorted by host, path and application"
           items:
             $ref: "#/components/schemas/PublicEdgePath"
+        conflicts:
+          type: array
+          description: "Paths that two services of one project claim, by the last good answer. Always empty while\
+            \ the ingress is too old to say so"
+          items:
+            $ref: "#/components/schemas/PublicEdgeConflict"
+    PublicEdgeConflict:
+      type: object
+      required: [url, holder, claimant, since]
+      properties:
+        url:
+          type: string
+        holder:
+          type: string
+          description: "The application that has the path"
+        claimant:
+          type: string
+          description: "The application that gets it once the holder is gone"
+        since:
+          type: string
+          format: date-time
     PublicEdgePath:
       type: object
       required: [host, path, url, project, application, endpointId, expected, live, difference, liveSince,
