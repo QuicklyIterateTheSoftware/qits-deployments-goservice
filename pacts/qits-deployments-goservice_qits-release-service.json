@@ -6,6 +6,113 @@
     {
       "comments": {
         "references": {
+          "qits-event": {
+            "app": "qits-release-service",
+            "event": "SoftwareRelease",
+            "listener": "pd-software-released",
+            "scenario": "release-with-its-deploy-held"
+          }
+        }
+      },
+      "contents": {
+        "content": {
+          "deployHold": true,
+          "packageName": "qits/contract-suite-app",
+          "packageType": "docker",
+          "priority": "MEDIUM",
+          "projectId": "contract",
+          "releaseRequestQualifiedId": "csa-rr-1",
+          "repoId": "00000000-0000-4000-8000-000000000002",
+          "repoName": "contract-suite-app",
+          "version": "2026.1208.170000"
+        },
+        "contentType": "application/json",
+        "encoded": false
+      },
+      "description": "SoftwareRelease published by release-with-its-deploy-held to pd-software-released",
+      "matchingRules": {
+        "body": {
+          "$.deployHold": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "type"
+              }
+            ]
+          },
+          "$.packageName": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "type"
+              }
+            ]
+          },
+          "$.priority": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "type"
+              }
+            ]
+          },
+          "$.projectId": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "type"
+              }
+            ]
+          },
+          "$.releaseRequestQualifiedId": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "type"
+              }
+            ]
+          },
+          "$.repoId": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "regex",
+                "regex": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+              }
+            ]
+          },
+          "$.repoName": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "type"
+              }
+            ]
+          },
+          "$.version": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "type"
+              }
+            ]
+          }
+        }
+      },
+      "metadata": {
+        "contentType": "application/json"
+      },
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "scenario release-with-its-deploy-held"
+        }
+      ],
+      "type": "Asynchronous/Messages"
+    },
+    {
+      "comments": {
+        "references": {
           "qits-call": {
             "app": "qits-release-service",
             "operationId": "getReleaseRequest"
