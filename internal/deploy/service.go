@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -116,7 +117,7 @@ type DeploymentRequestDetailResponse struct {
 
 // ReleaseInput is an internal release announcement queued onto the worker.
 type ReleaseInput struct {
-	EventID                   string
+	EventID                   string // pd_owed_release.event_id: of the bus, or askPrefix and the ask's key
 	OwedID                    string
 	RunID                     *string
 	Repo                      peers.RepositoryRef
@@ -197,7 +198,9 @@ type Engine struct {
 	obsPending atomic.Bool
 
 	retryMu     sync.Mutex
-	specRetries map[string]*specRetry
+	specRetries map[string]*specRetry // by slot
+	// unanswered are the asks, by event id, that postgres may have stored without saying so.
+	unanswered sync.Map
 	// heldRedeploys are the redeploys whose spec could not be read yet, by deployment id.
 	heldRedeploys map[string]redeployJob
 
@@ -440,7 +443,15 @@ func ValidateSoftwareReleased(req SoftwareReleasedRequest) (ReleaseInput, error)
 			qid = &t
 		}
 	}
+	eventID := ""
+	if key := strings.TrimSpace(deref(req.IdempotencyKey)); key != "" {
+		if utf8.RuneCountInString(key) > maxIdempotencyKey {
+			return ReleaseInput{}, domain.BadRequest(fmt.Sprintf("Invalid idempotency key: it is longer than %d characters", maxIdempotencyKey))
+		}
+		eventID = askPrefix + key
+	}
 	return ReleaseInput{
+		EventID:                   eventID,
 		RunID:                     req.RunID,
 		Repo:                      peers.RepositoryRef{RepoID: repoID, ProjectID: projID, RepoName: repoName},
 		ApplicationName:           appName,
@@ -450,13 +461,6 @@ func ValidateSoftwareReleased(req SoftwareReleasedRequest) (ReleaseInput, error)
 		ReleaseRequestQualifiedID: qid,
 		Door:                      DoorManual,
 	}, nil
-}
-
-// Announce queues a manual release announcement onto the worker.
-func (e *Engine) Announce(ctx context.Context, in ReleaseInput) {
-	e.Enqueue(func(wctx context.Context) {
-		e.processRelease(wctx, in)
-	})
 }
 
 // HandleSoftwareRelease implements bus.ReleaseReceiver for the durable pd-software-released listener.
@@ -492,16 +496,21 @@ func (e *Engine) HandleSoftwareRelease(ctx context.Context, eventID string, p bu
 	return err
 }
 
-// AnnounceDurably records pd_owed_release first (for bus events), then queues onto the worker.
+// AnnounceDurably records that this process owes a release of the bus, or one that an earlier process
+// left, then queues it onto the worker.
 func (e *Engine) AnnounceDurably(ctx context.Context, in ReleaseInput) error {
 	in, err := e.accept(ctx, in)
 	if err != nil {
 		return err
 	}
+	e.queueRelease(in)
+	return nil
+}
+
+func (e *Engine) queueRelease(in ReleaseInput) {
 	e.Enqueue(func(wctx context.Context) {
 		e.attempt(wctx, in, func(in ReleaseInput) { e.processRelease(wctx, in) })
 	})
-	return nil
 }
 
 // accept records that this process owes the release.
@@ -597,12 +606,12 @@ func (e *Engine) processRelease(ctx context.Context, in ReleaseInput) {
 	appName := hostclaims.ApplicationName(in.ApplicationName, parsed)
 	if in.state.replayed && appName != in.ApplicationName {
 		// The sweep knows the newer releases by the released name only.
-		tip, err := e.Tips.IsTip(ctx, appName, in.Version)
+		outdated, err := e.isOutdated(ctx, in, appName)
 		if err != nil {
 			e.wait(ctx, in, waited, "the newest release could not be read: "+err.Error())
 			return
 		}
-		if !tip {
+		if outdated {
 			if e.settle(ctx, in, "SUPERSEDED", nil) != nil {
 				e.wait(ctx, in, waited, "it could not be settled")
 			}
@@ -801,6 +810,7 @@ func (e *Engine) queueForTier(ctx context.Context, in ReleaseInput, appName stri
 				CreatedAt:         now,
 				FinishedAt:        finishedAt,
 				CausationID:       in.CausationID,
+				OwedID:            in.askID(),
 				Routes:            strPtrOrNil(routesStr),
 				UpstreamPort:      &port,
 				BrowserHost:       strPtrOrNil(browserHostOf(appName, s)),
@@ -821,6 +831,7 @@ func (e *Engine) queueForTier(ctx context.Context, in ReleaseInput, appName stri
 		_, err := q.InsertDeploymentRequest(ctx, store.InsertDeploymentRequestParams{
 			ID:                        o.requestID,
 			CausationID:               in.CausationID,
+			OwedID:                    in.askID(),
 			ApplicationName:           appName,
 			Version:                   in.Version,
 			EnvironmentID:             &tier.ID,
@@ -1480,12 +1491,16 @@ func (e *Engine) SweepHeldSpecReads(ctx context.Context) {
 	}
 	owed := map[string]bool{}
 	for _, o := range orphans {
+		if Door(o.Door) == DoorManual {
+			owed[o.ID] = true
+			continue
+		}
 		owed[deref(o.CausationID)] = o.CausationID != nil
 	}
 	kept := map[string]bool{}
 	now := time.Now().UTC()
 	for _, r := range held {
-		if e.isHeldOnSpec(r.ApplicationName) {
+		if e.isHeldOnSpec(slotOf(r.ApplicationName, r.OwedID)) {
 			continue
 		}
 		deps, _ := q.ListDeploymentsForPlaceDesc(ctx, store.ListDeploymentsForPlaceDescParams{
@@ -1505,7 +1520,8 @@ func (e *Engine) SweepHeldSpecReads(ctx context.Context) {
 				break
 			}
 		}
-		if cause := deref(r.CausationID); owed[cause] && !superseded {
+		// What is live does not end an ask: it may well ask for that version again, or for an older one.
+		if cause := waitOf(r); owed[cause] && (r.OwedID != nil || !superseded) {
 			if key := cause + " " + r.ApplicationName + " " + deref(r.EnvironmentID); !kept[key] {
 				kept[key] = true
 				continue
@@ -2006,6 +2022,7 @@ func (e *Engine) start(ctx context.Context, id string, by starter) (run func(), 
 			Status:          "QUEUED",
 			CreatedAt:       now,
 			CausationID:     locked.CausationID,
+			OwedID:          locked.OwedID,
 			Routes:          strPtrOrNil(strings.Join(parsed.Routes, ",")),
 			UpstreamPort:    &port,
 			BrowserHost:     strPtrOrNil(browserHostOf(locked.ApplicationName, parsed)),
@@ -2203,7 +2220,7 @@ func (e *Engine) refuseRelease(ctx context.Context, in ReleaseInput, waited *spe
 		p := place{"", tier.ID}
 		o := in.state.opened(p)
 		request := store.InsertDeploymentRequestParams{
-			ID: o.requestID, CausationID: in.CausationID, ApplicationName: appName, Version: in.Version,
+			ID: o.requestID, CausationID: in.CausationID, OwedID: in.askID(), ApplicationName: appName, Version: in.Version,
 			EnvironmentID: strPtrOrNil(tier.ID), PackageName: in.PackageName, RepoID: strPtrOrNil(in.Repo.RepoID),
 			ProjectID: project, QualityGate: "UNMET", GateDetail: &reason,
 			CreatedAt: now, GateSettledAt: &now, Priority: in.Priority, DeployHold: in.DeployHold,

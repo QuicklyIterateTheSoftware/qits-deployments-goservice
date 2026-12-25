@@ -1225,6 +1225,10 @@ type SoftwareReleasedEvent struct {
 	Priority                  *string `json:"priority"`
 	DeployHold                *bool   `json:"deployHold,omitempty"`
 	ReleaseRequestQualifiedID *string `json:"releaseRequestQualifiedId"`
+	// Names this announcement, in at most 200 characters without the space around them: sent
+	// again under the same key it starts nothing. Without a key, or with a blank one, each
+	// announcement deploys the version again.
+	IdempotencyKey *string `json:"idempotencyKey"`
 }
 
 // SplitCheckDto is the document's schema.
@@ -1841,6 +1845,12 @@ func StartApplication404(body Message) StartApplicationAnswer {
 // deployment to start, or it is this deployer itself
 func StartApplication409(body Message) StartApplicationAnswer {
 	return StartApplicationAnswer{apicall.JSON(409, body)}
+}
+
+// StartApplication503 answers 503. The start could not be stored, so nothing was started: ask
+// again
+func StartApplication503(body Message) StartApplicationAnswer {
+	return StartApplicationAnswer{apicall.JSON(503, body)}
 }
 
 // StartApplication401 answers 401. Not Authorized
@@ -2674,12 +2684,20 @@ func (a SoftwareReleasedAnswer) With(name, value string) SoftwareReleasedAnswer 
 	return SoftwareReleasedAnswer{a.isSoftwareReleasedAnswer.With(name, value)}
 }
 
-// SoftwareReleased202 answers 202. Accepted; the deployment runs on the worker
+// SoftwareReleased202 answers 202. Stored, and deployed by the worker, also after a restart.
+// An idempotencyKey that is on record already starts nothing
 func SoftwareReleased202() SoftwareReleasedAnswer { return SoftwareReleasedAnswer{apicall.Empty(202)} }
 
-// SoftwareReleased400 answers 400. No repoId or no version
+// SoftwareReleased400 answers 400. No repoId or no version, a value that cannot be stored, or
+// an idempotencyKey that is on record for another release
 func SoftwareReleased400(body Message) SoftwareReleasedAnswer {
 	return SoftwareReleasedAnswer{apicall.JSON(400, body)}
+}
+
+// SoftwareReleased503 answers 503. The release could not be stored, so nothing was started:
+// announce it again
+func SoftwareReleased503(body Message) SoftwareReleasedAnswer {
+	return SoftwareReleasedAnswer{apicall.JSON(503, body)}
 }
 
 // SoftwareReleased401 answers 401. Gate on and no machine token presented

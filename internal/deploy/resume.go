@@ -131,7 +131,8 @@ func (e *Engine) sweepInFlight(ctx context.Context) leftRows {
 			continue
 		}
 		runningTag := tagOfImage(info.Image)
-		if runningTag != "" && ver != "" && IsNewerVersion(runningTag, ver) && !e.replacesActive(ctx, r) {
+		// An ask for an older version than the live one means it.
+		if runningTag != "" && ver != "" && IsNewerVersion(runningTag, ver) && r.OwedID == nil && !e.replacesActive(ctx, r) {
 			e.supersede(ctx, r, fmt.Sprintf("[superseded: %s is already running %s]", container, runningTag))
 			continue
 		}
@@ -224,7 +225,9 @@ func (e *Engine) deployAgain(ctx context.Context, r store.PdDeployment) {
 		// deployed again.
 		req := job.reqRow
 		var state *releaseState
-		if r.CausationID != nil {
+		if r.OwedID != nil {
+			state = &releaseState{again: true} // what is on record for the ask is read with it
+		} else if r.CausationID != nil {
 			// What the release has elsewhere is not deployed a second time.
 			recorded, err := q.ListRequestsOfRelease(ctx, store.ListRequestsOfReleaseParams{
 				RepoID: deref(req.RepoID), PackageName: req.PackageName, Version: job.version, ApplicationName: r.ApplicationName,
@@ -248,7 +251,7 @@ func (e *Engine) deployAgain(ctx context.Context, r store.PdDeployment) {
 			RunID: r.RunID, Repo: peers.RepositoryRef{RepoID: deref(req.RepoID), ProjectID: deref(req.ProjectID), RepoName: deref(req.RepoName)},
 			ApplicationName: cmp.Or(PackageAppName(deref(req.PackageName)), r.ApplicationName), Version: job.version,
 			PackageName: req.PackageName, Priority: req.Priority, ReleaseRequestQualifiedID: req.ReleaseRequestQualifiedID,
-			CausationID: r.CausationID, Door: DoorManual, state: state,
+			CausationID: r.CausationID, OwedID: deref(r.OwedID), Door: DoorManual, state: state,
 		})
 		return
 	}

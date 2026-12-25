@@ -60,6 +60,7 @@ type PdDeployment struct {
 	Version            *string
 	Interrupted        bool
 	RetiredSettings    *string
+	OwedID             *string
 }
 
 type PdDeploymentAccess struct {
@@ -99,6 +100,7 @@ type PdDeploymentRequest struct {
 	RefusalAnnouncedAt        *time.Time
 	WaitingEndpoints          []string
 	ReplacesDeploymentID      *string
+	OwedID                    *string
 }
 
 type PdEgressDeclaration struct {
@@ -180,6 +182,7 @@ type PdOwedRelease struct {
 	Priority                  *string
 	DeployHold                bool
 	ReleaseRequestQualifiedID *string
+	Door                      string
 }
 
 type PdProject struct {

@@ -550,8 +550,29 @@ func (h *harness) input(r rel) ReleaseInput {
 // announce sends a release through the manual (HTTP) door and runs the worker.
 func (h *harness) announce(r rel) {
 	h.t.Helper()
-	h.e.Announce(h.ctx, h.input(r))
+	h.ask(h.input(r))
 	h.drain()
+}
+
+// ask is what the manual door does with a release that it has read.
+func (h *harness) ask(in ReleaseInput) {
+	h.t.Helper()
+	if err := h.e.Ask(h.ctx, in); err != nil {
+		h.t.Fatalf("Ask: %v", err)
+	}
+}
+
+// holdsOf are the releases of a name that wait, off the bus or by hand.
+func (h *harness) holdsOf(app string) []*specRetry {
+	h.e.retryMu.Lock()
+	defer h.e.retryMu.Unlock()
+	var out []*specRetry
+	for _, r := range h.e.specRetries {
+		if r.input.ApplicationName == app {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // busRelease sends a release through the durable bus door and runs the worker.

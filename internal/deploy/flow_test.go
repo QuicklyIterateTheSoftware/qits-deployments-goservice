@@ -822,7 +822,7 @@ func TestUnreadableSpecs(t *testing.T) {
 			t.Fatalf("requests %+v", reqs)
 		}
 		mustContain(t, deref(reqs[0].GateDetail), "githost answered 400")
-		if h.e.isHeldOnSpec("qits-demo") {
+		if len(h.holdsOf("qits-demo")) != 0 {
 			t.Fatal("a non-retryable failure is never held")
 		}
 	})

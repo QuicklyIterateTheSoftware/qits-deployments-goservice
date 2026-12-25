@@ -248,7 +248,7 @@ func TestAReleaseThatPostgresRefusesToStoreIsGivenUp(t *testing.T) {
 	mustContain(t, out.String(), `level=ERROR msg="a release is given up and not deployed" application=qits-x version=1.0.0`)
 	h.e.RetrySpecReads(h.ctx)
 	h.wantEvents("DeploymentFailed", 1)
-	if h.e.isHeldOnSpec("qits-x") {
+	if len(h.holdsOf("qits-x")) != 0 {
 		t.Fatal("still held")
 	}
 }
@@ -450,7 +450,8 @@ func TestAReleaseAskedForByHandWaitsForTheTablesToo(t *testing.T) {
 	h.wantRows("qits-x", "1.0.0 ACTIVE", "1.0.0 DECOMMISSIONED")
 }
 
-// Somebody announces by hand what is owed, or an older version, while it waits.
+// Somebody announces by hand what is owed, or an older version, while it waits. The owed release is
+// settled by what they deploy; each ask of theirs deploys the version once (qits-5297).
 func TestAReleaseByHandDoesNotLoseTheOwedOne(t *testing.T) {
 	h := newHarness(t)
 	h.spec("1.0.0", "routes: /x\n")
@@ -458,14 +459,12 @@ func TestAReleaseByHandDoesNotLoseTheOwedOne(t *testing.T) {
 	ev := h.takeRelease("qits-x", "1.0.1")
 	h.drain()
 	h.announce(rel{app: "qits-x", version: "1.0.0"})
-	h.announce(rel{app: "qits-x", version: "1.0.1"}) // waits as well: the owed one stays
+	h.announce(rel{app: "qits-x", version: "1.0.1"}) // waits beside the owed one
 	h.spec("1.0.1", "routes: /x\n")
 	h.announce(rel{app: "qits-x", version: "1.0.1"})
 	h.e.RetrySpecReads(h.ctx)
 	h.wantOutcome(ev, "DISCHARGED")
-	if got := h.rowsIn(h.env, "qits-x"); got[0] != "1.0.1 ACTIVE" || strings.Count(strings.Join(got, ","), "1.0.1 DECOMMISSIONED") != 0 {
-		t.Fatalf("%q", got)
-	}
+	h.wantRows("qits-x", "1.0.1 ACTIVE", "1.0.1 DECOMMISSIONED", "1.0.1 SPEC_UNREADABLE", "1.0.0 DECOMMISSIONED", "1.0.1 SPEC_UNREADABLE")
 }
 
 // The deployer releases itself while a second environment and other releases wait.

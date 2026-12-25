@@ -414,7 +414,7 @@ func TestARefusedSpecReadIsHeldAndDeploysForRealOnceTheGitHostAnswers(t *testing
 	if len(rows) != 3 || rows[0].Status != "ACTIVE" || rows[1].Status != "SPEC_UNREADABLE" || rows[2].Status != "DECOMMISSIONED" {
 		t.Fatalf("rows %+v", rows)
 	}
-	if h.e.isHeldOnSpec("qits-held") {
+	if len(h.holdsOf("qits-held")) != 0 {
 		t.Fatal("no longer held")
 	}
 }
@@ -429,12 +429,10 @@ func TestAHeldReleaseIsReadAgainEveryTickUntilItAnswersAndFailsAtTheDeadline(t *
 		t.Fatalf("expected three reads, got %d", n)
 	}
 	// Past the deadline the held rows are failed and the release is dropped.
-	h.e.retryMu.Lock()
-	h.e.specRetries["qits-held"].firstAt = time.Now().Add(-2 * SpecRetryDeadline)
-	h.e.retryMu.Unlock()
+	h.expire("qits-held")
 	h.e.RetrySpecReads(h.ctx)
 	rows := h.deployments("qits-held")
-	if rows[0].Status != "FAILED" || h.e.isHeldOnSpec("qits-held") {
+	if rows[0].Status != "FAILED" || len(h.holdsOf("qits-held")) != 0 {
 		t.Fatalf("rows %+v", rows)
 	}
 }
@@ -468,12 +466,12 @@ func TestANewerVersionSupersedesAHeldReleaseRatherThanRacingIt(t *testing.T) {
 	h.announce(rel{app: "qits-held", version: "1.0.1"})
 	h.spec("1.0.2", "routes: /held\n")
 	h.announce(rel{app: "qits-held", version: "1.0.2"})
-	if h.e.isHeldOnSpec("qits-held") {
-		t.Fatal("the held entry went with the newer release")
-	}
 	h.e.RetrySpecReads(h.ctx)
+	if len(h.holdsOf("qits-held")) != 0 {
+		t.Fatal("the held entry ends with the newer release")
+	}
 	rows := h.deployments("qits-held")
-	if len(rows) != 2 || deref(rows[0].Version) != "1.0.2" || rows[0].Status != "ACTIVE" || rows[1].Status != "SPEC_UNREADABLE" {
+	if len(rows) != 2 || deref(rows[0].Version) != "1.0.2" || rows[0].Status != "ACTIVE" || rows[1].Status != "SUPERSEDED" {
 		t.Fatalf("rows %+v", rows)
 	}
 }

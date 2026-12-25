@@ -87,7 +87,7 @@ func TestADeclaredVariantWithoutAUsableFileIsRecordedAsFailed(t *testing.T) {
 			if len(failed) != 1 || failed[0].Payload["variant"] != "blue" || !strings.Contains(failed[0].Payload["detail"].(string), tc.reason) {
 				t.Fatalf("events %v", failed)
 			}
-			if h.e.isHeldOnSpec("qits-x") {
+			if len(h.holdsOf("qits-x")) != 0 {
 				t.Fatal("nothing waits for an answer that was given")
 			}
 		})
@@ -133,9 +133,9 @@ func (h *harness) seedMainWithoutItsVariants(app, version, variants string) (eve
 // expire makes the hold of a released name older than SpecRetryDeadline.
 func (h *harness) expire(app string) {
 	h.t.Helper()
-	h.e.retryMu.Lock()
-	defer h.e.retryMu.Unlock()
-	h.e.specRetries[app].firstAt = time.Now().Add(-2 * SpecRetryDeadline)
+	for _, held := range h.holdsOf(app) {
+		held.firstAt = time.Now().Add(-2 * SpecRetryDeadline)
+	}
 }
 
 // The git host's own release: every file was read before the deployment takes the git host away.
@@ -351,7 +351,7 @@ func TestAStopWhileAVariantIsReadRecordsNothing(t *testing.T) {
 	cancel()
 	in := h.input(rel{app: "qits-x", version: "1.0.0"})
 	vs := h.e.readVariants(ctx, in, "qits-x", spec.Defaults(), []string{"blue"})
-	if !h.e.holdForVariants(ctx, in, "qits-x", nil, vs, nil) || h.e.isHeldOnSpec("qits-x") || len(h.deployments("qits-x")) != 0 {
+	if !h.e.holdForVariants(ctx, in, "qits-x", nil, vs, nil) || len(h.holdsOf("qits-x")) != 0 || len(h.deployments("qits-x")) != 0 {
 		t.Fatal("a stopped process neither deploys nor records")
 	}
 }

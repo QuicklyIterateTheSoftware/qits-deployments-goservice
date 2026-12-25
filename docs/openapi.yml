@@ -614,6 +614,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Message"
+        "503":
+          description: "The start could not be stored, so nothing was started: ask again"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "401":
           description: Not Authorized
         "403":
@@ -1589,9 +1595,15 @@ paths:
         required: true
       responses:
         "202":
-          description: Accepted; the deployment runs on the worker
+          description: "Stored, and deployed by the worker, also after a restart. An idempotencyKey that is on record already starts nothing"
         "400":
-          description: No repoId or no version
+          description: "No repoId or no version, a value that cannot be stored, or an idempotencyKey that is on record for another release"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
+        "503":
+          description: "The release could not be stored, so nothing was started: announce it again"
           content:
             application/json:
               schema:
@@ -3725,6 +3737,9 @@ components:
         deployHold:
           type: boolean
         releaseRequestQualifiedId:
+          type: [string, "null"]
+        idempotencyKey:
+          description: "Names this announcement, in at most 200 characters without the space around them: sent again under the same key it starts nothing. Without a key, or with a blank one, each announcement deploys the version again."
           type: [string, "null"]
     SplitCheckDto:
       type: object

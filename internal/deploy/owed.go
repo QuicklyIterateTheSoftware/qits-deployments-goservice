@@ -1,10 +1,13 @@
 package deploy
 
-// What a release is owed (qits-5107). A release taken off the bus is owed until, for each designated
-// environment, a request of its application and of each variant it declares is on record: deployed,
-// held, refused or failed. finish reads that back before it settles the release. Until then the
-// release is held in this process, tried again by RetrySpecReads, and its row stays unsettled for the
-// next process, whose OwedReleaseSweep takes it up.
+// What a release is owed (qits-5107). A release taken off the bus, or asked for by hand, is owed until,
+// for each designated environment, a request of its application and of each variant it declares is on
+// record: deployed, held, refused or failed. finish reads that back before it settles the release. Until
+// then the release is held in this process, tried again by RetrySpecReads, and its row stays unsettled
+// for the next process, whose OwedReleaseSweep takes it up.
+//
+// A release asked for by hand (an ask, qits-5297) is deployed whatever is on record for its version. So
+// it is judged by its own rows only, which name it as their owed_id.
 //
 // Nothing is deployed twice: what is on record is left out of every later attempt, and a request
 // whose storing gave an error is stored again under the same ids, so that it is found if it was
@@ -133,11 +136,22 @@ func (st *releaseState) finished(p place) {
 	delete(st.open, p)
 }
 
-// readRecorded reads what is on record for an owed release. One that is not owed was asked for by
-// hand, and is deployed whatever is on record.
+// readRecorded reads what is on record for an owed release: for an ask, what it requested itself, and
+// for a release of the bus, every request of its version. One that is not owed is what a restart
+// interrupted, and deployAgain has read its record.
 func (e *Engine) readRecorded(ctx context.Context, in ReleaseInput) error {
 	if in.OwedID == "" {
 		return nil
+	}
+	if in.askID() != nil {
+		rows, err := store.New(e.Pool).ListRequestsOfAsk(ctx, in.OwedID)
+		if err == nil {
+			in.state.recorded = make([]store.ListRequestsOfReleaseRow, len(rows))
+			for i, r := range rows {
+				in.state.recorded[i] = store.ListRequestsOfReleaseRow(r)
+			}
+		}
+		return err
 	}
 	rows, err := store.New(e.Pool).ListRequestsOfRelease(ctx, store.ListRequestsOfReleaseParams{
 		RepoID: in.Repo.RepoID, PackageName: in.PackageName, Version: in.Version, ApplicationName: in.ApplicationName,
@@ -310,12 +324,17 @@ func (e *Engine) settle(ctx context.Context, in ReleaseInput, outcome string, de
 
 // waitingRows are the rows saying that an owed release waits, the oldest first.
 func (e *Engine) waitingRows(ctx context.Context, in ReleaseInput) ([]store.PdDeployment, error) {
-	if in.OwedID == "" || in.CausationID == nil {
+	owed := cmp.Or(deref(in.askID()), deref(in.CausationID))
+	if in.OwedID == "" || owed == "" {
 		return nil, nil
 	}
 	rows, err := store.New(e.Pool).ListHeldSpecDeployments(ctx)
-	return slices.DeleteFunc(rows, func(r store.PdDeployment) bool { return deref(r.CausationID) != *in.CausationID }), err
+	return slices.DeleteFunc(rows, func(r store.PdDeployment) bool { return waitOf(r) != owed }), err
 }
+
+// waitOf is whose wait a row records: the id of its ask, or of the event of its release. An ask can
+// have been caused by an event too.
+func waitOf(r store.PdDeployment) string { return cmp.Or(deref(r.OwedID), deref(r.CausationID)) }
 
 // giveUp ends a release that is not tried any more: whatever is not on record for it is recorded as
 // failed, for that reason. held are the rows by environment that said it waits.
@@ -382,12 +401,19 @@ func rowsByEnvironment(rows []store.PdDeployment, appName string) map[string]str
 	return out
 }
 
-// ---- the holds: at most one release waits for each released name, the newest.
+// ---- the holds: at most one release of the bus waits for each released name, the newest. An ask waits
+// beside it in a slot of its own, since neither stands for the other.
 
-func (e *Engine) isHeldOnSpec(releasedName string) bool {
+// slotOf is the slot of a released name, or that of an ask, which is its id: deployAgain knows an ask by
+// the name that its file gives the application.
+func slotOf(releasedName string, askID *string) string { return cmp.Or(deref(askID), releasedName) }
+
+func (in ReleaseInput) slot() string { return slotOf(in.ApplicationName, in.askID()) }
+
+func (e *Engine) isHeldOnSpec(slot string) bool {
 	e.retryMu.Lock()
 	defer e.retryMu.Unlock()
-	_, ok := e.specRetries[releasedName]
+	_, ok := e.specRetries[slot]
 	return ok
 }
 
@@ -395,7 +421,7 @@ func (e *Engine) isHeldOnSpec(releasedName string) bool {
 func (e *Engine) holdOf(in ReleaseInput) *specRetry {
 	e.retryMu.Lock()
 	defer e.retryMu.Unlock()
-	if held := e.specRetries[in.ApplicationName]; held != nil && held.input.OwedID == in.OwedID && held.input.Version == in.Version {
+	if held := e.specRetries[in.slot()]; held != nil && held.input.OwedID == in.OwedID && held.input.Version == in.Version {
 		return held
 	}
 	return nil
@@ -404,13 +430,13 @@ func (e *Engine) holdOf(in ReleaseInput) *specRetry {
 func (e *Engine) dropHold(in ReleaseInput) {
 	if e.holdOf(in) != nil {
 		e.retryMu.Lock()
-		delete(e.specRetries, in.ApplicationName)
+		delete(e.specRetries, in.slot())
 		e.retryMu.Unlock()
 	}
 }
 
-// outranks reports whether held stays when a release of its name comes: a newer version does, and an
-// owed one when somebody asks for the same version by hand.
+// outranks reports whether held stays when a release of its slot comes: a newer version does, and an
+// owed one when the same version comes from deployAgain.
 func (held *specRetry) outranks(in ReleaseInput) bool {
 	c := CompareVersions(held.input.Version, in.Version)
 	return c > 0 || c == 0 && held.input.OwedID != "" && in.OwedID == ""
@@ -419,23 +445,23 @@ func (held *specRetry) outranks(in ReleaseInput) bool {
 func (e *Engine) holdOnSpec(r *specRetry) {
 	e.retryMu.Lock()
 	defer e.retryMu.Unlock()
-	if held := e.specRetries[r.input.ApplicationName]; held != nil && held.outranks(r.input) {
+	if held := e.specRetries[r.input.slot()]; held != nil && held.outranks(r.input) {
 		e.log().Warn("a release does not wait, since another one of its name does", "application", r.input.ApplicationName, "version", r.input.Version, "waiting", held.input.Version)
 		return
 	}
-	e.specRetries[r.input.ApplicationName] = r
+	e.specRetries[r.input.slot()] = r
 }
 
-// takeSpecHold ends the hold of a released name for the release that comes now, and returns it if it is
-// the same release's.
+// takeSpecHold ends the hold of a slot for the release that comes now, and returns it if it is the same
+// release's.
 func (e *Engine) takeSpecHold(ctx context.Context, in ReleaseInput) *specRetry {
 	e.retryMu.Lock()
-	held := e.specRetries[in.ApplicationName]
+	held := e.specRetries[in.slot()]
 	if held == nil || held.outranks(in) {
 		e.retryMu.Unlock()
 		return nil
 	}
-	delete(e.specRetries, in.ApplicationName)
+	delete(e.specRetries, in.slot())
 	e.retryMu.Unlock()
 	if held.input.Version != in.Version {
 		// Only a release that is owed itself takes the place of an owed one for good.
@@ -511,7 +537,7 @@ func (e *Engine) recordWaiting(ctx context.Context, in ReleaseInput, appName str
 		if _, err := q.InsertDeployment(ctx, store.InsertDeploymentParams{
 			ID: id, ApplicationName: appName, EnvironmentID: &t.ID,
 			RunID: in.RunID, Status: "SPEC_UNREADABLE", Detail: &detail,
-			CreatedAt: now, CausationID: in.CausationID, Version: &in.Version,
+			CreatedAt: now, CausationID: in.CausationID, OwedID: in.askID(), Version: &in.Version,
 		}); err == nil {
 			rows[t.ID] = id
 		}
@@ -536,11 +562,11 @@ func (e *Engine) RetrySpecReads(ctx context.Context) {
 	})
 	for _, it := range items {
 		if it.input.OwedID != "" {
-			tip, err := e.Tips.IsTip(ctx, it.input.ApplicationName, it.input.Version)
+			outdated, err := e.isOutdated(ctx, it.input, it.input.ApplicationName)
 			if err != nil {
 				return // postgres does not answer: the next tick asks again
 			}
-			if !tip {
+			if outdated {
 				if e.settle(ctx, it.input, "SUPERSEDED", nil) == nil {
 					e.dropHold(it.input)
 				}
@@ -586,10 +612,10 @@ func (e *Engine) OwedReleaseSweep(ctx context.Context) {
 			DeployHold:                o.DeployHold,
 			ReleaseRequestQualifiedID: o.ReleaseRequestQualifiedID,
 			CausationID:               o.CausationID,
-			Door:                      DoorReleaseEvent,
+			Door:                      Door(o.Door),
 			state:                     &releaseState{replayed: true},
 		}
-		if o.Version != newest[o.ApplicationName] {
+		if in.askID() == nil && o.Version != newest[o.ApplicationName] {
 			_ = e.settle(ctx, in, "SUPERSEDED", nil)
 			continue
 		}
@@ -620,11 +646,11 @@ func (e *Engine) takeUp(ctx context.Context, in ReleaseInput) error {
 		if len(mainLeft) == 0 && len(variantsLeft) == 0 {
 			return e.settle(ctx, in, "ALREADY_REQUESTED", nil)
 		}
-		tip, err := e.Tips.IsTip(ctx, in.ApplicationName, in.Version)
+		outdated, err := e.isOutdated(ctx, in, in.ApplicationName)
 		if err != nil {
 			return err
 		}
-		if !tip {
+		if outdated {
 			return e.settle(ctx, in, "SUPERSEDED", nil)
 		}
 		if len(mainLeft) > 0 {
@@ -637,6 +663,16 @@ func (e *Engine) takeUp(ctx context.Context, in ReleaseInput) error {
 		return nil
 	}
 	in.state.again = requested
+	if in.askID() != nil { // it claims no tip: its version is usually known already
+		outdated, err := e.isOutdated(ctx, in, in.ApplicationName)
+		if err != nil {
+			return err
+		}
+		if outdated {
+			return e.settle(ctx, in, "SUPERSEDED", nil)
+		}
+		return e.AnnounceDurably(ctx, in)
+	}
 	advance := e.Tips.Claim
 	if requested {
 		advance = e.Tips.Reclaim

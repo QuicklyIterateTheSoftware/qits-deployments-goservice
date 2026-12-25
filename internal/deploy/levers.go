@@ -207,14 +207,13 @@ func (e *Engine) Start(ctx context.Context, applicationID string) (StartResponse
 		return StartResponse{}, err
 	}
 	ver := deref(active.Version)
-	e.Enqueue(func(wctx context.Context) {
-		e.processRelease(wctx, ReleaseInput{
-			Repo:            peers.RepositoryRef{RepoID: deref(reqRow.RepoID), ProjectID: deref(reqRow.ProjectID), RepoName: deref(reqRow.RepoName)},
-			ApplicationName: appName,
-			Version:         ver,
-			Door:            DoorManual,
-		})
-	})
+	if err := e.Ask(ctx, ReleaseInput{
+		Repo:            peers.RepositoryRef{RepoID: deref(reqRow.RepoID), ProjectID: deref(reqRow.ProjectID), RepoName: deref(reqRow.RepoName)},
+		ApplicationName: appName,
+		Version:         ver,
+	}); err != nil {
+		return StartResponse{}, err
+	}
 	return StartResponse{
 		ApplicationName: appName,
 		EnvironmentName: &tier.Name,

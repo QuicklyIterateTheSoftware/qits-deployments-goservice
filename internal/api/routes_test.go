@@ -30,8 +30,8 @@ func TestEveryDoorMapsAFailingStoreTo500(t *testing.T) {
 	hh.split.err = errBoom
 	hh.hosts.err = errBoom
 	notStore := map[string]int{
-		// The intake only queues: it answers 202 without touching the store.
-		"POST /deployments/api/events/software-released": http.StatusAccepted,
+		// Whoever announces a release asks again after a 503 (qits-5297).
+		"POST /deployments/api/events/software-released": http.StatusServiceUnavailable,
 		// The resolver doors read docker, not the store (the scripted runner answers).
 		"GET /deployments/api/resolver-drift":        http.StatusOK,
 		"POST /deployments/api/resolver-drift/align": http.StatusAccepted,

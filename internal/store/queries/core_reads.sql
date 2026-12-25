@@ -42,7 +42,7 @@ ORDER BY resource_name ASC;
 -- name: ListDeploymentsByEnvironment :many
 SELECT id, application_name, environment_id, commit_sha, run_id, status, container_name, detail,
        created_at, finished_at, seq, causation_id, routes, upstream_port, navigation_label,
-       navigation_position, browser_host, navigation_entries, api_docs, version, interrupted, retired_settings
+       navigation_position, browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id
 FROM pd_deployment
 WHERE environment_id = $1
 ORDER BY seq DESC;
@@ -50,14 +50,14 @@ ORDER BY seq DESC;
 -- name: ListAllDeploymentsDesc :many
 SELECT id, application_name, environment_id, commit_sha, run_id, status, container_name, detail,
        created_at, finished_at, seq, causation_id, routes, upstream_port, navigation_label,
-       navigation_position, browser_host, navigation_entries, api_docs, version, interrupted, retired_settings
+       navigation_position, browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id
 FROM pd_deployment
 ORDER BY seq DESC;
 
 -- name: ListDeploymentsByApplicationNamesDesc :many
 SELECT id, application_name, environment_id, commit_sha, run_id, status, container_name, detail,
        created_at, finished_at, seq, causation_id, routes, upstream_port, navigation_label,
-       navigation_position, browser_host, navigation_entries, api_docs, version, interrupted, retired_settings
+       navigation_position, browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id
 FROM pd_deployment
 WHERE application_name = ANY($1::text[])
 ORDER BY seq DESC;
@@ -65,7 +65,7 @@ ORDER BY seq DESC;
 -- name: ListDeploymentsByIDs :many
 SELECT id, application_name, environment_id, commit_sha, run_id, status, container_name, detail,
        created_at, finished_at, seq, causation_id, routes, upstream_port, navigation_label,
-       navigation_position, browser_host, navigation_entries, api_docs, version, interrupted, retired_settings
+       navigation_position, browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id
 FROM pd_deployment
 WHERE id = ANY($1::text[]);
 

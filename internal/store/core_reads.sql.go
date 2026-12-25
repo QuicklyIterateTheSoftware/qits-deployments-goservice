@@ -80,7 +80,7 @@ func (q *Queries) GetSetting(ctx context.Context, arg GetSettingParams) (PdSetti
 const listAllDeploymentsDesc = `-- name: ListAllDeploymentsDesc :many
 SELECT id, application_name, environment_id, commit_sha, run_id, status, container_name, detail,
        created_at, finished_at, seq, causation_id, routes, upstream_port, navigation_label,
-       navigation_position, browser_host, navigation_entries, api_docs, version, interrupted, retired_settings
+       navigation_position, browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id
 FROM pd_deployment
 ORDER BY seq DESC
 `
@@ -117,6 +117,7 @@ func (q *Queries) ListAllDeploymentsDesc(ctx context.Context) ([]PdDeployment, e
 			&i.Version,
 			&i.Interrupted,
 			&i.RetiredSettings,
+			&i.OwedID,
 		); err != nil {
 			return nil, err
 		}
@@ -274,7 +275,7 @@ func (q *Queries) ListDecommissionsByAppAndEnv(ctx context.Context, arg ListDeco
 const listDeploymentsByApplicationNamesDesc = `-- name: ListDeploymentsByApplicationNamesDesc :many
 SELECT id, application_name, environment_id, commit_sha, run_id, status, container_name, detail,
        created_at, finished_at, seq, causation_id, routes, upstream_port, navigation_label,
-       navigation_position, browser_host, navigation_entries, api_docs, version, interrupted, retired_settings
+       navigation_position, browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id
 FROM pd_deployment
 WHERE application_name = ANY($1::text[])
 ORDER BY seq DESC
@@ -312,6 +313,7 @@ func (q *Queries) ListDeploymentsByApplicationNamesDesc(ctx context.Context, dol
 			&i.Version,
 			&i.Interrupted,
 			&i.RetiredSettings,
+			&i.OwedID,
 		); err != nil {
 			return nil, err
 		}
@@ -326,7 +328,7 @@ func (q *Queries) ListDeploymentsByApplicationNamesDesc(ctx context.Context, dol
 const listDeploymentsByEnvironment = `-- name: ListDeploymentsByEnvironment :many
 SELECT id, application_name, environment_id, commit_sha, run_id, status, container_name, detail,
        created_at, finished_at, seq, causation_id, routes, upstream_port, navigation_label,
-       navigation_position, browser_host, navigation_entries, api_docs, version, interrupted, retired_settings
+       navigation_position, browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id
 FROM pd_deployment
 WHERE environment_id = $1
 ORDER BY seq DESC
@@ -364,6 +366,7 @@ func (q *Queries) ListDeploymentsByEnvironment(ctx context.Context, environmentI
 			&i.Version,
 			&i.Interrupted,
 			&i.RetiredSettings,
+			&i.OwedID,
 		); err != nil {
 			return nil, err
 		}
@@ -378,7 +381,7 @@ func (q *Queries) ListDeploymentsByEnvironment(ctx context.Context, environmentI
 const listDeploymentsByIDs = `-- name: ListDeploymentsByIDs :many
 SELECT id, application_name, environment_id, commit_sha, run_id, status, container_name, detail,
        created_at, finished_at, seq, causation_id, routes, upstream_port, navigation_label,
-       navigation_position, browser_host, navigation_entries, api_docs, version, interrupted, retired_settings
+       navigation_position, browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id
 FROM pd_deployment
 WHERE id = ANY($1::text[])
 `
@@ -415,6 +418,7 @@ func (q *Queries) ListDeploymentsByIDs(ctx context.Context, dollar_1 []string) (
 			&i.Version,
 			&i.Interrupted,
 			&i.RetiredSettings,
+			&i.OwedID,
 		); err != nil {
 			return nil, err
 		}

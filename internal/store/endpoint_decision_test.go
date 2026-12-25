@@ -178,11 +178,13 @@ func TestTheMigrationEndsTheWaitForAnApproval(t *testing.T) {
 		"both":      {"UNMET", "held for manual approval on qits-rr-1", false, false},
 		"manual":    {"UNMET", "held for manual approval on qits-rr-2", false, false},
 	} {
-		r, err := q.GetDeploymentRequestByID(ctx, id)
-		if err != nil {
+		// Not by a query of this version: it reads columns that came after V0016.
+		var got outcome
+		if err := pool.QueryRow(ctx, `SELECT quality_gate, gate_detail, gate_settled_at IS NOT NULL, deployment_id IS NOT NULL FROM pd_deployment_request WHERE id = $1`, id).
+			Scan(&got.gate, &got.detail, &got.settled, &got.queued); err != nil {
 			t.Fatal(err)
 		}
-		if got := (outcome{r.QualityGate, *r.GateDetail, r.GateSettledAt != nil, r.DeploymentID != nil}); got != want {
+		if got != want {
 			t.Errorf("%s: %+v, want %+v", id, got, want)
 		}
 	}

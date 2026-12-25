@@ -94,7 +94,7 @@ func (q *Queries) ForgetHoldIssue(ctx context.Context, arg ForgetHoldIssueParams
 }
 
 const getWaitingAutoResolve = `-- name: GetWaitingAutoResolve :one
-SELECT a.request_id, a.revision, a.release_request, a.follows, a.toggle, a.toggle_value, a.state, a.detail, a.set_by, a.set_at, a.ended_at, a.issue, a.release_request_project_slug, r.id, r.causation_id, r.application_name, r.version, r.environment_id, r.package_name, r.repo_id, r.project_id, r.quality_gate, r.gate_detail, r.deployment_id, r.created_at, r.gate_settled_at, r.seq, r.priority, r.variant, r.deploy_hold, r.release_request_qualified_id, r.approved_by, r.approved_at, r.declined_by, r.declined_at, r.declared_variants, r.hold_issue, r.hold_issue_resolved_at, r.repo_name, r.refusal_announced_at, r.waiting_endpoints, r.replaces_deployment_id
+SELECT a.request_id, a.revision, a.release_request, a.follows, a.toggle, a.toggle_value, a.state, a.detail, a.set_by, a.set_at, a.ended_at, a.issue, a.release_request_project_slug, r.id, r.causation_id, r.application_name, r.version, r.environment_id, r.package_name, r.repo_id, r.project_id, r.quality_gate, r.gate_detail, r.deployment_id, r.created_at, r.gate_settled_at, r.seq, r.priority, r.variant, r.deploy_hold, r.release_request_qualified_id, r.approved_by, r.approved_at, r.declined_by, r.declined_at, r.declared_variants, r.hold_issue, r.hold_issue_resolved_at, r.repo_name, r.refusal_announced_at, r.waiting_endpoints, r.replaces_deployment_id, r.owed_id
 FROM pd_auto_resolve a
 JOIN pd_deployment_request r ON r.id = a.request_id
 WHERE a.request_id = $1 AND a.state = 'WAITING'
@@ -152,6 +152,7 @@ func (q *Queries) GetWaitingAutoResolve(ctx context.Context, requestID string) (
 		&i.PdDeploymentRequest.RefusalAnnouncedAt,
 		&i.PdDeploymentRequest.WaitingEndpoints,
 		&i.PdDeploymentRequest.ReplacesDeploymentID,
+		&i.PdDeploymentRequest.OwedID,
 	)
 	return i, err
 }

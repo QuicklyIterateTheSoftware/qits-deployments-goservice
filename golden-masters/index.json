@@ -1382,6 +1382,7 @@
       "slug": "a-released-version-of-a-deployable-repository",
       "params": {
         "application": "contract-app-00000001",
+        "idempotencyKey": "contract-rr-1/deploy/00000001",
         "projectId": "contract-project-00000001",
         "repoId": "00000000-0000-4000-8000-000000000001",
         "repoName": "contract-app-00000001",
@@ -1398,7 +1399,8 @@
             "projectId": "{projectId}",
             "repoName": "{repoName}",
             "application": "{application}",
-            "version": "{version}"
+            "version": "{version}",
+            "idempotencyKey": "{idempotencyKey}"
           },
           "status": 202,
           "file": "a-released-version-of-a-deployable-repository/softwareReleased.json",

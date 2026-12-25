@@ -216,7 +216,7 @@ SELECT id, causation_id, application_name, version, environment_id,
        deployment_id, created_at, gate_settled_at, seq, priority, variant,
        deploy_hold, release_request_qualified_id, approved_by, approved_at,
        declined_by, declined_at, declared_variants, hold_issue,
-       hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id
+       hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id, owed_id
 FROM pd_deployment_request
 WHERE deployment_id = $1
 LIMIT 1
@@ -255,6 +255,7 @@ func (q *Queries) FindDeploymentRequestByDeploymentID(ctx context.Context, deplo
 		&i.RefusalAnnouncedAt,
 		&i.WaitingEndpoints,
 		&i.ReplacesDeploymentID,
+		&i.OwedID,
 	)
 	return i, err
 }
@@ -265,7 +266,7 @@ SELECT id, causation_id, application_name, version, environment_id,
        deployment_id, created_at, gate_settled_at, seq, priority, variant,
        deploy_hold, release_request_qualified_id, approved_by, approved_at,
        declined_by, declined_at, declared_variants, hold_issue,
-       hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id
+       hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id, owed_id
 FROM pd_deployment_request
 WHERE application_name = $1 AND version = $2
 ORDER BY seq DESC
@@ -310,6 +311,7 @@ func (q *Queries) FindNewestDeploymentRequestForAppVersion(ctx context.Context, 
 		&i.RefusalAnnouncedAt,
 		&i.WaitingEndpoints,
 		&i.ReplacesDeploymentID,
+		&i.OwedID,
 	)
 	return i, err
 }
@@ -318,7 +320,7 @@ const getDeploymentByID = `-- name: GetDeploymentByID :one
 SELECT id, application_name, environment_id, commit_sha, run_id, status,
        container_name, detail, created_at, finished_at, seq, causation_id,
        routes, upstream_port, navigation_label, navigation_position,
-       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings
+       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id
 FROM pd_deployment
 WHERE id = $1
 `
@@ -349,6 +351,7 @@ func (q *Queries) GetDeploymentByID(ctx context.Context, id string) (PdDeploymen
 		&i.Version,
 		&i.Interrupted,
 		&i.RetiredSettings,
+		&i.OwedID,
 	)
 	return i, err
 }
@@ -359,7 +362,7 @@ SELECT id, causation_id, application_name, version, environment_id,
        deployment_id, created_at, gate_settled_at, seq, priority, variant,
        deploy_hold, release_request_qualified_id, approved_by, approved_at,
        declined_by, declined_at, declared_variants, hold_issue,
-       hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id
+       hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id, owed_id
 FROM pd_deployment_request
 WHERE id = $1
 `
@@ -397,6 +400,7 @@ func (q *Queries) GetDeploymentRequestByID(ctx context.Context, id string) (PdDe
 		&i.RefusalAnnouncedAt,
 		&i.WaitingEndpoints,
 		&i.ReplacesDeploymentID,
+		&i.OwedID,
 	)
 	return i, err
 }
@@ -407,7 +411,7 @@ SELECT id, causation_id, application_name, version, environment_id,
        deployment_id, created_at, gate_settled_at, seq, priority, variant,
        deploy_hold, release_request_qualified_id, approved_by, approved_at,
        declined_by, declined_at, declared_variants, hold_issue,
-       hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id
+       hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id, owed_id
 FROM pd_deployment_request
 WHERE id = $1
 FOR UPDATE
@@ -446,8 +450,86 @@ func (q *Queries) GetDeploymentRequestByIDForUpdate(ctx context.Context, id stri
 		&i.RefusalAnnouncedAt,
 		&i.WaitingEndpoints,
 		&i.ReplacesDeploymentID,
+		&i.OwedID,
 	)
 	return i, err
+}
+
+const getOwedReleaseByEvent = `-- name: GetOwedReleaseByEvent :one
+SELECT id, repo_id, application_name, version
+FROM pd_owed_release
+WHERE event_id = $1
+`
+
+type GetOwedReleaseByEventRow struct {
+	ID              string
+	RepoID          *string
+	ApplicationName string
+	Version         string
+}
+
+func (q *Queries) GetOwedReleaseByEvent(ctx context.Context, eventID string) (GetOwedReleaseByEventRow, error) {
+	row := q.db.QueryRow(ctx, getOwedReleaseByEvent, eventID)
+	var i GetOwedReleaseByEventRow
+	err := row.Scan(
+		&i.ID,
+		&i.RepoID,
+		&i.ApplicationName,
+		&i.Version,
+	)
+	return i, err
+}
+
+const insertAsk = `-- name: InsertAsk :one
+INSERT INTO pd_owed_release (
+    id, causation_id, event_id, application_name, version,
+    repo_id, project_id, repo_name, run_id, accepted_by, accepted_at,
+    attempts, priority, deploy_hold, release_request_qualified_id, door
+)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 0, $12, $13, $14, 'MANUAL')
+ON CONFLICT (event_id) DO NOTHING
+RETURNING id
+`
+
+type InsertAskParams struct {
+	ID                        string
+	CausationID               *string
+	EventID                   string
+	ApplicationName           string
+	Version                   string
+	RepoID                    *string
+	ProjectID                 *string
+	RepoName                  *string
+	RunID                     *string
+	AcceptedBy                *string
+	AcceptedAt                time.Time
+	Priority                  *string
+	DeployHold                bool
+	ReleaseRequestQualifiedID *string
+}
+
+// A release that somebody asks for by hand. Nothing is inserted, and no row returned, when its event_id is
+// on record: the row that is there stays as it is, also whose it is.
+func (q *Queries) InsertAsk(ctx context.Context, arg InsertAskParams) (string, error) {
+	row := q.db.QueryRow(ctx, insertAsk,
+		arg.ID,
+		arg.CausationID,
+		arg.EventID,
+		arg.ApplicationName,
+		arg.Version,
+		arg.RepoID,
+		arg.ProjectID,
+		arg.RepoName,
+		arg.RunID,
+		arg.AcceptedBy,
+		arg.AcceptedAt,
+		arg.Priority,
+		arg.DeployHold,
+		arg.ReleaseRequestQualifiedID,
+	)
+	var id string
+	err := row.Scan(&id)
+	return id, err
 }
 
 const insertDecommission = `-- name: InsertDecommission :exec
@@ -493,18 +575,18 @@ INSERT INTO pd_deployment (
     id, application_name, environment_id, commit_sha, run_id, status,
     container_name, detail, created_at, finished_at, causation_id,
     routes, upstream_port, navigation_label, navigation_position,
-    browser_host, navigation_entries, api_docs, version, interrupted, retired_settings
+    browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id
 )
 VALUES (
     $1, $2, $3, $4, $5, $6,
     $7, $8, $9, $10, $11,
     $12, $13, $14, $15,
-    $16, $17, $18, $19, $20, $21
+    $16, $17, $18, $19, $20, $21, $22
 )
 RETURNING id, application_name, environment_id, commit_sha, run_id, status,
           container_name, detail, created_at, finished_at, seq, causation_id,
           routes, upstream_port, navigation_label, navigation_position,
-          browser_host, navigation_entries, api_docs, version, interrupted, retired_settings
+          browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id
 `
 
 type InsertDeploymentParams struct {
@@ -529,6 +611,7 @@ type InsertDeploymentParams struct {
 	Version            *string
 	Interrupted        bool
 	RetiredSettings    *string
+	OwedID             *string
 }
 
 // Feature 4: Deployments, Deployment Requests, Owed Releases, and Decommissions.
@@ -555,6 +638,7 @@ func (q *Queries) InsertDeployment(ctx context.Context, arg InsertDeploymentPara
 		arg.Version,
 		arg.Interrupted,
 		arg.RetiredSettings,
+		arg.OwedID,
 	)
 	var i PdDeployment
 	err := row.Scan(
@@ -580,6 +664,7 @@ func (q *Queries) InsertDeployment(ctx context.Context, arg InsertDeploymentPara
 		&i.Version,
 		&i.Interrupted,
 		&i.RetiredSettings,
+		&i.OwedID,
 	)
 	return i, err
 }
@@ -591,7 +676,7 @@ INSERT INTO pd_deployment_request (
     deployment_id, created_at, gate_settled_at, priority, variant,
     deploy_hold, release_request_qualified_id, approved_by, approved_at,
     declined_by, declined_at, declared_variants, hold_issue,
-    hold_issue_resolved_at, repo_name, refusal_announced_at
+    hold_issue_resolved_at, repo_name, refusal_announced_at, owed_id
 )
 VALUES (
     $1, $2, $3, $4, $5,
@@ -599,14 +684,14 @@ VALUES (
     $11, $12, $13, $14, $15,
     $16, $17, $18, $19,
     $20, $21, $22, $23,
-    $24, $25, $26
+    $24, $25, $26, $27
 )
 RETURNING id, causation_id, application_name, version, environment_id,
           package_name, repo_id, project_id, quality_gate, gate_detail,
           deployment_id, created_at, gate_settled_at, seq, priority, variant,
           deploy_hold, release_request_qualified_id, approved_by, approved_at,
           declined_by, declined_at, declared_variants, hold_issue,
-          hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id
+          hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id, owed_id
 `
 
 type InsertDeploymentRequestParams struct {
@@ -636,6 +721,7 @@ type InsertDeploymentRequestParams struct {
 	HoldIssueResolvedAt       *time.Time
 	RepoName                  *string
 	RefusalAnnouncedAt        *time.Time
+	OwedID                    *string
 }
 
 func (q *Queries) InsertDeploymentRequest(ctx context.Context, arg InsertDeploymentRequestParams) (PdDeploymentRequest, error) {
@@ -666,6 +752,7 @@ func (q *Queries) InsertDeploymentRequest(ctx context.Context, arg InsertDeploym
 		arg.HoldIssueResolvedAt,
 		arg.RepoName,
 		arg.RefusalAnnouncedAt,
+		arg.OwedID,
 	)
 	var i PdDeploymentRequest
 	err := row.Scan(
@@ -698,6 +785,7 @@ func (q *Queries) InsertDeploymentRequest(ctx context.Context, arg InsertDeploym
 		&i.RefusalAnnouncedAt,
 		&i.WaitingEndpoints,
 		&i.ReplacesDeploymentID,
+		&i.OwedID,
 	)
 	return i, err
 }
@@ -738,7 +826,7 @@ const listActiveAndDeployingDeployments = `-- name: ListActiveAndDeployingDeploy
 SELECT id, application_name, environment_id, commit_sha, run_id, status,
        container_name, detail, created_at, finished_at, seq, causation_id,
        routes, upstream_port, navigation_label, navigation_position,
-       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings
+       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id
 FROM pd_deployment
 WHERE status IN ('ACTIVE', 'QUEUED', 'STARTING')
 ORDER BY seq ASC
@@ -776,6 +864,7 @@ func (q *Queries) ListActiveAndDeployingDeployments(ctx context.Context) ([]PdDe
 			&i.Version,
 			&i.Interrupted,
 			&i.RetiredSettings,
+			&i.OwedID,
 		); err != nil {
 			return nil, err
 		}
@@ -791,7 +880,7 @@ const listActiveDeployments = `-- name: ListActiveDeployments :many
 SELECT id, application_name, environment_id, commit_sha, run_id, status,
        container_name, detail, created_at, finished_at, seq, causation_id,
        routes, upstream_port, navigation_label, navigation_position,
-       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings
+       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id
 FROM pd_deployment
 WHERE status = 'ACTIVE'
 ORDER BY seq DESC
@@ -829,6 +918,7 @@ func (q *Queries) ListActiveDeployments(ctx context.Context) ([]PdDeployment, er
 			&i.Version,
 			&i.Interrupted,
 			&i.RetiredSettings,
+			&i.OwedID,
 		); err != nil {
 			return nil, err
 		}
@@ -846,7 +936,7 @@ SELECT id, causation_id, application_name, version, environment_id,
        deployment_id, created_at, gate_settled_at, seq, priority, variant,
        deploy_hold, release_request_qualified_id, approved_by, approved_at,
        declined_by, declined_at, declared_variants, hold_issue,
-       hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id
+       hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id, owed_id
 FROM pd_deployment_request
 WHERE environment_id = $1
   AND ($2::text = '' OR application_name = $2)
@@ -897,6 +987,7 @@ func (q *Queries) ListDeploymentRequestsByEnvironment(ctx context.Context, arg L
 			&i.RefusalAnnouncedAt,
 			&i.WaitingEndpoints,
 			&i.ReplacesDeploymentID,
+			&i.OwedID,
 		); err != nil {
 			return nil, err
 		}
@@ -914,7 +1005,7 @@ SELECT id, causation_id, application_name, version, environment_id,
        deployment_id, created_at, gate_settled_at, seq, priority, variant,
        deploy_hold, release_request_qualified_id, approved_by, approved_at,
        declined_by, declined_at, declared_variants, hold_issue,
-       hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id
+       hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id, owed_id
 FROM pd_deployment_request
 WHERE project_id = ANY($1::text[])
 ORDER BY seq DESC
@@ -959,6 +1050,7 @@ func (q *Queries) ListDeploymentRequestsByProjects(ctx context.Context, dollar_1
 			&i.RefusalAnnouncedAt,
 			&i.WaitingEndpoints,
 			&i.ReplacesDeploymentID,
+			&i.OwedID,
 		); err != nil {
 			return nil, err
 		}
@@ -976,7 +1068,7 @@ SELECT id, causation_id, application_name, version, environment_id,
        deployment_id, created_at, gate_settled_at, seq, priority, variant,
        deploy_hold, release_request_qualified_id, approved_by, approved_at,
        declined_by, declined_at, declared_variants, hold_issue,
-       hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id
+       hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id, owed_id
 FROM pd_deployment_request
 WHERE release_request_qualified_id = $1
 ORDER BY seq ASC
@@ -1022,6 +1114,7 @@ func (q *Queries) ListDeploymentRequestsByReleaseQualifiedIDForUpdate(ctx contex
 			&i.RefusalAnnouncedAt,
 			&i.WaitingEndpoints,
 			&i.ReplacesDeploymentID,
+			&i.OwedID,
 		); err != nil {
 			return nil, err
 		}
@@ -1039,7 +1132,7 @@ SELECT id, causation_id, application_name, version, environment_id,
        deployment_id, created_at, gate_settled_at, seq, priority, variant,
        deploy_hold, release_request_qualified_id, approved_by, approved_at,
        declined_by, declined_at, declared_variants, hold_issue,
-       hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id
+       hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id, owed_id
 FROM pd_deployment_request
 WHERE repo_id = $1 AND version = $2
   AND ($3::bool OR variant IS NULL)
@@ -1091,6 +1184,7 @@ func (q *Queries) ListDeploymentRequestsByRepoVersion(ctx context.Context, arg L
 			&i.RefusalAnnouncedAt,
 			&i.WaitingEndpoints,
 			&i.ReplacesDeploymentID,
+			&i.OwedID,
 		); err != nil {
 			return nil, err
 		}
@@ -1108,7 +1202,7 @@ SELECT id, causation_id, application_name, version, environment_id,
        deployment_id, created_at, gate_settled_at, seq, priority, variant,
        deploy_hold, release_request_qualified_id, approved_by, approved_at,
        declined_by, declined_at, declared_variants, hold_issue,
-       hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id
+       hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id, owed_id
 FROM pd_deployment_request
 WHERE repo_id = ANY($1::text[]) AND version = $2
   AND ($3::bool OR variant IS NULL)
@@ -1160,6 +1254,7 @@ func (q *Queries) ListDeploymentRequestsByReposVersion(ctx context.Context, arg 
 			&i.RefusalAnnouncedAt,
 			&i.WaitingEndpoints,
 			&i.ReplacesDeploymentID,
+			&i.OwedID,
 		); err != nil {
 			return nil, err
 		}
@@ -1175,7 +1270,7 @@ const listDeploymentsByApplicationDesc = `-- name: ListDeploymentsByApplicationD
 SELECT id, application_name, environment_id, commit_sha, run_id, status,
        container_name, detail, created_at, finished_at, seq, causation_id,
        routes, upstream_port, navigation_label, navigation_position,
-       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings
+       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id
 FROM pd_deployment
 WHERE application_name = $1
 ORDER BY seq DESC
@@ -1213,6 +1308,7 @@ func (q *Queries) ListDeploymentsByApplicationDesc(ctx context.Context, applicat
 			&i.Version,
 			&i.Interrupted,
 			&i.RetiredSettings,
+			&i.OwedID,
 		); err != nil {
 			return nil, err
 		}
@@ -1228,7 +1324,7 @@ const listDeploymentsForPlaceDesc = `-- name: ListDeploymentsForPlaceDesc :many
 SELECT id, application_name, environment_id, commit_sha, run_id, status,
        container_name, detail, created_at, finished_at, seq, causation_id,
        routes, upstream_port, navigation_label, navigation_position,
-       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings
+       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id
 FROM pd_deployment
 WHERE application_name = $1
   AND environment_id IS NOT DISTINCT FROM $2::varchar
@@ -1272,6 +1368,7 @@ func (q *Queries) ListDeploymentsForPlaceDesc(ctx context.Context, arg ListDeplo
 			&i.Version,
 			&i.Interrupted,
 			&i.RetiredSettings,
+			&i.OwedID,
 		); err != nil {
 			return nil, err
 		}
@@ -1315,7 +1412,7 @@ SELECT id, causation_id, application_name, version, environment_id,
        deployment_id, created_at, gate_settled_at, seq, priority, variant,
        deploy_hold, release_request_qualified_id, approved_by, approved_at,
        declined_by, declined_at, declared_variants, hold_issue,
-       hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id
+       hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id, owed_id
 FROM pd_deployment_request
 WHERE deploy_hold AND gate_settled_at IS NULL AND quality_gate <> 'MET' AND hold_issue IS NULL
   -- one that starts by itself needs nobody
@@ -1362,6 +1459,7 @@ func (q *Queries) ListHeldRequestsNeedingIssue(ctx context.Context) ([]PdDeploym
 			&i.RefusalAnnouncedAt,
 			&i.WaitingEndpoints,
 			&i.ReplacesDeploymentID,
+			&i.OwedID,
 		); err != nil {
 			return nil, err
 		}
@@ -1377,7 +1475,7 @@ const listHeldSpecDeployments = `-- name: ListHeldSpecDeployments :many
 SELECT id, application_name, environment_id, commit_sha, run_id, status,
        container_name, detail, created_at, finished_at, seq, causation_id,
        routes, upstream_port, navigation_label, navigation_position,
-       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings
+       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id
 FROM pd_deployment
 WHERE status = 'SPEC_UNREADABLE'
 ORDER BY seq ASC
@@ -1415,6 +1513,7 @@ func (q *Queries) ListHeldSpecDeployments(ctx context.Context) ([]PdDeployment, 
 			&i.Version,
 			&i.Interrupted,
 			&i.RetiredSettings,
+			&i.OwedID,
 		); err != nil {
 			return nil, err
 		}
@@ -1430,7 +1529,7 @@ const listInFlightDeployments = `-- name: ListInFlightDeployments :many
 SELECT id, application_name, environment_id, commit_sha, run_id, status,
        container_name, detail, created_at, finished_at, seq, causation_id,
        routes, upstream_port, navigation_label, navigation_position,
-       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings
+       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id
 FROM pd_deployment
 WHERE status IN ('QUEUED', 'STARTING')
 ORDER BY seq ASC
@@ -1468,6 +1567,7 @@ func (q *Queries) ListInFlightDeployments(ctx context.Context) ([]PdDeployment, 
 			&i.Version,
 			&i.Interrupted,
 			&i.RetiredSettings,
+			&i.OwedID,
 		); err != nil {
 			return nil, err
 		}
@@ -1483,7 +1583,7 @@ const listLatestObservableDeployments = `-- name: ListLatestObservableDeployment
 SELECT id, application_name, environment_id, commit_sha, run_id, status,
        container_name, detail, created_at, finished_at, seq, causation_id,
        routes, upstream_port, navigation_label, navigation_position,
-       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings
+       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id
 FROM pd_deployment
 WHERE id IN (
     SELECT DISTINCT ON (application_name, environment_id) id
@@ -1531,6 +1631,7 @@ func (q *Queries) ListLatestObservableDeployments(ctx context.Context) ([]PdDepl
 			&i.Version,
 			&i.Interrupted,
 			&i.RetiredSettings,
+			&i.OwedID,
 		); err != nil {
 			return nil, err
 		}
@@ -1585,7 +1686,7 @@ SELECT id, causation_id, application_name, version, environment_id,
        deployment_id, created_at, gate_settled_at, seq, priority, variant,
        deploy_hold, release_request_qualified_id, approved_by, approved_at,
        declined_by, declined_at, declared_variants, hold_issue,
-       hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id
+       hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id, owed_id
 FROM pd_deployment_request
 WHERE hold_issue IS NOT NULL AND hold_issue_resolved_at IS NULL
 ORDER BY seq ASC
@@ -1630,6 +1731,7 @@ func (q *Queries) ListOpenHoldIssues(ctx context.Context) ([]PdDeploymentRequest
 			&i.RefusalAnnouncedAt,
 			&i.WaitingEndpoints,
 			&i.ReplacesDeploymentID,
+			&i.OwedID,
 		); err != nil {
 			return nil, err
 		}
@@ -1645,7 +1747,7 @@ const listOrphanedOwedReleases = `-- name: ListOrphanedOwedReleases :many
 SELECT id, causation_id, event_id, application_name, version, package_name,
        repo_id, project_id, repo_name, run_id, accepted_by, accepted_at,
        attempts, settled_at, outcome, detail, seq, priority, deploy_hold,
-       release_request_qualified_id
+       release_request_qualified_id, door
 FROM pd_owed_release
 WHERE settled_at IS NULL AND (accepted_by IS NULL OR accepted_by <> $1)
 ORDER BY seq ASC
@@ -1681,6 +1783,7 @@ func (q *Queries) ListOrphanedOwedReleases(ctx context.Context, acceptedBy *stri
 			&i.Priority,
 			&i.DeployHold,
 			&i.ReleaseRequestQualifiedID,
+			&i.Door,
 		); err != nil {
 			return nil, err
 		}
@@ -1751,6 +1854,56 @@ func (q *Queries) ListRepositoryNamesForPackage(ctx context.Context, packageName
 	for rows.Next() {
 		var i ListRepositoryNamesForPackageRow
 		if err := rows.Scan(&i.RepoName, &i.ProjectID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRequestsOfAsk = `-- name: ListRequestsOfAsk :many
+SELECT r.application_name, r.environment_id, r.variant, r.declared_variants,
+       true::bool AS own,
+       (r.deploy_hold AND r.declined_at IS NOT NULL)::bool AS declined,
+       COALESCE(d.interrupted AND d.status = 'FAILED', false)::bool AS interrupted
+FROM pd_deployment_request r
+LEFT JOIN pd_deployment d ON d.id = r.deployment_id
+WHERE r.owed_id = $1::varchar
+ORDER BY r.seq DESC
+`
+
+type ListRequestsOfAskRow struct {
+	ApplicationName  string
+	EnvironmentID    *string
+	Variant          *string
+	DeclaredVariants *string
+	Own              bool
+	Declined         bool
+	Interrupted      bool
+}
+
+// What is recorded for a release that somebody asked for by hand: only what that ask requested.
+func (q *Queries) ListRequestsOfAsk(ctx context.Context, owedID string) ([]ListRequestsOfAskRow, error) {
+	rows, err := q.db.Query(ctx, listRequestsOfAsk, owedID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListRequestsOfAskRow
+	for rows.Next() {
+		var i ListRequestsOfAskRow
+		if err := rows.Scan(
+			&i.ApplicationName,
+			&i.EnvironmentID,
+			&i.Variant,
+			&i.DeclaredVariants,
+			&i.Own,
+			&i.Declined,
+			&i.Interrupted,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -1889,6 +2042,46 @@ func (q *Queries) ListUnsettledDeploymentRequestsForApp(ctx context.Context, app
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listVersionsSinceAsk = `-- name: ListVersionsSinceAsk :many
+SELECT o.version
+FROM pd_owed_release a
+JOIN pd_owed_release o ON o.seq > a.seq
+WHERE a.id = $1 AND o.application_name = $2
+UNION
+SELECT r.version
+FROM pd_owed_release a
+JOIN pd_deployment_request r ON r.created_at > a.accepted_at
+WHERE a.id = $1 AND r.application_name = $2
+`
+
+type ListVersionsSinceAskParams struct {
+	ID              string
+	ApplicationName string
+}
+
+// The versions of an application that were accepted or requested after an ask. Of two owed releases the
+// later one has the higher seq. Requests count for themselves, so theirs is compared by the time, which
+// this service gives both. What the ask itself requested is of its own version.
+func (q *Queries) ListVersionsSinceAsk(ctx context.Context, arg ListVersionsSinceAskParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, listVersionsSinceAsk, arg.ID, arg.ApplicationName)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var version string
+		if err := rows.Scan(&version); err != nil {
+			return nil, err
+		}
+		items = append(items, version)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -2110,7 +2303,7 @@ SET accepted_by = EXCLUDED.accepted_by
 RETURNING id, causation_id, event_id, application_name, version, package_name,
           repo_id, project_id, repo_name, run_id, accepted_by, accepted_at,
           attempts, settled_at, outcome, detail, seq, priority, deploy_hold,
-          release_request_qualified_id
+          release_request_qualified_id, door
 `
 
 type UpsertOwedReleaseParams struct {
@@ -2171,6 +2364,7 @@ func (q *Queries) UpsertOwedRelease(ctx context.Context, arg UpsertOwedReleasePa
 		&i.Priority,
 		&i.DeployHold,
 		&i.ReleaseRequestQualifiedID,
+		&i.Door,
 	)
 	return i, err
 }

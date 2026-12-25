@@ -824,6 +824,7 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 		return map[string]string{
 			"application": "contract-app", "projectId": ids.New().String(),
 			"repoId": "contract-repo", "repoName": "contract-app", "version": "2026.1.1",
+			"idempotencyKey": "contract-rr-1/deploy/" + ids.New().String(),
 		}, false
 
 	case "the machine gate is on":

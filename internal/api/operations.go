@@ -310,7 +310,7 @@ func (h *Handlers) GetSplitCheck(ctx context.Context, _ apigen.GetSplitCheckCall
 }
 
 func (h *Handlers) SoftwareReleased(ctx context.Context, call apigen.SoftwareReleasedCall) (apigen.SoftwareReleasedAnswer, error) {
-	refused := refusals[apigen.SoftwareReleasedAnswer]{400: apigen.SoftwareReleased400}
+	refused := refusals[apigen.SoftwareReleasedAnswer]{400: apigen.SoftwareReleased400, 503: apigen.SoftwareReleased503}
 	req, err := call.Body(maxBody)
 	if err != nil {
 		return refuse(unreadable(err, "deploy.SoftwareReleasedRequest"), refused)
@@ -322,7 +322,9 @@ func (h *Handlers) SoftwareReleased(ctx context.Context, call apigen.SoftwareRel
 	if c := strings.TrimSpace(httpx.From(ctx).CausationID); c != "" {
 		in.CausationID = &c
 	}
-	h.Deploy.Announce(ctx, in)
+	if err := h.Deploy.Ask(ctx, in); err != nil {
+		return refuse(err, refused)
+	}
 	return apigen.SoftwareReleased202(), nil
 }
 
@@ -459,7 +461,7 @@ func (h *Handlers) RestartApplication(ctx context.Context, call apigen.RestartAp
 }
 
 func (h *Handlers) StartApplication(ctx context.Context, call apigen.StartApplicationCall) (apigen.StartApplicationAnswer, error) {
-	refused := refusals[apigen.StartApplicationAnswer]{400: apigen.StartApplication400, 404: apigen.StartApplication404, 409: apigen.StartApplication409}
+	refused := refusals[apigen.StartApplicationAnswer]{400: apigen.StartApplication400, 404: apigen.StartApplication404, 409: apigen.StartApplication409, 503: apigen.StartApplication503}
 	id, err := h.applicationID(ctx, call.ApplicationID())
 	if err != nil {
 		return refuse(err, refused)

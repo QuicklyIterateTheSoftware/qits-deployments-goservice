@@ -141,7 +141,7 @@ func (e *Engine) recordSkipped(ctx context.Context, in ReleaseInput, appName str
 		if _, err := q.InsertDeployment(ctx, store.InsertDeploymentParams{
 			ID: o.deploymentID, ApplicationName: appName, EnvironmentID: &tier.ID, CommitSha: strPtrOrNil(commitSha),
 			RunID: in.RunID, Status: "DECOMMISSIONED", Detail: &reason, CreatedAt: now, FinishedAt: &now,
-			CausationID: in.CausationID, Version: &in.Version,
+			CausationID: in.CausationID, OwedID: in.askID(), Version: &in.Version,
 		}); err != nil {
 			return err
 		}
@@ -156,7 +156,7 @@ func (e *Engine) recordSkipped(ctx context.Context, in ReleaseInput, appName str
 		// Like a refused request it names no deployment: its readers then show the reason, and not
 		// that a newer deployment replaced it.
 		_, err := q.InsertDeploymentRequest(ctx, store.InsertDeploymentRequestParams{
-			ID: o.requestID, CausationID: in.CausationID, ApplicationName: appName, Version: in.Version,
+			ID: o.requestID, CausationID: in.CausationID, OwedID: in.askID(), ApplicationName: appName, Version: in.Version,
 			EnvironmentID: &tier.ID, PackageName: in.PackageName, RepoID: strPtrOrNil(in.Repo.RepoID),
 			ProjectID: project, QualityGate: "UNMET", GateDetail: &reason, CreatedAt: now, GateSettledAt: &now,
 			Priority: in.Priority, Variant: strPtrOrNil(variant), DeclaredVariants: declared,

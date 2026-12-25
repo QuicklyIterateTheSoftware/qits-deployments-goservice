@@ -31,6 +31,18 @@ go run qits.wohlben.eu/qits-integrations-golib/openapigen generate   # after a c
 The release refuses stale code, and any route registered by hand that `openapigen.yaml` does not
 name with a reason.
 
+## Releases that are asked for
+
+A release is stored in `pd_owed_release` before it is accepted, and stays owed until its deployment is on
+record, so a restart of this service loses none. That holds for a release off the bus, for one announced at
+`POST /deployments/api/events/software-released`, and for `qits deployments start` (qits-5297).
+
+- An announcement at the door deploys its version whatever is on record for it: also one that failed, or
+  one that runs. A caller that may have to send it again gives it an `idempotencyKey`: under the same key
+  it is deployed once, also across a restart. The same key for another release is a 400.
+- A 503 says that it could not be stored and nothing was started.
+- It is dropped only when a newer version was announced or deployed after it.
+
 ## Manual deployment
 
 A release request can hold its deployment (`qits release-request hold-deploy`). Agents, the desk or
