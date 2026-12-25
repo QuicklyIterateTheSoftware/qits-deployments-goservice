@@ -1,0 +1,38 @@
+{
+  "deploymentRequest": {
+    "id": "00000000-0000-4000-8000-000000000001",
+    "applicationName": "qits-landing-app",
+    "variant": null,
+    "variants": [],
+    "version": "2026.1224.101500",
+    "environmentName": "dev",
+    "packageName": "qits/qits-landing-app",
+    "priority": "MEDIUM",
+    "repositoryName": "qits-landing-app",
+    "projectSlug": "qits",
+    "qualityGate": "UNMET",
+    "gateDetail": "held for manual deployment on qlana-rr-141",
+    "deploymentId": null,
+    "createdAt": "2026-01-01T00:00:00Z",
+    "gateSettledAt": null,
+    "deploymentStatus": null,
+    "deployHold": true,
+    "releaseRequestQualifiedId": "qlana-rr-141",
+    "approvedBy": null,
+    "approvedAt": null,
+    "declinedBy": null,
+    "declinedAt": null,
+    "autoResolve": {
+      "releaseRequest": "qprgs-rr-203",
+      "follows": null,
+      "toggle": null,
+      "value": null,
+      "state": "WAITING",
+      "detail": null,
+      "setBy": "an-operator",
+      "setAt": "2026-01-01T00:00:00Z",
+      "endedAt": null
+    }
+  },
+  "deployment": null
+}

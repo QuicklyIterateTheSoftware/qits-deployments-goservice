@@ -21,7 +21,8 @@
     "approvedBy": null,
     "approvedAt": null,
     "declinedBy": null,
-    "declinedAt": null
+    "declinedAt": null,
+    "autoResolve": null
   },
   "deployment": {
     "id": "00000000-0000-4000-8000-000000000003",

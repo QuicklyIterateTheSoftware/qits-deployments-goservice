@@ -21,7 +21,8 @@
     "approvedBy": null,
     "approvedAt": null,
     "declinedBy": null,
-    "declinedAt": null
+    "declinedAt": null,
+    "autoResolve": null
   },
   "deployment": null
 }

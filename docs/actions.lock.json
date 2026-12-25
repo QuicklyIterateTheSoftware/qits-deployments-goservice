@@ -111,6 +111,50 @@
         }
       ]
     },
+    "deployments requests auto-resolve": {
+      "args": [
+        {
+          "names": [
+            "--request"
+          ],
+          "type": "string",
+          "required": true
+        },
+        {
+          "names": [
+            "--value"
+          ],
+          "type": "string"
+        },
+        {
+          "names": [
+            "--when-request"
+          ],
+          "type": "string"
+        },
+        {
+          "names": [
+            "--when-toggle"
+          ],
+          "type": "string"
+        }
+      ],
+      "exactlyOne": [
+        "--when-request",
+        "--when-toggle"
+      ]
+    },
+    "deployments requests auto-resolve off": {
+      "args": [
+        {
+          "names": [
+            "--request"
+          ],
+          "type": "string",
+          "required": true
+        }
+      ]
+    },
     "deployments requests decline": {
       "args": [
         {

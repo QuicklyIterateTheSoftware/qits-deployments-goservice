@@ -11,6 +11,8 @@ import (
 	"qits.wohlben.eu/qits-integrations-golib/auth"
 	"qits.wohlben.eu/qits-integrations-golib/contracts"
 	"qits.wohlben.eu/qits-integrations-golib/tlscert"
+	"qits.wohlben.eu/qits-integrations-golib/toggles"
+	togglesgoldenmasters "qits.wohlben.eu/qits-toggles-golden-masters"
 
 	"qits.wohlben.eu/qits-deployments-goservice/docs"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/api"
@@ -73,6 +75,7 @@ func ownPacts(t *testing.T) []contracts.ConsumerPact {
 				{ConsumerID: bus.ConsumerRepositoryRenamed, Names: []string{"RepositoryRenamed"}},
 				{ConsumerID: projects.Consumer, Names: projects.Events, ReplayFromEpoch: true},
 				{ConsumerID: bus.ConsumerCertificateRollout, Names: []string{"CertificateIssued", "CertificateExpiring"}},
+				{ConsumerID: bus.ConsumerAutoResolve, Names: []string{"ReleaseRequestStateChanged", "ToggleChanged"}},
 				{ConsumerID: certificate.ListenerID, Names: certificate.Events},
 			},
 		}),
@@ -87,6 +90,10 @@ func ownPacts(t *testing.T) []contracts.ConsumerPact {
 		softwareReleasePact(t),
 		repositoryRenamedPact(t),
 		projectLifecyclePact(t),
+		contracts.TogglesPact(t, togglesgoldenmasters.FS, contracts.TogglesCalls{Bool: toggles.PactBool}, "toggles-smoke"),
+		waitedForRequestsPact(t),
+		waitedForChangesPact(t),
+		togglesChangePact(t),
 	)
 }
 

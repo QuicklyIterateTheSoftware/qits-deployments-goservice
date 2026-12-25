@@ -123,11 +123,22 @@ func softwareReleasePact(t *testing.T) contracts.ConsumerPact {
 	})
 }
 
-// releasesSeen is the ReleaseReceiver and RepositoryNames of the listeners: it keeps what they
-// were handed.
+// releasesSeen is the ReleaseReceiver, RepositoryNames and CriteriaReceiver of the listeners: it
+// keeps what they were handed.
 type releasesSeen struct {
 	releases []bus.SoftwareReleasePayload
 	renamed  []string
+	changed  []string // the release requests and the toggles
+}
+
+func (r *releasesSeen) ReleaseRequestChanged(_ context.Context, qualifiedID string) error {
+	r.changed = append(r.changed, qualifiedID)
+	return nil
+}
+
+func (r *releasesSeen) ToggleChanged(_ context.Context, slug string) error {
+	r.changed = append(r.changed, slug)
+	return nil
 }
 
 func (r *releasesSeen) HandleSoftwareRelease(_ context.Context, _ string, p bus.SoftwareReleasePayload) error {
@@ -168,11 +179,12 @@ func handleSubscriber(t *testing.T, consumer, name string, seen *releasesSeen) f
 	return func(ctx context.Context, payload []byte) error {
 		var releases bus.ReleaseReceiver
 		var names bus.RepositoryNames
+		var criteria bus.CriteriaReceiver
 		if seen != nil {
-			releases, names = seen, seen
+			releases, names, criteria = seen, seen, seen
 		}
 		log := slog.New(slog.DiscardHandler)
-		for _, l := range bus.Subscribers(nil, releases, names, &certs.Manager{Log: log}, log) {
+		for _, l := range bus.Subscribers(nil, releases, names, &certs.Manager{Log: log}, criteria, log) {
 			if l.ConsumerID != consumer {
 				continue
 			}

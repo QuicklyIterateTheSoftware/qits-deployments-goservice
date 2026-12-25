@@ -21,7 +21,8 @@
     "approvedBy": null,
     "approvedAt": null,
     "declinedBy": "an-operator",
-    "declinedAt": "2026-01-01T00:00:00Z"
+    "declinedAt": "2026-01-01T00:00:00Z",
+    "autoResolve": null
   },
   "deployment": null
 }

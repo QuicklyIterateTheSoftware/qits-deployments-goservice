@@ -1,0 +1,145 @@
+{
+  "consumer": {
+    "name": "qits-deployments-goservice"
+  },
+  "interactions": [
+    {
+      "comments": {
+        "references": {
+          "qits-event": {
+            "app": "qits-toggles-service",
+            "event": "ToggleChanged",
+            "listener": "pd-auto-resolve",
+            "scenario": "a-time-rule-reaches-its-instant"
+          }
+        }
+      },
+      "contents": {
+        "content": {
+          "slug": "toggles-smoke"
+        },
+        "contentType": "application/json",
+        "encoded": false
+      },
+      "description": "ToggleChanged published by a-time-rule-reaches-its-instant to pd-auto-resolve",
+      "matchingRules": {
+        "body": {
+          "$.slug": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "type"
+              }
+            ]
+          }
+        }
+      },
+      "metadata": {
+        "contentType": "application/json"
+      },
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "scenario a-time-rule-reaches-its-instant"
+        }
+      ],
+      "type": "Asynchronous/Messages"
+    },
+    {
+      "comments": {
+        "references": {
+          "qits-event": {
+            "app": "qits-toggles-service",
+            "event": "ToggleChanged",
+            "listener": "pd-auto-resolve",
+            "scenario": "a-toggle-is-deleted"
+          }
+        }
+      },
+      "contents": {
+        "content": {
+          "slug": "toggles-smoke"
+        },
+        "contentType": "application/json",
+        "encoded": false
+      },
+      "description": "ToggleChanged published by a-toggle-is-deleted to pd-auto-resolve",
+      "matchingRules": {
+        "body": {
+          "$.slug": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "type"
+              }
+            ]
+          }
+        }
+      },
+      "metadata": {
+        "contentType": "application/json"
+      },
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "scenario a-toggle-is-deleted"
+        }
+      ],
+      "type": "Asynchronous/Messages"
+    },
+    {
+      "comments": {
+        "references": {
+          "qits-event": {
+            "app": "qits-toggles-service",
+            "event": "ToggleChanged",
+            "listener": "pd-auto-resolve",
+            "operationId": "putToggleRules"
+          }
+        }
+      },
+      "contents": {
+        "content": {
+          "slug": "toggles-smoke"
+        },
+        "contentType": "application/json",
+        "encoded": false
+      },
+      "description": "ToggleChanged published by putToggleRules to pd-auto-resolve",
+      "matchingRules": {
+        "body": {
+          "$.slug": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "type"
+              }
+            ]
+          }
+        }
+      },
+      "metadata": {
+        "contentType": "application/json"
+      },
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "a toggle is declared, asked by an admin",
+          "params": {
+            "authorization": "Bearer contract-qits-admin",
+            "slug": "toggles-smoke"
+          }
+        }
+      ],
+      "type": "Asynchronous/Messages"
+    }
+  ],
+  "metadata": {
+    "pactSpecification": {
+      "version": "4.0"
+    }
+  },
+  "provider": {
+    "name": "qits-toggles-service"
+  }
+}

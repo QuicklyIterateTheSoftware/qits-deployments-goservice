@@ -1,0 +1,11 @@
+{
+  "claims": [
+    {
+      "slug": "new-ui",
+      "value": true,
+      "applicationName": "qits-landing-app",
+      "version": "2026.1224.101500",
+      "environmentName": "dev"
+    }
+  ]
+}

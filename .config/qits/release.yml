@@ -17,3 +17,4 @@ contracts:
     qits-githost-goservice: { packages: [maven] }
     qits-projects-goservice: { packages: [maven] }
     qits-release-service: { packages: [maven] }
+    qits-toggles-service: { packages: [maven] }

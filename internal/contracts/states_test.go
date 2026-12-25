@@ -125,8 +125,10 @@ type stateBackend struct {
 	splitCheck *splitcheck.Checker
 	githostSrv *httptest.Server
 	blobs      map[string]string
-	events     *eventRecorder // what the service published
-	announcer  *bus.Announcer // what publishes to it
+	engine     *deploy.Engine
+	owners     *criteriaOwners // what a held deployment can wait for
+	events     *eventRecorder  // what the service published
+	announcer  *bus.Announcer  // what publishes to it
 }
 
 // newStateBackend is the REST surface on an empty database. With a validator it checks the bearer
@@ -206,12 +208,15 @@ func newStateBackend(t testing.TB, validator *auth.Validator) *stateBackend {
 
 	endpointsSvc := &endpoints.Service{Pool: pool, GitHost: githostClient}
 
+	b.owners = newCriteriaOwners(t)
 	eng := deploy.NewEngine(&deploy.Engine{
 		Pool: pool, Driver: driver, Topology: topoSvc, Settings: settingsSvc,
 		HostClaims: hostChecker, SplitCheck: b.splitCheck,
 		Egress: egressSvc, PublicClaims: publicSvc, Endpoints: endpointsSvc, GitHost: githostClient, Artifacts: artClient,
+		Release: b.owners.client(), Toggles: b.owners,
 		Announcer: b.announcer, PlatformDomain: "wohlben.eu",
 	})
+	b.engine = eng
 	settingsSvc.Driver = eng
 	readsSvc.Projects = eng.ProjectDirectory
 
@@ -305,6 +310,19 @@ func allStateNames() map[string]bool {
 		"a release with a variant asked for by its repository name":              true,
 		"a release with one deployment request asked for by its repository name": true,
 		"a release with no deployment requests asked for by its repository name": true,
+		"a held deployment request that can wait for a release request":          true,
+		"a held deployment request that can wait for a toggle":                   true,
+		"a held deployment request that waits for a release request":             true,
+		"a held deployment request that waits for a toggle":                      true,
+		"a held deployment request that waits for a successor":                   true,
+		"a held deployment request whose criterion could not be read":            true,
+		"a held deployment request whose criterion can no longer be met":         true,
+		"a deployment request started by its criterion":                          true,
+		"a held deployment request whose own release request is asked for":       true,
+		"a held deployment request that another one waits for":                   true,
+		"a held deployment request and a release request nobody knows":           true,
+		"a toggle a held deployment waits for":                                   true,
+		"no held deployment waits for a toggle":                                  true,
 	}
 }
 
@@ -442,6 +460,9 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 		return params, gateOn
 	}
 
+	if params, ok := seedCriterionState(t, b, state); ok {
+		return params, false
+	}
 	switch state {
 	case "a project with names":
 		envID := seedEnv("dev", true)

@@ -212,6 +212,41 @@
       ]
     },
     {
+      "name": "a deployment request started by its criterion",
+      "slug": "a-deployment-request-started-by-its-criterion",
+      "params": {
+        "id": "00000000-0000-4000-8000-000000000001",
+        "projectSlug": "qits"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "getDeploymentRequest",
+          "method": "GET",
+          "path": "/deployments/api/deployment-requests/{id}",
+          "status": 200,
+          "file": "a-deployment-request-started-by-its-criterion/getDeploymentRequest.json",
+          "frozen": {
+            "ids": [
+              "$.deploymentRequest.id",
+              "$.deploymentRequest.deploymentId",
+              "$.deployment.id"
+            ],
+            "instants": [
+              "$.deploymentRequest.createdAt",
+              "$.deploymentRequest.gateSettledAt",
+              "$.deploymentRequest.approvedAt",
+              "$.deploymentRequest.autoResolve.setAt",
+              "$.deploymentRequest.autoResolve.endedAt",
+              "$.deployment.createdAt"
+            ],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
       "name": "a deployment request that deployed",
       "slug": "a-deployment-request-that-deployed",
       "params": {
@@ -247,6 +282,436 @@
               "$.deploymentRequest.environmentName",
               "$.deploymentRequest.repositoryName"
             ],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a held deployment request and a release request nobody knows",
+      "slug": "a-held-deployment-request-and-a-release-request-nobody-knows",
+      "params": {
+        "id": "00000000-0000-4000-8000-000000000001",
+        "projectSlug": "qits"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "setAutoResolve",
+          "method": "PUT",
+          "path": "/deployments/api/deployment-requests/{id}/auto-resolve",
+          "body": {
+            "releaseRequest": "qprgs-rr-999"
+          },
+          "status": 400,
+          "file": "a-held-deployment-request-and-a-release-request-nobody-knows/setAutoResolve.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a held deployment request that another one waits for",
+      "slug": "a-held-deployment-request-that-another-one-waits-for",
+      "params": {
+        "id": "00000000-0000-4000-8000-000000000001",
+        "projectSlug": "qits"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "setAutoResolve",
+          "method": "PUT",
+          "path": "/deployments/api/deployment-requests/{id}/auto-resolve",
+          "body": {
+            "releaseRequest": "qprgs-rr-203"
+          },
+          "status": 409,
+          "file": "a-held-deployment-request-that-another-one-waits-for/setAutoResolve.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a held deployment request that can wait for a release request",
+      "slug": "a-held-deployment-request-that-can-wait-for-a-release-request",
+      "params": {
+        "id": "00000000-0000-4000-8000-000000000001",
+        "projectSlug": "qits"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "getDeploymentRequest",
+          "method": "GET",
+          "path": "/deployments/api/deployment-requests/{id}",
+          "status": 200,
+          "file": "a-held-deployment-request-that-can-wait-for-a-release-request/getDeploymentRequest.json",
+          "frozen": {
+            "ids": [
+              "$.deploymentRequest.id"
+            ],
+            "instants": [
+              "$.deploymentRequest.createdAt"
+            ],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "setAutoResolve",
+          "method": "PUT",
+          "path": "/deployments/api/deployment-requests/{id}/auto-resolve",
+          "body": {
+            "releaseRequest": "qprgs-rr-203"
+          },
+          "status": 200,
+          "file": "a-held-deployment-request-that-can-wait-for-a-release-request/setAutoResolve.json",
+          "frozen": {
+            "ids": [
+              "$.deploymentRequest.id"
+            ],
+            "instants": [
+              "$.deploymentRequest.createdAt",
+              "$.deploymentRequest.autoResolve.setAt"
+            ],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a held deployment request that can wait for a toggle",
+      "slug": "a-held-deployment-request-that-can-wait-for-a-toggle",
+      "params": {
+        "id": "00000000-0000-4000-8000-000000000001",
+        "projectSlug": "qits"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "setAutoResolve",
+          "method": "PUT",
+          "path": "/deployments/api/deployment-requests/{id}/auto-resolve",
+          "body": {
+            "toggle": "new-ui",
+            "value": true
+          },
+          "status": 200,
+          "file": "a-held-deployment-request-that-can-wait-for-a-toggle/setAutoResolve.json",
+          "frozen": {
+            "ids": [
+              "$.deploymentRequest.id"
+            ],
+            "instants": [
+              "$.deploymentRequest.createdAt",
+              "$.deploymentRequest.autoResolve.setAt"
+            ],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a held deployment request that waits for a release request",
+      "slug": "a-held-deployment-request-that-waits-for-a-release-request",
+      "params": {
+        "id": "00000000-0000-4000-8000-000000000001",
+        "projectSlug": "qits"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "approveDeploymentRequest",
+          "method": "POST",
+          "path": "/deployments/api/deployment-requests/{id}/approve",
+          "status": 200,
+          "file": "a-held-deployment-request-that-waits-for-a-release-request/approveDeploymentRequest.json",
+          "frozen": {
+            "ids": [
+              "$.deploymentRequest.id",
+              "$.deploymentRequest.deploymentId",
+              "$.deployment.id"
+            ],
+            "instants": [
+              "$.deploymentRequest.createdAt",
+              "$.deploymentRequest.gateSettledAt",
+              "$.deploymentRequest.approvedAt",
+              "$.deploymentRequest.autoResolve.setAt",
+              "$.deployment.createdAt"
+            ],
+            "strings": [],
+            "listFilteredTo": null
+          },
+          "publishes": [
+            "DeploymentQueued"
+          ],
+          "events": [
+            {
+              "name": "DeploymentQueued",
+              "file": "a-held-deployment-request-that-waits-for-a-release-request/approveDeploymentRequest.DeploymentQueued.json",
+              "frozen": {
+                "ids": [
+                  "$.deploymentId",
+                  "$.environmentId"
+                ],
+                "instants": [
+                  "$.queuedAt"
+                ],
+                "strings": [
+                  "$.commitSha"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "operationId": "getDeploymentRequest",
+          "method": "GET",
+          "path": "/deployments/api/deployment-requests/{id}",
+          "status": 200,
+          "file": "a-held-deployment-request-that-waits-for-a-release-request/getDeploymentRequest.json",
+          "frozen": {
+            "ids": [
+              "$.deploymentRequest.id"
+            ],
+            "instants": [
+              "$.deploymentRequest.createdAt",
+              "$.deploymentRequest.autoResolve.setAt"
+            ],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "listDeploymentRequests",
+          "method": "GET",
+          "path": "/deployments/api/deployment-requests",
+          "query": {
+            "projectId": "{projectSlug}"
+          },
+          "status": 200,
+          "file": "a-held-deployment-request-that-waits-for-a-release-request/listDeploymentRequests.json",
+          "frozen": {
+            "ids": [
+              "$.deploymentRequests[*].id"
+            ],
+            "instants": [
+              "$.deploymentRequests[*].createdAt",
+              "$.deploymentRequests[*].autoResolve.setAt"
+            ],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "removeAutoResolve",
+          "method": "DELETE",
+          "path": "/deployments/api/deployment-requests/{id}/auto-resolve",
+          "status": 200,
+          "file": "a-held-deployment-request-that-waits-for-a-release-request/removeAutoResolve.json",
+          "frozen": {
+            "ids": [
+              "$.deploymentRequest.id"
+            ],
+            "instants": [
+              "$.deploymentRequest.createdAt"
+            ],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a held deployment request that waits for a successor",
+      "slug": "a-held-deployment-request-that-waits-for-a-successor",
+      "params": {
+        "id": "00000000-0000-4000-8000-000000000001",
+        "projectSlug": "qits"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "getDeploymentRequest",
+          "method": "GET",
+          "path": "/deployments/api/deployment-requests/{id}",
+          "status": 200,
+          "file": "a-held-deployment-request-that-waits-for-a-successor/getDeploymentRequest.json",
+          "frozen": {
+            "ids": [
+              "$.deploymentRequest.id"
+            ],
+            "instants": [
+              "$.deploymentRequest.createdAt",
+              "$.deploymentRequest.autoResolve.setAt"
+            ],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a held deployment request that waits for a toggle",
+      "slug": "a-held-deployment-request-that-waits-for-a-toggle",
+      "params": {
+        "id": "00000000-0000-4000-8000-000000000001",
+        "projectSlug": "qits"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "getDeploymentRequest",
+          "method": "GET",
+          "path": "/deployments/api/deployment-requests/{id}",
+          "status": 200,
+          "file": "a-held-deployment-request-that-waits-for-a-toggle/getDeploymentRequest.json",
+          "frozen": {
+            "ids": [
+              "$.deploymentRequest.id"
+            ],
+            "instants": [
+              "$.deploymentRequest.createdAt",
+              "$.deploymentRequest.autoResolve.setAt"
+            ],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "removeAutoResolve",
+          "method": "DELETE",
+          "path": "/deployments/api/deployment-requests/{id}/auto-resolve",
+          "status": 200,
+          "file": "a-held-deployment-request-that-waits-for-a-toggle/removeAutoResolve.json",
+          "frozen": {
+            "ids": [
+              "$.deploymentRequest.id"
+            ],
+            "instants": [
+              "$.deploymentRequest.createdAt"
+            ],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a held deployment request whose criterion can no longer be met",
+      "slug": "a-held-deployment-request-whose-criterion-can-no-longer-be-met",
+      "params": {
+        "id": "00000000-0000-4000-8000-000000000001",
+        "projectSlug": "qits"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "getDeploymentRequest",
+          "method": "GET",
+          "path": "/deployments/api/deployment-requests/{id}",
+          "status": 200,
+          "file": "a-held-deployment-request-whose-criterion-can-no-longer-be-met/getDeploymentRequest.json",
+          "frozen": {
+            "ids": [
+              "$.deploymentRequest.id"
+            ],
+            "instants": [
+              "$.deploymentRequest.createdAt",
+              "$.deploymentRequest.autoResolve.setAt",
+              "$.deploymentRequest.autoResolve.endedAt"
+            ],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "setAutoResolve",
+          "method": "PUT",
+          "path": "/deployments/api/deployment-requests/{id}/auto-resolve",
+          "body": {
+            "toggle": "new-ui",
+            "value": true
+          },
+          "status": 200,
+          "file": "a-held-deployment-request-whose-criterion-can-no-longer-be-met/setAutoResolve.json",
+          "frozen": {
+            "ids": [
+              "$.deploymentRequest.id"
+            ],
+            "instants": [
+              "$.deploymentRequest.createdAt",
+              "$.deploymentRequest.autoResolve.setAt"
+            ],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a held deployment request whose criterion could not be read",
+      "slug": "a-held-deployment-request-whose-criterion-could-not-be-read",
+      "params": {
+        "id": "00000000-0000-4000-8000-000000000001",
+        "projectSlug": "qits"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "getDeploymentRequest",
+          "method": "GET",
+          "path": "/deployments/api/deployment-requests/{id}",
+          "status": 200,
+          "file": "a-held-deployment-request-whose-criterion-could-not-be-read/getDeploymentRequest.json",
+          "frozen": {
+            "ids": [
+              "$.deploymentRequest.id"
+            ],
+            "instants": [
+              "$.deploymentRequest.createdAt",
+              "$.deploymentRequest.autoResolve.setAt"
+            ],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a held deployment request whose own release request is asked for",
+      "slug": "a-held-deployment-request-whose-own-release-request-is-asked-for",
+      "params": {
+        "id": "00000000-0000-4000-8000-000000000001",
+        "projectSlug": "qits"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "setAutoResolve",
+          "method": "PUT",
+          "path": "/deployments/api/deployment-requests/{id}/auto-resolve",
+          "body": {
+            "releaseRequest": "qlana-rr-141"
+          },
+          "status": 409,
+          "file": "a-held-deployment-request-whose-own-release-request-is-asked-for/setAutoResolve.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
             "listFilteredTo": null
           }
         }
@@ -1067,6 +1532,27 @@
               "$.service.name",
               "$.service.environmentNames[*]"
             ],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a toggle a held deployment waits for",
+      "slug": "a-toggle-a-held-deployment-waits-for",
+      "params": {},
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "listToggleClaims",
+          "method": "GET",
+          "path": "/deployments/api/claims/toggles",
+          "status": 200,
+          "file": "a-toggle-a-held-deployment-waits-for/listToggleClaims.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
             "listFilteredTo": null
           }
         }
@@ -2121,6 +2607,27 @@
               }
             }
           ]
+        }
+      ]
+    },
+    {
+      "name": "no held deployment waits for a toggle",
+      "slug": "no-held-deployment-waits-for-a-toggle",
+      "params": {},
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "listToggleClaims",
+          "method": "GET",
+          "path": "/deployments/api/claims/toggles",
+          "status": 200,
+          "file": "no-held-deployment-waits-for-a-toggle/listToggleClaims.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
         }
       ]
     },
