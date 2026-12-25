@@ -43,38 +43,16 @@ endpoints:
 - An application that is stopped keeps its endpoints. A retired one has none. A renamed one hands
   them to its successor.
 - A path is that of a service with everything below it. Where `/a` is public and `/a/b` of the same
-  service is refused, `/a` serves `/a/b` all the same: the list and the answer say so.
+  service is refused, `/a` serves `/a/b` all the same: the list says so.
 - The cookie names of all public hosts and the size of the ingress's table have a limit (below). A path
   that does not fit is not public, the list says why, and it gets its place by itself once there is
   room. What is public already keeps its place; then the one declared first comes first, then the order
   of the names.
 - An endpoint is the same one across versions. Another path, port, project or set of cookies is
   another endpoint. What no deployed release declares is never opened. Another `access` or `issuer` is
-  the same endpoint: a release that changes only them keeps its id and a person's refusal.
-
-## A person can close it
-
-`qits deployments endpoints refuse` closes one path or port by hand, now and in every later version.
-`qits deployments endpoints approve` opens it again; nothing else needs an approval. That holds for
-`access` and `issuer` too: a path that goes from `key` to `open`, or a release that declares
-`issuer: true`, is reviewed on its release request like a new endpoint, and asks nothing more. From
-`open` to `key` narrows. A refusal holds whatever the access is.
-
-- The refusal is for the path or port of an application in an environment. It holds with other cookies,
-  after a release or a retirement that dropped it, and for the successor of a rename. The list keeps it
-  for that long, with `deployed: false` while no deployed release declares it.
-- It is for exactly that path: a later release may declare a longer one or the parent.
-- Refusing a nested key-only path takes it out of the table, so until no open path is left (qits-5197
-  step 5) it then falls under an open parent prefix of the same application: `/join/sh` refused is
-  answered by `/join`, without a key.
-- **A refused path** is free for others. Its service is deployed and runs.
-- **A refused port** is free for others. A deployment that still publishes it fails with the reason,
-  since swarm opens the port with the service: a release, a redeploy, a rollback, a rename and what a
-  restart left. That is asked again right before a service is changed, so a port that is refused during
-  the image pull is not opened.
-- Only a person's own sign-in refuses and opens again. An agent, a desk and a service get 403 whatever
-  roles they have (`internal/api/person.go`), and so does a token that does not say what it is.
-- An invalid file, or one that could not be read, closes nothing: the application keeps what it has.
+  the same endpoint: a release that changes only them keeps its id.
+- A new path or port, one that goes from `key` to `open`, and `issuer: true` are reviewed on the release
+  request. Nothing else is asked, and nothing but a release or a retirement closes one again.
 
 ## An open port
 
@@ -82,20 +60,10 @@ The published ports of a running service follow its deployed release (qits-5069)
 
 - A release without a `publishes:` entry closes the port, one with a new entry opens it. An
   update that changes no port states none, so docker leaves them as they are.
-- **Refusing a port that is open closes it**, without a deployment: the worker updates the service to
-  one without the port, after the deployment that is running, if any. That restarts the service. A
-  task that fails then is not rolled back, since that would open the port again. If the port is open
-  all the same, because swarm rolled a failed release back, it is closed with the next observation at
-  the latest.
-- The version that publishes a refused port keeps running without it and cannot be deployed again, also
-  not for a setting or a certificate. Opened again, the port opens with the next deployment.
-- Refusing `443/tcp` of `qits-public` or `47812/udp` of `qits-gateway` shuts the public host or the
-  tunnel.
 - docker removes a published port by its container port and mode. Where a release drops one of two
   published ports of the same container port, the service is created again.
 - The list has every port that docker reports as published, whatever is declared, and says of each
-  whether it is `open`. One that no deployed release publishes is `undeclared` and has no
-  answer to give.
+  whether it is `open`. One that no deployed release publishes is `undeclared`.
 
 ## The public ingress
 

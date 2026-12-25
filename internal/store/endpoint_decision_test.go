@@ -35,6 +35,18 @@ func migrate(t *testing.T, files fs.FS, dsn string) *db.Pool {
 // empty.
 func migratedBefore(t *testing.T, migration string) (*db.Pool, string) {
 	t.Helper()
+	dsn := pgtest.Database(t, nil)
+	pool := migrate(t, migrationsBefore(t, migration), dsn)
+	for _, env := range []string{"dev", "empty"} {
+		if _, err := New(pool).InsertEnvironment(context.Background(), InsertEnvironmentParams{ID: env, Name: env, Network: env, CreatedAt: time.Now().UTC()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return pool, dsn
+}
+
+func migrationsBefore(t *testing.T, migration string) fs.FS {
+	t.Helper()
 	before := fstest.MapFS{}
 	names, err := fs.Glob(migrations.FS, "V*.sql")
 	if err != nil {
@@ -49,14 +61,7 @@ func migratedBefore(t *testing.T, migration string) (*db.Pool, string) {
 			before[n] = &fstest.MapFile{Data: raw}
 		}
 	}
-	dsn := pgtest.Database(t, nil)
-	pool := migrate(t, before, dsn)
-	for _, env := range []string{"dev", "empty"} {
-		if _, err := New(pool).InsertEnvironment(context.Background(), InsertEnvironmentParams{ID: env, Name: env, Network: env, CreatedAt: time.Now().UTC()}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	return pool, dsn
+	return before
 }
 
 // V0008 on a platform that runs qits-public and the gateway: their ports are approved, those of
@@ -81,7 +86,7 @@ func TestTheMigrationApprovesTheTwoPortsThatAreOpen(t *testing.T) {
 	}
 	got := map[string]string{}
 	for _, r := range rows {
-		if r.EnvironmentID != "dev" || r.ProjectSlug != "qits" || !r.Deployed || r.Approved == nil || !*r.Approved || r.DecidedBy == nil {
+		if r.EnvironmentID != "dev" || r.ProjectSlug != "qits" || !r.Deployed {
 			t.Fatalf("%+v", r)
 		}
 		got[r.ApplicationName] = r.Target
@@ -91,6 +96,9 @@ func TestTheMigrationApprovesTheTwoPortsThatAreOpen(t *testing.T) {
 	}
 	var left int
 	if err := pool.QueryRow(ctx, "SELECT count(*) FROM pd_endpoint_declaration").Scan(&left); err != nil || left != 0 {
+		t.Fatalf("%d, %v", left, err)
+	}
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM pd_endpoint_decision WHERE approved").Scan(&left); err != nil || left != 2 {
 		t.Fatalf("%d, %v", left, err)
 	}
 	// The approval goes with its endpoint.
@@ -144,15 +152,14 @@ func TestTheMigrationEndsTheWaitForAnApproval(t *testing.T) {
 	request("both", "both", true, &port, nil, "held for manual approval on qits-rr-1, and "+waits)
 	request("manual", "manual", true, nil, nil, "held for manual approval on qits-rr-2")
 
-	migrate(t, migrations.FS, dsn)
+	migrate(t, migrationsBefore(t, "V0017"), dsn)
 	q := New(pool)
 	rows, err := q.ListEndpoints(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, r := range rows {
-		refused := r.Approved != nil && !*r.Approved
-		if refused != (r.ID == "refused") || r.Deployed != (r.ID == "approved" || r.ID == "refused") {
+		if r.Deployed != (r.ID == "approved" || r.ID == "refused") {
 			t.Fatalf("%+v", r)
 		}
 	}
@@ -182,5 +189,38 @@ func TestTheMigrationEndsTheWaitForAnApproval(t *testing.T) {
 	var queued string
 	if err := pool.QueryRow(ctx, `SELECT string_agg(application_name || '@' || version, ' ' ORDER BY application_name) FROM pd_deployment WHERE status = 'QUEUED'`).Scan(&queued); err != nil || queued != "release@2 rollback@2" {
 		t.Fatalf("%q %v", queued, err)
+	}
+}
+
+// V0017: what a person had refused goes with every row of its path, and nothing else does.
+func TestTheMigrationEndsAPersonsRefusals(t *testing.T) {
+	ctx := context.Background()
+	pool, dsn := migratedBefore(t, "V0017")
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, e := range []struct{ id, app, target, cookies, answer string }{
+		{"refused", "one", "/a", "{}", "false"},
+		{"with other cookies", "one", "/a", "{state}", ""},
+		{"approved", "one", "/b", "{}", "true"},
+		{"untouched", "one", "/c", "{}", ""},
+		{"of another application", "two", "/a", "{}", ""},
+	} {
+		exec(`INSERT INTO pd_endpoint (id, environment_id, project_slug, application_name, kind, target, cookies, deployed, declared_at, access)
+		      VALUES ($1, 'dev', 'p', $2, 'https', $3, $4::text::text[], false, now(), 'open')`, e.id, e.app, e.target, e.cookies)
+		if e.answer != "" {
+			exec(`INSERT INTO pd_endpoint_decision VALUES ($1, $2::text::boolean, 'alice', now())`, e.id, e.answer)
+		}
+	}
+	migrate(t, migrations.FS, dsn)
+	var left, decided string
+	if err := pool.QueryRow(ctx, `SELECT (SELECT string_agg(id, ', ' ORDER BY id) FROM pd_endpoint), (SELECT string_agg(endpoint_id, ', ') FROM pd_endpoint_decision)`).Scan(&left, &decided); err != nil {
+		t.Fatal(err)
+	}
+	if left != "approved, of another application, untouched" || decided != "approved" {
+		t.Fatalf("%q %q", left, decided)
 	}
 }

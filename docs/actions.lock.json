@@ -48,29 +48,7 @@
         }
       ]
     },
-    "deployments endpoints approve": {
-      "args": [
-        {
-          "names": [
-            "--endpoint"
-          ],
-          "type": "string",
-          "required": true
-        }
-      ]
-    },
     "deployments endpoints list": {},
-    "deployments endpoints refuse": {
-      "args": [
-        {
-          "names": [
-            "--endpoint"
-          ],
-          "type": "string",
-          "required": true
-        }
-      ]
-    },
     "deployments environments": {},
     "deployments list": {
       "args": [

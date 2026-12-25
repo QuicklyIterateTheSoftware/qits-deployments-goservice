@@ -59,15 +59,14 @@ func (e *DeclaredEndpointKind) UnmarshalText(text []byte) (err error) {
 	return err
 }
 
-// DeclaredEndpointState: refused: a person closed it. undeclared: open or still served
-// although no deployed release declares it. allowed: everything else; `refused` says why the
-// application may not have it all the same
+// DeclaredEndpointState: undeclared: open or still served although no deployed release
+// declares it. allowed: everything else; `refused` says why the application may not have it
+// all the same
 type DeclaredEndpointState struct{ isDeclaredEndpointState string }
 
 // The values of DeclaredEndpointState. There are no others: the zero DeclaredEndpointState is no value, and is not written.
 var (
 	DeclaredEndpointStateAllowed    = DeclaredEndpointState{"allowed"}
-	DeclaredEndpointStateRefused    = DeclaredEndpointState{"refused"}
 	DeclaredEndpointStateUndeclared = DeclaredEndpointState{"undeclared"}
 )
 
@@ -76,8 +75,6 @@ func ParseDeclaredEndpointState(s string) (DeclaredEndpointState, error) {
 	switch s {
 	case "allowed":
 		return DeclaredEndpointStateAllowed, nil
-	case "refused":
-		return DeclaredEndpointStateRefused, nil
 	case "undeclared":
 		return DeclaredEndpointStateUndeclared, nil
 	}
@@ -107,9 +104,8 @@ func (e *DeclaredEndpointState) UnmarshalText(text []byte) (err error) {
 // DeclaredEndpoint is the document's schema.
 type DeclaredEndpoint struct {
 	// The same across the versions of the application, for as long as it declares this endpoint
-	// unchanged, and longer for a refused one. undeclared:<service>:<port> for an open port that
-	// no deployed release publishes, served:<project>:<path> for a path that is still served and
-	// declared no more
+	// unchanged. undeclared:<service>:<port> for an open port that no deployed release publishes,
+	// served:<project>:<path> for a path that is still served and declared no more
 	ID              string `json:"id"`
 	EnvironmentName string `json:"environmentName"`
 	// Empty for an open port that no release declares
@@ -131,13 +127,9 @@ type DeclaredEndpoint struct {
 	// The running public ingress serves the path although it should not any more, until it has
 	// its new table. Null for a port, and when docker did not say
 	StillServed *bool `json:"stillServed"`
-	// refused: a person closed it. undeclared: open or still served although no deployed release
-	// declares it. allowed: everything else; `refused` says why the application may not have it
-	// all the same
+	// undeclared: open or still served although no deployed release declares it. allowed:
+	// everything else; `refused` says why the application may not have it all the same
 	State DeclaredEndpointState `json:"state"`
-	// Who refused it or opened it again, null when nobody did
-	DecidedBy *string    `json:"decidedBy"`
-	DecidedAt *time.Time `json:"decidedAt"`
 	// Why the application does not have the endpoint, null when it does, once it is deployed
 	Refused *string `json:"refused"`
 	// What else to know: a public path serves every longer one of the same application, also a
@@ -269,8 +261,7 @@ type PublicEdgePath struct {
 	// The project's slug
 	Project     string `json:"project"`
 	Application string `json:"application"`
-	// The id that approve and refuse take, as in /deployments/api/endpoints. Null for a path that
-	// no release declares
+	// The id in /deployments/api/endpoints. Null for a path that no release declares
 	EndpointID *string `json:"endpointId"`
 	// Declared, deployed and not refused
 	Expected bool `json:"expected"`
@@ -288,11 +279,8 @@ type PublicEdgePath struct {
 	// Over the last 5 minutes. Null until one ingress process has answered twice in them
 	RequestsPerSecond *float64   `json:"requestsPerSecond"`
 	LastRequestAt     *time.Time `json:"lastRequestAt"`
-	// The application does not have the path: a person refused it, or another reason that
-	// /deployments/api/endpoints names
+	// The application does not have the path; /deployments/api/endpoints says why
 	Refused bool `json:"refused"`
-	// The person who refused it, null when no person did
-	RefusedBy *string `json:"refusedBy"`
 }
 
 // RefusedEndpointFile: An application whose last release has an endpoints.yml that is invalid
@@ -2859,85 +2847,6 @@ func GetPublicEdge401() GetPublicEdgeAnswer { return GetPublicEdgeAnswer{apicall
 // GetPublicEdge403 answers 403. Not Allowed
 func GetPublicEdge403() GetPublicEdgeAnswer { return GetPublicEdgeAnswer{apicall.Empty(403)} }
 
-// OpApproveEndpoint is the operation approveEndpoint.
-var OpApproveEndpoint = apicall.Operation{ID: "approveEndpoint", Pattern: "POST /deployments/api/endpoints/{id}/approve"}
-
-// ApproveEndpointCall is a call of approveEndpoint.
-type ApproveEndpointCall struct{ isApproveEndpointCall apicall.Call }
-
-// ID is the path parameter id. The endpoint's id, as `qits deployments endpoints list` shows
-// it.
-func (c ApproveEndpointCall) ID() string { return c.isApproveEndpointCall.Text("path", "id") }
-
-// ApproveEndpointAnswer is an answer of approveEndpoint. Only the functions below make one.
-type ApproveEndpointAnswer struct{ isApproveEndpointAnswer apicall.Answer }
-
-// With is a with the header name set to value.
-func (a ApproveEndpointAnswer) With(name, value string) ApproveEndpointAnswer {
-	return ApproveEndpointAnswer{a.isApproveEndpointAnswer.With(name, value)}
-}
-
-// ApproveEndpoint200 answers 200. The endpoint with the answer
-func ApproveEndpoint200(body DeclaredEndpoint) ApproveEndpointAnswer {
-	return ApproveEndpointAnswer{apicall.JSON(200, body)}
-}
-
-// ApproveEndpoint401 answers 401. Not Authorized
-func ApproveEndpoint401() ApproveEndpointAnswer { return ApproveEndpointAnswer{apicall.Empty(401)} }
-
-// ApproveEndpoint403 answers 403. Not a person's own sign-in
-func ApproveEndpoint403() ApproveEndpointAnswer { return ApproveEndpointAnswer{apicall.Empty(403)} }
-
-// ApproveEndpoint404 answers 404. No such endpoint, or its application no longer declares it
-func ApproveEndpoint404(body Message) ApproveEndpointAnswer {
-	return ApproveEndpointAnswer{apicall.JSON(404, body)}
-}
-
-// ApproveEndpoint409 answers 409. The cookie names of all public hosts would be over the
-// limit together, or the table of the public ingress would be too large
-func ApproveEndpoint409(body Message) ApproveEndpointAnswer {
-	return ApproveEndpointAnswer{apicall.JSON(409, body)}
-}
-
-// OpRefuseEndpoint is the operation refuseEndpoint.
-var OpRefuseEndpoint = apicall.Operation{ID: "refuseEndpoint", Pattern: "POST /deployments/api/endpoints/{id}/refuse"}
-
-// RefuseEndpointCall is a call of refuseEndpoint.
-type RefuseEndpointCall struct{ isRefuseEndpointCall apicall.Call }
-
-// ID is the path parameter id. The endpoint's id, as `qits deployments endpoints list` shows
-// it.
-func (c RefuseEndpointCall) ID() string { return c.isRefuseEndpointCall.Text("path", "id") }
-
-// RefuseEndpointAnswer is an answer of refuseEndpoint. Only the functions below make one.
-type RefuseEndpointAnswer struct{ isRefuseEndpointAnswer apicall.Answer }
-
-// With is a with the header name set to value.
-func (a RefuseEndpointAnswer) With(name, value string) RefuseEndpointAnswer {
-	return RefuseEndpointAnswer{a.isRefuseEndpointAnswer.With(name, value)}
-}
-
-// RefuseEndpoint200 answers 200. The endpoint with the answer
-func RefuseEndpoint200(body DeclaredEndpoint) RefuseEndpointAnswer {
-	return RefuseEndpointAnswer{apicall.JSON(200, body)}
-}
-
-// RefuseEndpoint401 answers 401. Not Authorized
-func RefuseEndpoint401() RefuseEndpointAnswer { return RefuseEndpointAnswer{apicall.Empty(401)} }
-
-// RefuseEndpoint403 answers 403. Not a person's own sign-in
-func RefuseEndpoint403() RefuseEndpointAnswer { return RefuseEndpointAnswer{apicall.Empty(403)} }
-
-// RefuseEndpoint404 answers 404. No such endpoint, or its application no longer declares it
-func RefuseEndpoint404(body Message) RefuseEndpointAnswer {
-	return RefuseEndpointAnswer{apicall.JSON(404, body)}
-}
-
-// RefuseEndpoint409 answers 409. No deployed release publishes this port
-func RefuseEndpoint409(body Message) RefuseEndpointAnswer {
-	return RefuseEndpointAnswer{apicall.JSON(409, body)}
-}
-
 // OpGetRepositoryActiveDeployments is the operation getRepositoryActiveDeployments.
 var OpGetRepositoryActiveDeployments = apicall.Operation{ID: "getRepositoryActiveDeployments", Pattern: "GET /deployments/api/repositories/{repositoryName}/active"}
 
@@ -3821,12 +3730,6 @@ type PdEndpointControllerEndpoints interface {
 	// ListEndpoints answers GET /deployments/api/endpoints.
 	// The public endpoints that applications declare in .config/qits/endpoints.yml
 	ListEndpoints(ctx context.Context, call ListEndpointsCall) (ListEndpointsAnswer, error)
-	// ApproveEndpoint answers POST /deployments/api/endpoints/{id}/approve.
-	// Open a refused public endpoint again, as a person
-	ApproveEndpoint(ctx context.Context, call ApproveEndpointCall) (ApproveEndpointAnswer, error)
-	// RefuseEndpoint answers POST /deployments/api/endpoints/{id}/refuse.
-	// Refuse a public endpoint, as a person
-	RefuseEndpoint(ctx context.Context, call RefuseEndpointCall) (RefuseEndpointAnswer, error)
 }
 
 // RegisterPdEndpointController registers them on mux, each behind gate. fail is the body of a 500.
@@ -3835,14 +3738,6 @@ func RegisterPdEndpointController(mux apicall.Mux, h PdEndpointControllerEndpoin
 	mux.Handle(OpListEndpoints.Pattern, gate(OpListEndpoints, apicall.Handler(fail, func(ctx context.Context, c apicall.Call) (apicall.Answer, error) {
 		a, err := h.ListEndpoints(ctx, ListEndpointsCall{c})
 		return a.isListEndpointsAnswer, err
-	}, options...)))
-	mux.Handle(OpApproveEndpoint.Pattern, gate(OpApproveEndpoint, apicall.Handler(fail, func(ctx context.Context, c apicall.Call) (apicall.Answer, error) {
-		a, err := h.ApproveEndpoint(ctx, ApproveEndpointCall{c})
-		return a.isApproveEndpointAnswer, err
-	}, options...)))
-	mux.Handle(OpRefuseEndpoint.Pattern, gate(OpRefuseEndpoint, apicall.Handler(fail, func(ctx context.Context, c apicall.Call) (apicall.Answer, error) {
-		a, err := h.RefuseEndpoint(ctx, RefuseEndpointCall{c})
-		return a.isRefuseEndpointAnswer, err
 	}, options...)))
 }
 

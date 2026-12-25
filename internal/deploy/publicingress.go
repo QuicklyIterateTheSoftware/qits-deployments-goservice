@@ -135,7 +135,7 @@ func (e *Engine) nameStillServed(ctx context.Context, row store.PdDeployment, ti
 	return nil
 }
 
-// settleEndpoints brings the endpoints up to date with what is deployed and answered, and the public
+// settleEndpoints brings the endpoints up to date with what is deployed, and the public
 // ingress with them, without waiting for the next observation.
 func (e *Engine) settleEndpoints(ctx context.Context) {
 	if e.Endpoints != nil {
@@ -144,12 +144,6 @@ func (e *Engine) settleEndpoints(ctx context.Context) {
 	if e.PublicIngress != nil {
 		e.PublicIngress.CheckRollout(ctx)
 	}
-}
-
-// SettleAnswer goes on with a person's answer to an endpoint.
-func (e *Engine) SettleAnswer(ctx context.Context) {
-	e.CloseRefusedPorts(ctx)
-	e.settleEndpoints(ctx)
 }
 
 // waitForCertificate leaves the ingress's deployment QUEUED when qits-certificates may give it its

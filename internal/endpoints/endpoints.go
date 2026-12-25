@@ -33,9 +33,9 @@ import (
 // everywhere: every service publishes on the same host. The one that has an endpoint deployed keeps
 // it, and the other's is refused until it is free.
 //
-// An endpoint of a deployed release is public without another answer; a person can close it
-// (answer.go). Only a published port that is refused fails its deployment, which would open it:
-// everything else that goes wrong here is logged and reported.
+// An endpoint of a deployed release is public without another answer (public.go). Only a published
+// port that another service has fails its deployment, which would open it: everything else that goes
+// wrong here is logged and reported.
 type Service struct {
 	Pool     *db.Pool
 	GitHost  *peers.GitHostClient
@@ -149,13 +149,13 @@ type Deploying struct {
 type Declared struct {
 	// Report says which endpoints are refused, and why, or that the file is; "" for nothing to say.
 	Report string
-	// Blocked is why the release must not be deployed, or "": it publishes a port that a person closed
-	// or that another service has.
+	// Blocked is why the release must not be deployed, or "": it publishes a port that another
+	// service has.
 	Blocked string
 }
 
 // Declare stores the endpoints of a release before it is deployed, those that its application does
-// not have yet as not deployed. After an error it is not known whether a port was closed.
+// not have yet as not deployed. After an error it is not known whether another service has a port.
 func (s *Service) Declare(ctx context.Context, d Deploying) (Declared, error) {
 	out, err := s.declare(ctx, d)
 	if err != nil {
@@ -165,11 +165,6 @@ func (s *Service) Declare(ctx context.Context, d Deploying) (Declared, error) {
 }
 
 func (s *Service) declare(ctx context.Context, d Deploying) (Declared, error) {
-	if d.Predecessor != "" {
-		if err := s.carryRefusals(ctx, d); err != nil {
-			return Declared{}, err
-		}
-	}
 	decl, err := store.New(s.Pool).GetEndpointDeclaration(ctx, store.GetEndpointDeclarationParams{ApplicationName: d.Application, Version: d.Version})
 	known := err == nil && decl.Refused == nil // else the application keeps what it has
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -205,7 +200,6 @@ func (s *Service) declare(ctx context.Context, d Deploying) (Declared, error) {
 		if err != nil {
 			return err
 		}
-		refusals := refusalsOf(rows)
 		own := map[string]store.ListEndpointsRow{}
 		var others []claim
 		for _, r := range rows {
@@ -225,8 +219,7 @@ func (s *Service) declare(ctx context.Context, d Deploying) (Declared, error) {
 			declared[id] = true
 			row, had := own[id]
 			taken := cmp.Or(c.refusedBy(others), holders[ep.Target])
-			refusal := refusals[c.place()]
-			why := cmp.Or(refusal, ep.Refused, taken)
+			why := cmp.Or(ep.Refused, taken)
 			if why != "" {
 				problems = append(problems, why)
 			}
@@ -238,14 +231,8 @@ func (s *Service) declare(ctx context.Context, d Deploying) (Declared, error) {
 					return err
 				}
 			}
-			if out.Blocked != "" || !slices.ContainsFunc(opened, ep.overlaps) {
-				continue
-			}
 			// Swarm would take a port of another service as soon as that one restarts.
-			if refusal != "" {
-				out.Blocked = "it publishes a port that a person refused: " + refusal +
-					". Release it without the `publishes:` entry, or have a person approve the endpoint " + row.ID + " and deploy it again"
-			} else if taken != "" {
+			if out.Blocked == "" && taken != "" && slices.ContainsFunc(opened, ep.overlaps) {
 				out.Blocked = "it publishes a port that another service has: " + taken
 			}
 		}
@@ -257,24 +244,13 @@ func (s *Service) declare(ctx context.Context, d Deploying) (Declared, error) {
 		}
 		var gone []string
 		for id, r := range own {
-			if !r.Deployed && !declared[id] && stateOf(r) != apigen.DeclaredEndpointStateRefused {
+			if !r.Deployed && !declared[id] {
 				gone = append(gone, r.ID)
 			}
 		}
 		return deleteEndpoints(ctx, q, gone)
 	})
 	return out, err
-}
-
-// carryRefusals keeps closed for the successor of a rename what a person closed for its predecessor.
-func (s *Service) carryRefusals(ctx context.Context, d Deploying) error {
-	return domain.InTx(ctx, s.Pool, func(tx pgx.Tx) error {
-		q := store.New(tx)
-		if err := q.LockEndpoints(ctx); err != nil {
-			return err
-		}
-		return q.CarryRefusals(ctx, store.CarryRefusalsParams{EnvironmentID: d.EnvironmentID, Predecessor: d.Predecessor, Successor: d.Application})
-	})
 }
 
 // publishers is why a port of d cannot be: another service publishes it, whether it declares it as
@@ -359,7 +335,6 @@ func (s *Service) reconcile(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		refusals := refusalsOf(rows)
 		claims := slices.Clone(claims) // the transaction may run again
 		var had []claim
 		known := map[string]store.ListEndpointsRow{}
@@ -372,7 +347,7 @@ func (s *Service) reconcile(ctx context.Context) error {
 			}
 			at := place{r.EnvironmentID, r.ApplicationName}
 			if unknown[at] && !slices.ContainsFunc(claims, func(o claim) bool { return o.identity() == id }) {
-				if c.Kind == apigen.DeclaredEndpointKindHttps.String() || stateOf(r) == apigen.DeclaredEndpointStateRefused {
+				if c.Kind == apigen.DeclaredEndpointKindHttps.String() {
 					c.Refused = "" // decided again below; a port keeps why its release does not publish it
 				}
 				claims = append(claims, c)
@@ -404,7 +379,7 @@ func (s *Service) reconcile(ctx context.Context) error {
 		for _, c := range claims {
 			id := c.identity()
 			r, ok := known[id]
-			why := cmp.Or(refusals[c.place()], c.Refused, c.refusedBy(granted))
+			why := cmp.Or(c.Refused, c.refusedBy(granted))
 			if why == "" && !c.same { // what is public already keeps its place
 				why = s.overLimit(c, granted, oldHost)
 			}
@@ -423,13 +398,7 @@ func (s *Service) reconcile(ctx context.Context) error {
 		}
 		var gone []string
 		for id, r := range known {
-			switch {
-			case wanted[id]:
-			case stateOf(r) == apigen.DeclaredEndpointStateRefused: // kept, so that a later release does not open it again
-				if r.Deployed {
-					writes = append(writes, claimOf(r).params(r.ID, false, refusalOf(r), r.DeclaredAt))
-				}
-			case r.Deployed || r.Retired:
+			if !wanted[id] && (r.Deployed || r.Retired) {
 				gone = append(gone, r.ID)
 			}
 		}
@@ -487,11 +456,6 @@ func claimOf(r store.ListEndpointsRow) claim {
 // part of it.
 func (c claim) identity() string {
 	return strings.Join([]string{c.environmentID, c.project, c.application, c.Kind, c.Target, strings.Join(c.Cookies, ",")}, "|")
-}
-
-// place is what a person's answer is for: the path or port, whatever its cookies are.
-func (c claim) place() string {
-	return strings.Join([]string{c.environmentID, c.project, c.application, c.Kind, c.Target}, "|")
 }
 
 // covers reports whether c lies within what its application already had. The cookies do not matter:

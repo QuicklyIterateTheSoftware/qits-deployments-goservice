@@ -17,44 +17,37 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
 )
 
-// M1: a refusal during the image pull.
-func TestARefusalDuringADeploymentIsHonoured(t *testing.T) {
-	h := newHarness(t)
-	refused := false
+// M1: a port that another service gets during the image pull. The second check, right before a service
+// is changed, is what sees it.
+func (h *harness) takesThePortDuringThePull() {
 	h.docker.SetScript(func(args []string) (swarmRes, bool) {
-		if args[0] == "pull" && !refused {
-			refused = true
-			if _, err := h.e.Endpoints.Decide(h.ctx, h.endpoint("one", "27812/udp").ID, false, "alice"); err != nil {
-				t.Error(err)
-			}
+		if args[0] == "pull" {
+			h.docker.Put("elsewhere", &fakeSvc{Ports: []string{tunnelPort}})
 		}
 		return swarmRes{}, false
 	})
+}
+
+func TestAPortTakenDuringADeploymentIsNotOpened(t *testing.T) {
+	h := newHarness(t)
+	h.takesThePortDuringThePull()
 	h.ships("one", "1.0.0", "proj-1", opens, "")
 	d := h.deployments("one")[0]
-	if !refused || h.docker.Service("dev-one") != nil || d.Status != "FAILED" || !strings.Contains(deref(d.Detail), "a person refused: 27812/udp was refused by alice") ||
+	if h.docker.Service("dev-one") != nil || d.Status != "FAILED" || !strings.Contains(deref(d.Detail), "27812/udp is already published by the service elsewhere") ||
 		!strings.Contains(deref(d.Detail), "no service was changed") {
 		t.Fatalf("%v %s %s", h.docker.Service("dev-one"), d.Status, deref(d.Detail))
 	}
 }
 
-// The predecessor of a rename keeps running when its successor's port is refused meanwhile.
-func TestARefusalDuringARenameLeavesThePredecessor(t *testing.T) {
+// The predecessor of a rename keeps running when its successor cannot have its port.
+func TestAPortTakenDuringARenameLeavesThePredecessor(t *testing.T) {
 	h := newHarness(t)
-	h.ships("one", "1.0.0", "proj-1", opens, "")
+	h.ships("one", "1.0.0", "proj-1", "", "")
 	h.spec("1.0.1", "application: successor\nrenamed_from: one\n"+opens)
-	refused := false
-	h.docker.SetScript(func(args []string) (swarmRes, bool) {
-		if args[0] == "pull" && !refused {
-			refused = true
-			if _, err := h.e.Endpoints.Decide(h.ctx, h.endpoint("successor", "27812/udp").ID, false, "alice"); err != nil {
-				t.Error(err)
-			}
-		}
-		return swarmRes{}, false
-	})
+	h.takesThePortDuringThePull()
 	h.docker.ResetCalls()
 	h.announce(rel{app: "one", version: "1.0.1", project: "proj-1"})
+	mustContain(t, deref(h.deployments("successor")[0].Detail), "no service was changed")
 	if h.docker.Service("dev-successor") != nil || h.docker.Service("dev-one").Replicas != 1 || len(h.docker.CallsLike("service", "scale")) != 0 || len(h.docker.CallsLike("service", "update")) != 0 {
 		t.Fatalf("%+v %v", h.docker.Service("dev-one"), h.docker.Calls)
 	}
@@ -158,22 +151,18 @@ func TestARemovalIsRolledOutAtOnceAndRetriedSoon(t *testing.T) {
 		return e.StillServed != nil && *e.StillServed
 	}
 	if still("/join") || still("/more") {
-		t.Fatal("an approved endpoint is still served")
+		t.Fatal("an endpoint in the table is still served")
 	}
 
 	n := len(h.deployments(ingressApp))
-	e, err := h.e.Endpoints.Decide(h.ctx, h.endpoint("one", "/join").ID, false, "alice")
-	if err != nil || e.StillServed == nil || !*e.StillServed || still("/more") {
-		t.Fatalf("%+v %v", h.listed(), err)
-	}
-	h.e.Enqueue(h.e.SettleAnswer)
-	h.drain()
+	h.ships("one", "1.0.2", "proj-1", "", "  - https: /more\n")
 	if n = len(h.deployments(ingressApp)) - n; n != 1 {
 		t.Fatalf("%d deployments at once", n)
 	}
 	h.ingressIsActive()
-	if still("/join") || strings.Contains(h.handed(ingressService, domain.EnvPublicEndpointTable), `"/join"`) {
-		t.Fatal("still served")
+	h.wantHas("one /more, public-ingress 8443/tcp")
+	if still("/more") || strings.Contains(h.handed(ingressService, domain.EnvPublicEndpointTable), `"/join"`) {
+		t.Fatalf("%+v", h.listed())
 	}
 
 	// A rollout that fails is tried again soon, and less and less often. A retired application has no
@@ -196,31 +185,28 @@ func TestARemovalIsRolledOutAtOnceAndRetriedSoon(t *testing.T) {
 	h.docker.Mu.Unlock()
 	h.ticks(&at, time.Hour)
 	for _, e := range h.listed().Endpoints {
-		if e.ApplicationName == "one" && (e.Target != "/join" || still("/join")) { // the refusal is kept
+		if e.ApplicationName == "one" {
 			t.Fatalf("%+v", e)
 		}
 	}
 }
 
 // L3: a parent path serves what is below it.
-func TestAnAnswerSaysWhenAParentServesThePath(t *testing.T) {
+func TestTheListSaysWhenAParentServesThePath(t *testing.T) {
 	h := newHarness(t)
-	h.ships("one", "1.0.0", "proj-1", "", "  - https: /a\n")
-	h.ships("one", "1.0.1", "proj-1", "", "  - https: /a\n  - https: /a/b\n    cookies: [state]\n")
-	e, err := h.e.Endpoints.Decide(h.ctx, h.endpoint("one", "/a/b").ID, false, "alice")
-	if err != nil || !strings.Contains(deref(e.Note), "/a is public and serves /a/b too") {
-		t.Fatalf("%+v %v", e, err)
-	}
-	// The other way round: the parent is approved after the refusal.
-	if e, err = h.e.Endpoints.Decide(h.ctx, h.endpoint("one", "/a").ID, false, "alice"); err != nil || e.Note != nil {
-		t.Fatalf("%+v %v", e, err)
-	}
-	if e := h.endpoint("one", "/a/b"); e.Note != nil {
-		t.Fatalf("%s", *e.Note)
-	}
-	e, err = h.e.Endpoints.Decide(h.ctx, h.endpoint("one", "/a").ID, true, "alice")
-	if err != nil || !strings.Contains(deref(e.Note), "it serves /a/b too, which is refused") {
-		t.Fatalf("%+v %v", e, err)
+	h.hasOldHostCookies(31)
+	h.ships("one", "1.0.0", "proj-1", "", "  - https: /a\n  - https: /a/b\n    cookies: [state]\n")
+	h.wantHas("one /a")
+	mustContain(t, deref(h.endpoint("one", "/a/b").Note), "/a is public and serves /a/b too")
+	mustContain(t, deref(h.endpoint("one", "/a").Note), "it serves /a/b too, which is refused")
+	// Once there is room, there is nothing to say.
+	h.hasOldHostCookies(0)
+	h.e.Endpoints.Reconcile(h.ctx)
+	h.wantHas("one /a, one /a/b")
+	for _, target := range []string{"/a", "/a/b"} {
+		if e := h.endpoint("one", target); e.Note != nil {
+			t.Fatalf("%s", *e.Note)
+		}
 	}
 }
 

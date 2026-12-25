@@ -198,9 +198,6 @@ func defaultClaimsFor(method, path string) *auth.Claims {
 	if platform {
 		return &auth.Claims{Subject: "a-platform-service", Groups: []string{"qits:system"}}
 	}
-	if strings.Contains(path, "/endpoints/") { // only a person's own sign-in decides one
-		return &auth.Claims{Subject: "a-person", Groups: []string{"qits:admin"}, CredentialType: "cli"}
-	}
 	return &auth.Claims{Subject: "an-operator", Groups: []string{"qits:admin"}}
 }
 

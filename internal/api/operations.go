@@ -595,34 +595,6 @@ func (h *Handlers) GetPublicEdge(ctx context.Context, _ apigen.GetPublicEdgeCall
 	})
 }
 
-func (h *Handlers) ApproveEndpoint(ctx context.Context, call apigen.ApproveEndpointCall) (apigen.ApproveEndpointAnswer, error) {
-	res, err := h.decide(ctx, call.ID(), true)
-	if err != nil {
-		return refuse(err, refusals[apigen.ApproveEndpointAnswer]{404: apigen.ApproveEndpoint404, 409: apigen.ApproveEndpoint409})
-	}
-	return apigen.ApproveEndpoint200(res), nil
-}
-
-func (h *Handlers) RefuseEndpoint(ctx context.Context, call apigen.RefuseEndpointCall) (apigen.RefuseEndpointAnswer, error) {
-	res, err := h.decide(ctx, call.ID(), false)
-	if err != nil {
-		return refuse(err, refusals[apigen.RefuseEndpointAnswer]{404: apigen.RefuseEndpoint404, 409: apigen.RefuseEndpoint409})
-	}
-	return apigen.RefuseEndpoint200(res), nil
-}
-
-// decide records a person's answer to an endpoint; the gate has seen to it that it is one.
-func (h *Handlers) decide(ctx context.Context, id string, approve bool) (apigen.DeclaredEndpoint, error) {
-	res, err := h.Endpoints.Decide(ctx, id, approve, actorStr(ctx))
-	if err != nil {
-		return apigen.DeclaredEndpoint{}, err
-	}
-	if h.Deploy != nil {
-		h.Deploy.Enqueue(h.Deploy.SettleAnswer)
-	}
-	return endpointOf(res)
-}
-
 func (h *Handlers) GetResolverDrift(ctx context.Context, _ apigen.GetResolverDriftCall) (apigen.GetResolverDriftAnswer, error) {
 	dto, ok := h.Driver.ResolverDrift(ctx)
 	if !ok {

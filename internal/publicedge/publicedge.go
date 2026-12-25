@@ -409,13 +409,9 @@ func (s *Service) Answer(ctx context.Context) (apigen.PublicEdge, error) {
 func (s *Service) shown(r row, asked bool) apigen.PublicEdgePath {
 	project, _, _ := strings.Cut(r.host, ".")
 	refused := false
-	var id, refusedBy *string
+	var id *string
 	if e := r.declared; e != nil {
-		byPerson := e.State == apigen.DeclaredEndpointStateRefused
-		project, id, refused = e.ProjectSlug, &e.ID, byPerson || e.Refused != nil
-		if byPerson {
-			refusedBy = e.DecidedBy
-		}
+		project, id, refused = e.ProjectSlug, &e.ID, e.Refused != nil
 	}
 	var liveSince, lastRequestAt, differenceSince *time.Time
 	var requests *int64
@@ -434,7 +430,7 @@ func (s *Service) shown(r row, asked bool) apigen.PublicEdgePath {
 	return apigen.PublicEdgePath{
 		Host: r.host, Path: r.path, URL: r.url(), Project: project, Application: r.application, EndpointID: id,
 		Expected: r.expected(), Live: live, Difference: difference, LiveSince: liveSince, DifferenceSince: differenceSince,
-		Requests: requests, RequestsPerSecond: s.rate(r.key), LastRequestAt: lastRequestAt, Refused: refused, RefusedBy: refusedBy,
+		Requests: requests, RequestsPerSecond: s.rate(r.key), LastRequestAt: lastRequestAt, Refused: refused,
 	}
 }
 

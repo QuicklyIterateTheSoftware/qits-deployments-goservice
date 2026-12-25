@@ -160,7 +160,7 @@ func endpointOf(e endpoints.Shown) (none apigen.DeclaredEndpoint, _ error) {
 	return apigen.DeclaredEndpoint{
 		ID: e.ID, EnvironmentName: e.EnvironmentName, ProjectSlug: e.ProjectSlug, ApplicationName: e.ApplicationName, Kind: kind,
 		Target: e.Target, Cookies: e.Cookies, ContainerPort: containerPort, Deployed: e.Deployed, Open: e.Open,
-		StillServed: e.StillServed, State: e.State, DecidedBy: e.DecidedBy, DecidedAt: e.DecidedAt, Refused: e.Refused,
+		StillServed: e.StillServed, State: e.State, Refused: e.Refused,
 		Note: e.Note, DeclaredAt: e.DeclaredAt,
 	}, nil
 }

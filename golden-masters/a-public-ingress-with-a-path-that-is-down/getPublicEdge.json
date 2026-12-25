@@ -19,8 +19,7 @@
       "requests": null,
       "requestsPerSecond": null,
       "lastRequestAt": null,
-      "refused": true,
-      "refusedBy": "a-person"
+      "refused": true
     },
     {
       "host": "contract.public.wohlben.eu",
@@ -37,8 +36,7 @@
       "requests": 0,
       "requestsPerSecond": 0,
       "lastRequestAt": null,
-      "refused": false,
-      "refusedBy": null
+      "refused": false
     },
     {
       "host": "contract.public.wohlben.eu",
@@ -55,8 +53,7 @@
       "requests": 24,
       "requestsPerSecond": 0.4,
       "lastRequestAt": "2026-01-01T00:00:00Z",
-      "refused": false,
-      "refusedBy": null
+      "refused": false
     },
     {
       "host": "contract.public.wohlben.eu",
@@ -73,8 +70,7 @@
       "requests": 24,
       "requestsPerSecond": 0.4,
       "lastRequestAt": "2026-01-01T00:00:00Z",
-      "refused": false,
-      "refusedBy": null
+      "refused": false
     }
   ]
 }

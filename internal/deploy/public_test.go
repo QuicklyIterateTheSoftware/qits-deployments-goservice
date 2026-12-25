@@ -1,6 +1,6 @@
 package deploy
 
-// qits-5120: what a deployed release declares is public, unless a person has refused it.
+// qits-5120: what a deployed release declares is public.
 
 import (
 	"os"
@@ -34,16 +34,6 @@ func (h *harness) wantState(app, target string, state apigen.DeclaredEndpointSta
 	}
 }
 
-// answer is a person's answer to an endpoint, as its route gives it, and what the worker makes of it.
-func (h *harness) answer(app, target string, approve bool) {
-	h.t.Helper()
-	if _, err := h.e.Endpoints.Decide(h.ctx, h.endpoint(app, target).ID, approve, "alice"); err != nil {
-		h.t.Fatal(err)
-	}
-	h.e.Enqueue(h.e.SettleAnswer)
-	h.drain()
-}
-
 func (h *harness) exposable() string {
 	h.t.Helper()
 	list, err := h.e.Endpoints.Served(h.ctx)
@@ -68,36 +58,6 @@ func (h *harness) opened(port string) int {
 		}
 	}
 	return n
-}
-
-func TestARefusedPathIsFreeForOthers(t *testing.T) {
-	h := newHarness(t)
-	h.ships("one", "1.0.0", "proj-1", "", joinPath)
-	h.ships("two", "1.0.1", "proj-1", "", joinPath)
-	h.wantHas("one /join")
-	if got := h.exposable(); got != "one /join" {
-		t.Fatalf("served: %s", got)
-	}
-	h.answer("one", "/join", false)
-	h.wantState("one", "/join", apigen.DeclaredEndpointStateRefused)
-	h.wantHas("two /join")
-	if got := h.exposable(); got != "two /join" {
-		t.Fatalf("served: %s", got)
-	}
-	// A change of mind does not take it back.
-	h.answer("one", "/join", true)
-	h.wantHas("two /join")
-	// A refusal holds for the next version as well.
-	h.answer("one", "/join", false)
-	h.ships("one", "1.0.2", "proj-1", "", joinPath)
-	h.wantActive("one", "/join was refused by alice")
-	h.wantState("one", "/join", apigen.DeclaredEndpointStateRefused)
-	h.wantHas("two /join")
-	// A path that was approved can be refused later.
-	h.answer("two", "/join", false)
-	if got := h.exposable() + h.has(); got != "" {
-		t.Fatalf("served: %s", got)
-	}
 }
 
 func TestAFileThatSaysNothingClosesNothing(t *testing.T) {
@@ -181,12 +141,12 @@ func TestTheGatewayAndQitsPublicKeepDeploying(t *testing.T) {
 	}
 }
 
-func TestAnUnknownRefusalOpensNothing(t *testing.T) {
+func TestUnknownEndpointsOpenNothing(t *testing.T) {
 	h := newHarness(t)
-	if _, err := h.pool.Exec(h.ctx, "ALTER TABLE pd_endpoint_decision RENAME TO gone"); err != nil {
+	if _, err := h.pool.Exec(h.ctx, "ALTER TABLE pd_endpoint RENAME TO gone"); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _, _ = h.pool.Exec(h.ctx, "ALTER TABLE gone RENAME TO pd_endpoint_decision") }()
+	defer func() { _, _ = h.pool.Exec(h.ctx, "ALTER TABLE gone RENAME TO pd_endpoint") }()
 	h.ships("one", "1.0.0", "proj-1", opens, "")
 	if d := h.deployments("one"); len(d) != 1 || d[0].Status != "FAILED" || !strings.Contains(deref(d[0].Detail), "could not be read") || h.opened("27812") != 0 {
 		t.Fatalf("%+v", d)
@@ -210,7 +170,7 @@ func TestADeclaredPathAndPortAreOpenWithTheirDeployment(t *testing.T) {
 				}
 			}
 			h.wantPorts("dev-one", tunnelPort)
-			if e := h.endpoint("one", "27812/udp"); e.State != apigen.DeclaredEndpointStateAllowed || e.DecidedBy != nil || e.Refused != nil || !*e.Open {
+			if e := h.endpoint("one", "27812/udp"); e.State != apigen.DeclaredEndpointStateAllowed || e.Refused != nil || !*e.Open {
 				t.Fatalf("%+v", e)
 			}
 			if entries == joinPath && h.exposable() != "one /join" {
@@ -259,81 +219,6 @@ func TestAHeldReleaseWithAPortIsStartedByAnAgent(t *testing.T) {
 	}
 	h.drain()
 	h.wantPorts("dev-one", tunnelPort)
-}
-
-func TestARefusalOutlivesTheReleasesThatDoNotDeclareIt(t *testing.T) {
-	h := newHarness(t)
-	h.ships("one", "1.0.0", "proj-1", opens, joinPath)
-	h.answer("one", "27812/udp", false)
-	h.answer("one", "/join", false)
-	refused := func(what string) {
-		t.Helper()
-		h.e.Endpoints.Reconcile(h.ctx)
-		h.wantState("one", "/join", apigen.DeclaredEndpointStateRefused)
-		h.wantState("one", "27812/udp", apigen.DeclaredEndpointStateRefused)
-		if got := h.exposable(); got != "" {
-			t.Fatalf("%s: served %q", what, got)
-		}
-		if svc := h.docker.Service("dev-one"); svc != nil && len(svc.Ports) != 0 {
-			t.Fatalf("%s: open %v", what, svc.Ports)
-		}
-	}
-	refused("now")
-	h.ships("one", "1.0.1", "proj-1", "", "")
-	refused("a release without them")
-	if e := h.endpoint("one", "/join"); e.Deployed {
-		t.Fatalf("%+v", e)
-	}
-	h.ships("one", "1.0.2", "proj-1", "", joinPath)
-	h.wantActive("one", "/join was refused by alice")
-	refused("declared again")
-	h.ships("one", "1.0.3", "proj-1", "", joinPath+"    cookies: [state]\n")
-	refused("with other cookies")
-	h.ships("one", "1.0.4", "proj-1", opens, "")
-	if d := h.deployments("one")[0]; d.Status != "FAILED" || !strings.Contains(deref(d.Detail), "a port that a person refused: 27812/udp was refused by alice") {
-		t.Fatalf("%s %s", d.Status, deref(d.Detail))
-	}
-	refused("the port again")
-	if _, err := h.e.Retire(h.ctx, h.env.ID+":one", "somebody"); err != nil {
-		t.Fatal(err)
-	}
-	h.drain()
-	refused("retired")
-	h.ships("one", "1.0.5", "proj-1", "", joinPath)
-	refused("deployed after its retirement")
-
-	// The way back.
-	h.answer("one", "/join", true)
-	if got := h.exposable(); got != "one /join" {
-		t.Fatalf("served %q", got)
-	}
-	h.answer("one", "27812/udp", true)
-	h.ships("one", "1.0.6", "proj-1", opens, joinPath+"    cookies: [state]\n")
-	h.wantPorts("dev-one", tunnelPort)
-	if got := h.exposable(); got != "one /join" {
-		t.Fatalf("served %q", got)
-	}
-}
-
-func TestARefusalOutlivesARename(t *testing.T) {
-	h := newHarness(t)
-	h.ships("one", "1.0.0", "proj-1", opens, joinPath)
-	h.answer("one", "27812/udp", false)
-	h.answer("one", "/join", false)
-	h.spec("1.0.1", "application: successor\nrenamed_from: one\nroutes: /one\n")
-	h.announce(rel{app: "one", version: "1.0.1", project: "proj-1"})
-	h.wantActive("successor", "")
-	h.wantState("successor", "/join", apigen.DeclaredEndpointStateRefused)
-	h.spec("1.0.2", "application: successor\nrenamed_from: one\nroutes: /one\n"+opens)
-	h.git.file("1.0.2", endpointsPath, "version: 1\nendpoints:\n"+joinPath+"    cookies: [state]\n", "")
-	h.announce(rel{app: "one", version: "1.0.2", project: "proj-1"})
-	if d := h.deployments("successor")[0]; d.Status != "FAILED" || h.exposable() != "" || len(h.docker.Service("dev-successor").Ports) != 0 {
-		t.Fatalf("%s %s, served %q", d.Status, deref(d.Detail), h.exposable())
-	}
-	h.answer("successor", "27812/udp", true)
-	h.announce(rel{app: "one", version: "1.0.2", project: "proj-1"})
-	h.wantPorts("dev-successor", tunnelPort)
-	h.wantState("successor", "27812/udp", apigen.DeclaredEndpointStateAllowed)
 }
 
 // The rows that V0012 makes of what waited for a port are deployed by the start of the deployer.

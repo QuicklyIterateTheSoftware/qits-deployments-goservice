@@ -1706,8 +1706,8 @@ paths:
   /deployments/api/endpoints:
     get:
       summary: "The public endpoints that applications declare in .config/qits/endpoints.yml"
-      description: "What is declared, with every port in `publishes:` of a deployments.yml, which\
-        \ application has it, and what a person has refused. A path is public once it is deployed\
+      description: "What is declared, with every port in `publishes:` of a deployments.yml, and which\
+        \ application has it. A path is public once it is deployed\
         \ and not refused, and the public ingress runs. The path\
         \ prefixes of public.yml are not in it, see /deployments/api/public-claims. A port that docker\
         \ reports as published is always in it, whatever is declared."
@@ -1715,14 +1715,13 @@ paths:
       x-qits-action:
         version: 1
         command: deployments endpoints list
-        summary: "List the public endpoints the applications declare in .config/qits/endpoints.yml, and every port they publish: which are refused, why and by whom."
+        summary: "List the public endpoints the applications declare in .config/qits/endpoints.yml, and every port they publish: which are refused, and why."
         notes:
-        - "STATE is allowed unless a person refused the endpoint. No further answer is needed: what a release declares is reviewed on its release request, and public once it is deployed. undeclared is what is open or served and declared no more."
-        - "REFUSED says why the application does not have the endpoint, for example because another one has it, or because the public hosts would have too many cookie names or the table of the public ingress would be too large. It gets it by itself once that has changed; only a person's refusal has to be taken back."
-        - "OPEN is what docker reports of a port. One that no deployed release publishes is listed too, with an id that begins with undeclared: it cannot be answered, and deploying or retiring its application closes it."
+        - "STATE: allowed is what a release declares. It is reviewed on its release request, and public once it is deployed. undeclared is what is open or served and declared no more."
+        - "REFUSED says why the application does not have the endpoint, for example because another one has it, or because the public hosts would have too many cookie names or the table of the public ingress would be too large. It gets it by itself once that has changed."
+        - "OPEN is what docker reports of a port. One that no deployed release publishes is listed too, with an id that begins with undeclared: deploying or retiring its application closes it."
         - "STILL SERVED: the running public ingress serves the path although it should not any more, until it has its new table. A path that is declared no more is listed for that time."
         - "NOTE says when a public path serves a longer one of the same application that is refused."
-        - "A refused endpoint stays in the list after the application is deployed without it, since the refusal holds for later releases."
         - "-o json also has openPortsKnown, false when docker did not say which ports are open, and the files that are invalid or could not be read: refusedFiles. Such an application keeps the endpoints it had."
         examples:
         - "qits deployments endpoints list"
@@ -1739,8 +1738,6 @@ paths:
           - containerPort
           - cookies
           - state
-          - decidedBy
-          - decidedAt
           - deployed
           - open
           - stillServed
@@ -1798,7 +1795,6 @@ paths:
           - requests
           - requestsPerSecond
           - lastRequestAt
-          - refusedBy
       responses:
         "200":
           description: "Every public path, sorted by host and path"
@@ -1820,142 +1816,6 @@ paths:
         - qits:desk
         - qits:agent
         - qits:system
-  /deployments/api/endpoints/{id}/approve:
-    post:
-      summary: "Open a refused public endpoint again, as a person"
-      description: "An endpoint that nobody refused is open without it."
-      operationId: approveEndpoint
-      x-qits-action:
-        version: 1
-        command: deployments endpoints approve
-        summary: "Open a public endpoint again that a person refused, as a person. One that nobody refused is open without it."
-        notes:
-        - "Only a person can, with their own sign-in: HTTP 403 for an agent, a desk and a service, whatever roles they have."
-        - "A path is served again at once, if it is still deployed and no other application has it by now: REFUSED says so. A port opens with the next deployment of its application."
-        - "HTTP 404: no such endpoint, or its application no longer declares it. HTTP 409: a port that no deployed release publishes. Each is exit 1."
-        examples:
-        - "qits deployments endpoints approve --endpoint 6f1c2d3e-4a5b-6c7d-8e9f-0a1b2c3d4e5f"
-        args:
-          id: { option: --endpoint, completes: deployments endpoints list }
-        output:
-          columns:
-          - id
-          - applicationName
-          - environmentName
-          - target
-          - containerPort
-          - state
-          - decidedBy
-          - decidedAt
-          - stillServed
-          - refused
-          - note
-      parameters:
-      - name: id
-        description: "The endpoint's id, as `qits deployments endpoints list` shows it."
-        in: path
-        required: true
-        schema:
-          type: string
-      responses:
-        "200":
-          description: "The endpoint with the answer"
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/DeclaredEndpoint"
-        "401":
-          description: Not Authorized
-        "403":
-          description: "Not a person's own sign-in"
-        "404":
-          description: "No such endpoint, or its application no longer declares it"
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Message"
-        "409":
-          description: "The cookie names of all public hosts would be over the limit together, or the\
-            \ table of the public ingress would be too large"
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Message"
-      tags:
-      - Pd Endpoint Controller
-      security:
-      - SecurityScheme:
-        - qits:admin
-        - qits:admin-agent
-  /deployments/api/endpoints/{id}/refuse:
-    post:
-      summary: "Refuse a public endpoint, as a person"
-      description: "The path or port is free for other applications then. A port that is open is closed: its service is restarted without it, once the deployment that is running, if any, is done. The refusal holds for every later version, and a deployment that still publishes the port fails."
-      operationId: refuseEndpoint
-      x-qits-action:
-        version: 1
-        command: deployments endpoints refuse
-        summary: "Refuse a public endpoint, as a person. The path or port is free for other applications then. A port that is open is closed: its service is restarted without it, once the deployment that is running, if any, is done. The refusal holds for every later version, and a deployment that still publishes the port fails."
-        notes:
-        - "Only a person can, with their own sign-in: HTTP 403 for an agent, a desk and a service, whatever roles they have."
-        - "STILL SERVED is true until the running public ingress has the table without the path, which takes seconds. NOTE says when a parent path serves this one all the same: refuse that one too."
-        - "The way back is `qits deployments endpoints approve`. Until then the path or port stays closed, also with other cookies, after a rename, and when a release drops it and a later one declares it again."
-        - "HTTP 404: no such endpoint, or its application no longer declares it. HTTP 409: a port that no deployed release publishes. Each is exit 1."
-        - "While a port is refused, no version that publishes it is deployed, also not again for a setting or a certificate. Refusing 443/tcp of qits-public or 47812/udp of qits-gateway shuts the public host or the tunnel."
-        - "A port that is opened again opens with the next deployment of its application."
-        examples:
-        - "qits deployments endpoints refuse --endpoint 6f1c2d3e-4a5b-6c7d-8e9f-0a1b2c3d4e5f"
-        args:
-          id: { option: --endpoint, completes: deployments endpoints list }
-        output:
-          columns:
-          - id
-          - applicationName
-          - environmentName
-          - target
-          - containerPort
-          - state
-          - decidedBy
-          - decidedAt
-          - stillServed
-          - refused
-          - note
-      parameters:
-      - name: id
-        description: "The endpoint's id, as `qits deployments endpoints list` shows it."
-        in: path
-        required: true
-        schema:
-          type: string
-      responses:
-        "200":
-          description: "The endpoint with the answer"
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/DeclaredEndpoint"
-        "401":
-          description: Not Authorized
-        "403":
-          description: "Not a person's own sign-in"
-        "404":
-          description: "No such endpoint, or its application no longer declares it"
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Message"
-        "409":
-          description: "No deployed release publishes this port"
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Message"
-      tags:
-      - Pd Endpoint Controller
-      security:
-      - SecurityScheme:
-        - qits:admin
-        - qits:admin-agent
   /deployments/api/repositories/{repositoryName}/active:
     get:
       summary: Whether a repository currently has any active deployment or pending
@@ -2603,11 +2463,14 @@ paths:
         - qits:desk-admin
         - qits:desk
         - qits:agent
+x-qits-action-breaks:
+  deployments endpoints approve: What a deployed release declares is public; nobody refuses or reopens it (qits-5278).
+  deployments endpoints refuse: What a deployed release declares is public; nobody refuses or reopens it (qits-5278).
 x-qits-action-groups:
   deployments:
     summary: "The deployer, qits-deployments."
     notes:
-    - "`settings` reads and writes the values it hands each application in each environment. `requests` shows a deployment request and starts or declines one held for manual deployment. `endpoints` shows what is public and lets a person close it or open it again. `public-edge` shows what the public ingress really serves. `rollback` puts one application back on a version that served before. `redeploy` deploys one application again at the version it is serving, so changed settings reach it."
+    - "`settings` reads and writes the values it hands each application in each environment. `requests` shows a deployment request and starts or declines one held for manual deployment. `endpoints` shows what is public. `public-edge` shows what the public ingress really serves. `rollback` puts one application back on a version that served before. `redeploy` deploys one application again at the version it is serving, so changed settings reach it."
     - "`retire` removes one application that nothing replaces. `decommission` then deletes the packages it published, for good; `decommissions` lists those runs."
     - "`resolver-drift` shows which private services resolve through other DNS servers than a deployment would hand them now; `resolver-drift align` moves the ones a rolling update can move."
     - "`environments` lists the environments, `applications` every application in every environment, and `list` one environment's deployments."
@@ -2619,9 +2482,7 @@ x-qits-action-groups:
   deployments public-edge:
     summary: "What the public ingress, which serves the declared public paths of every project, says it serves right now."
   deployments endpoints:
-    summary: "The public endpoints of the applications: the paths they declare and the ports they publish. Each is public with the deployment of its release, unless a person has refused it."
-    notes:
-    - "`list` shows them with their state. `approve` and `refuse` need a person's own sign-in."
+    summary: "The public endpoints of the applications: the paths they declare and the ports they publish. Each is public with the deployment of its release, unless another application has it or a limit is reached."
   deployments requests:
     summary: "Deployment requests at qits-deployments: what a release asks to deploy, and the gate it waits behind."
     notes:
@@ -2664,12 +2525,12 @@ components:
     DeclaredEndpoint:
       type: object
       required: [id, environmentName, projectSlug, applicationName, kind, target, cookies, containerPort,
-        deployed, open, stillServed, state, decidedBy, decidedAt, refused, note, declaredAt]
+        deployed, open, stillServed, state, refused, note, declaredAt]
       properties:
         id:
           type: string
           description: "The same across the versions of the application, for as long as it declares\
-            \ this endpoint unchanged, and longer for a refused one. undeclared:<service>:<port> for an open port that no\
+            \ this endpoint unchanged. undeclared:<service>:<port> for an open port that no\
             \ deployed release publishes, served:<project>:<path> for a path that is still served and declared no more"
         environmentName:
           type: string
@@ -2708,16 +2569,10 @@ components:
             \ until it has its new table. Null for a port, and when docker did not say"
         state:
           type: string
-          enum: [allowed, refused, undeclared]
-          description: "refused: a person closed it. undeclared: open or still served although no deployed\
+          enum: [allowed, undeclared]
+          description: "undeclared: open or still served although no deployed\
             \ release declares it. allowed: everything else; `refused` says why the application may\
             \ not have it all the same"
-        decidedBy:
-          type: [string, "null"]
-          description: "Who refused it or opened it again, null when nobody did"
-        decidedAt:
-          type: [string, "null"]
-          format: date-time
         refused:
           type: [string, "null"]
           description: "Why the application does not have the endpoint, null when it does, once\
@@ -2761,7 +2616,7 @@ components:
     PublicEdgePath:
       type: object
       required: [host, path, url, project, application, endpointId, expected, live, difference, liveSince,
-        differenceSince, requests, requestsPerSecond, lastRequestAt, refused, refusedBy]
+        differenceSince, requests, requestsPerSecond, lastRequestAt, refused]
       properties:
         host:
           type: string
@@ -2777,7 +2632,7 @@ components:
           type: string
         endpointId:
           type: [string, "null"]
-          description: "The id that approve and refuse take, as in /deployments/api/endpoints. Null for a path that\
+          description: "The id in /deployments/api/endpoints. Null for a path that\
             \ no release declares"
         expected:
           type: boolean
@@ -2811,11 +2666,7 @@ components:
           format: date-time
         refused:
           type: boolean
-          description: "The application does not have the path: a person refused it, or another reason that\
-            \ /deployments/api/endpoints names"
-        refusedBy:
-          type: [string, "null"]
-          description: "The person who refused it, null when no person did"
+          description: "The application does not have the path; /deployments/api/endpoints says why"
     RefusedEndpointFile:
       type: object
       description: "An application whose last release has an endpoints.yml that is invalid or could\

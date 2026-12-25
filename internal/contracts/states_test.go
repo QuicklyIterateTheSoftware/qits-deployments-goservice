@@ -306,7 +306,6 @@ func allStateNames() map[string]bool {
 		"an application name without its environment":                            true,
 		"the egress grants of one application":                                   true,
 		"an application with declared endpoints":                                 true,
-		"a published port waiting for a person":                                  true,
 		"a public ingress with a path that is down":                              true,
 		"an environment asked for by its name":                                   true,
 		"the deployments of an environment asked for by its name":                true,
@@ -911,34 +910,17 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 		}
 		return map[string]string{}, false
 
-	case "a published port waiting for a person": // a tape of the qits CLI has this name; the port is refused
-		envID := seedEnv("dev", true)
-		id := ids.New().String()
-		if err := q.UpsertEndpoint(ctx, store.UpsertEndpointParams{ID: id, EnvironmentID: envID, ProjectSlug: "contract", ApplicationName: "contract-app",
-			Kind: "port", Target: "27812/udp", Cookies: []string{}, DeclaredAt: now, Access: "open", Refused: refusedByPerson("27812/udp", now)}); err != nil {
-			t.Fatal(err)
-		}
-		if err := q.DecideEndpoint(ctx, store.DecideEndpointParams{EndpointID: id, Approved: false, DecidedBy: "a-person", DecidedAt: now}); err != nil {
-			t.Fatal(err)
-		}
-		return map[string]string{"id": id}, false
-
 	case "a public ingress with a path that is down": // beside one with traffic, a refused one and an undeclared one
 		envID := seedEnv("dev", true)
 		for _, target := range []string{"/closed", "/down", "/join"} {
 			id := ids.New().String()
 			var refused *string
 			if target == "/closed" {
-				refused = refusedByPerson(target, now)
+				refused = str("public cookies over the limit: with /closed the old public host and the new ones would have 32 cookie names together, at most 31")
 			}
 			if err := q.UpsertEndpoint(ctx, store.UpsertEndpointParams{ID: id, EnvironmentID: envID, ProjectSlug: "contract", ApplicationName: "contract-app",
 				Kind: "https", Target: target, Cookies: []string{}, Deployed: true, DeclaredAt: now, Access: "open", Refused: refused}); err != nil {
 				t.Fatal(err)
-			}
-			if refused != nil {
-				if err := q.DecideEndpoint(ctx, store.DecideEndpointParams{EndpointID: id, Approved: false, DecidedBy: "a-person", DecidedAt: now}); err != nil {
-					t.Fatal(err)
-				}
 			}
 		}
 		clock, requests := now, 0
@@ -971,12 +953,4 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 
 	t.Fatalf("unknown provider state %q", state)
 	return nil, false
-}
-
-// refusedByPerson is what endpoints.Service stores on an endpoint when a person refuses it. A state
-// without it answers a second refusal, which changes nothing, with no reason (qits-5273): a recording
-// that approves first does not show that.
-func refusedByPerson(target string, at time.Time) *string {
-	why := fmt.Sprintf("%s was refused by a-person at %s", target, at.UTC().Format(time.RFC3339))
-	return &why
 }

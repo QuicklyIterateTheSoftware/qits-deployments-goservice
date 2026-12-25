@@ -65,11 +65,9 @@ ORDER BY e.id, l.application_name;
 SELECT pg_advisory_xact_lock(hashtext('pd_endpoint'));
 
 -- name: ListEndpoints :many
--- retired: its application was retired after it was declared. The answer is that to the path or port,
--- whatever its cookies are, and a refusal comes first.
+-- retired: its application was retired after it was declared.
 SELECT p.id, p.environment_id, e.name AS environment_name, p.project_slug, p.application_name, p.kind,
        p.target, p.cookies, p.container_port, p.deployed, p.refused, p.declared_at, p.access, p.issuer,
-       d.approved, d.decided_by, d.decided_at,
        EXISTS (
            SELECT 1
            FROM (SELECT status, finished_at FROM pd_deployment n
@@ -78,14 +76,6 @@ SELECT p.id, p.environment_id, e.name AS environment_name, p.project_slug, p.app
            WHERE newest.status = 'DECOMMISSIONED' AND newest.finished_at > p.declared_at) AS retired
 FROM pd_endpoint p
 JOIN pd_environment e ON e.id = p.environment_id
-LEFT JOIN pd_endpoint_decision d ON d.endpoint_id = (
-    SELECT x.endpoint_id
-    FROM pd_endpoint o
-    JOIN pd_endpoint_decision x ON x.endpoint_id = o.id
-    WHERE (o.environment_id, o.project_slug, o.application_name, o.kind, o.target)
-        = (p.environment_id, p.project_slug, p.application_name, p.kind, p.target)
-    ORDER BY x.approved, x.decided_at DESC, o.id
-    LIMIT 1)
 ORDER BY e.name, p.project_slug, p.application_name, p.kind, p.target, p.cookies, p.id;
 
 -- name: UpsertEndpoint :exec
@@ -97,41 +87,6 @@ ON CONFLICT (id) DO UPDATE
 
 -- name: DeleteEndpoints :exec
 DELETE FROM pd_endpoint WHERE id = ANY(sqlc.arg(ids)::text[]);
-
--- name: DecideEndpoint :exec
--- The answer is for the path or port: every row of it gets the same one.
-INSERT INTO pd_endpoint_decision (endpoint_id, approved, decided_by, decided_at)
-SELECT o.id, sqlc.arg(approved)::boolean, sqlc.arg(decided_by)::text, sqlc.arg(decided_at)::timestamptz
-FROM pd_endpoint p
-JOIN pd_endpoint o ON (o.environment_id, o.project_slug, o.application_name, o.kind, o.target)
-                    = (p.environment_id, p.project_slug, p.application_name, p.kind, p.target)
-WHERE p.id = sqlc.arg(endpoint_id)
-ON CONFLICT (endpoint_id) DO UPDATE
-    SET approved = excluded.approved, decided_by = excluded.decided_by, decided_at = excluded.decided_at;
-
--- name: CarryRefusals :exec
--- What a person refused the predecessor of a rename is refused its successor, unless a person has
--- answered that one.
-WITH carried AS (
-    INSERT INTO pd_endpoint (id, environment_id, project_slug, application_name, kind, target, cookies, deployed, refused, declared_at, container_port, access, issuer)
-    SELECT gen_random_uuid()::text, p.environment_id, p.project_slug, sqlc.arg(successor)::varchar, p.kind, p.target, p.cookies, false, p.refused, p.declared_at, p.container_port, p.access, p.issuer
-    FROM pd_endpoint p
-    JOIN pd_endpoint_decision d ON d.endpoint_id = p.id AND NOT d.approved
-    WHERE p.environment_id = sqlc.arg(environment_id) AND p.application_name = sqlc.arg(predecessor)
-      AND NOT EXISTS (
-          SELECT 1 FROM pd_endpoint o JOIN pd_endpoint_decision x ON x.endpoint_id = o.id
-          WHERE (o.environment_id, o.project_slug, o.application_name, o.kind, o.target)
-              = (p.environment_id, p.project_slug, sqlc.arg(successor)::varchar, p.kind, p.target))
-    ON CONFLICT ON CONSTRAINT uq_pd_endpoint DO UPDATE SET refused = excluded.refused
-    RETURNING id, kind, target, cookies
-)
-INSERT INTO pd_endpoint_decision (endpoint_id, approved, decided_by, decided_at)
-SELECT c.id, false, d.decided_by, d.decided_at
-FROM carried c
-JOIN pd_endpoint p ON p.environment_id = sqlc.arg(environment_id) AND p.application_name = sqlc.arg(predecessor)
-                  AND (p.kind, p.target, p.cookies) = (c.kind, c.target, c.cookies)
-JOIN pd_endpoint_decision d ON d.endpoint_id = p.id AND NOT d.approved
-ON CONFLICT (endpoint_id) DO NOTHING;
 
 -- name: ListRepositoriesDeployedAs :many
 -- The repositories whose releases have run as an application, the last one first.

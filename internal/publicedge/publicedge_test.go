@@ -173,8 +173,8 @@ func TestANewPathHasTheTimeOfATableChange(t *testing.T) {
 
 func TestAPathNobodyDeclaresIsAnAlarmAfterATableChange(t *testing.T) {
 	b := newBench(t)
-	refused, by := declares("/closed"), "a-person"
-	refused.State, refused.DecidedBy, refused.Refused = apigen.DeclaredEndpointStateRefused, &by, &by
+	refused, why := declares("/closed"), "/closed does not fit"
+	refused.Refused = &why
 	b.declared = []endpoints.Shown{refused}
 	b.paths = []pathStatus{serves("/closed", true), serves("/gone", true), serves("/quiet", false)}
 	b.polls(10 * time.Minute)
@@ -191,7 +191,7 @@ func TestAPathNobodyDeclaresIsAnAlarmAfterATableChange(t *testing.T) {
 	b.paths[0].Live = false
 	b.polls(time.Minute)
 	b.alarmed(0, 1, 2)
-	if p := b.path("/closed"); !p.Refused || *p.RefusedBy != by || p.Expected || *p.Live || p.Difference != apigen.PublicEdgePathDifferenceNone || *p.EndpointID != "id/closed" {
+	if p := b.path("/closed"); !p.Refused || p.Expected || *p.Live || p.Difference != apigen.PublicEdgePathDifferenceNone || *p.EndpointID != "id/closed" {
 		t.Errorf("%+v", p)
 	}
 }

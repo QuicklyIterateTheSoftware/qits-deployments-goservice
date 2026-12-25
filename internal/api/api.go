@@ -39,7 +39,6 @@ var (
 	RolesOpsSy      = []string{"qits:admin", "qits:admin-agent", "qits:desk-admin", "qits:desk", "qits:system"}
 	RolesOpsAgent   = []string{"qits:admin", "qits:admin-agent", "qits:desk-admin", "qits:desk", "qits:agent"}
 	RolesOpsAgentSy = []string{"qits:admin", "qits:admin-agent", "qits:desk-admin", "qits:desk", "qits:agent", "qits:system"}
-	RolesPerson     = []string{"qits:admin", "qits:admin-agent"} // and requirePerson
 	RolesSettingsRd = []string{"qits:admin", "qits:admin-agent", "qits:desk-admin", "qits:system", "qits:agent"}
 	RolesSettingsWr = []string{"qits:admin", "qits:system"}
 	RolesClaims     = []string{"qits:system", "qits:agent"}
@@ -148,7 +147,7 @@ func (h *Handlers) lacks(op apicall.Operation) bool {
 		return h.PublicClaims == nil
 	case apigen.OpGetPublicEdge:
 		return h.PublicEdge == nil
-	case apigen.OpListEndpoints, apigen.OpApproveEndpoint, apigen.OpRefuseEndpoint:
+	case apigen.OpListEndpoints:
 		return h.Endpoints == nil
 	case apigen.OpGetResolverDrift, apigen.OpAlignResolvers:
 		return h.Driver == nil
@@ -166,8 +165,8 @@ func (h *Handlers) lacks(op apicall.Operation) bool {
 // rule is who may call an operation.
 type rule struct {
 	roles []string
-	// machine asks for qits:system itself, and person for a person's own sign-in (person.go).
-	machine, person bool
+	// machine asks for qits:system itself.
+	machine bool
 }
 
 var rules = map[apicall.Operation]rule{
@@ -218,8 +217,6 @@ var rules = map[apicall.Operation]rule{
 	apigen.OpGetPublicClaims:  {roles: RolesTables},
 	apigen.OpListEndpoints:    {roles: RolesOpsAgentSy},
 	apigen.OpGetPublicEdge:    {roles: RolesOpsAgentSy},
-	apigen.OpApproveEndpoint:  {roles: RolesPerson, person: true},
-	apigen.OpRefuseEndpoint:   {roles: RolesPerson, person: true},
 	apigen.OpGetResolverDrift: {roles: RolesOpsAgent},
 	apigen.OpAlignResolvers:   {roles: RolesOpsSy},
 }
@@ -236,11 +233,7 @@ func (h *Handlers) gate(op apicall.Operation, next http.Handler) http.Handler {
 		panic("the operation " + op.ID + " has no roles")
 	}
 	var handler http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		err := h.checkRoles(r, rule.roles, rule.machine)
-		if err == nil && rule.person {
-			err = requirePerson(r.Context())
-		}
-		if err != nil {
+		if err := h.checkRoles(r, rule.roles, rule.machine); err != nil {
 			domain.WriteError(w, err)
 			return
 		}

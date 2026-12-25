@@ -40,12 +40,8 @@ type Shown struct {
 	// StillServed: the running public ingress serves the path, although it should not any more. It
 	// ends once the ingress has the new table. Null for a port, and when docker did not say.
 	StillServed *bool `json:"stillServed"`
-	// State is refused when a person closed it, undeclared when it is open or served although no
-	// deployed release declares it.
+	// State is undeclared when it is open or served although no deployed release declares it.
 	State apigen.DeclaredEndpointState `json:"state"`
-	// DecidedBy is the person who closed it or opened it again, null for what nobody has touched.
-	DecidedBy *string    `json:"decidedBy"`
-	DecidedAt *time.Time `json:"decidedAt"`
 	// Refused is why the application does not have it, null when it does, once deployed.
 	Refused *string `json:"refused"`
 	// Note is what else to know: that a parent path serves this one.
@@ -172,7 +168,7 @@ func addNotes(list []Shown) {
 				child.EnvironmentName != parent.EnvironmentName || child.ProjectSlug != parent.ProjectSlug || child.ApplicationName != parent.ApplicationName {
 				continue
 			}
-			child.note(fmt.Sprintf("%s is public and serves %s too: refuse %s to close it", parent.Target, child.Target, parent.Target))
+			child.note(fmt.Sprintf("%s is public and serves %s too", parent.Target, child.Target))
 			parent.note(fmt.Sprintf("it serves %s too, which is refused", child.Target))
 		}
 	}
@@ -211,15 +207,11 @@ func shownOf(r store.ListEndpointsRow) Shown {
 	e := Shown{
 		ID: r.ID, EnvironmentName: r.EnvironmentName, ProjectSlug: r.ProjectSlug, ApplicationName: r.ApplicationName,
 		Kind: r.Kind, Target: r.Target, Cookies: r.Cookies, Deployed: r.Deployed,
-		State: stateOf(r), DecidedBy: r.DecidedBy, Refused: r.Refused, DeclaredAt: &declaredAt,
+		State: apigen.DeclaredEndpointStateAllowed, Refused: r.Refused, DeclaredAt: &declaredAt,
 		Issuer: r.Issuer,
 	}
 	if r.Kind == apigen.DeclaredEndpointKindHttps.String() {
 		e.Access = publicclaims.NarrowerAccess(r.Access, publicclaims.AccessOpen)
-	}
-	if r.DecidedAt != nil {
-		utc := r.DecidedAt.UTC()
-		e.DecidedAt = &utc
 	}
 	if r.ContainerPort != nil {
 		port := int(*r.ContainerPort)

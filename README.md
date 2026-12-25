@@ -82,6 +82,6 @@ the request, the deployment is held for a person, as in "Manual deployment".
 
 ## Public endpoints
 
-The paths and ports a release declares are public with its deployment, without another answer. A person
-can close one: [docs/endpoints.md](docs/endpoints.md). `qits deployments public-edge show` says which paths the
+The paths and ports a release declares are public with its deployment, without another answer:
+[docs/endpoints.md](docs/endpoints.md). `qits deployments public-edge show` says which paths the
 public ingress really serves.

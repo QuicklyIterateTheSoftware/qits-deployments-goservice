@@ -9,9 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
-	"strings"
 
-	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
 )
 
@@ -117,40 +115,4 @@ func (d *Driver) portsFollow(ctx context.Context, service string, s ServiceSpec)
 // withFlags puts flags before the service that argv, an update, names last.
 func withFlags(argv, flags []string) []string {
 	return slices.Insert(argv, len(argv)-1, flags...)
-}
-
-// ClosePort stops publishing the port <published>/<protocol> of a running service, which replaces its
-// task and changes nothing else. The old task goes first, and a new one that fails is not rolled back:
-// either would leave the port open. The fingerprint goes, so that the next deployment is applied. The
-// next update states the order and the failure action again.
-func (d *Driver) ClosePort(ctx context.Context, service, key string) error {
-	have, ok := d.livePorts(ctx, service)
-	if !ok {
-		return fmt.Errorf("the published ports of %s could not be read", service)
-	}
-	want := slices.DeleteFunc(slices.Clone(have), func(p port) bool { return p.key() == key })
-	flags, entangled := changePorts(have, want)
-	if len(flags) == 0 {
-		return nil
-	}
-	update := func(flags []string) error {
-		argv := withFlags([]string{"service", "update", "--detach", "--no-resolve-image", "--update-order", string(spec.UpdateOrderStopFirst),
-			"--update-failure-action", "continue", "--label-rm", domain.LabelSpecHash, service}, flags)
-		res, err := d.docker(ctx, argv...)
-		if err != nil {
-			return err
-		}
-		if res.ExitCode != 0 {
-			return fmt.Errorf("docker service update %s failed: %s", service, strings.TrimSpace(res.Combined()))
-		}
-		return nil
-	}
-	if err := update(flags); err != nil || len(entangled) == 0 {
-		return err
-	}
-	flags = nil
-	for _, p := range entangled {
-		flags = append(flags, "--publish-add", p.String())
-	}
-	return update(flags)
 }

@@ -320,7 +320,6 @@ func (e *Engine) Run(ctx context.Context) {
 							defer e.obsPending.Store(false)
 							e.RetrySpecReads(wctx)
 							e.RetryRedeploys(wctx)
-							e.CloseRefusedPorts(wctx)
 							e.Observer.ObserveOnce(wctx)
 							e.RetryRetirements(wctx)
 							if e.Egress != nil {
@@ -1191,13 +1190,11 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 	}
 
 	if e.Driver != nil && keptDetail == "" {
-		// Again: a person may have refused a port during the image pull.
+		// Again: another service may have got a port during the image pull.
 		if _, blocked := e.declareEndpoints(ctx, deploying); blocked != "" {
 			fail("FAILED", "[not deployed: "+blocked+"; no service was changed]")
 			return
 		}
-		// A failed update that swarm rolls back, or a predecessor put back, has its ports again.
-		defer e.CloseRefusedPorts(ctx)
 		if svcSpec.PlacementNetwork != "" {
 			_ = e.Driver.EnsureNetwork(ctx, topology.NetworkInfo{Name: svcSpec.PlacementNetwork, EnvironmentID: tier.ID})
 		}

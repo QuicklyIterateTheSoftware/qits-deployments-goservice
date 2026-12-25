@@ -76,10 +76,19 @@ func (h *harness) handed(svc, key string) string {
 	return ""
 }
 
+// hasOldHostCookies makes n of the 31 cookie names that all public hosts may have those of the old one.
+func (h *harness) hasOldHostCookies(n int) {
+	h.e.Endpoints.OldHostCookies = func(context.Context, string) (int, error) { return n, nil }
+}
+
+// closedPath is refused where the old host has 30 cookie names: it would be the 32nd.
+const closedPath = "  - https: /closed\n    cookies: [c1, c2]\n"
+
 func TestTheIngressIsHandedItsTableItsCertificateAndTheAnchors(t *testing.T) {
 	h := newIngressHarness(t)
-	h.ships("one", "1.0.0", "proj-1", "", joinPath+"    cookies: [state]\n  - https: /closed\n")
-	h.answer("one", "/closed", false)
+	h.hasOldHostCookies(30)
+	h.ships("one", "1.0.0", "proj-1", "", joinPath+"    cookies: [state]\n"+closedPath)
+	h.wantHas("one /join")
 	h.runsIngress("1.0.1")
 	if got := h.handed(ingressService, domain.EnvPublicEndpointTable); got != joinTable {
 		t.Fatalf("the table is\n%s\nwant\n%s", got, joinTable)
@@ -120,8 +129,8 @@ func TestTheRunningIngressIsAskedAtAHostOfItsTable(t *testing.T) {
 	running("", false)
 	h.runsIngress("1.0.0")
 	running("", true)
-	h.ships("one", "1.0.1", "proj-1", "", joinPath+"    cookies: [state]\n  - https: /closed\n")
-	h.answer("one", "/closed", false)
+	h.hasOldHostCookies(30)
+	h.ships("one", "1.0.1", "proj-1", "", joinPath+"    cookies: [state]\n"+closedPath)
 	h.runsIngress("1.0.2")
 	running("proj-1.public.wohlben.eu", true)
 	paths, err := h.e.Endpoints.PlatformPaths(h.ctx)
@@ -403,7 +412,6 @@ func TestAProjectHasAPublicNameWhileItHasAServedEndpoint(t *testing.T) {
 	if got := h.publicNames("proj-1"); got != "" { // its own domain has none of them
 		t.Fatalf("%s", got)
 	}
-	h.answer("one", "/join", false)
 	h.ships("one", "1.0.3", "proj-1", "", "")
 	if got := h.publicNames("public"); got != "proj-2 public node.wohlben.eu" {
 		t.Fatalf("%s", got)
@@ -482,8 +490,8 @@ func TestThePreviewStatesThePublicEndpoints(t *testing.T) {
 }
 
 // qits-5197: nested paths of one application with another access each, its `issuer: true`, and a
-// release that changes only the access. Neither asks a person: the endpoint stays the same one,
-// with its id and a person's refusal, and the table has the new access.
+// release that changes only the access. The endpoint stays the same one, with its id, also where it
+// is refused, and the table has the new access.
 func TestTheTableHasTheAccessOfEachPathAndTheIssuersOfItsHost(t *testing.T) {
 	h := newIngressHarness(t)
 	ships := func(version, file string) {
@@ -491,11 +499,11 @@ func TestTheTableHasTheAccessOfEachPathAndTheIssuersOfItsHost(t *testing.T) {
 		h.git.file(version, endpointsPath, file, "")
 		h.announce(rel{app: "nodes-control", version: version, project: "proj-1"})
 	}
+	h.hasOldHostCookies(30)
 	ships("1.0.0", "version: 1\nissuer: true\nendpoints:\n  - https: /join\n    access: open\n"+
-		"  - https: /join/sh\n    access: key\n  - https: /join/nodes-agent\n    access: key\n  - https: /closed\n")
+		"  - https: /join/sh\n    access: key\n  - https: /join/nodes-agent\n    access: key\n"+closedPath)
 	h.wantActive("nodes-control", "")
-	h.wantHas("nodes-control /closed, nodes-control /join, nodes-control /join/nodes-agent, nodes-control /join/sh")
-	h.answer("nodes-control", "/closed", false)
+	h.wantHas("nodes-control /join, nodes-control /join/nodes-agent, nodes-control /join/sh")
 	h.runsIngress("1.0.1")
 	entry := func(path, access string) string {
 		if access == "open" {
@@ -511,12 +519,12 @@ func TestTheTableHasTheAccessOfEachPathAndTheIssuersOfItsHost(t *testing.T) {
 	}
 
 	join, closed := h.endpoint("nodes-control", "/join").ID, h.endpoint("nodes-control", "/closed").ID
-	ships("1.0.2", "version: 1\nendpoints:\n  - https: /join\n    access: key\n  - https: /join/sh\n    access: key\n  - https: /closed\n    access: key\n")
-	h.wantActive("nodes-control", "/closed was refused by alice")
+	ships("1.0.2", "version: 1\nendpoints:\n  - https: /join\n    access: key\n  - https: /join/sh\n    access: key\n"+closedPath+"    access: key\n")
+	h.wantActive("nodes-control", "")
 	if h.endpoint("nodes-control", "/join").ID != join || h.endpoint("nodes-control", "/closed").ID != closed {
 		t.Fatal("a changed access made another endpoint")
 	}
-	h.wantState("nodes-control", "/closed", apigen.DeclaredEndpointStateRefused)
+	mustContain(t, deref(h.endpoint("nodes-control", "/closed").Refused), "cookie names together, at most 31")
 	table, err := h.e.PublicIngress.Table(h.ctx)
 	if err != nil {
 		t.Fatal(err)
