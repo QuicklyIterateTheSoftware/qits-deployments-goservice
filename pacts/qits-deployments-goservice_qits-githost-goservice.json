@@ -6,6 +6,66 @@
     {
       "comments": {
         "references": {
+          "qits-event": {
+            "app": "qits-githost-goservice",
+            "event": "RepositoryRenamed",
+            "listener": "pd-repository-rename",
+            "operationId": "renameProjectRepository"
+          }
+        }
+      },
+      "contents": {
+        "content": {
+          "projectId": "contract",
+          "repositoryId": "00000000-0000-4000-8000-000000000003"
+        },
+        "contentType": "application/json",
+        "encoded": false
+      },
+      "description": "RepositoryRenamed published by renameProjectRepository to pd-repository-rename",
+      "matchingRules": {
+        "body": {
+          "$.projectId": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "type"
+              }
+            ]
+          },
+          "$.repositoryId": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "regex",
+                "regex": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+              }
+            ]
+          }
+        }
+      },
+      "metadata": {
+        "contentType": "application/json"
+      },
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "a project with a wrapper repository",
+          "params": {
+            "adoptRepositoryId": "00000000-0000-4000-8000-000000000001",
+            "projectId": "00000000-0000-4000-8000-000000000002",
+            "projectSlug": "contract",
+            "repositoryId": "00000000-0000-4000-8000-000000000003",
+            "undeclaredRepositoryId": "00000000-0000-4000-8000-000000000004",
+            "wrapperRepositoryId": "00000000-0000-4000-8000-000000000005"
+          }
+        }
+      ],
+      "type": "Asynchronous/Messages"
+    },
+    {
+      "comments": {
+        "references": {
           "qits-call": {
             "app": "qits-githost-goservice",
             "operationId": "listProjectRepositoryRecords"

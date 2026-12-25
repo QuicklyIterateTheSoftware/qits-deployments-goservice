@@ -53,7 +53,7 @@ func TestOpenAPI(t *testing.T) {
 }
 
 func ownPacts(t *testing.T) []contracts.ConsumerPact {
-	return []contracts.ConsumerPact{
+	return contracts.Merge(t,
 		contracts.IdpPact(t, idpgoldenmasters.FS, contracts.IdpCalls{
 			Discover:          auth.PactDiscover,
 			JWKS:              auth.PactJWKS,
@@ -83,7 +83,11 @@ func ownPacts(t *testing.T) []contracts.ConsumerPact {
 		githostPact(t),
 		releasePact(t),
 		artifactsPact(t),
-	}
+		certificateEventsPact(t),
+		softwareReleasePact(t),
+		repositoryRenamedPact(t),
+		projectLifecyclePact(t),
+	)
 }
 
 func TestOwnPacts(t *testing.T) {
