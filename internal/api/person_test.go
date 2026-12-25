@@ -81,7 +81,7 @@ func (h *harness) declaredPort(t *testing.T) (endpoint, held string) {
 	}
 	endpoint = ids.New().String()
 	if err := q.UpsertEndpoint(ctx, store.UpsertEndpointParams{ID: endpoint, EnvironmentID: env.ID, ProjectSlug: "qits", ApplicationName: "app",
-		Kind: "port", Target: "27812/udp", Cookies: []string{}, DeclaredAt: now}); err != nil {
+		Kind: "port", Target: "27812/udp", Cookies: []string{}, DeclaredAt: now, Access: "open"}); err != nil {
 		t.Fatal(err)
 	}
 	repo := "repo"

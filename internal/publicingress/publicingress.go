@@ -54,6 +54,9 @@ type HostEntries struct {
 	Host      string  `json:"host"`
 	Project   string  `json:"project"`
 	Endpoints []Entry `json:"endpoints"`
+	// Issuers are the principals of this host's endpoints whose release declares `issuer: true`,
+	// sorted, [] for none (qits-5197). The ingress takes download-key lines from these alone.
+	Issuers []string `json:"issuers"`
 }
 
 // Entry is one path prefix and the only service that may register it.
@@ -63,6 +66,9 @@ type Entry struct {
 	Application string   `json:"application"`
 	Environment string   `json:"environment"`
 	Cookies     []string `json:"cookies"`
+	// Access is open or key, always written (qits-5197). A request that a key path, or no path,
+	// covers needs a valid download key; the ingress takes the longest path a request lies within.
+	Access string `json:"access"`
 }
 
 // Encode is the table as the ingress is handed it, and its digest.
@@ -138,19 +144,26 @@ func (s *Service) Table(ctx context.Context) (Table, error) {
 
 func tableOf(served []endpoints.Shown, platformDomain string) Table {
 	byProject := map[string][]Entry{}
+	issuers := map[string][]string{}
 	for _, e := range served {
 		if !hostLabel.MatchString(e.ProjectSlug) {
 			continue
 		}
+		principal := "application:" + e.ApplicationName
 		byProject[e.ProjectSlug] = append(byProject[e.ProjectSlug], Entry{
-			Path: e.Target, Principal: "application:" + e.ApplicationName, Application: e.ApplicationName,
+			Path: e.Target, Principal: principal, Application: e.ApplicationName,
 			Environment: e.EnvironmentName, Cookies: append([]string{}, slices.Sorted(slices.Values(e.Cookies))...),
+			Access: publicclaims.NarrowerAccess(e.Access, publicclaims.AccessOpen),
 		})
+		if e.Issuer && !slices.Contains(issuers[e.ProjectSlug], principal) {
+			issuers[e.ProjectSlug] = append(issuers[e.ProjectSlug], principal)
+		}
 	}
 	out := Table{Version: 1, Hosts: []HostEntries{}}
 	for project, entries := range byProject {
 		slices.SortFunc(entries, func(a, b Entry) int { return cmp.Compare(a.Path, b.Path) })
-		out.Hosts = append(out.Hosts, HostEntries{Host: Host(project, platformDomain), Project: project, Endpoints: entries})
+		out.Hosts = append(out.Hosts, HostEntries{Host: Host(project, platformDomain), Project: project, Endpoints: entries,
+			Issuers: append([]string{}, slices.Sorted(slices.Values(issuers[project]))...)})
 	}
 	slices.SortFunc(out.Hosts, func(a, b HostEntries) int { return cmp.Compare(a.Host, b.Host) })
 	return out
@@ -205,24 +218,52 @@ func (s *Service) HandedPaths(ctx context.Context) ([]endpoints.HandedPath, bool
 }
 
 // takesAway reports whether have serves something that want does not. An endpoint with other cookies
-// is another one.
+// is another one. A path that becomes key takes away its being open, and an issuer that is no longer
+// one takes away its keys: neither waits (qits-5197).
 func takesAway(have, want Table) bool {
-	keys := func(t Table) map[string]bool {
-		out := map[string]bool{}
+	keys := func(t Table) map[string]string {
+		out := map[string]string{}
 		for _, h := range t.Hosts {
 			for _, e := range h.Endpoints {
-				out[strings.Join([]string{h.Host, e.Path, e.Principal, e.Environment, strings.Join(e.Cookies, ",")}, "|")] = true
+				out[strings.Join([]string{h.Host, e.Path, e.Principal, e.Environment, strings.Join(e.Cookies, ",")}, "|")] = cmp.Or(e.Access, publicclaims.AccessOpen)
+			}
+			for _, i := range h.Issuers {
+				out[h.Host+"|issuer|"+i] = ""
 			}
 		}
 		return out
 	}
 	wanted := keys(want)
-	for k := range keys(have) {
-		if !wanted[k] {
+	for k, access := range keys(have) {
+		if now, ok := wanted[k]; !ok || access == publicclaims.AccessOpen && now == publicclaims.AccessKey {
 			return true
 		}
 	}
+	// A new key path within an open one: until the ingress has it, the open one answers for it.
+	for _, h := range want.Hosts {
+		for _, e := range h.Endpoints {
+			if e.Access == publicclaims.AccessKey && openIn(have, h.Host, e.Path) {
+				return true
+			}
+		}
+	}
 	return false
+}
+
+// openIn reports whether the longest path of t on host that path lies within is open.
+func openIn(t Table, host, path string) bool {
+	best, open := "", false
+	for _, h := range t.Hosts {
+		if h.Host != host {
+			continue
+		}
+		for _, e := range h.Endpoints {
+			if (path == e.Path || strings.HasPrefix(path, strings.TrimSuffix(e.Path, "/")+"/")) && len(e.Path) > len(best) {
+				best, open = e.Path, cmp.Or(e.Access, publicclaims.AccessOpen) == publicclaims.AccessOpen
+			}
+		}
+	}
+	return open
 }
 
 // List is the name source of the public hosts: in the project `public` one name for each project

@@ -23,7 +23,7 @@ const (
 	ingressApp     = "public-ingress"
 	ingressService = "dev-public-ingress"
 	joinTable      = `{"version":1,"hosts":[{"host":"proj-1.public.wohlben.eu","project":"proj-1","endpoints":[` +
-		`{"path":"/join","principal":"application:one","application":"one","environment":"dev","cookies":["state"]}]}]}`
+		`{"path":"/join","principal":"application:one","application":"one","environment":"dev","cookies":["state"],"access":"open"}],"issuers":[]}]}`
 	emptyTable = `{"version":1,"hosts":[]}`
 )
 
@@ -449,5 +449,50 @@ func TestThePreviewStatesThePublicEndpoints(t *testing.T) {
 		if err != nil || !strings.Contains(strings.Join(staged, "\n"), want) {
 			t.Fatalf("%s: %v %v", app, staged, err)
 		}
+	}
+}
+
+// qits-5197: nested paths of one application with another access each, its `issuer: true`, and a
+// release that changes only the access. Neither asks a person: the endpoint stays the same one,
+// with its id and a person's refusal, and the table has the new access.
+func TestTheTableHasTheAccessOfEachPathAndTheIssuersOfItsHost(t *testing.T) {
+	h := newIngressHarness(t)
+	ships := func(version, file string) {
+		h.spec(version, "routes: /nodes-control\n")
+		h.git.file(version, endpointsPath, file, "")
+		h.announce(rel{app: "nodes-control", version: version, project: "proj-1"})
+	}
+	ships("1.0.0", "version: 1\nissuer: true\nendpoints:\n  - https: /join\n    access: open\n"+
+		"  - https: /join/sh\n    access: key\n  - https: /join/nodes-agent\n    access: key\n  - https: /closed\n")
+	h.wantActive("nodes-control", "")
+	h.wantHas("nodes-control /closed, nodes-control /join, nodes-control /join/nodes-agent, nodes-control /join/sh")
+	h.answer("nodes-control", "/closed", false)
+	h.runsIngress("1.0.1")
+	entry := func(path, access string) string {
+		return `{"path":"` + path + `","principal":"application:nodes-control","application":"nodes-control","environment":"dev","cookies":[],"access":"` + access + `"}`
+	}
+	want := `{"version":1,"hosts":[{"host":"proj-1.public.wohlben.eu","project":"proj-1","endpoints":[` +
+		entry("/join", "open") + "," + entry("/join/nodes-agent", "key") + "," + entry("/join/sh", "key") +
+		`],"issuers":["application:nodes-control"]}]}`
+	if got := h.handed(ingressService, domain.EnvPublicEndpointTable); got != want {
+		t.Fatalf("the table is\n%s\nwant\n%s", got, want)
+	}
+
+	join, closed := h.endpoint("nodes-control", "/join").ID, h.endpoint("nodes-control", "/closed").ID
+	ships("1.0.2", "version: 1\nendpoints:\n  - https: /join\n    access: key\n  - https: /join/sh\n    access: key\n  - https: /closed\n    access: key\n")
+	h.wantActive("nodes-control", "/closed was refused by alice")
+	if h.endpoint("nodes-control", "/join").ID != join || h.endpoint("nodes-control", "/closed").ID != closed {
+		t.Fatal("a changed access made another endpoint")
+	}
+	h.wantState("nodes-control", "/closed", apigen.DeclaredEndpointStateRefused)
+	table, err := h.e.PublicIngress.Table(h.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := table.Encode()
+	want = `{"version":1,"hosts":[{"host":"proj-1.public.wohlben.eu","project":"proj-1","endpoints":[` +
+		entry("/join", "key") + "," + entry("/join/sh", "key") + `],"issuers":[]}]}`
+	if body != want {
+		t.Fatalf("the table is\n%s\nwant\n%s", body, want)
 	}
 }

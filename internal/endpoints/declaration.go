@@ -39,6 +39,18 @@ type Endpoint struct {
 	ContainerPort int `json:"containerPort,omitempty"`
 	// Refused is why this endpoint cannot be, whatever other applications declare.
 	Refused string `json:"refused,omitempty"`
+	// Access of a path is key, or "" for open (qits-5197): the public ingress then forwards only a
+	// request with a valid download key. A port has none. It is not part of what makes the endpoint: a
+	// release that changes it updates this endpoint.
+	Access string `json:"access,omitempty"`
+	// Issuer: the file says `issuer: true`, the same on each path of a file. Kept on each so that the
+	// stored list stays one that an older deployer reads.
+	Issuer bool `json:"issuer,omitempty"`
+}
+
+// AccessOf is the access as the table writes it, open or key.
+func (e Endpoint) AccessOf() string {
+	return publicclaims.NarrowerAccess(e.Access, publicclaims.AccessOpen)
 }
 
 // PathOf is the file, or a variant's.
@@ -51,6 +63,7 @@ func PathOf(variant string) string {
 
 type file struct {
 	Version   *int     `yaml:"version"`
+	Issuer    *bool    `yaml:"issuer"`
 	Endpoints *[]entry `yaml:"endpoints"`
 }
 
@@ -58,6 +71,7 @@ type entry struct {
 	HTTPS   *string   `yaml:"https"`
 	Port    *string   `yaml:"port"`
 	Cookies *[]string `yaml:"cookies"`
+	Access  *string   `yaml:"access"`
 }
 
 var portForm = regexp.MustCompile(`^([1-9][0-9]{0,4})/(tcp|udp)$`)
@@ -97,6 +111,9 @@ func Parse(raw, source string) ([]Endpoint, error) {
 			if e.Cookies != nil {
 				return fail("`cookies` on the port %s: only an https endpoint has cookies", *e.Port)
 			}
+			if e.Access != nil {
+				return fail("`access` on the port %s: only an https endpoint has an access", *e.Port)
+			}
 			m := portForm.FindStringSubmatch(*e.Port)
 			if m == nil {
 				return fail("invalid port `%s`: it is <published port>/tcp or <published port>/udp", *e.Port)
@@ -114,7 +131,15 @@ func Parse(raw, source string) ([]Endpoint, error) {
 		if len(*e.HTTPS) > maxPath {
 			return fail("the path of endpoint %d is longer than %d characters", i+1, maxPath)
 		}
-		ep := Endpoint{Kind: apigen.DeclaredEndpointKindHttps.String(), Target: *e.HTTPS}
+		ep := Endpoint{Kind: apigen.DeclaredEndpointKindHttps.String(), Target: *e.HTTPS, Issuer: f.Issuer != nil && *f.Issuer}
+		if e.Access != nil {
+			if !publicclaims.ValidAccess(*e.Access) {
+				return fail("the access of %s is open or key, not %q", *e.HTTPS, *e.Access)
+			}
+			if *e.Access == publicclaims.AccessKey {
+				ep.Access = publicclaims.AccessKey
+			}
+		}
 		if e.Cookies != nil {
 			ep.Cookies = slices.Sorted(slices.Values(*e.Cookies))
 		}
@@ -124,7 +149,8 @@ func Parse(raw, source string) ([]Endpoint, error) {
 		paths = append(paths, publicclaims.DeclaredClaim{Prefix: ep.Target, Cookies: ep.Cookies})
 		out = append(out, ep)
 	}
-	// The rules of a path and of a cookie name are those of public.yml.
+	// The rules of a path and of a cookie name are those of public.yml. Nested paths of one file are
+	// fine, also with another access: the ingress takes the longest one that a request lies within.
 	if problem := publicclaims.ValidateClaims(paths); problem != "" {
 		return fail("%s", problem)
 	}

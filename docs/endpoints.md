@@ -8,13 +8,23 @@ on `public.qits.<domain>`, is another file with its own table.
 
 ```yaml
 version: 1
+issuer: true            # optional, false when absent: the service issues download keys
 endpoints:
   - https: /join        # a path prefix on the public host of the service's project
     cookies: [state]    # optional
+    access: open        # optional, open when absent
+  - https: /join/sh
+    access: key         # only a request with a valid download key
   - port: 27812/udp     # must match a `publishes:` entry of deployments.yml
 ```
 
 - A path and a cookie name follow the rules of `public.yml`, at most 4 cookie names per application.
+- `access` of a path is `open` or `key` (qits-5197). With `key` the public ingress forwards only a
+  request that carries a valid download key. A path that no endpoint covers needs a key too. Paths of
+  one service may lie within each other with another access each, `/join` open and `/join/sh` key: the
+  ingress takes the longest path that a request lies within. A port has no `access`.
+- `issuer: true` lets the service hand the ingress its download-key lines: the ingress takes them only
+  from the `issuers` of its host's table.
 - `port` is the published port with its protocol, `tcp` or `udp`. A port has one spelling, here and in
   `publishes:`: `0443` and `+443` are refused.
 - An unknown key, version or form refuses the whole file. `endpoints: []` declares none.
@@ -39,12 +49,16 @@ endpoints:
   room. What is public already keeps its place; then the one declared first comes first, then the order
   of the names.
 - An endpoint is the same one across versions. Another path, port, project or set of cookies is
-  another endpoint. What no deployed release declares is never opened.
+  another endpoint. What no deployed release declares is never opened. Another `access` or `issuer` is
+  the same endpoint: a release that changes only them keeps its id and a person's refusal.
 
 ## A person can close it
 
 `qits deployments endpoints refuse` closes one path or port by hand, now and in every later version.
-`qits deployments endpoints approve` opens it again; nothing else needs an approval.
+`qits deployments endpoints approve` opens it again; nothing else needs an approval. That holds for
+`access` and `issuer` too: a path that goes from `key` to `open`, or a release that declares
+`issuer: true`, is reviewed on its release request like a new endpoint, and asks nothing more. From
+`open` to `key` narrows. A refusal holds whatever the access is.
 
 - The refusal is for the path or port of an application in an environment. It holds with other cookies,
   after a release or a retirement that dropped it, and for the successor of a rename. The list keeps it
@@ -94,13 +108,15 @@ It is on no private network, so its deployment hands it everything:
 
 | Variable | Content |
 |---|---|
-| `QITS_PUBLIC_ENDPOINT_TABLE` | the endpoints that are deployed and not refused, as JSON sorted by host and path. No version is in it |
+| `QITS_PUBLIC_ENDPOINT_TABLE` | the endpoints that are deployed and not refused, as JSON sorted by host and path. No version is in it. Each endpoint has its `access`, `open` or `key`; each host its `issuers`, the sorted principals of its endpoints whose release says `issuer: true`, `[]` for none |
 | `QITS_TLS_CERT_FILE`, `QITS_TLS_KEY_FILE` | its own certificate for `*.public.<domain>`, never the shared one |
 | `QITS_TRUST_ANCHORS` | as for every service |
 
 ```json
 {"version":1,"hosts":[{"host":"nodes.public.example.org","project":"nodes","endpoints":[
-  {"path":"/join","principal":"application:nodes-control","application":"nodes-control","environment":"dev","cookies":["state"]}]}]}
+  {"path":"/join","principal":"application:nodes-control","application":"nodes-control","environment":"dev","cookies":["state"],"access":"open"},
+  {"path":"/join/sh","principal":"application:nodes-control","application":"nodes-control","environment":"dev","cookies":[],"access":"key"}],
+  "issuers":["application:nodes-control"]}]}
 ```
 
 - A service that declares an https endpoint is handed `QITS_PUBLIC_ENDPOINT_HOST`
@@ -109,7 +125,8 @@ It is on no private network, so its deployment hands it everything:
 - The ingress is deployed again when the table, its certificate or the trust anchors change, and is
   dark for seconds then. A changed table waits until nothing has changed for a minute, five minutes at
   most, so that several changes are one deployment. A release that changes no endpoint causes none.
-- A table that takes an endpoint away does not wait. If its deployment fails, it is tried again after
+- A table that takes an endpoint away does not wait, nor one that makes an open path key, adds a key
+  path within an open one, or takes an issuer away. If its deployment fails, it is tried again after
   one minute, then two, four and so on, 30 at most. Until the running ingress has the new table, the
   list says that the path is `stillServed`, also when nobody declares it any more.
 - The ingress admits an application by its name alone. When another repository releases a name that was
@@ -143,3 +160,34 @@ It is on no private network, so its deployment hands it everything:
 A refused path never fails a deployment. The reason is on the deployment (`qits deployments list`) and
 in `qits deployments endpoints list`, whose JSON also has the files that are invalid or could not be
 read. With such a file the application keeps the endpoints it had.
+
+## public.yml: access and issuer
+
+`public.yml`, the path prefixes on `public.qits.<domain>`, has the same two (qits-5197):
+
+```yaml
+version: 1
+issuer: true             # optional, false when absent
+claims:
+  - prefix: /onboarding/api/redeem
+    cookies: [state]     # optional
+    access: key          # optional, open when absent
+```
+
+- `access` is `open` or `key`, `issuer` `true` or `false`; any other value, or either twice, refuses the
+  file, as an unknown key does. Prefixes of one file may lie within each other with another access each.
+- `QITS_PUBLIC_CLAIM_TABLE`, the table qits-public is handed, has `"access"` on every claim and a
+  top-level `"issuers"`, the sorted principals of the environment's granted claims whose file says
+  `issuer: true`:
+
+```json
+{"version":1766650000000,"claims":[{"principal":"application:qits-onboarding","application":"qits-onboarding",
+  "environment":"dev","deployedVersion":"2026.1225.1","prefix":"/onboarding/api/redeem","cookies":["state"],"access":"key"}],
+  "refused":[],"issuers":["application:qits-onboarding"]}
+```
+
+- Two deployed versions of one application that claim the same prefix, during a deployment, give the
+  narrower access, and either's `issuer: true` counts.
+- `GET /deployments/api/public-claims` answers the same, for every environment.
+- qits-public is deployed again when the access of a claim or the issuers change; a table that is all open
+  and has no issuer keeps the digest it had before qits-5197.
