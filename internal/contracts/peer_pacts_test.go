@@ -2,14 +2,18 @@ package contracts_test
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	artifactsgoldenmasters "qits.wohlben.eu/qits-artifacts-goservice-golden-masters"
 	githostgoldenmasters "qits.wohlben.eu/qits-githost-golden-masters"
+	idpgoldenmasters "qits.wohlben.eu/qits-idp-golden-masters"
 	"qits.wohlben.eu/qits-integrations-golib/contracts"
+	"qits.wohlben.eu/qits-integrations-golib/publicgrant"
 	projectsgoldenmasters "qits.wohlben.eu/qits-projects-goservice-golden-masters"
 	releasegoldenmasters "qits.wohlben.eu/qits-release-golden-masters"
 
@@ -30,7 +34,59 @@ var (
 	renamed     = contracts.OnEvent("RepositoryRenamed")
 	holdSweep   = contracts.OnSchedule("deploy.HoldIssues.Sweep")
 	appReleased = contracts.OnEvent("SoftwareRelease")
+	settling    = contracts.OnSchedule("deploy.Engine.settleStatements")
 )
+
+// serviceClientsPact is how the service states at qits-idp what a service may publish, and reads what is
+// stated (qits-5263).
+func serviceClientsPact(t *testing.T) contracts.ConsumerPact {
+	gm := contracts.MustReadGoldenMasters(t, idpgoldenmasters.FS, "qits-idp-service")
+	client := func(base string, op contracts.Operation) (*peers.IdpServiceClient, error) {
+		raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(op.Params["authorization"], "Basic "))
+		id, secret, _ := strings.Cut(string(raw), ":")
+		return &peers.IdpServiceClient{BaseURL: base + "/idp/api/service-clients", ClientID: id, ClientSecret: secret, Attempts: 1}, err
+	}
+	basic := map[string]string{"Authorization": "{authorization}"}
+	return gm.Pact(t, pactConsumer, nil,
+		contracts.GoldenRow{
+			Trigger:        settling,
+			State:          "a service client that states public endpoints",
+			OperationID:    "replaceServiceClientPublicEndpoints",
+			Client:         "internal/peers.IdpServiceClient.doWithRetry",
+			RequestHeaders: basic,
+			Call: func(ctx context.Context, base string, op contracts.Operation) error {
+				var grant publicgrant.Grant
+				if err := json.Unmarshal(op.Body, &grant); err != nil {
+					return err
+				}
+				c, err := client(base, op)
+				if err != nil {
+					return err
+				}
+				return c.PutPublicEndpoints(ctx, op.Params["clientId"], grant)
+			},
+		},
+		contracts.GoldenRow{
+			Trigger:        settling,
+			State:          "a database service client",
+			OperationID:    "listServiceClients",
+			Client:         "internal/peers.IdpServiceClient.doWithRetry",
+			RequestHeaders: basic,
+			Consumes:       []string{"[].clientId"},
+			Call: func(ctx context.Context, base string, op contracts.Operation) error {
+				c, err := client(base, op)
+				if err != nil {
+					return err
+				}
+				got, err := c.PublicEndpoints(ctx)
+				if _, ok := got[op.Params["clientId"]]; err == nil && !ok {
+					err = fmt.Errorf("the clients read %+v", got)
+				}
+				return err
+			},
+		},
+	)
+}
 
 // projectsPact is what the service reads of qits-projects: the slug of each project,
 // that of one whose id no event told of, and the issue about a held deploy.
