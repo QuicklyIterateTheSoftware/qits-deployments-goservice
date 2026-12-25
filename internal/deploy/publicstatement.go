@@ -1,0 +1,165 @@
+package deploy
+
+// qits-5263: the deployer states at qits-idp, on the client of each service, what the service may
+// publish at the public ingress. The idp puts it into the service's bearer, and the CA into its
+// certificate. The ingress is still handed its table too.
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+
+	"qits.wohlben.eu/qits-deployments-goservice/internal/endpoints"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/resources"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
+	"qits.wohlben.eu/qits-integrations-golib/publicgrant"
+)
+
+// publicStatement is what a deployment states before it changes the service.
+type publicStatement struct {
+	clientID string // "" when there is nothing to state
+	during   publicgrant.Grant
+	changes  bool // the new release may publish something else than the running one
+}
+
+// states reports whether anything is stated at all.
+func (e *Engine) states() bool {
+	return e.Endpoints != nil && e.Endpoints.Domain != "" && e.Resources != nil && e.Resources.Idp != nil
+}
+
+// statementOf is what to state for the time in which both releases run. It changes nothing. A service
+// without an idp client has no credential that could state anything, and one whose new release has an
+// unknown file keeps what is stated.
+func (e *Engine) statementOf(ctx context.Context, tier store.PdEnvironment, d endpoints.Deploying) (publicStatement, error) {
+	if !tier.Designated || !e.states() {
+		return publicStatement{}, nil
+	}
+	rows, err := store.New(e.Pool).ListResourcesForAppAndEnv(ctx, store.ListResourcesForAppAndEnvParams{
+		ApplicationName: d.Application, EnvironmentName: &tier.Name,
+	})
+	if err != nil {
+		return publicStatement{}, err
+	}
+	i := slices.IndexFunc(rows, func(r store.PdResource) bool {
+		return r.ResourceType == resources.TypeIdpClient && deref(r.ClientID) != ""
+	})
+	if i < 0 {
+		return publicStatement{}, nil
+	}
+	running, next, known, err := e.Endpoints.Stating(ctx, d)
+	if err != nil || !known {
+		return publicStatement{}, err
+	}
+	during, err := bothOf(running, next)
+	if err != nil {
+		e.log().Warn("the paths of the running and of the new release cannot be stated together, so those of the new one are",
+			"application", d.Application, "version", d.Version, "error", err)
+		during = next
+	}
+	return publicStatement{clientID: *rows[i].ClientID, during: during, changes: !running.Equal(next)}, nil
+}
+
+// bothOf is what running and next state together. The certificate that the new process gets with it
+// lasts for hours, so a path that next no longer has must not open a part of one that is key in next.
+func bothOf(running, next publicgrant.Grant) (publicgrant.Grant, error) {
+	running = running.Normal()
+	for i := range running.Paths {
+		p := &running.Paths[i]
+		var within publicgrant.Path // the longest path of next that covers p
+		for _, n := range next.Paths {
+			if publicgrant.Covers(n.Path, p.Path) && len(n.Path) > len(within.Path) {
+				within = n
+			}
+		}
+		if within.Access == publicgrant.AccessKey {
+			p.Access = publicgrant.AccessKey
+		}
+	}
+	return publicgrant.Merge(running, next)
+}
+
+// state writes s. An idp that is too old for it stops no deployment: the public ingress has its table.
+func (e *Engine) state(ctx context.Context, app string, s publicStatement) error {
+	if s.clientID == "" || s.during.Empty() {
+		return nil // what is left of an earlier release is cleared by settleStatements
+	}
+	err := e.Resources.Idp.PutPublicEndpoints(ctx, s.clientID, s.during)
+	if errors.Is(err, peers.ErrNoPublicEndpoints) {
+		e.log().Warn("what a service may publish is not stated", "application", app, "error", err)
+		return nil
+	}
+	return err
+}
+
+// settleStatements makes the client of every service state what its deployed release may publish. It
+// follows Endpoints.Reconcile, and also repairs what a failed deployment or a lost write has left.
+func (e *Engine) settleStatements(ctx context.Context) {
+	if !e.states() || stopping(ctx) {
+		return
+	}
+	fault := ""
+	if err := e.stateDeployed(ctx); err != nil && !stopping(ctx) {
+		fault = err.Error()
+	}
+	if fault != "" && fault != e.statementFault { // else it is said already
+		e.log().Warn("what the services may publish is not all stated at qits-idp; it is tried again", "error", fault)
+	}
+	e.statementFault = fault
+}
+
+func (e *Engine) stateDeployed(ctx context.Context) error {
+	deployed := e.Endpoints.Statements()
+	if deployed == nil {
+		return nil // Reconcile has said why
+	}
+	q := store.New(e.Pool)
+	envs, err := q.ListEnvironments(ctx)
+	if err != nil {
+		return err
+	}
+	clients, err := q.ListIdpClientClaims(ctx)
+	if err != nil {
+		return err
+	}
+	unsettled, err := q.ListInFlightDeployments(ctx)
+	if err != nil {
+		return err
+	}
+	// STARTING lasts from before the statement of both releases until the deployment is settled, also
+	// across a restart of this service. One that is QUEUED has stated nothing yet.
+	starting := map[endpoints.Place]bool{}
+	for _, d := range unsettled {
+		if d.Status == "STARTING" {
+			starting[endpoints.Place{EnvironmentID: deref(d.EnvironmentID), Application: d.ApplicationName}] = true
+		}
+	}
+	stated, err := e.Resources.Idp.PublicEndpoints(ctx)
+	if err != nil {
+		return err
+	}
+	var faults []error
+	for _, c := range clients {
+		i := slices.IndexFunc(envs, func(env store.PdEnvironment) bool { return env.Designated && env.Name == deref(c.EnvironmentName) })
+		if i < 0 {
+			continue
+		}
+		at := endpoints.Place{EnvironmentID: envs[i].ID, Application: c.ApplicationName}
+		want, known := deployed.Of(at)
+		has, exists := stated[deref(c.ClientID)]
+		if !known || !exists || starting[at] || has.Equal(want) || has.Empty() && want.Empty() {
+			continue
+		}
+		err := e.Resources.Idp.PutPublicEndpoints(ctx, *c.ClientID, want)
+		if errors.Is(err, peers.ErrNoPublicEndpoints) {
+			return err // so it is for every other one
+		}
+		if err != nil {
+			faults = append(faults, fmt.Errorf("%s: %w", c.ApplicationName, err))
+			continue
+		}
+		e.log().Info("a service's credential states what its deployed release may publish", "application", c.ApplicationName, "paths", len(want.Paths))
+	}
+	return errors.Join(faults...)
+}

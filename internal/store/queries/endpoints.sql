@@ -67,7 +67,7 @@ SELECT pg_advisory_xact_lock(hashtext('pd_endpoint'));
 -- name: ListEndpoints :many
 -- retired: its application was retired after it was declared.
 SELECT p.id, p.environment_id, e.name AS environment_name, p.project_slug, p.application_name, p.kind,
-       p.target, p.cookies, p.container_port, p.deployed, p.refused, p.declared_at, p.access, p.issuer,
+       p.target, p.cookies, p.container_port, p.deployed, p.refused, p.declared_at, p.access, p.issuer, p.contested,
        EXISTS (
            SELECT 1
            FROM (SELECT status, finished_at FROM pd_deployment n
@@ -79,11 +79,11 @@ JOIN pd_environment e ON e.id = p.environment_id
 ORDER BY e.name, p.project_slug, p.application_name, p.kind, p.target, p.cookies, p.id;
 
 -- name: UpsertEndpoint :exec
-INSERT INTO pd_endpoint (id, environment_id, project_slug, application_name, kind, target, cookies, deployed, refused, declared_at, container_port, access, issuer)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+INSERT INTO pd_endpoint (id, environment_id, project_slug, application_name, kind, target, cookies, deployed, refused, declared_at, container_port, access, issuer, contested)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 ON CONFLICT (id) DO UPDATE
     SET deployed = excluded.deployed, refused = excluded.refused, container_port = excluded.container_port,
-        access = excluded.access, issuer = excluded.issuer;
+        access = excluded.access, issuer = excluded.issuer, contested = excluded.contested;
 
 -- name: DeleteEndpoints :exec
 DELETE FROM pd_endpoint WHERE id = ANY(sqlc.arg(ids)::text[]);

@@ -144,6 +144,7 @@ func (e *Engine) settleEndpoints(ctx context.Context) {
 	if e.PublicIngress != nil {
 		e.PublicIngress.CheckRollout(ctx)
 	}
+	e.settleStatements(ctx)
 }
 
 // waitForCertificate leaves the ingress's deployment QUEUED when qits-certificates may give it its

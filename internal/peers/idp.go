@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -13,6 +14,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"qits.wohlben.eu/qits-integrations-golib/publicgrant"
 )
 
 var validClientID = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,127}$`)
@@ -191,6 +194,67 @@ func (c *IdpServiceClient) Delete(ctx context.Context, clientID string) error {
 		return nil
 	}
 	return fmt.Errorf("qits-idp delete service client %s answered %d", clientID, status)
+}
+
+// ErrNoPublicEndpoints: qits-idp has the client, but not yet the route that takes what it may publish.
+var ErrNoPublicEndpoints = errors.New("qits-idp is too old to state what a service may publish")
+
+// PutPublicEndpoints calls PUT /idp/api/service-clients/{clientId}/public-endpoints: from then on the
+// client's bearer states grant, one without paths nothing.
+func (c *IdpServiceClient) PutPublicEndpoints(ctx context.Context, clientID string, grant publicgrant.Grant) error {
+	if !validClientID.MatchString(clientID) {
+		return fmt.Errorf("invalid idp clientId %q", clientID)
+	}
+	body, err := grant.Encode()
+	if err != nil {
+		return err
+	}
+	status, _, err := c.doWithRetry(ctx, http.MethodPut, "/"+url.PathEscape(clientID)+"/public-endpoints", body)
+	if err != nil {
+		return err
+	}
+	switch status {
+	case http.StatusOK:
+		return nil
+	case http.StatusNotFound, http.StatusMethodNotAllowed:
+		// The client is missing, or the route is.
+		exists, err := c.Exists(ctx, clientID)
+		if err != nil {
+			return err
+		}
+		if exists {
+			return ErrNoPublicEndpoints
+		}
+		return fmt.Errorf("qits-idp has no service client %s", clientID)
+	}
+	return fmt.Errorf("qits-idp public endpoints of service client %s answered %d", clientID, status)
+}
+
+// PublicEndpoints calls GET /idp/api/service-clients: what each client's bearer states that it may
+// publish, by client id. One that states nothing, or whose idp cannot say, has an empty grant.
+func (c *IdpServiceClient) PublicEndpoints(ctx context.Context) (map[string]publicgrant.Grant, error) {
+	status, body, err := c.doWithRetry(ctx, http.MethodGet, "", nil)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("qits-idp list service clients answered %d", status)
+	}
+	var views []struct {
+		ClientID        string             `json:"clientId"`
+		PublicEndpoints *publicgrant.Grant `json:"publicEndpoints"`
+	}
+	if err := json.Unmarshal(body, &views); err != nil {
+		return nil, err
+	}
+	out := make(map[string]publicgrant.Grant, len(views))
+	for _, v := range views {
+		out[v.ClientID] = publicgrant.Grant{}
+		if v.PublicEndpoints != nil {
+			out[v.ClientID] = *v.PublicEndpoints
+		}
+	}
+	return out, nil
 }
 
 func parseSecret(body []byte) (string, error) {

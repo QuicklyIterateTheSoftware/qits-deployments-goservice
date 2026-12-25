@@ -153,15 +153,10 @@ func TestTheMigrationEndsTheWaitForAnApproval(t *testing.T) {
 	request("manual", "manual", true, nil, nil, "held for manual approval on qits-rr-2")
 
 	migrate(t, migrationsBefore(t, "V0017"), dsn)
-	q := New(pool)
-	rows, err := q.ListEndpoints(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, r := range rows {
-		if r.Deployed != (r.ID == "approved" || r.ID == "refused") {
-			t.Fatalf("%+v", r)
-		}
+	// Not by a query of this version: it reads columns that came later.
+	var still string
+	if err := pool.QueryRow(ctx, `SELECT string_agg(id, ' ' ORDER BY id) FROM pd_endpoint WHERE deployed`).Scan(&still); err != nil || still != "approved refused" {
+		t.Fatalf("%q %v", still, err)
 	}
 	type outcome struct {
 		gate, detail    string
@@ -224,5 +219,25 @@ func TestTheMigrationEndsAPersonsRefusals(t *testing.T) {
 	}
 	if left != "approved, of another application, untouched" || decided != "approved" {
 		t.Fatalf("%q %q", left, decided)
+	}
+}
+
+// V0021: the deployer before it goes on writing paths, which then are not contested.
+func TestAnOlderDeployerWritesPathsBesideTheContestedOnes(t *testing.T) {
+	ctx := context.Background()
+	pool, dsn := migratedBefore(t, "V0021")
+	insert := func(id, target string) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `INSERT INTO pd_endpoint (id, environment_id, project_slug, application_name, kind, target, cookies, deployed, refused, declared_at, access, issuer)
+		      VALUES ($1, 'dev', 'p', 'one', 'https', $2, '{}', true, 'it is refused', now(), 'open', false)`, id, target); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insert("before", "/a")
+	pool = migrate(t, migrations.FS, dsn)
+	insert("after", "/b")
+	rows, err := New(pool).ListEndpoints(ctx)
+	if err != nil || len(rows) != 2 || rows[0].Contested || rows[1].Contested {
+		t.Fatalf("%+v %v", rows, err)
 	}
 }

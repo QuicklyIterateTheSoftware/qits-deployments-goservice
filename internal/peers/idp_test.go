@@ -3,11 +3,14 @@ package peers
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"net/http"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"qits.wohlben.eu/qits-integrations-golib/publicgrant"
 )
 
 const clientID = "dev-qits-ci"
@@ -343,4 +346,61 @@ func TestIdpProvisioningTheEdgeRefusesReachesTheInternalAddress(t *testing.T) {
 		second.Body != `{"clientId":"dev-qits-ci"}` || !strings.HasPrefix(second.Header.Get("Authorization"), "Basic ") {
 		t.Fatalf("internal request = %+v", second)
 	}
+}
+
+// --- qits-5263 -----------------------------------------------------------------------------------
+
+func TestIdpPutsWhatAServiceMayPublish(t *testing.T) {
+	idp := newStub(t, reply(http.StatusOK, `{}`))
+	grant := publicgrant.Grant{Host: "nodes.public.example.org", Paths: []publicgrant.Path{{Path: "/join", Access: "open"}}}
+	if err := idpClient(idp.URL()).PutPublicEndpoints(context.Background(), clientID, grant); err != nil {
+		t.Fatal(err)
+	}
+	req := idp.only(t)
+	if req.Method != http.MethodPut || req.RawPath != "/idp/api/service-clients/"+clientID+"/public-endpoints" ||
+		req.Body != `{"host":"nodes.public.example.org","issuer":false,"paths":[{"path":"/join","access":"open","cookies":[]}]}` {
+		t.Fatalf("request = %+v", req)
+	}
+	idp = newStub(t, reply(http.StatusOK, `{}`))
+	if err := idpClient(idp.URL()).PutPublicEndpoints(context.Background(), clientID, publicgrant.Grant{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := idp.only(t).Body; got != `{"host":"","issuer":false,"paths":[]}` {
+		t.Fatalf("cleared with %s", got)
+	}
+}
+
+func TestIdpWithoutTheRouteIsToldFromAMissingClient(t *testing.T) {
+	ctx := context.Background()
+	for _, status := range []int{http.StatusNotFound, http.StatusMethodNotAllowed} {
+		idp := newStub(t, statuses([2]any{status, ""}, [2]any{http.StatusOK, `{"source":"database"}`}))
+		if err := idpClient(idp.URL()).PutPublicEndpoints(ctx, clientID, publicgrant.Grant{}); !errors.Is(err, ErrNoPublicEndpoints) {
+			t.Fatalf("%d: %v", status, err)
+		}
+	}
+	idp := newStub(t, reply(http.StatusNotFound, ""))
+	err := idpClient(idp.URL()).PutPublicEndpoints(ctx, clientID, publicgrant.Grant{})
+	if errors.Is(err, ErrNoPublicEndpoints) {
+		t.Fatal("the client is what is missing")
+	}
+	requireErrContains(t, err, "no service client", clientID)
+	idp = newStub(t, reply(http.StatusForbidden, ""))
+	requireErrContains(t, idpClient(idp.URL()).PutPublicEndpoints(ctx, clientID, publicgrant.Grant{}), "403", clientID)
+	idp.only(t)
+}
+
+func TestIdpListsWhatIsStated(t *testing.T) {
+	idp := newStub(t, reply(http.StatusOK, `[{"clientId":"a","source":"database"},{"clientId":"b","publicEndpoints":null},`+
+		`{"clientId":"c","publicEndpoints":{"host":"h","issuer":true,"paths":[{"path":"/join","access":"key","cookies":["s"]}],"later":1}}]`))
+	got, err := idpClient(idp.URL()).PublicEndpoints(context.Background())
+	if err != nil || len(got) != 3 || !got["a"].Empty() || !got["b"].Empty() ||
+		!got["c"].Equal(publicgrant.Grant{Host: "h", Issuer: true, Paths: []publicgrant.Path{{Path: "/join", Access: "key", Cookies: []string{"s"}}}}) {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if req := idp.only(t); req.Method != http.MethodGet || req.RawPath != "/idp/api/service-clients" {
+		t.Fatalf("request = %+v", req)
+	}
+	idp = newStub(t, reply(http.StatusForbidden, ""))
+	_, err = idpClient(idp.URL()).PublicEndpoints(context.Background())
+	requireErrContains(t, err, "403")
 }

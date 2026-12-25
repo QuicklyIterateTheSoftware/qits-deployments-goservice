@@ -232,6 +232,7 @@ func TestTheContainerPortIsShown(t *testing.T) {
 // One environment string has a limit, and an ingress that cannot be started serves nobody.
 func TestAPathThatMakesTheTableTooLargeIsNotServed(t *testing.T) {
 	h := newIngressHarness(t)
+	h.e.Endpoints.Domain = "" // without the limit of each application, which is lower
 	h.runsIngress("1.0.0")
 	for i := range 16 {
 		app := fmt.Sprintf("app-%02d", 15-i) // the first ones by name come last

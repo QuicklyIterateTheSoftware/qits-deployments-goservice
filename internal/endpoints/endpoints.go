@@ -48,9 +48,13 @@ type Service struct {
 	Handed func(ctx context.Context) ([]HandedPath, bool)
 	// CheckTable is why the public ingress could not be handed served, nil when it can.
 	CheckTable func(served []Shown) error
-	Log        *slog.Logger
+	// Domain is the platform's, which the public hosts are below. Without it nothing is stated.
+	Domain string
+	Log    *slog.Logger
 
 	mu sync.Mutex
+	// statements are those of the last Reconcile, nil when it failed (stated.go).
+	statements *Statements
 	// owed are the files the git host did not answer for. Reconcile asks again.
 	owed map[string]Release
 }
@@ -283,33 +287,39 @@ func (s *Service) publishers(ctx context.Context, d Deploying, eps []Endpoint) m
 // what any path to a live, retired or renamed deployment has left.
 func (s *Service) Reconcile(ctx context.Context) {
 	s.retryReads(ctx)
-	if err := s.reconcile(ctx); err != nil && ctx.Err() == nil {
-		s.log().Warn("the declared endpoints could not be brought up to date", "error", err)
+	statements, err := s.reconcile(ctx)
+	if err != nil {
+		statements = nil
+		if ctx.Err() == nil {
+			s.log().Warn("the declared endpoints could not be brought up to date", "error", err)
+		}
 	}
+	s.mu.Lock()
+	s.statements = statements
+	s.mu.Unlock()
 }
 
-func (s *Service) reconcile(ctx context.Context) error {
+func (s *Service) reconcile(ctx context.Context) (*Statements, error) {
 	places, err := store.New(s.Pool).ListEndpointPlaces(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	type place struct{ environmentID, application string }
-	deployed := map[place]bool{}
-	successors := map[place]string{}
-	unknown := map[place]bool{} // their file was not read or is invalid: they keep what they have
+	deployed := map[Place]bool{}
+	successors := map[Place]string{}
+	unknown := map[Place]bool{} // their file was not read or is invalid: they keep what they have
 	var claims []claim
 	for _, p := range places {
-		at := place{p.EnvironmentID, p.ApplicationName}
+		at := Place{p.EnvironmentID, p.ApplicationName}
 		deployed[at] = true
 		if p.Replaces != nil {
-			successors[place{p.EnvironmentID, *p.Replaces}] = p.ApplicationName
+			successors[Place{p.EnvironmentID, *p.Replaces}] = p.ApplicationName
 		}
 		if p.Unread == nil || p.Refused != nil {
 			unknown[at] = true // the ports it publishes are known all the same
 		}
 		eps, err := decode(p.Endpoints)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if len(eps) == 0 {
 			continue
@@ -326,7 +336,8 @@ func (s *Service) reconcile(ctx context.Context) error {
 	}
 
 	oldHost := s.countOldHost(ctx, claims)
-	return domain.InTx(ctx, s.Pool, func(tx pgx.Tx) error {
+	var out *Statements
+	err = domain.InTx(ctx, s.Pool, func(tx pgx.Tx) error {
 		q := store.New(tx)
 		if err := q.LockEndpoints(ctx); err != nil {
 			return err
@@ -345,7 +356,7 @@ func (s *Service) reconcile(ctx context.Context) error {
 			if !r.Deployed {
 				continue
 			}
-			at := place{r.EnvironmentID, r.ApplicationName}
+			at := Place{r.EnvironmentID, r.ApplicationName}
 			if unknown[at] && !slices.ContainsFunc(claims, func(o claim) bool { return o.identity() == id }) {
 				if c.Kind == apigen.DeclaredEndpointKindHttps.String() {
 					c.Refused = "" // decided again below; a port keeps why its release does not publish it
@@ -369,26 +380,16 @@ func (s *Service) reconcile(ctx context.Context) error {
 			c.same = slices.ContainsFunc(had, func(h claim) bool { return h.identity() == c.identity() })
 			c.has = slices.ContainsFunc(had, c.covers)
 		}
-		slices.SortStableFunc(claims, func(a, b claim) int {
-			return cmp.Or(first(a.same, b.same), first(a.has, b.has), a.since.Compare(b.since), cmp.Compare(a.application, b.application),
-				cmp.Compare(a.Target, b.Target), cmp.Compare(a.identity(), b.identity()))
-		})
-		var granted []claim
+		sortClaims(claims)
+		whys := s.decide(claims, nil, oldHost)
 		var writes []store.UpsertEndpointParams
 		wanted := map[string]bool{}
-		for _, c := range claims {
-			id := c.identity()
+		for i, c := range claims {
+			id, why := c.identity(), whys[i]
 			r, ok := known[id]
-			why := cmp.Or(c.Refused, c.refusedBy(granted))
-			if why == "" && !c.same { // what is public already keeps its place
-				why = s.overLimit(c, granted, oldHost)
-			}
-			if why == "" {
-				granted = append(granted, c)
-			}
 			wanted[id] = true
 			if ok && r.Deployed && deref(r.Refused) == why && deref(r.ContainerPort) == int32(c.ContainerPort) &&
-				r.Access == c.AccessOf() && r.Issuer == c.Issuer {
+				r.Access == c.AccessOf() && r.Issuer == c.Issuer && r.Contested == c.contested {
 				continue
 			}
 			if !ok {
@@ -420,8 +421,53 @@ func (s *Service) reconcile(ctx context.Context) error {
 				return err
 			}
 		}
+		out = s.statementsOf(claims, whys, unknown)
 		return nil
 	})
+	return out, err
+}
+
+// sortClaims puts what is public already first, then what was declared first.
+func sortClaims(claims []claim) {
+	slices.SortStableFunc(claims, func(a, b claim) int {
+		return cmp.Or(first(a.same, b.same), first(a.has, b.has), a.since.Compare(b.since), cmp.Compare(a.application, b.application),
+			cmp.Compare(a.Target, b.Target), cmp.Compare(a.identity(), b.identity()))
+	})
+}
+
+// decide is why each of claims cannot be beside granted and those before it, "" when it can. It marks
+// the paths that are contested.
+func (s *Service) decide(claims, granted []claim, oldHost oldHostCookies) []string {
+	granted = slices.Clone(granted)
+	whys, taken := make([]string, len(claims)), make([]bool, len(claims))
+	for i, c := range claims {
+		why := c.Refused
+		if why == "" {
+			why = c.refusedBy(granted)
+			taken[i] = why != ""
+		}
+		if why == "" {
+			why = s.overGrant(c, granted)
+		}
+		if why == "" && !c.same { // what is public already keeps its place
+			why = s.overLimit(c, granted, oldHost)
+		}
+		if why == "" {
+			granted = append(granted, c)
+		}
+		whys[i] = why
+	}
+	// The public ingress may give a contested path to its claimant at any time, so it has to fit beside
+	// everything that is granted.
+	for i := range claims {
+		c := &claims[i]
+		c.contested = taken[i] && c.Kind == apigen.DeclaredEndpointKindHttps.String() &&
+			s.overGrant(*c, granted) == "" && s.overLimit(*c, granted, oldHost) == ""
+		if c.contested {
+			granted = append(granted, *c)
+		}
+	}
+	return whys
 }
 
 // claim is an endpoint of one application.
@@ -432,6 +478,8 @@ type claim struct {
 	same  bool      // the application already has exactly this one
 	has   bool      // the application already has it, or what it lies within
 	since time.Time // when it was first declared
+
+	contested bool // refused only because another service of the project has an overlapping path
 }
 
 func first(a, b bool) int {
@@ -449,6 +497,7 @@ func claimOf(r store.ListEndpointsRow) claim {
 		Endpoint: Endpoint{Kind: r.Kind, Target: r.Target, Cookies: r.Cookies, Refused: deref(r.Refused), ContainerPort: int(deref(r.ContainerPort)),
 			Access: accessOfRow(r.Access), Issuer: r.Issuer},
 		environmentID: r.EnvironmentID, environment: r.EnvironmentName, project: r.ProjectSlug, application: r.ApplicationName,
+		contested: r.Contested && r.Refused != nil,
 	}
 }
 
@@ -484,7 +533,7 @@ func (c claim) params(id string, deployed bool, refused string, since time.Time)
 	p := store.UpsertEndpointParams{
 		ID: id, EnvironmentID: c.environmentID, ProjectSlug: c.project, ApplicationName: c.application,
 		Kind: c.Kind, Target: c.Target, Cookies: c.Cookies, Deployed: deployed, DeclaredAt: since,
-		Access: c.AccessOf(), Issuer: c.Issuer,
+		Access: c.AccessOf(), Issuer: c.Issuer, Contested: c.contested,
 	}
 	if p.Cookies == nil {
 		p.Cookies = []string{}

@@ -44,7 +44,8 @@ endpoints:
   them to its successor.
 - A path is that of a service with everything below it. Where `/a` is public and `/a/b` of the same
   service is refused, `/a` serves `/a/b` all the same: the list says so.
-- The cookie names of all public hosts and the size of the ingress's table have a limit (below). A path
+- The cookie names of all public hosts, the size of the ingress's table and what one service's credential
+  can state have a limit (below). A path
   that does not fit is not public, the list says why, and it gets its place by itself once there is
   room. What is public already keeps its place; then the one declared first comes first, then the order
   of the names.
@@ -126,6 +127,37 @@ It is on no private network, so its deployment hands it everything:
   of the public paths may be 31 together. A path whose cookies are above that is not public, and a
   release that adds a name above it to its `public.yml` is refused.
 
+## What a service's credential states
+
+What a service may publish also becomes part of its own credential (qits-5263): the deployer states it on
+the service's client at qits-idp, `PUT /idp/api/service-clients/{clientId}/public-endpoints`. The idp puts
+it into the service's bearer, and qits-certificates into its workload certificate. **For now the public
+ingress is still handed its table as well**, exactly as above, and nothing of it depends on the statement.
+
+```json
+{"host":"nodes.public.example.org","issuer":false,"paths":[{"path":"/join","access":"open","cookies":["state"]}]}
+```
+
+- It has every path that the deployed release declares, in the platform's environment. `access` is always
+  written; a file without it, as an older tag has it, means `open`.
+- A path that is refused only because **another service of the project has an overlapping one** is stated all
+  the same (`pd_endpoint.contested`): the ingress decides who holds it. One that is refused for another
+  reason, such as the limit of the cookie names, is not.
+- A statement has at most 4 KiB, 32 paths and 4 cookie names. A path that does not fit beside the others of
+  its service is refused, and the list says why.
+- **During a deployment** both releases run, so before the service is changed the deployer states the paths
+  of both: with `key` where one of them says so, and the cookies of both. A path that the new release drops
+  is `key` if the new release has it within a `key` path. If both do not fit together, the new release's
+  are stated alone. If the statement cannot be written, the deployment fails and nothing was changed.
+- **After it**, and at each observation, the client states exactly what the deployed release declares. That
+  also repairs what a failed deployment or a lost write has left. A deployment that is under way
+  (`STARTING`) is left alone, and so is an application whose file is not known.
+- A process learns of a change only with its next bearer or certificate. So a release that may publish
+  something else than the running one always starts a new process, also with an unchanged image.
+- Only the clients that the deployer has provisioned itself are written. A service without `idp:client`
+  has no statement.
+- With an idp that is too old for the route, the deployer logs a WARN and deploys all the same.
+
 ## What the ingress really serves
 
 A path is live only while its service holds a session with the ingress, so only the ingress knows which
@@ -157,6 +189,10 @@ to five until it is deployed.
   for however many paths, and close it 10 or 20 minutes after the last one is over.
 - Each path also has one line in the log, a WARN. An ERROR would be an error issue of its own in
   qits-observability, for which the desk is asked to file a second ticket.
+- Two services whose credentials state one path are a conflict, which the ingress reports (`conflicts` in
+  `-o json`; none from an ingress that is too old for it). The first one keeps the path. The gauge
+  `qits.public.edge.paths.conflicting` counts the conflicts, and the rule `public-path-conflict` opens a
+  ticket at once. The log has a WARN when one begins and a line when it is over.
 - While the ingress cannot be asked, the gauges of the paths have no value, and an open ticket on them
   closes. An ingress that gives no answer for three minutes has an alarm of its own: the gauge
   `qits.public.edge.silent` and the rule `public-edge-silent`.

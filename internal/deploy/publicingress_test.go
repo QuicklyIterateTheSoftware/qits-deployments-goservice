@@ -37,6 +37,7 @@ func newIngressHarness(t *testing.T) *harness {
 		Driver: h.driver, TrustAnchors: func() string { return "ANCHORS" }, QueueRedeploy: h.e.QueueRedeployLive, Log: discardLog,
 	}
 	h.e.Endpoints.Handed, h.e.Endpoints.CheckTable = h.e.PublicIngress.HandedPaths, h.e.PublicIngress.CheckServed
+	h.e.Endpoints.Domain = "wohlben.eu"
 	return h
 }
 

@@ -123,7 +123,7 @@ func (q *Queries) ListEndpointPlaces(ctx context.Context) ([]ListEndpointPlacesR
 
 const listEndpoints = `-- name: ListEndpoints :many
 SELECT p.id, p.environment_id, e.name AS environment_name, p.project_slug, p.application_name, p.kind,
-       p.target, p.cookies, p.container_port, p.deployed, p.refused, p.declared_at, p.access, p.issuer,
+       p.target, p.cookies, p.container_port, p.deployed, p.refused, p.declared_at, p.access, p.issuer, p.contested,
        EXISTS (
            SELECT 1
            FROM (SELECT status, finished_at FROM pd_deployment n
@@ -150,6 +150,7 @@ type ListEndpointsRow struct {
 	DeclaredAt      time.Time
 	Access          string
 	Issuer          bool
+	Contested       bool
 	Retired         bool
 }
 
@@ -178,6 +179,7 @@ func (q *Queries) ListEndpoints(ctx context.Context) ([]ListEndpointsRow, error)
 			&i.DeclaredAt,
 			&i.Access,
 			&i.Issuer,
+			&i.Contested,
 			&i.Retired,
 		); err != nil {
 			return nil, err
@@ -295,11 +297,11 @@ func (q *Queries) LockEndpoints(ctx context.Context) error {
 }
 
 const upsertEndpoint = `-- name: UpsertEndpoint :exec
-INSERT INTO pd_endpoint (id, environment_id, project_slug, application_name, kind, target, cookies, deployed, refused, declared_at, container_port, access, issuer)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+INSERT INTO pd_endpoint (id, environment_id, project_slug, application_name, kind, target, cookies, deployed, refused, declared_at, container_port, access, issuer, contested)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 ON CONFLICT (id) DO UPDATE
     SET deployed = excluded.deployed, refused = excluded.refused, container_port = excluded.container_port,
-        access = excluded.access, issuer = excluded.issuer
+        access = excluded.access, issuer = excluded.issuer, contested = excluded.contested
 `
 
 type UpsertEndpointParams struct {
@@ -316,6 +318,7 @@ type UpsertEndpointParams struct {
 	ContainerPort   *int32
 	Access          string
 	Issuer          bool
+	Contested       bool
 }
 
 func (q *Queries) UpsertEndpoint(ctx context.Context, arg UpsertEndpointParams) error {
@@ -333,6 +336,7 @@ func (q *Queries) UpsertEndpoint(ctx context.Context, arg UpsertEndpointParams) 
 		arg.ContainerPort,
 		arg.Access,
 		arg.Issuer,
+		arg.Contested,
 	)
 	return err
 }

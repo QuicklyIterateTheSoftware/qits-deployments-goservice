@@ -209,6 +209,9 @@ type Engine struct {
 	retireMu        sync.Mutex
 	owedRetirements map[string]retirement
 
+	// statementFault is what settleStatements could not do the last time. The worker alone touches it.
+	statementFault string
+
 	// alignment is touched by the worker alone.
 	alignment resolverAlignment
 }
@@ -337,6 +340,7 @@ func (e *Engine) Run(ctx context.Context) {
 							if e.PublicIngress != nil {
 								e.PublicIngress.CheckRollout(wctx)
 							}
+							e.settleStatements(wctx)
 							if e.Certs != nil {
 								e.Certs.RetryRollouts(wctx)
 							}
@@ -1142,6 +1146,11 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 		fail("FAILED", "[the public endpoints could not be read: "+err.Error()+"; nothing was changed]")
 		return
 	}
+	statement, err := e.statementOf(ctx, tier, deploying)
+	if err != nil {
+		fail("FAILED", "[what the service may publish could not be read: "+err.Error()+"; nothing was changed]")
+		return
+	}
 	if e.Certs != nil && s.TLS != spec.TLSNone {
 		certBind, serial, err := e.Certs.ForDeploy(ctx, appName, serviceName, s.TLS, svcSpec.Access.ServedHosts)
 		if err != nil && s.PublicIngress && e.waitForCertificate(ctx, row, tier, err) {
@@ -1192,9 +1201,10 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 
 	// A release that would change nothing but its deployment id and commit keeps the running task
 	// (qits-4730): the same image by digest and the same spec otherwise. A rename that takes over a
-	// live predecessor always applies.
-	keptDetail := ""
-	if e.Driver != nil && (rename == nil || !rename.live) {
+	// live predecessor always applies. So does one that may publish something else: only a new process
+	// gets a certificate that says so at once (qits-5263).
+	keptDetail, settled := "", false
+	if e.Driver != nil && (rename == nil || !rename.live) && !statement.changes {
 		if previous, kept := e.Driver.KeepRunning(ctx, svcSpec); kept {
 			keptDetail = "[image unchanged since " + e.versionOfDeployment(ctx, previous) + "; task kept]"
 		}
@@ -1206,6 +1216,18 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 			fail("FAILED", "[not deployed: "+blocked+"; no service was changed]")
 			return
 		}
+		// The new process asks for its credential as soon as it starts.
+		if err := e.state(ctx, appName, statement); err != nil {
+			fail("FAILED", "[what the service may publish could not be stated at qits-idp: "+err.Error()+"; nothing was changed]")
+			return
+		}
+		// A failed one states the running release alone again. One that is left to the next process keeps
+		// what both may publish.
+		defer func() {
+			if !settled && statement.clientID != "" {
+				e.settleStatements(ctx)
+			}
+		}()
 		if svcSpec.PlacementNetwork != "" {
 			_ = e.Driver.EnsureNetwork(ctx, topology.NetworkInfo{Name: svcSpec.PlacementNetwork, EnvironmentID: tier.ID})
 		}
@@ -1334,6 +1356,7 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 	// ...and then the predecessor itself, every step after the frames.
 	e.retireAfterCutover(ctx, tier, appName, predecessor, serviceName, rename)
 	e.settleEndpoints(ctx)
+	settled = true
 	if e.Egress != nil {
 		e.Egress.Reconcile(ctx)
 	}

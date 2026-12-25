@@ -134,6 +134,7 @@ type PdEndpoint struct {
 	ContainerPort   *int32
 	Access          string
 	Issuer          bool
+	Contested       bool
 }
 
 type PdEndpointDecision struct {
