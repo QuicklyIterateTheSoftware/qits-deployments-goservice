@@ -53,7 +53,7 @@ func (e *Engine) StagedEnvironment(ctx context.Context, app string, tier store.P
 	}
 	next := e.specToDeploy(ctx, app, tier, project, s, variant, commitSha, repoID)
 	if dep != nil {
-		if err := e.handPublicEndpoints(ctx, &next, tier, project, s, tagOfRow(*dep)); err != nil {
+		if err := e.handPublicEndpoints(ctx, &next, tier, project, tagOfRow(*dep)); err != nil {
 			return nil, err
 		}
 	}

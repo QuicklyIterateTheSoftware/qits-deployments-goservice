@@ -2,7 +2,7 @@ package deploy
 
 // qits-5263: the deployer states at qits-idp, on the client of each service, what the service may
 // publish at the public ingress. The idp puts it into the service's bearer, and the CA into its
-// certificate. The ingress is still handed its table too.
+// certificate, by which alone the ingress admits it.
 
 import (
 	"context"
@@ -80,7 +80,8 @@ func bothOf(running, next publicgrant.Grant) (publicgrant.Grant, error) {
 	return publicgrant.Merge(running, next)
 }
 
-// state writes s. An idp that is too old for it stops no deployment: the public ingress has its table.
+// state writes s. An idp that is too old for it stops no deployment: nothing is stated then, so the public
+// ingress admits nothing, and only the paths are missing.
 func (e *Engine) state(ctx context.Context, app string, s publicStatement) error {
 	if s.clientID == "" || s.during.Empty() {
 		return nil // what is left of an earlier release is cleared by settleStatements

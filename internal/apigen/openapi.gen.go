@@ -124,8 +124,8 @@ type DeclaredEndpoint struct {
 	// Docker reports the port as published by the application's service. Null for a path, and
 	// when docker did not say
 	Open *bool `json:"open"`
-	// The running public ingress serves the path although it should not any more, until it has
-	// its new table. Null for a port, and when docker did not say
+	// The path is live at the public ingress although the application does not have it, by what
+	// the ingress last said. Null for a port, and while the ingress cannot be asked
 	StillServed *bool `json:"stillServed"`
 	// undeclared: open or still served although no deployed release declares it. allowed:
 	// everything else; `refused` says why the application may not have it all the same

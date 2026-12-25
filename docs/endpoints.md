@@ -24,7 +24,7 @@ endpoints:
   one service may lie within each other with another access each, `/join` open and `/join/sh` key: the
   ingress takes the longest path that a request lies within. A port has no `access`.
 - `issuer: true` lets the service hand the ingress its download-key lines: the ingress takes them only
-  from the `issuers` of its host's table.
+  from a service whose certificate states it for that host.
 - `port` is the published port with its protocol, `tcp` or `udp`. A port has one spelling, here and in
   `publishes:`: `0443` and `+443` are refused.
 - An unknown key, version or form refuses the whole file. `endpoints: []` declares none.
@@ -44,8 +44,7 @@ endpoints:
   them to its successor.
 - A path is that of a service with everything below it. Where `/a` is public and `/a/b` of the same
   service is refused, `/a` serves `/a/b` all the same: the list says so.
-- The cookie names of all public hosts, the size of the ingress's table and what one service's credential
-  can state have a limit (below). A path
+- The cookie names of all public hosts and what one service's credential can state have a limit (below). A path
   that does not fit is not public, the list says why, and it gets its place by itself once there is
   room. What is public already keeps its place; then the one declared first comes first, then the order
   of the names.
@@ -76,37 +75,28 @@ deployments.yml states `public_ingress: true`, which is refused for every other 
 8080 alone, at `health_path` (`/q/health/ready` has to be stated, the default carries the
 application's name).
 
-It is on no private network, so its deployment hands it everything:
+It is on no private network. Which paths a service may publish it learns from that service's certificate
+([below](#what-a-services-credential-states)), and its deployment hands it the rest:
 
 | Variable | Content |
 |---|---|
-| `QITS_PUBLIC_ENDPOINT_TABLE` | the endpoints that are deployed and not refused, as JSON sorted by host and path. No version is in it. An endpoint with `access: key` has `"access":"key"`; a host has `"issuers"`, the sorted principals of its endpoints whose release says `issuer: true`. Both are left out otherwise: the released ingress refuses to start on a member it does not know (public-138), so a table in which nothing is key and nobody an issuer is byte for byte the one from before qits-5197 |
-| `QITS_TLS_CERT_FILE`, `QITS_TLS_KEY_FILE` | its own certificate for `*.public.<domain>`, never the shared one |
+| `QITS_TLS_CERT_FILE`, `QITS_TLS_KEY_FILE` | its own certificate for `*.public.<domain>`, never the shared one. The hosts it serves are those that this covers |
 | `QITS_TRUST_ANCHORS` | as for every service |
-
-```json
-{"version":1,"hosts":[{"host":"nodes.public.example.org","project":"nodes","endpoints":[
-  {"path":"/join","principal":"application:nodes-control","application":"nodes-control","environment":"dev","cookies":["state"]},
-  {"path":"/join/sh","principal":"application:nodes-control","application":"nodes-control","environment":"dev","cookies":[],"access":"key"}],
-  "issuers":["application:nodes-control"]}]}
-```
 
 - A service that declares an https endpoint is handed `QITS_PUBLIC_ENDPOINT_HOST`
   (`<project>.public.<domain>`) and `QITS_PUBLIC_ENDPOINT_PORT` (`8443`), refused or not. It registers
-  its paths there. None of these variables can be a setting.
-- The ingress is deployed again when the table, its certificate or the trust anchors change, and is
-  dark for seconds then. A changed table waits until nothing has changed for a minute, five minutes at
-  most, so that several changes are one deployment. A release that changes no endpoint causes none.
-- A table that takes an endpoint away does not wait, nor one that makes an open path key, adds a key
-  path within an open one, or takes an issuer away. If its deployment fails, it is tried again after
-  one minute, then two, four and so on, 30 at most. Until the running ingress has the new table, the
-  list says that the path is `stillServed`, also when nobody declares it any more.
-- The ingress admits an application by its name alone. When another repository releases a name that was
-  decommissioned, its deployment stays QUEUED while the running ingress still serves the earlier one,
-  for ten minutes at most.
-- Linux takes 128 KiB as one environment string. A path that would make the table longer is
-  not public. A table that is too long all the same is handed to nobody: the ingress keeps the one it has.
-- While the endpoints cannot be read, neither the ingress nor a service is deployed with a guess.
+  its paths there. Neither can be a setting.
+- **What deploys the ingress**: its own releases, a new certificate of its own and new trust anchors. It is
+  dark for seconds then. Changed trust anchors wait until nothing has changed for a minute, five minutes
+  at most. A public path that is new, changed or gone deploys only the service that declares it.
+- **There is no table of the paths any more** (qits-5263). Before, the ingress was handed one as
+  `QITS_PUBLIC_ENDPOINT_TABLE` and was deployed again with each change of it. An ingress that still has the
+  label `qits.platform.deployments.public-endpoints` still has a table and is deployed again at once,
+  without it. If that fails, it is tried again after one minute, then two, four and so on, 30 at most.
+  The ingress still reads the variable, so it is refused as a setting: it would grant paths.
+- **The ingress must not go back to a version older than 2026.1225.221506**: older ones refuse to start
+  without a table. To do so all the same, first go back to a deployer that hands the table over.
+- While the endpoints cannot be read, no service is deployed with a guess.
 - When `qits-certificates` does not know the project `public` yet or cannot answer, the ingress's
   deployment stays QUEUED and asks again for ten minutes.
 - The deployer is the name source of the hosts: `GET /deployments/api/public-names`
@@ -115,7 +105,7 @@ It is on no private network, so its deployment hands it everything:
   `public.<node>.nodes.<domain>` (qits-5017). `<node>` is the node's swarm hostname in lower case, and
   the project `nodes` has to know the machine by the same name. They point to `node.<domain>` before that.
   - Once a minute the deployer asks whether the ingress answers there: a TLS connection to port 8443 with a
-    valid certificate for one of its hosts. Only then the hosts change to that name. So the node's
+    valid certificate for one of the public hosts. Only then the hosts change to that name. So the node's
     public address is recorded and in the DNS before anything points to it.
   - They go back to `node.<domain>` only when the ingress answers there and no longer at the node's name.
     While it is dark or DNS fails, nothing changes. A change is in the DNS within a few minutes, since
@@ -129,10 +119,10 @@ It is on no private network, so its deployment hands it everything:
 
 ## What a service's credential states
 
-What a service may publish also becomes part of its own credential (qits-5263): the deployer states it on
+What a service may publish is part of its own credential (qits-5263): the deployer states it on
 the service's client at qits-idp, `PUT /idp/api/service-clients/{clientId}/public-endpoints`. The idp puts
-it into the service's bearer, and qits-certificates into its workload certificate. **For now the public
-ingress is still handed its table as well**, exactly as above, and nothing of it depends on the statement.
+it into the service's bearer, and qits-certificates into its workload certificate. **The public ingress
+admits a service by that certificate alone**: a path that is not stated cannot be registered.
 
 ```json
 {"host":"nodes.public.example.org","issuer":false,"paths":[{"path":"/join","access":"open","cookies":["state"]}]}
@@ -155,14 +145,17 @@ ingress is still handed its table as well**, exactly as above, and nothing of it
 - A process learns of a change only with its next bearer or certificate. So a release that may publish
   something else than the running one always starts a new process, also with an unchanged image.
 - Only the clients that the deployer has provisioned itself are written. A service without `idp:client`
-  has no statement.
-- With an idp that is too old for the route, the deployer logs a WARN and deploys all the same.
+  has no statement, so its paths are not public.
+- With an idp that is too old for the route, the deployer logs a WARN and deploys all the same. Nothing is
+  stated then, so the ingress admits nothing, and that is no reason to stop deployments.
+- When another repository releases a name that was decommissioned, it does not wait for the ingress: the
+  service's client states only what its own release declares.
 
 ## What the ingress really serves
 
 A path is live only while its service holds a session with the ingress, so only the ingress knows which
 ones are. The deployer asks it every 30 seconds (qits-5261, `internal/publicedge`), the way services
-register: TLS to a host of its table on port 8443, with the workload certificate of this service, and
+register: TLS to one of the public hosts on port 8443, with the workload certificate of this service, and
 `{"op":"status"}` on the control stream. It sends no bearer there. The ingress answers only the
 application that its `QITS_PUBLIC_STATUS_PRINCIPAL` names: `application:qits-deployments-goservice`, the
 name in that certificate.
@@ -172,7 +165,8 @@ declared:
 
 - `down`: declared, deployed and not refused, but not live. So is a path of an application that was scaled
   to zero.
-- `undeclared`: live, but not expected.
+- `undeclared`: live, but not expected. In `qits deployments endpoints list` such a path is `stillServed`, also
+  when nobody declares it any more. That is unknown (null) while the ingress cannot be asked.
 - `unknown`: the ingress could not be asked just now. `state` says why: `unreachable`, `unsupported` (it is
   too old for the question, or allows another application to ask; it is then asked every five minutes) or
   `absent`. The figures are those of the last good answer, at `askedAt`.
@@ -180,9 +174,9 @@ declared:
   again. Nothing here holds up a deployment or the readiness of this service.
 
 **The alarm.** A path that is `down` for three minutes opens a ticket. A restart of its service takes less,
-and a new start of the ingress begins the three minutes again. A path that the ingress does not have in its
-table yet, and one that is `undeclared` (`stillServed` in the list above), has ten minutes, since a changed table takes up
-to five until it is deployed.
+and a new start of the ingress begins the three minutes again. A path that is `undeclared` has ten minutes:
+during a deployment the credential states the paths of both releases, so a new path may be live before the
+deployment has settled.
 
 - The service counts these paths in the gauges `qits.public.edge.paths.down` and
   `qits.public.edge.paths.undeclared`. The rules in `.config/qits/observability.yml` open one ticket each,
@@ -220,7 +214,7 @@ claims:
   file, as an unknown key does. Prefixes of one file may lie within each other with another access each.
 - `QITS_PUBLIC_CLAIM_TABLE`, the table qits-public is handed, has `"access":"key"` on a key claim and a
   top-level `"issuers"`, the sorted principals of the environment's granted claims whose file says
-  `issuer: true`. Both are left out otherwise, as in the ingress's table: the released qits-public
+  `issuer: true`. Both are left out otherwise: the released qits-public
   refuses a member it does not know.
 
 ```json

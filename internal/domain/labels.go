@@ -5,7 +5,7 @@ const (
 	LabelPrefix            = "qits.platform.deployments."
 	LabelPublicClaims      = LabelPrefix + "public-claims"
 	LabelPublicIngress     = LabelPrefix + "public-ingress"
-	LabelPublicEndpoints   = LabelPrefix + "public-endpoints"
+	LabelPublicEndpoints   = LabelPrefix + "public-endpoints" // no longer written, see publicingress.CheckRollout
 	LabelTrustAnchors      = LabelPrefix + "trust-anchors"
 	LabelEnvironment       = LabelPrefix + "environment"
 	LabelApplication       = LabelPrefix + "application"
@@ -58,8 +58,8 @@ const (
 	DefaultUpstreamPort  = 8080
 )
 
-// What qits-5006 hands out: the ingress its table, and a service with an https endpoint where it
-// registers.
+// Where a service with an https endpoint registers it (qits-5006). The table is handed to nobody any more
+// (qits-5263), but the public ingress still reads it, so its name stays refused as a setting.
 const (
 	EnvPublicEndpointTable = "QITS_PUBLIC_ENDPOINT_TABLE"
 	EnvPublicEndpointHost  = "QITS_PUBLIC_ENDPOINT_HOST"

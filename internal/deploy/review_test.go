@@ -5,15 +5,15 @@ package deploy
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/apigen"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/endpoints"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/publicingress"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/publicedge"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
 )
 
@@ -66,129 +66,80 @@ func (h *harness) decommissions(app string) {
 	}
 }
 
-// L1: the ingress admits application:one on the first project's host until it has the new table.
-func TestTheNameOfARetiredApplicationIsNotReusedWhileTheIngressServesIt(t *testing.T) {
+// L1: the ingress admits a service by its certificate, so a name that another repository had is free.
+func TestTheNameOfARetiredApplicationIsReusedWithoutWaiting(t *testing.T) {
 	h := newIngressHarness(t)
 	h.seedProject("proj-2", "proj-2", false)
 	h.ships("one", "1.0.0", "proj-1", "", joinPath)
 	h.runsIngress("1.0.1")
-	rollsBack := func(on bool) {
-		h.docker.Mu.Lock()
-		defer h.docker.Mu.Unlock()
-		h.docker.Outcome = nil
-		if on {
-			h.docker.Outcome = func(image string) (string, string) {
-				if strings.Contains(image, ingressApp) {
-					return "rollback_completed", "task failed"
-				}
-				return "completed", ""
-			}
-		}
-	}
-	rollsBack(true)
-	h.decommissions("one")
-
-	other := func(version string) {
-		h.spec(version, "routes: /one\n")
-		h.announce(rel{app: "one", version: version, project: "proj-2", repo: "repo-other", repoName: "taken"})
-	}
-	other("2.0.0")
-	d := h.deployments("one")[0]
-	if h.docker.Service("dev-one") != nil || d.Status != "QUEUED" || !strings.Contains(deref(d.Detail), "the public ingress still serves the application one of the project proj-1") {
-		t.Fatalf("%s %s", d.Status, deref(d.Detail))
-	}
-	h.e.RetryRedeploys(h.ctx)
-	h.drain()
-	if h.docker.Service("dev-one") != nil {
-		t.Fatal("deployed while the ingress still names it")
-	}
-	// Once the ingress has the new table, it goes on by itself.
-	rollsBack(false)
-	at := time.Now().Add(time.Hour)
-	h.e.PublicIngress.SetClock(func() time.Time { return at })
-	h.ticks(&at, 2*time.Minute)
-	h.e.RetryRedeploys(h.ctx)
-	h.drain()
-	if d := h.deployments("one")[0]; d.Status != "ACTIVE" {
-		t.Fatalf("%s %s", d.Status, deref(d.Detail))
-	}
-}
-
-func TestTheOwnRepositoryDeploysANameTheIngressServes(t *testing.T) {
-	h := newIngressHarness(t)
-	h.ships("one", "1.0.0", "proj-1", "", joinPath)
-	h.runsIngress("1.0.1")
-	h.ships("one", "1.0.2", "proj-1", "", joinPath)
-	if d := h.deployments("one")[0]; d.Status != "ACTIVE" {
-		t.Fatalf("%s %s", d.Status, deref(d.Detail))
-	}
-	// An ingress that cannot be read holds up only a name that another repository had.
-	h.docker.SetScript(func(args []string) (swarmRes, bool) {
-		return failRes("away"), len(args) > 4 && args[1] == "inspect" && strings.Contains(args[3], "ContainerSpec.Env") && args[4] == ingressService
-	})
-	h.ships("one", "1.0.3", "proj-1", "", joinPath)
-	if d := h.deployments("one")[0]; d.Status != "ACTIVE" {
-		t.Fatalf("%s %s", d.Status, deref(d.Detail))
-	}
 	h.decommissions("one")
 	h.spec("2.0.0", "routes: /one\n")
-	h.announce(rel{app: "one", version: "2.0.0", project: "proj-1", repo: "repo-other", repoName: "taken"})
-	if d := h.deployments("one")[0]; d.Status != "QUEUED" || !strings.Contains(deref(d.Detail), "is not known") || h.docker.Service("dev-one") != nil {
+	h.announce(rel{app: "one", version: "2.0.0", project: "proj-2", repo: "repo-other", repoName: "taken"})
+	if d := h.deployments("one")[0]; d.Status != "ACTIVE" || deref(d.Version) != "2.0.0" {
 		t.Fatalf("%s %s", d.Status, deref(d.Detail))
 	}
 }
 
-// L2: what is taken away is taken away at once.
-func TestARemovalIsRolledOutAtOnceAndRetriedSoon(t *testing.T) {
+// L2: the list says what the ingress still serves, by its own answer.
+func TestTheListSaysWhichPathsAreStillLive(t *testing.T) {
 	h := newIngressHarness(t)
-	at := time.Now()
-	h.e.PublicIngress.SetClock(func() time.Time { return at })
-	h.ships("one", "1.0.0", "proj-1", "", joinPath+"  - https: /more\n")
-	h.runsIngress("1.0.1")
-	still := func(target string) bool {
+	var live []string // "<application> <path>" on the host of proj-1
+	var away error
+	edge := &publicedge.Service{Declared: h.e.Endpoints.PlatformPaths, Running: h.e.PublicIngress.Running, Domain: "wohlben.eu", Log: discardLog}
+	edge.SetAsk(func(context.Context, string) ([]byte, error) {
+		paths := []map[string]any{{"host": "proj-1.public.wohlben.eu", "path": "/remembered", "principal": "application:one", "live": false}}
+		for _, l := range live {
+			app, path, _ := strings.Cut(l, " ")
+			paths = append(paths, map[string]any{"host": "proj-1.public.wohlben.eu", "path": path, "principal": "application:" + app, "live": true})
+		}
+		raw, err := json.Marshal(map[string]any{"startedAt": time.Now(), "paths": paths})
+		return raw, errors.Join(err, away)
+	})
+	h.e.Endpoints.Live = edge.Live
+	// wants is the paths of the list, each with what stillServed is.
+	wants := func(want string) {
 		t.Helper()
-		e := h.endpoint("one", target)
-		return e.StillServed != nil && *e.StillServed
-	}
-	if still("/join") || still("/more") {
-		t.Fatal("an endpoint in the table is still served")
-	}
-
-	n := len(h.deployments(ingressApp))
-	h.ships("one", "1.0.2", "proj-1", "", "  - https: /more\n")
-	if n = len(h.deployments(ingressApp)) - n; n != 1 {
-		t.Fatalf("%d deployments at once", n)
-	}
-	h.ingressIsActive()
-	h.wantHas("one /more, public-ingress 8443/tcp")
-	if still("/more") || strings.Contains(h.handed(ingressService, domain.EnvPublicEndpointTable), `"/join"`) {
-		t.Fatalf("%+v", h.listed())
-	}
-
-	// A rollout that fails is tried again soon, and less and less often. A retired application has no
-	// endpoint any more, and is listed all the same while its path is served.
-	h.docker.Mu.Lock()
-	h.docker.Outcome = func(string) (string, string) { return "rollback_completed", "task failed" }
-	h.docker.Mu.Unlock()
-	h.decommissions("one")
-	if n := h.ticks(&at, 4*time.Minute); n != 2 { // after one and three minutes, beside the first one
-		t.Fatalf("%d deployments in 4 minutes", n)
-	}
-	if e := h.endpoint("one", "/more"); !still("/more") || e.ProjectSlug != "proj-1" || e.Deployed || !strings.Contains(deref(e.Refused), "still served") {
-		t.Fatalf("%+v", e)
-	}
-	if n := h.ticks(&at, 3*time.Hour); n > 10 {
-		t.Fatalf("%d more deployments in 3 hours", n)
-	}
-	h.docker.Mu.Lock()
-	h.docker.Outcome = nil
-	h.docker.Mu.Unlock()
-	h.ticks(&at, time.Hour)
-	for _, e := range h.listed().Endpoints {
-		if e.ApplicationName == "one" {
-			t.Fatalf("%+v", e)
+		edge.Poll(h.ctx)
+		var got []string
+		for _, e := range h.listed().Endpoints {
+			still := "unknown"
+			if e.StillServed != nil {
+				still = fmt.Sprint(*e.StillServed)
+			}
+			if e.Kind == apigen.DeclaredEndpointKindHttps.String() {
+				got = append(got, e.ApplicationName+" "+e.Target+" "+still)
+			} else if e.StillServed != nil {
+				t.Fatalf("a port is %s", still)
+			}
+		}
+		if got := strings.Join(got, ", "); got != want {
+			t.Fatalf("%s, want %s", got, want)
 		}
 	}
+	h.hasOldHostCookies(30)
+	h.ships("one", "1.0.0", "proj-1", "", joinPath+"  - https: /more\n"+closedPath)
+	wants("one /closed unknown, one /join unknown, one /more unknown") // no ingress
+	h.runsIngress("1.0.1")
+	live = []string{"one /join", "one /more"}
+	wants("one /closed false, one /join false, one /more false")
+	live = append(live, "one /closed") // refused, and live all the same
+	wants("one /closed true, one /join false, one /more false")
+
+	// The path with other cookies is another endpoint, and served.
+	h.ships("one", "1.0.2", "proj-1", "", "  - https: /more\n    cookies: [state]\n")
+	live = []string{"one /join", "one /more"}
+	wants("one /more false, one /join true")
+	if e := h.endpoint("one", "/join"); e.State != apigen.DeclaredEndpointStateUndeclared || e.ID != "served:proj-1:/join" || e.EnvironmentName != "dev" || e.ProjectSlug != "proj-1" ||
+		e.Deployed || e.DeclaredAt != nil || !strings.Contains(deref(e.Refused), "still live") {
+		t.Fatalf("%+v", e)
+	}
+	live = []string{"two /more"} // another application's
+	wants("one /more false, two /more true")
+
+	away = errors.New("no route")
+	wants("one /more unknown")
+	away, live = nil, nil
+	wants("one /more false")
 }
 
 // L3: a parent path serves what is below it.
@@ -229,68 +180,6 @@ func TestTheContainerPortIsShown(t *testing.T) {
 	shows(51821)
 }
 
-// One environment string has a limit, and an ingress that cannot be started serves nobody.
-func TestAPathThatMakesTheTableTooLargeIsNotServed(t *testing.T) {
-	h := newIngressHarness(t)
-	h.e.Endpoints.Domain = "" // without the limit of each application, which is lower
-	h.runsIngress("1.0.0")
-	for i := range 16 {
-		app := fmt.Sprintf("app-%02d", 15-i) // the first ones by name come last
-		var entries strings.Builder
-		for j := range 32 {
-			fmt.Fprintf(&entries, "  - https: /%s/%02d/%s\n", app, j, strings.Repeat("x", 180))
-		}
-		h.ships(app, "1.1."+fmt.Sprint(i), "proj-1", "", entries.String())
-		h.wantActive(app, "")
-	}
-	left := func() (out []endpoints.Shown) {
-		for _, e := range h.listed().Endpoints {
-			if e.Kind == apigen.DeclaredEndpointKindHttps.String() && e.Refused != nil {
-				if !strings.Contains(*e.Refused, "too large") || e.State != apigen.DeclaredEndpointStateAllowed {
-					t.Fatalf("%+v", e)
-				}
-				out = append(out, e)
-			}
-		}
-		return out
-	}
-	first := left()
-	if len(first) == 0 {
-		t.Fatal("all of them fit")
-	}
-	for _, e := range first {
-		if e.ApplicationName > "app-03" {
-			t.Fatalf("%s %s was public before the others", e.ApplicationName, e.Target)
-		}
-	}
-	h.e.Endpoints.Reconcile(h.ctx)
-	if again := left(); len(again) != len(first) || again[0].ID != first[0].ID {
-		t.Fatalf("%d, then %d do not fit", len(first), len(again))
-	}
-	h.ingress("1.0.1")
-	h.ingressIsActive()
-	if got := len(domain.EnvPublicEndpointTable + "=" + h.handed(ingressService, domain.EnvPublicEndpointTable)); got >= 128<<10 || got < 127<<10 {
-		t.Fatalf("%d bytes, %d do not fit", got, len(first))
-	}
-
-	// However it came to be, a table that is too large is handed to nobody.
-	many := make([]endpoints.Shown, 700)
-	for i := range many {
-		many[i] = endpoints.Shown{EnvironmentName: "dev", ProjectSlug: "proj-1", ApplicationName: "one", Target: fmt.Sprintf("/%03d%s", i, strings.Repeat("x", 190))}
-	}
-	h.e.PublicIngress = &publicingress.Service{Pool: h.pool, Projects: h.e.ProjectDirectory, Domain: "wohlben.eu", Driver: h.driver, Log: discardLog,
-		Served: servedOf(many), QueueRedeploy: h.e.QueueRedeployLive}
-	before := len(h.applied(ingressService))
-	h.ingress("1.0.2")
-	if d := h.deployments(ingressApp)[0]; d.Status != "FAILED" || !strings.Contains(deref(d.Detail), "too large") || len(h.applied(ingressService)) != before {
-		t.Fatalf("%s %s", d.Status, deref(d.Detail))
-	}
-	at := time.Now()
-	if n := h.ticks(&at, time.Hour); n != 0 {
-		t.Fatalf("%d deployments with a table that cannot be handed", n)
-	}
-}
-
 // L5: 0443 is 443, and was another port to every check.
 func TestAnOddlySpelledPortIsRefused(t *testing.T) {
 	for _, odd := range []string{"0443:8443", "+443:8443", "443:08443", "443:+8443"} {
@@ -303,8 +192,4 @@ func TestAnOddlySpelledPortIsRefused(t *testing.T) {
 			t.Fatalf("%s is accepted", odd)
 		}
 	}
-}
-
-func servedOf(list []endpoints.Shown) func(context.Context) ([]endpoints.Shown, error) {
-	return func(context.Context) ([]endpoints.Shown, error) { return list, nil }
 }

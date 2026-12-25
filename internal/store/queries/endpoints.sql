@@ -87,14 +87,3 @@ ON CONFLICT (id) DO UPDATE
 
 -- name: DeleteEndpoints :exec
 DELETE FROM pd_endpoint WHERE id = ANY(sqlc.arg(ids)::text[]);
-
--- name: ListRepositoriesDeployedAs :many
--- The repositories whose releases have run as an application, the last one first.
-SELECT r.repo_id, r.project_id, r.repo_name
-FROM pd_deployment d
-JOIN pd_deployment_request r ON r.deployment_id = d.id
-WHERE d.application_name = sqlc.arg(application_name) AND d.environment_id = sqlc.arg(environment_id)
-  AND d.id <> sqlc.arg(but)
-  AND d.status IN ('ACTIVE', 'SCALED_TO_ZERO', 'GONE', 'DECOMMISSIONED', 'SUPERSEDED')
-GROUP BY r.repo_id, r.project_id, r.repo_name
-ORDER BY max(d.seq) DESC;

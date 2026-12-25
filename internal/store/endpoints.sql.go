@@ -242,50 +242,6 @@ func (q *Queries) ListRefusedEndpointDeclarations(ctx context.Context) ([]ListRe
 	return items, nil
 }
 
-const listRepositoriesDeployedAs = `-- name: ListRepositoriesDeployedAs :many
-SELECT r.repo_id, r.project_id, r.repo_name
-FROM pd_deployment d
-JOIN pd_deployment_request r ON r.deployment_id = d.id
-WHERE d.application_name = $1 AND d.environment_id = $2
-  AND d.id <> $3
-  AND d.status IN ('ACTIVE', 'SCALED_TO_ZERO', 'GONE', 'DECOMMISSIONED', 'SUPERSEDED')
-GROUP BY r.repo_id, r.project_id, r.repo_name
-ORDER BY max(d.seq) DESC
-`
-
-type ListRepositoriesDeployedAsParams struct {
-	ApplicationName string
-	EnvironmentID   *string
-	But             string
-}
-
-type ListRepositoriesDeployedAsRow struct {
-	RepoID    *string
-	ProjectID *string
-	RepoName  *string
-}
-
-// The repositories whose releases have run as an application, the last one first.
-func (q *Queries) ListRepositoriesDeployedAs(ctx context.Context, arg ListRepositoriesDeployedAsParams) ([]ListRepositoriesDeployedAsRow, error) {
-	rows, err := q.db.Query(ctx, listRepositoriesDeployedAs, arg.ApplicationName, arg.EnvironmentID, arg.But)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListRepositoriesDeployedAsRow
-	for rows.Next() {
-		var i ListRepositoriesDeployedAsRow
-		if err := rows.Scan(&i.RepoID, &i.ProjectID, &i.RepoName); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const lockEndpoints = `-- name: LockEndpoints :exec
 SELECT pg_advisory_xact_lock(hashtext('pd_endpoint'))
 `

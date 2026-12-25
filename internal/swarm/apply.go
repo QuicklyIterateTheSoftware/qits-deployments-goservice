@@ -849,7 +849,8 @@ func serviceOnlyLabels(s ServiceSpec) (add []string, rm []string) {
 	// updated as before.
 	switch {
 	case s.Access.PublicIngress:
-		add = append(add, domain.LabelPublicIngress+"=true", domain.LabelPublicEndpoints+"="+s.PublicEndpointDigest)
+		add = append(add, domain.LabelPublicIngress+"=true")
+		rm = append(rm, domain.LabelPublicEndpoints) // of a deployer from before qits-5263
 		if s.TrustAnchorsDigest != "" {
 			add = append(add, domain.LabelTrustAnchors+"="+s.TrustAnchorsDigest)
 			rm = slices.DeleteFunc(rm, func(l string) bool { return l == domain.LabelTrustAnchors })
@@ -908,9 +909,6 @@ func (d *Driver) deployerEnvVars(s ServiceSpec, hasCert bool) []string {
 	}
 	if s.Access.PublicName && s.PublicClaimTableJSON != "" {
 		out = append(out, domain.EnvPublicClaimTable+"="+s.PublicClaimTableJSON)
-	}
-	if s.PublicEndpointTableJSON != "" {
-		out = append(out, domain.EnvPublicEndpointTable+"="+s.PublicEndpointTableJSON)
 	}
 	if s.PublicEndpointHost != "" {
 		out = append(out, domain.EnvPublicEndpointHost+"="+s.PublicEndpointHost,

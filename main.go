@@ -225,12 +225,12 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 		TrustAnchors: func() string { return os.Getenv(domain.EnvTrustAnchors) },
 		Log:          log,
 	}
-	endpointsSvc.Handed, endpointsSvc.CheckTable = publicIngress.HandedPaths, publicIngress.CheckServed
 	publicEdge := &publicedge.Service{
 		Declared: endpointsSvc.PlatformPaths, Running: publicIngress.Running, Domain: cfg.Domain,
 		Certificate: &trust.Workload{URL: trust.WorkloadURL(), Tokens: tokens},
 		Log:         telemetry.Logger("public-edge"),
 	}
+	endpointsSvc.Live = publicEdge.Live
 	if err := publicEdge.RegisterGauges(otel.Meter("qits-deployments-goservice/publicedge")); err != nil {
 		log.Warn("no alarm for the public paths: their gauges could not be registered", "error", err)
 	}

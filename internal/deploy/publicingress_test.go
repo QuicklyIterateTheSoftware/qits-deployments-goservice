@@ -1,6 +1,6 @@
 package deploy
 
-// qits-5006: the public ingress, its table, its certificate and its names.
+// qits-5006: the public ingress, its certificate, its names and when it is deployed.
 
 import (
 	"context"
@@ -22,9 +22,6 @@ const ingressFile = "application: public-ingress\npublic_ingress: true\nexposure
 const (
 	ingressApp     = "public-ingress"
 	ingressService = "dev-public-ingress"
-	joinTable      = `{"version":1,"hosts":[{"host":"proj-1.public.wohlben.eu","project":"proj-1","endpoints":[` +
-		`{"path":"/join","principal":"application:one","application":"one","environment":"dev","cookies":["state"]}]}]}`
-	emptyTable = `{"version":1,"hosts":[]}`
 )
 
 func newIngressHarness(t *testing.T) *harness {
@@ -36,7 +33,6 @@ func newIngressHarness(t *testing.T) *harness {
 		Pool: h.pool, Served: h.e.Endpoints.Served, Projects: h.e.ProjectDirectory, Domain: "wohlben.eu",
 		Driver: h.driver, TrustAnchors: func() string { return "ANCHORS" }, QueueRedeploy: h.e.QueueRedeployLive, Log: discardLog,
 	}
-	h.e.Endpoints.Handed, h.e.Endpoints.CheckTable = h.e.PublicIngress.HandedPaths, h.e.PublicIngress.CheckServed
 	h.e.Endpoints.Domain = "wohlben.eu"
 	return h
 }
@@ -85,15 +81,11 @@ func (h *harness) hasOldHostCookies(n int) {
 // closedPath is refused where the old host has 30 cookie names: it would be the 32nd.
 const closedPath = "  - https: /closed\n    cookies: [c1, c2]\n"
 
-func TestTheIngressIsHandedItsTableItsCertificateAndTheAnchors(t *testing.T) {
+func TestTheIngressIsHandedItsCertificateAndTheAnchorsAndNoTable(t *testing.T) {
 	h := newIngressHarness(t)
-	h.hasOldHostCookies(30)
-	h.ships("one", "1.0.0", "proj-1", "", joinPath+"    cookies: [state]\n"+closedPath)
+	h.ships("one", "1.0.0", "proj-1", "", joinPath)
 	h.wantHas("one /join")
 	h.runsIngress("1.0.1")
-	if got := h.handed(ingressService, domain.EnvPublicEndpointTable); got != joinTable {
-		t.Fatalf("the table is\n%s\nwant\n%s", got, joinTable)
-	}
 	if got := h.handed(ingressService, domain.EnvTrustAnchors); got != "ANCHORS" {
 		t.Fatalf("anchors %q", got)
 	}
@@ -101,7 +93,8 @@ func TestTheIngressIsHandedItsTableItsCertificateAndTheAnchors(t *testing.T) {
 	mustContain(t, argv, "QITS_TLS_CERT_FILE=/run/secrets/qits-tls.crt")
 	mustContain(t, argv, "published=8443,target=8443,protocol=tcp,mode=host")
 	mustContain(t, argv, "--health-cmd curl -fsS http://localhost:8080/q/health/ready || exit 1 ")
-	if strings.Contains(argv, "--network") || strings.Contains(argv, domain.EnvPublicClaimTable) {
+	if strings.Contains(argv, "--network") || strings.Contains(argv, domain.EnvPublicClaimTable) ||
+		strings.Contains(argv, domain.EnvPublicEndpointTable) || strings.Contains(argv, domain.LabelPublicEndpoints) {
 		t.Fatalf("%s", argv)
 	}
 	calls := h.certSrv.recorded()
@@ -110,16 +103,8 @@ func TestTheIngressIsHandedItsTableItsCertificateAndTheAnchors(t *testing.T) {
 	}
 }
 
-func TestAnIngressWithoutAnyEndpointIsHandedAnEmptyTable(t *testing.T) {
-	h := newIngressHarness(t)
-	h.runsIngress("1.0.0")
-	if got := h.handed(ingressService, domain.EnvPublicEndpointTable); got != emptyTable {
-		t.Fatalf("%s", got)
-	}
-}
-
 // qits-5261: whom internal/publicedge asks, and what it compares the answer with.
-func TestTheRunningIngressIsAskedAtAHostOfItsTable(t *testing.T) {
+func TestTheRunningIngressIsAskedAtADeclaredHost(t *testing.T) {
 	h := newIngressHarness(t)
 	running := func(host string, deployed bool) {
 		t.Helper()
@@ -127,12 +112,13 @@ func TestTheRunningIngressIsAskedAtAHostOfItsTable(t *testing.T) {
 			t.Fatalf("%q %v %v", got, is, err)
 		}
 	}
+	h.hasOldHostCookies(30)
 	running("", false)
 	h.runsIngress("1.0.0")
 	running("", true)
-	h.hasOldHostCookies(30)
-	h.ships("one", "1.0.1", "proj-1", "", joinPath+"    cookies: [state]\n"+closedPath)
-	h.runsIngress("1.0.2")
+	h.ships("one", "1.0.1", "proj-1", "", closedPath)
+	running("", true)
+	h.ships("one", "1.0.2", "proj-1", "", joinPath+"    cookies: [state]\n"+closedPath)
 	running("proj-1.public.wohlben.eu", true)
 	paths, err := h.e.Endpoints.PlatformPaths(h.ctx)
 	if err != nil {
@@ -144,6 +130,11 @@ func TestTheRunningIngressIsAskedAtAHostOfItsTable(t *testing.T) {
 	}
 	if len(served) != 2 || !served["/join"] || served["/closed"] {
 		t.Fatalf("%v", served)
+	}
+
+	h.docker.SetScript(func(args []string) (swarmRes, bool) { return failRes("away"), true })
+	if _, _, err := h.e.PublicIngress.Running(h.ctx); err == nil {
+		t.Fatal("it is known without docker")
 	}
 }
 
@@ -168,13 +159,13 @@ func TestAServiceIsToldWhereItRegisters(t *testing.T) {
 	where("two", "", "")
 }
 
-func TestASettingPutsNothingIntoTheTable(t *testing.T) {
+func TestASettingHandsTheIngressNoTable(t *testing.T) {
 	h := newIngressHarness(t)
 	if _, err := h.pool.Exec(h.ctx, `INSERT INTO pd_setting (id, application_name, environment_name, setting_key, value, secret, updated_at) VALUES ('s','public-ingress','dev',$1,'{}',false,now())`, domain.EnvPublicEndpointTable); err != nil {
 		t.Fatal(err)
 	}
 	h.runsIngress("1.0.0")
-	if got := h.handed(ingressService, domain.EnvPublicEndpointTable); got != emptyTable {
+	if got := h.handed(ingressService, domain.EnvPublicEndpointTable); got != "" {
 		t.Fatalf("%s", got)
 	}
 	if _, err := domain.RequireWritableSettingKey(domain.EnvPublicEndpointTable); err == nil {
@@ -297,92 +288,122 @@ func (h *harness) ticks(at *time.Time, d time.Duration) int {
 	return len(h.deployments(ingressApp)) - before
 }
 
-func TestTheIngressIsDeployedAgainOnlyWhenAnEndpointChanges(t *testing.T) {
+// qits-5263: the ingress learns the paths from the certificates.
+func TestAPublicPathNeverDeploysTheIngress(t *testing.T) {
 	h := newIngressHarness(t)
 	at := time.Now()
 	h.e.PublicIngress.SetClock(func() time.Time { return at })
-	const entries = joinPath + "    cookies: [state]\n"
-	h.runsIngress("1.0.1")
-	if n := h.ticks(&at, 10*time.Minute); n != 0 {
-		t.Fatalf("%d deployments for nothing", n)
-	}
-
-	// Served after its deployment without another answer.
-	h.ships("one", "1.0.0", "proj-1", "", entries)
-	if n := h.ticks(&at, 10*time.Minute); n != 1 {
-		t.Fatalf("%d deployments for a new path", n)
-	}
-	h.ingressIsActive()
-	if got := h.handed(ingressService, domain.EnvPublicEndpointTable); got != joinTable {
-		t.Fatalf("%s", got)
-	}
-
-	// A release that changes no endpoint, a new service without one, and a file that says nothing.
-	h.ships("one", "1.0.2", "proj-1", "", entries)
-	h.ships("two", "1.0.3", "proj-1", "", "")
-	h.ships("one", "1.0.4", "proj-1", "", "  - nothing: 1\n")
-	if n := h.ticks(&at, 10*time.Minute); n != 0 {
-		t.Fatalf("%d deployments for releases without a change", n)
-	}
-
-	// Several changes close together, one deployment.
-	for i, app := range []string{"a", "b", "c"} {
-		h.ships(app, "1.1."+string(rune('0'+i)), "proj-1", "", "  - https: /"+app+"\n")
-		if n := h.ticks(&at, 30*time.Second); n != 0 {
-			t.Fatalf("%s: %d deployments at once", app, n)
+	h.runsIngress("1.0.0")
+	before := len(h.deployments(ingressApp))
+	for i, c := range []struct{ what, entries, has string }{
+		{"a new path", joinPath, "one /join, "},
+		{"another one within it", joinPath + "  - https: /join/sh\n    access: key\n", "one /join, one /join/sh, "},
+		{"other cookies", joinPath + "    cookies: [state]\n", "one /join, "},
+		{"key", joinPath + "    cookies: [state]\n    access: key\n", "one /join, "},
+		{"none", "", ""},
+	} {
+		h.ships("one", "1.1."+string(rune('0'+i)), "proj-1", "", c.entries)
+		h.wantHas(c.has + "public-ingress 8443/tcp")
+		h.ticks(&at, 10*time.Minute)
+		if n := len(h.deployments(ingressApp)) - before; n != 0 {
+			t.Fatalf("%s: %d deployments", c.what, n)
 		}
 	}
-	if n := h.ticks(&at, 10*time.Minute); n != 1 {
-		t.Fatalf("%d deployments for three changes", n)
+	h.ships("one", "1.2.0", "proj-1", "", joinPath)
+	h.decommissions("one")
+	h.ticks(&at, 10*time.Minute)
+	if n := len(h.deployments(ingressApp)) - before; n != 0 {
+		t.Fatalf("a retired service: %d deployments", n)
 	}
-	h.ingressIsActive()
+}
 
-	// An endpoint that is gone leaves the table with the deployment that drops it.
-	before := len(h.deployments(ingressApp))
-	h.ships("a", "1.2.0", "proj-1", "", "")
-	if n := len(h.deployments(ingressApp)) - before + h.ticks(&at, 10*time.Minute); n != 1 || strings.Contains(h.handed(ingressService, domain.EnvPublicEndpointTable), `"/a"`) {
-		t.Fatalf("%d deployments for a removed endpoint", n)
+func (h *harness) hasAnchors(anchors string) {
+	h.t.Setenv(domain.EnvTrustAnchors, anchors)
+	h.e.PublicIngress.TrustAnchors = func() string { return anchors + "\n" }
+}
+
+func TestOtherTrustAnchorsDeployTheIngressAgain(t *testing.T) {
+	h := newIngressHarness(t)
+	at := time.Now()
+	h.e.PublicIngress.SetClock(func() time.Time { return at })
+	h.runsIngress("1.0.0")
+	h.hasAnchors("OTHER")
+	if n := h.ticks(&at, time.Minute); n != 0 {
+		t.Fatalf("%d deployments at once", n)
 	}
-	h.ingressIsActive()
-
-	// Other anchors.
-	t.Setenv(domain.EnvTrustAnchors, "OTHER")
-	h.e.PublicIngress.TrustAnchors = func() string { return "OTHER\n" }
-	if n := h.ticks(&at, 10*time.Minute); n != 1 {
+	if n := h.ticks(&at, time.Hour); n != 1 || h.handed(ingressService, domain.EnvTrustAnchors) != "OTHER" {
 		t.Fatalf("%d deployments for other anchors", n)
 	}
 }
 
-func TestChangesThatNeverEndDoNotHoldTheIngressBack(t *testing.T) {
+func TestAnchorsThatNeverSettleDoNotHoldTheIngressBack(t *testing.T) {
 	h := newIngressHarness(t)
 	at := time.Now()
 	h.e.PublicIngress.SetClock(func() time.Time { return at })
 	h.runsIngress("1.0.0")
-	before := len(h.deployments(ingressApp))
+	n := 0
 	for i := range 11 {
-		app := "app-" + string(rune('a'+i))
-		h.ships(app, "1.1."+string(rune('a'+i)), "proj-1", "", "  - https: /"+app+"\n")
-		h.ticks(&at, 30*time.Second)
+		h.hasAnchors("ANCHORS-" + string(rune('a'+i)))
+		n += h.ticks(&at, 30*time.Second)
 	}
-	if n := len(h.deployments(ingressApp)) - before; n != 1 {
+	if n != 1 {
 		t.Fatalf("%d deployments in five minutes of changes", n)
 	}
 }
 
-func TestATableThatCannotBeReadIsNoEmptyTable(t *testing.T) {
+// An ingress that a deployer from before qits-5263 deployed.
+func TestAnIngressThatStillHasItsTableIsDeployedAgainOnce(t *testing.T) {
+	h := newIngressHarness(t)
+	at := time.Now()
+	h.e.PublicIngress.SetClock(func() time.Time { return at })
+	h.runsIngress("1.0.0")
+	svc := h.docker.Service(ingressService)
+	svc.Labels[domain.LabelPublicEndpoints] = "digest"
+	svc.Env = append(svc.Env, domain.EnvPublicEndpointTable+`={"version":1,"hosts":[]}`)
+	has := func() bool {
+		svc := h.docker.Service(ingressService)
+		label := svc.Labels[domain.LabelPublicEndpoints] != ""
+		if env := strings.Contains(strings.Join(svc.Env, " "), domain.EnvPublicEndpointTable); env != label {
+			t.Fatalf("the label %v, the table %v", label, env)
+		}
+		return label
+	}
+
+	h.docker.Mu.Lock()
+	h.docker.Outcome = func(string) (string, string) { return "rollback_completed", "task failed" }
+	h.docker.Mu.Unlock()
+	if n := h.ticks(&at, 30*time.Second); n != 1 || !has() {
+		t.Fatalf("%d deployments at once, the table is there: %v", n, has())
+	}
+	if n := h.ticks(&at, 4*time.Minute); n != 2 { // after one and three minutes
+		t.Fatalf("%d more deployments in 4 minutes", n)
+	}
+	if n := h.ticks(&at, 3*time.Hour); n < 5 || n > 10 {
+		t.Fatalf("%d more deployments in 3 hours", n)
+	}
+	h.docker.Mu.Lock()
+	h.docker.Outcome = nil
+	h.docker.Mu.Unlock()
+	if n := h.ticks(&at, 3*time.Hour); n != 1 || has() {
+		t.Fatalf("%d deployments, the table is there: %v", n, has())
+	}
+	h.ingressIsActive()
+}
+
+func TestHostsThatAreNotKnownAreNotNone(t *testing.T) {
 	h := newIngressHarness(t)
 	h.runsIngress("1.0.0")
 	h.e.PublicIngress.Served = func(context.Context) ([]endpoints.Shown, error) { return nil, errors.New("no answer") }
-	h.ingress("1.0.1")
-	if d := h.deployments(ingressApp)[0]; d.Status != "FAILED" || !strings.Contains(deref(d.Detail), "could not be read: no answer; nothing was changed") {
-		t.Fatalf("%s %s", d.Status, deref(d.Detail))
-	}
-	if n := len(h.applied(ingressService)); n != 1 {
-		t.Fatalf("applied %d times", n)
-	}
 	if list, err := h.e.PublicIngress.List(h.ctx, "public"); err == nil {
 		t.Fatalf("%+v", list)
 	}
+	if _, deployed, err := h.e.PublicIngress.Running(h.ctx); err == nil || !deployed {
+		t.Fatalf("%v %v", deployed, err)
+	}
+	if err := h.e.PublicIngress.CheckTarget(h.ctx); err == nil {
+		t.Fatal("the target was checked without a host")
+	}
+	h.runsIngress("1.0.1") // which needs none
 }
 
 func (h *harness) publicNames(project string) string {
@@ -425,9 +446,8 @@ func TestOnlyThePlatformsEnvironmentHasPublicHosts(t *testing.T) {
 	if err := h.q.ClearDesignatedEnvironments(h.ctx, "none"); err != nil {
 		t.Fatal(err)
 	}
-	table, err := h.e.PublicIngress.Table(h.ctx)
-	if body, _ := table.Encode(); err != nil || body != emptyTable {
-		t.Fatalf("%s %v", body, err)
+	if got := h.publicNames("public"); got != "" {
+		t.Fatalf("%s", got)
 	}
 }
 
@@ -480,20 +500,18 @@ func TestThePreviewStatesThePublicEndpoints(t *testing.T) {
 	h := newIngressHarness(t)
 	h.ships("one", "1.0.0", "proj-1", "", joinPath)
 	h.runsIngress("1.0.1")
-	env := h.env
-	for app, want := range map[string]string{"one": domain.EnvPublicEndpointHost + "=proj-1.public.wohlben.eu", ingressApp: domain.EnvPublicEndpointTable + `={"version":1,"hosts":[{`} {
+	for app, want := range map[string]bool{"one": true, ingressApp: false} {
 		var row store.PdDeployment = h.deployments(app)[0]
-		staged, err := h.e.StagedEnvironment(h.ctx, app, env, &row)
-		if err != nil || !strings.Contains(strings.Join(staged, "\n"), want) {
+		staged, err := h.e.StagedEnvironment(h.ctx, app, h.env, &row)
+		if got := strings.Join(staged, "\n"); err != nil || strings.Contains(got, domain.EnvPublicEndpointHost+"=proj-1.public.wohlben.eu") != want || strings.Contains(got, domain.EnvPublicEndpointTable) {
 			t.Fatalf("%s: %v %v", app, staged, err)
 		}
 	}
 }
 
-// qits-5197: nested paths of one application with another access each, its `issuer: true`, and a
-// release that changes only the access. The endpoint stays the same one, with its id, also where it
-// is refused, and the table has the new access.
-func TestTheTableHasTheAccessOfEachPathAndTheIssuersOfItsHost(t *testing.T) {
+// qits-5197: a release that changes only the access keeps the endpoint with its id, also where it is
+// refused.
+func TestAnEndpointWithAnotherAccessIsTheSameOne(t *testing.T) {
 	h := newIngressHarness(t)
 	ships := func(version, file string) {
 		h.spec(version, "routes: /nodes-control\n")
@@ -505,20 +523,6 @@ func TestTheTableHasTheAccessOfEachPathAndTheIssuersOfItsHost(t *testing.T) {
 		"  - https: /join/sh\n    access: key\n  - https: /join/nodes-agent\n    access: key\n"+closedPath)
 	h.wantActive("nodes-control", "")
 	h.wantHas("nodes-control /join, nodes-control /join/nodes-agent, nodes-control /join/sh")
-	h.runsIngress("1.0.1")
-	entry := func(path, access string) string {
-		if access == "open" {
-			return `{"path":"` + path + `","principal":"application:nodes-control","application":"nodes-control","environment":"dev","cookies":[]}`
-		}
-		return `{"path":"` + path + `","principal":"application:nodes-control","application":"nodes-control","environment":"dev","cookies":[],"access":"` + access + `"}`
-	}
-	want := `{"version":1,"hosts":[{"host":"proj-1.public.wohlben.eu","project":"proj-1","endpoints":[` +
-		entry("/join", "open") + "," + entry("/join/nodes-agent", "key") + "," + entry("/join/sh", "key") +
-		`],"issuers":["application:nodes-control"]}]}`
-	if got := h.handed(ingressService, domain.EnvPublicEndpointTable); got != want {
-		t.Fatalf("the table is\n%s\nwant\n%s", got, want)
-	}
-
 	join, closed := h.endpoint("nodes-control", "/join").ID, h.endpoint("nodes-control", "/closed").ID
 	ships("1.0.2", "version: 1\nendpoints:\n  - https: /join\n    access: key\n  - https: /join/sh\n    access: key\n"+closedPath+"    access: key\n")
 	h.wantActive("nodes-control", "")
@@ -526,14 +530,4 @@ func TestTheTableHasTheAccessOfEachPathAndTheIssuersOfItsHost(t *testing.T) {
 		t.Fatal("a changed access made another endpoint")
 	}
 	mustContain(t, deref(h.endpoint("nodes-control", "/closed").Refused), "cookie names together, at most 31")
-	table, err := h.e.PublicIngress.Table(h.ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, _ := table.Encode()
-	want = `{"version":1,"hosts":[{"host":"proj-1.public.wohlben.eu","project":"proj-1","endpoints":[` +
-		entry("/join", "key") + "," + entry("/join/sh", "key") + `]}]}`
-	if body != want {
-		t.Fatalf("the table is\n%s\nwant\n%s", body, want)
-	}
 }

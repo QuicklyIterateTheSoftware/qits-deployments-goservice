@@ -1730,9 +1730,9 @@ paths:
         summary: "List the public endpoints the applications declare in .config/qits/endpoints.yml, and every port they publish: which are refused, and why."
         notes:
         - "STATE: allowed is what a release declares. It is reviewed on its release request, and public once it is deployed. undeclared is what is open or served and declared no more."
-        - "REFUSED says why the application does not have the endpoint, for example because another one has it, or because the public hosts would have too many cookie names or the table of the public ingress would be too large. It gets it by itself once that has changed."
+        - "REFUSED says why the application does not have the endpoint, for example because another one has it, or because the public hosts would have too many cookie names or the credential of the service cannot state it beside its others. It gets it by itself once that has changed."
         - "OPEN is what docker reports of a port. One that no deployed release publishes is listed too, with an id that begins with undeclared: deploying or retiring its application closes it."
-        - "STILL SERVED: the running public ingress serves the path although it should not any more, until it has its new table. A path that is declared no more is listed for that time."
+        - "STILL SERVED: the path is live at the public ingress although the application does not have it, by what the ingress last said. It ends with the process that registered it. A path that no deployed release declares is listed for that time."
         - "NOTE says when a public path serves a longer one of the same application that is refused."
         - "-o json also has openPortsKnown, false when docker did not say which ports are open, and the files that are invalid or could not be read: refusedFiles. Such an application keeps the endpoints it had."
         examples:
@@ -2578,8 +2578,8 @@ components:
             \ path, and when docker did not say"
         stillServed:
           type: [boolean, "null"]
-          description: "The running public ingress serves the path although it should not any more,\
-            \ until it has its new table. Null for a port, and when docker did not say"
+          description: "The path is live at the public ingress although the application does not have it, by\
+            \ what the ingress last said. Null for a port, and while the ingress cannot be asked"
         state:
           type: string
           enum: [allowed, undeclared]

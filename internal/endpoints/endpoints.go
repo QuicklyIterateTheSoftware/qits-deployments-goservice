@@ -44,10 +44,9 @@ type Service struct {
 	Published func(ctx context.Context) ([]swarm.PublishedPort, bool)
 	// OldHostCookies counts the cookie names of public.qits.<domain> in an environment.
 	OldHostCookies func(ctx context.Context, environmentID string) (int, error)
-	// Handed is what the running public ingresses serve. False when docker did not say.
-	Handed func(ctx context.Context) ([]HandedPath, bool)
-	// CheckTable is why the public ingress could not be handed served, nil when it can.
-	CheckTable func(served []Shown) error
+	// Live are the paths that are live at the public ingress (publicedge.Service.Live). False while it
+	// cannot be asked.
+	Live func() ([]LivePath, bool)
 	// Domain is the platform's, which the public hosts are below. Without it nothing is stated.
 	Domain string
 	Log    *slog.Logger

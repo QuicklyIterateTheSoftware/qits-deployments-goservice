@@ -35,9 +35,10 @@ const (
 	// downGrace is how long a path may be down, or claimed by two services, before the alarm: a restart
 	// takes less.
 	downGrace = 3 * time.Minute
-	// tableGrace is what a changed table needs until the ingress has it: publicingress waits up to 5
-	// minutes for further changes, and then deploys it.
-	tableGrace = 10 * time.Minute
+	// undeclaredGrace is how long a path may be live that is not declared. During a deployment the
+	// credential states the paths of both releases, so a new one may be live before the deployment has
+	// settled.
+	undeclaredGrace = 10 * time.Minute
 	// After a longer gap between two answers the time in between does not count as down.
 	maxGap = 90 * time.Second
 
@@ -56,7 +57,7 @@ const (
 type Service struct {
 	// Declared are the paths that may have a public host (endpoints.Service.PlatformPaths).
 	Declared func(ctx context.Context) ([]endpoints.Shown, error)
-	// Running is a host of the running ingress (publicingress.Service.Running).
+	// Running is a host to ask the ingress at, and whether one is deployed (publicingress.Service.Running).
 	Running     func(ctx context.Context) (host string, deployed bool, err error)
 	Certificate *trust.Workload
 	Domain      string
@@ -76,7 +77,7 @@ type Service struct {
 	silent    time.Time // since when the ingress was asked and gave no answer, zero while it does
 }
 
-// key is one path of one application: two may have the same one while the ingress waits for its table.
+// key is one path of one application: two may have the same one while one takes it over.
 type key struct{ host, path, application string }
 
 func (p pathStatus) key() key {
@@ -161,7 +162,7 @@ func (s *Service) question(ctx context.Context) (*status, error) {
 	case !deployed:
 		return nil, errAbsent
 	case host == "":
-		return nil, errors.New("the running ingress serves no host, and lets nobody in without one")
+		return nil, errors.New("no public path is served, so there is no host to ask the ingress at")
 	}
 	ask := s.ask
 	if ask == nil {
@@ -262,6 +263,12 @@ func (c conflict) url() string { return row{key: key{host: c.Host, path: c.Path}
 
 func application(principal string) string { return strings.TrimPrefix(principal, "application:") }
 
+// projectOf is the project of a public host (publicingress.Host).
+func projectOf(host string) string {
+	project, _, _ := strings.Cut(host, ".")
+	return project
+}
+
 // conflicting counts the conflicts that last: a service that is renamed runs beside its predecessor for a
 // moment, and both have its paths. It is not known while the ingress cannot be asked.
 func (s *Service) conflicting() (n int64, known bool) {
@@ -295,14 +302,11 @@ func (s *Service) watch(at time.Time, again bool, rows []row) {
 			c = &clock{difference: difference, since: at, counts: at}
 		}
 		clocks[r.key] = c
-		grace, what := tableGrace, "a public path that is not declared is live, longer than the public ingress needs for its new table"
+		grace, what := undeclaredGrace, "a public path that is not declared is live, longer than a deployment takes"
 		if difference == apigen.PublicEdgePathDifferenceDown {
-			what = "a declared public path is down: its service holds no session with the public ingress"
+			grace, what = downGrace, "a declared public path is down: its service holds no session with the public ingress"
 			if again {
 				c.counts = at
-			}
-			if r.edge != nil { // else the ingress does not have it in its table yet
-				grace = downGrace
 			}
 		}
 		if !c.alarmed && at.Sub(c.counts) >= grace {
@@ -434,6 +438,22 @@ func (s *Service) rows(declared []endpoints.Shown) []row {
 	return out
 }
 
+// Live are the paths that are live by the last answer. They are not known while the ingress cannot be
+// asked. endpoints.Service.List calls this, so it must not call back into the endpoints.
+func (s *Service) Live() (live []endpoints.LivePath, known bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state != apigen.PublicEdgeStateOk {
+		return nil, false
+	}
+	for _, p := range s.last.Paths {
+		if p.Live {
+			live = append(live, endpoints.LivePath{Project: projectOf(p.Host), Application: application(p.Principal), Path: p.Path})
+		}
+	}
+	return live, true
+}
+
 // Answer is what GET /deployments/api/public-edge answers.
 func (s *Service) Answer(ctx context.Context) (apigen.PublicEdge, error) {
 	declared, err := s.Declared(ctx)
@@ -465,8 +485,7 @@ func (s *Service) Answer(ctx context.Context) (apigen.PublicEdge, error) {
 
 // shown is r as it is answered; asked is false while the ingress cannot be asked. The caller holds mu.
 func (s *Service) shown(r row, asked bool) apigen.PublicEdgePath {
-	project, _, _ := strings.Cut(r.host, ".")
-	refused := false
+	project, refused := projectOf(r.host), false
 	var id *string
 	if e := r.declared; e != nil {
 		project, id, refused = e.ProjectSlug, &e.ID, e.Refused != nil

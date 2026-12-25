@@ -38,11 +38,10 @@ func (s *Service) CheckTarget(ctx context.Context) error {
 	if !ok || len(services) != 1 {
 		return nil
 	}
-	table, err := s.tableIn(ctx, services[0].Service)
-	if err != nil || len(table.Hosts) == 0 {
-		return err // without a host the ingress refuses every client, and there is no name either
+	host, err := s.aHost(ctx)
+	if err != nil || host == "" {
+		return err // without a host there is no name either
 	}
-	host := table.Hosts[0].Host
 	q := store.New(s.Pool)
 	now, err := q.GetPublicIngressNode(ctx)
 	if err != nil {

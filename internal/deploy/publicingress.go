@@ -1,20 +1,16 @@
 package deploy
 
-// qits-5006: what a deployment hands the public ingress, and the services it serves.
+// qits-5006: the deployment of the public ingress, and what the services it serves are handed.
 
 import (
 	"context"
 	"errors"
-	"fmt"
-	"maps"
-	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/certs"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicingress"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
@@ -41,8 +37,8 @@ func (e *Engine) checkPublicIngress(ctx context.Context, row store.PdDeployment,
 	switch {
 	case !tier.Designated:
 		return errors.New("the public ingress runs in the platform's environment alone, and " + tier.Name + " is another one")
-	case e.PublicIngress == nil || e.Certs == nil:
-		return errors.New("this deployer cannot hand out the table and the certificate of the public ingress")
+	case e.Certs == nil:
+		return errors.New("this deployer cannot hand out the certificate of the public ingress")
 	}
 	return nil
 }
@@ -60,23 +56,12 @@ func (e *Engine) requestOfRow(ctx context.Context, row store.PdDeployment) (stor
 	return req, err
 }
 
-// handPublicEndpoints completes svc with the table, for the ingress, and with the place where its
-// https endpoints are registered, for a service that has one, refused or not: opening it again then
-// needs no other deployment than the ingress's. After an error neither is known, and svc must not be
-// deployed.
-func (e *Engine) handPublicEndpoints(ctx context.Context, svc *swarm.ServiceSpec, tier store.PdEnvironment, project domain.Project, s spec.Spec, version string) error {
+// handPublicEndpoints completes svc with the place where its https endpoints are registered, for a
+// service that has one, refused or not: it is told also while another service has the path. After an
+// error it is not known, and svc must not be deployed.
+func (e *Engine) handPublicEndpoints(ctx context.Context, svc *swarm.ServiceSpec, tier store.PdEnvironment, project domain.Project, version string) error {
 	if !tier.Designated || e.PublicIngress == nil || e.Endpoints == nil {
 		return nil
-	}
-	if s.PublicIngress {
-		table, err := e.PublicIngress.Table(ctx)
-		if err != nil {
-			return err
-		}
-		if err := table.Check(); err != nil {
-			return err
-		}
-		svc.PublicEndpointTableJSON, svc.PublicEndpointDigest = table.Encode()
 	}
 	has, err := e.Endpoints.HasPath(ctx, tier.ID, svc.ApplicationName, version)
 	if err != nil {
@@ -88,61 +73,11 @@ func (e *Engine) handPublicEndpoints(ctx context.Context, svc *swarm.ServiceSpec
 	return nil
 }
 
-// nameStillServed is why row may not be deployed yet: a running ingress still admits its application,
-// by its name alone, to the paths that an application of another repository had under that name. The
-// name is free once that one is decommissioned, which the ingress learns with its next table. When
-// the ingress cannot be read, it may serve the name. A name that only one repository has ever had is
-// not asked for, so an ingress that is out of order holds nothing else up.
-func (e *Engine) nameStillServed(ctx context.Context, row store.PdDeployment, tier store.PdEnvironment) error {
-	if e.PublicIngress == nil {
-		return nil
-	}
-	had, err := store.New(e.Pool).ListRepositoriesDeployedAs(ctx, store.ListRepositoriesDeployedAsParams{
-		ApplicationName: row.ApplicationName, EnvironmentID: &tier.ID, But: row.ID,
-	})
-	if err != nil {
-		return err
-	}
-	if len(had) == 0 {
-		return nil
-	}
-	own, err := e.requestOfRow(ctx, row)
-	if err != nil {
-		return err
-	}
-	ref := peers.RepositoryRef{RepoID: deref(own.RepoID), ProjectID: deref(own.ProjectID), RepoName: deref(own.RepoName)}
-	foreign := map[string]bool{} // by project: whether its last release of this name was another repository's
-	for _, r := range had {
-		other := peers.RepositoryRef{RepoID: deref(r.RepoID), ProjectID: deref(r.ProjectID), RepoName: deref(r.RepoName)}
-		project := e.projectSlug(ctx, other.ProjectID)
-		if _, known := foreign[project]; !known {
-			sameID := ref.RepoID != "" && ref.RepoID == other.RepoID
-			foreign[project] = !sameID && (e.reposDiffer(ctx, other, ref) || project != e.projectSlug(ctx, ref.ProjectID))
-		}
-	}
-	if !slices.Contains(slices.Collect(maps.Values(foreign)), true) {
-		return nil
-	}
-	handed, err := e.PublicIngress.Handed(ctx)
-	if err != nil {
-		return fmt.Errorf("whether the public ingress still serves the earlier application %s of another repository is not known: %w", row.ApplicationName, err)
-	}
-	for _, h := range handed {
-		if h.Application == row.ApplicationName && h.Environment == tier.Name && foreign[h.Project] {
-			return fmt.Errorf("the public ingress still serves the application %s of the project %s, which another repository released, and would take this one for it", row.ApplicationName, h.Project)
-		}
-	}
-	return nil
-}
-
-// settleEndpoints brings the endpoints up to date with what is deployed, and the public
-// ingress with them, without waiting for the next observation.
+// settleEndpoints brings the endpoints up to date with what is deployed, and what the services state
+// with them, without waiting for the next observation.
 func (e *Engine) settleEndpoints(ctx context.Context) {
 	if e.Endpoints != nil {
 		e.Endpoints.Reconcile(ctx)
-	}
-	if e.PublicIngress != nil {
-		e.PublicIngress.CheckRollout(ctx)
 	}
 	e.settleStatements(ctx)
 }

@@ -84,7 +84,8 @@ func RequireWritableSettingKey(key string) (string, error) {
 	}
 	switch key {
 	case EnvPublicEndpointTable, EnvPublicEndpointHost, EnvPublicEndpointPort:
-		// Settings come last, so one would put endpoints into the table that no release declares.
+		// The public ingress still reads the table, so one would grant paths that no release declares. That
+		// one can go once the ingress reads none.
 		return "", BadRequestf("'%s' is written by the deployer itself, from the public endpoints, and cannot be a setting", key)
 	}
 	return key, nil

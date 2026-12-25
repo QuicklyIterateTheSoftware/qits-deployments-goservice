@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -159,11 +160,11 @@ func TestTheTimeInWhichNobodyKnowsIsNotDown(t *testing.T) {
 	b.alarmed(1, 0, 1)
 }
 
-// A path that the ingress does not know yet waits for the ingress's new table, not for its service.
-func TestANewPathHasTheTimeOfATableChange(t *testing.T) {
+// A path that the ingress does not know has no session there, like any other that is down.
+func TestAPathTheIngressDoesNotKnowIsDown(t *testing.T) {
 	b := newBench(t)
 	b.declared = []endpoints.Shown{declares("/join")}
-	b.polls(10 * time.Minute)
+	b.polls(3 * time.Minute)
 	b.alarmed(0, 0, 0)
 	if p := b.path("/join"); p.Difference != apigen.PublicEdgePathDifferenceDown || p.Requests != nil {
 		t.Errorf("%+v", p)
@@ -172,7 +173,7 @@ func TestANewPathHasTheTimeOfATableChange(t *testing.T) {
 	b.alarmed(1, 0, 1)
 }
 
-func TestAPathNobodyDeclaresIsAnAlarmAfterATableChange(t *testing.T) {
+func TestAPathNobodyDeclaresIsAnAlarmAfterADeployment(t *testing.T) {
 	b := newBench(t)
 	refused, why := declares("/closed"), "/closed does not fit"
 	refused.Refused = &why
@@ -265,7 +266,7 @@ func TestTheRateIsOverFiveMinutesOfOneIngress(t *testing.T) {
 	}
 }
 
-// Another application has the path now: until the ingress has its new table, the one before is live.
+// Another application has the path now: until the process of the one before ends, that one is live.
 func TestTwoApplicationsHaveOnePathForATime(t *testing.T) {
 	b := newBench(t)
 	successor := declares("/join")
@@ -277,6 +278,27 @@ func TestTwoApplicationsHaveOnePathForATime(t *testing.T) {
 		a.Paths[1].Application != "successor" || a.Paths[1].Difference != apigen.PublicEdgePathDifferenceDown {
 		t.Errorf("%+v", a.Paths)
 	}
+}
+
+func TestOnlyLivePathsAreLive(t *testing.T) {
+	b := newBench(t)
+	wants := func(known bool, want ...endpoints.LivePath) {
+		t.Helper()
+		if got, is := b.s.Live(); is != known || !slices.Equal(got, want) {
+			t.Fatalf("%v %v, want %v %v", got, is, want, known)
+		}
+	}
+	wants(false) // not asked yet
+	b.paths = []pathStatus{serves("/join", true), serves("/remembered", false)}
+	b.polls(time.Minute)
+	wants(true, endpoints.LivePath{Project: "nodes", Application: "nodes-control", Path: "/join"})
+	for _, b.fails = range []error{errors.New("no route"), errUnsupported} {
+		b.polls(time.Minute)
+		wants(false)
+	}
+	b.fails, b.absent = nil, true
+	b.polls(time.Minute)
+	wants(false)
 }
 
 // The certificate service is down, or the database: the answer says so, and nothing else happens.

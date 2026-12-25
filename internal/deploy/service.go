@@ -975,12 +975,6 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 		fail("FAILED", "["+err.Error()+"; nothing was changed]")
 		return
 	}
-	if err := e.nameStillServed(ctx, row, tier); err != nil {
-		if !e.waitLater(ctx, row, tier, "[waiting until the public ingress has its new table: "+err.Error()+"]") {
-			fail("FAILED", "["+err.Error()+"; nothing was changed]")
-		}
-		return
-	}
 
 	// The rename cutover (qits-4310): everything that can refuse a rename is asked first, while
 	// nothing has been transferred, provisioned, pulled or stopped.
@@ -1142,7 +1136,7 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 
 	// 4. Settings, names and claims, then the TLS certificate fetch.
 	svcSpec := e.specToDeploy(ctx, appName, tier, project, s, variant, commitSha, repoID)
-	if err := e.handPublicEndpoints(ctx, &svcSpec, tier, project, s, version); err != nil {
+	if err := e.handPublicEndpoints(ctx, &svcSpec, tier, project, version); err != nil {
 		fail("FAILED", "[the public endpoints could not be read: "+err.Error()+"; nothing was changed]")
 		return
 	}

@@ -3,13 +3,15 @@ package endpoints
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"qits.wohlben.eu/qits-deployments-goservice/internal/apigen"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 )
 
@@ -37,8 +39,8 @@ type Shown struct {
 	// Open: docker reports the port as published by the application's service. Null for a path, and
 	// when docker did not say.
 	Open *bool `json:"open"`
-	// StillServed: the running public ingress serves the path, although it should not any more. It
-	// ends once the ingress has the new table. Null for a port, and when docker did not say.
+	// StillServed: the path is live at the public ingress, although the application does not have it. It
+	// ends with the process that registered it. Null for a port, and while the ingress cannot be asked.
 	StillServed *bool `json:"stillServed"`
 	// State is undeclared when it is open or served although no deployed release declares it.
 	State apigen.DeclaredEndpointState `json:"state"`
@@ -48,10 +50,6 @@ type Shown struct {
 	Note *string `json:"note"`
 	// DeclaredAt is null for what is open or still served and declared no more.
 	DeclaredAt *time.Time `json:"declaredAt"`
-	// Access is open or key for a path, "" for a port (qits-5197); Issuer: its release declares
-	// `issuer: true`. Only the public ingress's table has them.
-	Access string `json:"-"`
-	Issuer bool   `json:"-"`
 }
 
 // RefusedFile is an application whose last release has an endpoints.yml that is invalid or could not
@@ -66,14 +64,12 @@ type RefusedFile struct {
 // undeclaredID begins the id of a published port that is nobody's endpoint.
 const undeclaredID = "undeclared:"
 
-// HandedPath is one path that a running public ingress serves.
-type HandedPath struct {
-	Environment, Project, Application, Path string
-	Cookies                                 []string
-}
+// LivePath is one path that is live at the public ingress, which knows neither its environment nor its
+// cookies.
+type LivePath struct{ Project, Application, Path string }
 
 // List is every declared endpoint, every refused file, every port that docker reports as published and
-// every path that the running public ingress still serves, whatever is declared.
+// every path that is live at the public ingress, whatever is declared.
 func (s *Service) List(ctx context.Context) (List, error) {
 	out, err := s.declared(ctx)
 	if err != nil {
@@ -83,7 +79,9 @@ func (s *Service) List(ctx context.Context) (List, error) {
 	if err := s.addOpenPorts(ctx, &out); err != nil {
 		return List{}, err
 	}
-	s.addHanded(ctx, &out)
+	if err := s.addLive(ctx, &out); err != nil {
+		return List{}, err
+	}
 	return out, nil
 }
 
@@ -127,14 +125,19 @@ func (s *Service) addOpenPorts(ctx context.Context, out *List) error {
 	return nil
 }
 
-func (s *Service) addHanded(ctx context.Context, out *List) {
-	if s.Handed == nil {
-		return
+// addLive says of each path whether it is live although the application does not have it. Only the
+// platform's environment has public hosts, so what is live is in that one.
+func (s *Service) addLive(ctx context.Context, out *List) error {
+	if s.Live == nil {
+		return nil
 	}
-	handed, ok := s.Handed(ctx)
-	if !ok {
-		s.log().Warn("docker did not say what the public ingress serves, so the endpoints are listed without it")
-		return
+	live, known := s.Live()
+	if !known {
+		return nil // internal/publicedge logs why
+	}
+	env, err := store.New(s.Pool).GetDesignatedEnvironment(ctx)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
 	}
 	still := make([]bool, len(out.Endpoints))
 	for i := range out.Endpoints {
@@ -142,20 +145,27 @@ func (s *Service) addHanded(ctx context.Context, out *List) {
 			out.Endpoints[i].StillServed = &still[i]
 		}
 	}
-	for _, h := range handed {
-		if i := slices.IndexFunc(out.Endpoints[:len(still)], func(e Shown) bool {
-			return e.Kind == apigen.DeclaredEndpointKindHttps.String() && e.EnvironmentName == h.Environment && e.ProjectSlug == h.Project && e.ApplicationName == h.Application &&
-				e.Target == h.Path && slices.Equal(e.Cookies, h.Cookies)
-		}); i >= 0 {
-			still[i] = !out.Endpoints[i].IsServed()
+	for _, l := range live {
+		var same []int // one for each set of cookies
+		served := false
+		for i, e := range out.Endpoints[:len(still)] {
+			if e.Kind == apigen.DeclaredEndpointKindHttps.String() && e.EnvironmentName == env.Name && e.ProjectSlug == l.Project && e.ApplicationName == l.Application && e.Target == l.Path {
+				same, served = append(same, i), served || e.IsServed()
+			}
+		}
+		if len(same) > 0 {
+			for _, i := range same {
+				still[i] = !served
+			}
 			continue
 		}
-		yes, why := true, h.Path+" is no longer declared like this, and still served until the public ingress has its new table"
+		yes, why := true, l.Path+" is still live at the public ingress, although no deployed release declares it: it ends with the process that registered it"
 		out.Endpoints = append(out.Endpoints, Shown{
-			ID: "served:" + h.Project + ":" + h.Path, EnvironmentName: h.Environment, ProjectSlug: h.Project, ApplicationName: h.Application,
-			Kind: apigen.DeclaredEndpointKindHttps.String(), Target: h.Path, Cookies: append([]string{}, h.Cookies...), State: apigen.DeclaredEndpointStateUndeclared, StillServed: &yes, Refused: &why,
+			ID: "served:" + l.Project + ":" + l.Path, EnvironmentName: env.Name, ProjectSlug: l.Project, ApplicationName: l.Application,
+			Kind: apigen.DeclaredEndpointKindHttps.String(), Target: l.Path, Cookies: []string{}, State: apigen.DeclaredEndpointStateUndeclared, StillServed: &yes, Refused: &why,
 		})
 	}
+	return nil
 }
 
 // addNotes says where a refusal is not the whole truth: a path serves everything below it, whatever
@@ -208,10 +218,6 @@ func shownOf(r store.ListEndpointsRow) Shown {
 		ID: r.ID, EnvironmentName: r.EnvironmentName, ProjectSlug: r.ProjectSlug, ApplicationName: r.ApplicationName,
 		Kind: r.Kind, Target: r.Target, Cookies: r.Cookies, Deployed: r.Deployed,
 		State: apigen.DeclaredEndpointStateAllowed, Refused: r.Refused, DeclaredAt: &declaredAt,
-		Issuer: r.Issuer,
-	}
-	if r.Kind == apigen.DeclaredEndpointKindHttps.String() {
-		e.Access = publicclaims.NarrowerAccess(r.Access, publicclaims.AccessOpen)
 	}
 	if r.ContainerPort != nil {
 		port := int(*r.ContainerPort)

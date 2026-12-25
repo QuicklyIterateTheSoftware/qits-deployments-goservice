@@ -56,38 +56,24 @@ func (s *Service) countOldHost(ctx context.Context, claims []claim) oldHostCooki
 }
 
 // overLimit is why c cannot be public beside what is granted already, or "": a browser sends the
-// cookies of all public hosts to each of them, and the ingress is handed one table.
+// cookies of all public hosts to each of them.
 func (s *Service) overLimit(c claim, granted []claim, oldHost oldHostCookies) string {
-	if c.Kind != apigen.DeclaredEndpointKindHttps.String() {
+	if c.Kind != apigen.DeclaredEndpointKindHttps.String() || len(c.Cookies) == 0 {
 		return ""
 	}
-	var beside []Shown
 	n := oldHost[c.environmentID].n + len(c.Cookies)
 	for _, g := range granted {
 		if g.Kind == apigen.DeclaredEndpointKindHttps.String() && g.environmentID == c.environmentID {
 			n += len(g.Cookies)
-			beside = append(beside, g.shown())
 		}
 	}
-	if len(c.Cookies) > 0 {
-		if err := oldHost[c.environmentID].err; err != nil {
-			return fmt.Sprintf("%s is not public yet: the cookie names of the old public host could not be counted, and are counted again: %s", c.Target, err)
-		}
-		if n > publicclaims.MaxCookiesTotal {
-			return fmt.Sprintf("public cookies over the limit: with %s the old public host and the new ones would have %d cookie names together, at most %d", c.Target, n, publicclaims.MaxCookiesTotal)
-		}
+	if err := oldHost[c.environmentID].err; err != nil {
+		return fmt.Sprintf("%s is not public yet: the cookie names of the old public host could not be counted, and are counted again: %s", c.Target, err)
 	}
-	if s.CheckTable != nil {
-		if err := s.CheckTable(append(beside, c.shown())); err != nil {
-			return fmt.Sprintf("%s does not fit: %s", c.Target, err)
-		}
+	if n > publicclaims.MaxCookiesTotal {
+		return fmt.Sprintf("public cookies over the limit: with %s the old public host and the new ones would have %d cookie names together, at most %d", c.Target, n, publicclaims.MaxCookiesTotal)
 	}
 	return ""
-}
-
-func (c claim) shown() Shown {
-	return Shown{EnvironmentName: c.environment, ProjectSlug: c.project, ApplicationName: c.application, Kind: c.Kind, Target: c.Target, Cookies: c.Cookies,
-		Access: c.AccessOf(), Issuer: c.Issuer}
 }
 
 // ServedCookies counts the cookie names of an environment's public paths, for the limit that
