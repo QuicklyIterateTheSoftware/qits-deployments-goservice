@@ -483,35 +483,45 @@ type ReleaseClient struct {
 	HTTP    *http.Client
 }
 
-// get reads a release request into answer; false when qits-release answers 404.
-func (c *ReleaseClient) get(ctx context.Context, repoID, qualifiedID string, answer any) (bool, error) {
+// get asks for a release request and answers the status and the body.
+func (c *ReleaseClient) get(ctx context.Context, repoID, qualifiedID string) (int, []byte, error) {
 	client := c.HTTP
 	if client == nil {
 		client = &http.Client{Timeout: 5 * time.Second}
 	}
 	tok, err := mintBearer(ctx, c.Tokens)
 	if err != nil {
-		return false, err
+		return 0, nil, err
 	}
 	target := strings.TrimRight(c.BaseURL, "/") + "/repositories/" + url.PathEscape(repoID) + "/release-requests/" + url.PathEscape(qualifiedID)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
-		return false, err
+		return 0, nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+tok)
 	req.Header.Set("Accept", "application/json")
 	resp, err := client.Do(req)
 	if err != nil {
-		return false, err
+		return 0, nil, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNotFound {
+	body, err := io.ReadAll(resp.Body)
+	return resp.StatusCode, body, err
+}
+
+// read reads a release request into answer; false when qits-release answers 404.
+func (c *ReleaseClient) read(ctx context.Context, repoID, qualifiedID string, answer any) (bool, error) {
+	status, body, err := c.get(ctx, repoID, qualifiedID)
+	if err != nil {
+		return false, err
+	}
+	if status == http.StatusNotFound {
 		return false, nil
 	}
-	if resp.StatusCode != http.StatusOK {
-		return false, fmt.Errorf("qits-release answered %d", resp.StatusCode)
+	if status != http.StatusOK {
+		return false, fmt.Errorf("qits-release answered %d", status)
 	}
-	return true, json.NewDecoder(resp.Body).Decode(answer)
+	return true, json.Unmarshal(body, answer)
 }
 
 // GetReleaseRequest calls GET /release/api/repositories/{repoId}/release-requests/{qualifiedId}.
@@ -525,7 +535,7 @@ func (c *ReleaseClient) GetReleaseRequest(ctx context.Context, repoID, qualified
 			} `json:"sources"`
 		} `json:"request"`
 	}
-	if found, err := c.get(ctx, repoID, qualifiedID, &payload); err != nil || !found {
+	if found, err := c.read(ctx, repoID, qualifiedID, &payload); err != nil || !found {
 		return HeldReleaseRequest{}, false, err
 	}
 	workItem := ""
@@ -549,7 +559,7 @@ func (c *ReleaseClient) Automatic(ctx context.Context, repoID, qualifiedID strin
 			Automatic *bool `json:"automatic"`
 		} `json:"request"`
 	}
-	if found, err := c.get(ctx, repoID, qualifiedID, &payload); err != nil || !found {
+	if found, err := c.read(ctx, repoID, qualifiedID, &payload); err != nil || !found {
 		return false, false, err
 	}
 	if payload.Request.Automatic == nil {

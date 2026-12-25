@@ -17,7 +17,7 @@ func clearEnv(t *testing.T) {
 		t.Setenv(k, "")
 	}
 	for _, tail := range []string{
-		"GIT_HOST_URL", "EGRESS_URL", "PROJECTS_URL", "RELEASE_URL", "CERTIFICATES_URL", "ARTIFACTS_URL",
+		"GIT_HOST_URL", "EGRESS_URL", "PROJECTS_URL", "RELEASE_URL", "TOGGLES_URL", "CERTIFICATES_URL", "ARTIFACTS_URL",
 		"DB_RETRY_DEADLINE", "OBSERVE_INTERVAL_SECONDS", "OWED_RELEASE_SWEEP_SECONDS",
 		"HOLD_ISSUE_SWEEP_SECONDS", "CONTAINER_RUNTIME", "REGISTRY_AUTH",
 		"POSTGRES_ADMIN_USERNAME", "POSTGRES_ADMIN_PASSWORD", "DATABASE_DROP_HOLD", "DATABASE_DROP_SWEEP_SECONDS",
@@ -55,7 +55,7 @@ func TestDefaultsWithoutAnEnvironment(t *testing.T) {
 		t.Errorf("runtime defaults: %+v", cfg)
 	}
 	// No domain, no explicit URL: no peer URL is invented.
-	if cfg.GithostURL != "" || cfg.EgressURL != "" || cfg.ProjectsURL != "" || cfg.ReleaseURL != "" ||
+	if cfg.GithostURL != "" || cfg.EgressURL != "" || cfg.ProjectsURL != "" || cfg.ReleaseURL != "" || cfg.TogglesURL != "" ||
 		cfg.CertificatesURL != "" || cfg.ArtifactsURL != "" {
 		t.Errorf("urls without a domain: %+v", cfg)
 	}
@@ -71,6 +71,7 @@ func TestPeerURLsFollowTheDomain(t *testing.T) {
 		"egress":       {cfg.EgressURL, "https://egress.qits.example.test/egress/api"},
 		"projects":     {cfg.ProjectsURL, "https://projects.qits.example.test/projects/api"},
 		"release":      {cfg.ReleaseURL, "https://release.qits.example.test/release/api"},
+		"toggles":      {cfg.TogglesURL, "https://toggles.qits.example.test"},
 		"certificates": {cfg.CertificatesURL, "https://certificates.qits.example.test/certificates/api/public-certificate"},
 		"artifacts":    {cfg.ArtifactsURL, "https://registry.qits.example.test"},
 	}

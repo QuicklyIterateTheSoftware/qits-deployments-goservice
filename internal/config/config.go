@@ -21,6 +21,7 @@ type Config struct {
 	EgressURL         string
 	ProjectsURL       string
 	ReleaseURL        string
+	TogglesURL        string // an origin, without a path
 	CertificatesURL   string
 	ArtifactsURL      string
 	ObserveInterval   time.Duration
@@ -60,6 +61,7 @@ func Load() (Config, error) {
 	egressURL := envOrDomain("QITS_DEPLOYMENTS_EGRESS_URL", "QITS_PLATFORM_DEPLOYMENTS_EGRESS_URL", domain, "egress", "/egress/api")
 	projectsURL := envOrDomain("QITS_DEPLOYMENTS_PROJECTS_URL", "QITS_PLATFORM_DEPLOYMENTS_PROJECTS_URL", domain, "projects", "/projects/api")
 	releaseURL := envOrDomain("QITS_DEPLOYMENTS_RELEASE_URL", "QITS_PLATFORM_DEPLOYMENTS_RELEASE_URL", domain, "release", "/release/api")
+	togglesURL := envOrDomain("QITS_DEPLOYMENTS_TOGGLES_URL", "QITS_PLATFORM_DEPLOYMENTS_TOGGLES_URL", domain, "toggles", "")
 	certsURL := envOrDomain("QITS_DEPLOYMENTS_CERTIFICATES_URL", "QITS_PLATFORM_DEPLOYMENTS_CERTIFICATES_URL", domain, "certificates", "/certificates/api/public-certificate")
 	artifactsURL := strings.TrimSpace(os.Getenv("QITS_DEPLOYMENTS_ARTIFACTS_URL"))
 	if artifactsURL == "" {
@@ -95,6 +97,7 @@ func Load() (Config, error) {
 		EgressURL:                 strings.TrimRight(egressURL, "/"),
 		ProjectsURL:               strings.TrimRight(projectsURL, "/"),
 		ReleaseURL:                strings.TrimRight(releaseURL, "/"),
+		TogglesURL:                strings.TrimRight(togglesURL, "/"),
 		CertificatesURL:           strings.TrimRight(certsURL, "/"),
 		ArtifactsURL:              strings.TrimRight(artifactsURL, "/"),
 		ObserveInterval:           secondsEnv("QITS_DEPLOYMENTS_OBSERVE_INTERVAL_SECONDS", "QITS_PLATFORM_DEPLOYMENTS_OBSERVE_INTERVAL_SECONDS", 30),
