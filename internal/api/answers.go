@@ -1,6 +1,8 @@
 package api
 
 import (
+	"cmp"
+
 	"qits.wohlben.eu/qits-deployments-goservice/internal/apigen"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/deploy"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/egress"
@@ -126,10 +128,23 @@ func egressTableOf(t egress.ShownTable) apigen.EgressGrantTableDto {
 	return apigen.EgressGrantTableDto{Version: t.Version, Routes: routes, Refused: refused, RefusedText: t.RefusedText}
 }
 
-func claimTableOf(t publicclaims.ClaimTableDTO) apigen.PublicClaimTableDto {
-	claims, _ := each(t.Claims, func(c publicclaims.GrantedClaim) (apigen.Claim, error) { return apigen.Claim(c), nil })
+func claimTableOf(t publicclaims.ClaimTableDTO) (apigen.PublicClaimTableDto, error) {
+	claims, err := each(t.Claims, func(c publicclaims.GrantedClaim) (apigen.Claim, error) {
+		access, err := apigen.ParseClaimAccess(cmp.Or(c.Access, publicclaims.AccessOpen))
+		return apigen.Claim{
+			Principal: c.Principal, Application: c.Application, Environment: c.Environment, DeployedVersion: c.DeployedVersion,
+			Prefix: c.Prefix, Cookies: c.Cookies, Access: access,
+		}, err
+	})
+	if err != nil {
+		return apigen.PublicClaimTableDto{}, err
+	}
 	refused, _ := each(t.Refused, func(r publicclaims.RefusedClaim) (apigen.Refused1, error) { return apigen.Refused1(r), nil })
-	return apigen.PublicClaimTableDto{Version: t.Version, Claims: claims, Refused: refused}
+	issuers := t.Issuers
+	if issuers == nil {
+		issuers = []string{}
+	}
+	return apigen.PublicClaimTableDto{Version: t.Version, Claims: claims, Refused: refused, Issuers: issuers}, nil
 }
 
 func endpointOf(e endpoints.Shown) (none apigen.DeclaredEndpoint, _ error) {

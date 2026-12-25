@@ -299,6 +299,48 @@ type Bridged struct {
 	Networks []string `json:"networks"`
 }
 
+// ClaimAccess: open: qits-public forwards any request on the prefix. key: only one that
+// carries a valid download key (qits-5197). The `access` of the claim in public.yml, open
+// when it says none
+type ClaimAccess struct{ isClaimAccess string }
+
+// The values of ClaimAccess. There are no others: the zero ClaimAccess is no value, and is not written.
+var (
+	ClaimAccessOpen = ClaimAccess{"open"}
+	ClaimAccessKey  = ClaimAccess{"key"}
+)
+
+// ParseClaimAccess is the ClaimAccess that s names, or an *apicall.EnumError.
+func ParseClaimAccess(s string) (ClaimAccess, error) {
+	switch s {
+	case "open":
+		return ClaimAccessOpen, nil
+	case "key":
+		return ClaimAccessKey, nil
+	}
+	return ClaimAccess{}, &apicall.EnumError{Enum: "ClaimAccess", Value: s}
+}
+
+// String is the value as the document writes it, "" for the zero ClaimAccess.
+func (e ClaimAccess) String() string { return e.isClaimAccess }
+
+// IsZero reports whether e is no value.
+func (e ClaimAccess) IsZero() bool { return e == ClaimAccess{} }
+
+// MarshalText refuses the zero ClaimAccess.
+func (e ClaimAccess) MarshalText() ([]byte, error) {
+	if e.IsZero() {
+		return nil, &apicall.EnumError{Enum: "ClaimAccess"}
+	}
+	return []byte(e.isClaimAccess), nil
+}
+
+// UnmarshalText refuses a value the document lacks.
+func (e *ClaimAccess) UnmarshalText(text []byte) (err error) {
+	*e, err = ParseClaimAccess(string(text))
+	return err
+}
+
 // Claim is the document's schema.
 type Claim struct {
 	Principal       string   `json:"principal"`
@@ -307,6 +349,9 @@ type Claim struct {
 	DeployedVersion *string  `json:"deployedVersion"`
 	Prefix          string   `json:"prefix"`
 	Cookies         []string `json:"cookies,omitempty"`
+	// open: qits-public forwards any request on the prefix. key: only one that carries a valid
+	// download key (qits-5197). The `access` of the claim in public.yml, open when it says none
+	Access ClaimAccess `json:"access"`
 }
 
 // CreateEnvironmentRequest is the document's schema.
@@ -859,6 +904,9 @@ type PublicClaimTableDto struct {
 	Version int64      `json:"version"`
 	Claims  []Claim    `json:"claims"`
 	Refused []Refused1 `json:"refused"`
+	// The principals whose granted claims come from a public.yml with `issuer: true`, sorted.
+	// qits-public takes their download-key lines and nobody else's
+	Issuers []string `json:"issuers"`
 }
 
 // PurgeOutcome is the document's schema.

@@ -198,7 +198,7 @@ func TestACookieNameTheHostRefusesRefusesTheFile(t *testing.T) {
 		{"version: 1\nclaims:\n  - prefix: /a\n    cookies: [sid, sid]\n", `duplicate cookie name "sid" on "/a"`},
 		{"version: 1\nclaims:\n  - prefix: /a\n    cookies: sid\n", ":4: `cookies` must be a flow list"},
 		{"version: 1\nclaims:\n  - prefix: /a\n    cookies: [a]\n    cookies: [b]\n", ":5: duplicate `cookies` on claim \"/a\""},
-		{"version: 1\nclaims:\n  - prefix: /a\n    path: /b\n", ":4: unknown claim key \"path\" (only `prefix` and `cookies` allowed)"},
+		{"version: 1\nclaims:\n  - prefix: /a\n    path: /b\n", ":4: unknown claim key \"path\" (only `prefix`, `cookies` and `access` allowed)"},
 	} {
 		if msg := refusal(t, c.yaml); !strings.Contains(msg, c.want) {
 			t.Errorf("refusal %q does not contain %q", msg, c.want)
@@ -220,5 +220,48 @@ func TestStripCommentAndUnquote(t *testing.T) {
 		if got := unquote(in); got != want {
 			t.Errorf("unquote(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// qits-5197: a claim says `access: open | key`, open when it says none, and the file `issuer:`.
+func TestAClaimMayDeclareItsAccessAndTheFileThatItIssues(t *testing.T) {
+	d, err := ParseDeclaration("version: 1\nissuer: true\nclaims:\n  - prefix: /join\n    access: open\n"+
+		"  - prefix: /join/sh\n    access: key\n  - prefix: /join/nodes-agent\n    cookies: [s]\n    access: \"key\"\n  - prefix: /b\n", "p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Declaration{Issuer: true, Claims: []DeclaredClaim{
+		{Prefix: "/join", Issuer: true},
+		{Prefix: "/join/sh", Access: AccessKey, Issuer: true},
+		{Prefix: "/join/nodes-agent", Cookies: []string{"s"}, Access: AccessKey, Issuer: true},
+		{Prefix: "/b", Issuer: true},
+	}}
+	if !reflect.DeepEqual(d, want) {
+		t.Fatalf("got %+v, want %+v", d, want)
+	}
+	for _, issuer := range []string{"", "issuer: false\n"} {
+		d, err := ParseDeclaration("version: 1\n"+issuer+"claims:\n  - prefix: /a\n", "p")
+		if err != nil || d.Issuer || !reflect.DeepEqual(d.Claims, []DeclaredClaim{{Prefix: "/a"}}) {
+			t.Fatalf("%q: %+v %v", issuer, d, err)
+		}
+	}
+}
+
+func TestAnAccessOrIssuerThatIsNotKnownRefusesTheFile(t *testing.T) {
+	for _, c := range []struct{ yaml, want string }{
+		{"version: 1\nclaims:\n  - prefix: /a\n    access: closed\n", ":4: `access` of claim \"/a\" must be open or key, not \"closed\""},
+		{"version: 1\nclaims:\n  - prefix: /a\n    access: Key\n", "must be open or key"},
+		{"version: 1\nclaims:\n  - prefix: /a\n    access:\n", "must be open or key"},
+		{"version: 1\nclaims:\n  - prefix: /a\n    access: key\n    access: open\n", ":5: duplicate `access` on claim \"/a\""},
+		{"version: 1\nissuer: yes\nclaims: []\n", ":2: `issuer` must be true or false, not \"yes\""},
+		{"version: 1\nissuer: true\nissuer: true\nclaims: []\n", ":3: duplicate `issuer`"},
+		{"version: 1\nclaims:\n  - prefix: /a\n    issuer: true\n", ":4: unknown claim key \"issuer\""},
+	} {
+		if msg := refusal(t, c.yaml); !strings.Contains(msg, c.want) {
+			t.Errorf("refusal %q does not contain %q", msg, c.want)
+		}
+	}
+	if prob := ValidateClaims([]DeclaredClaim{{Prefix: "/a", Access: "closed"}}); !strings.Contains(prob, `invalid access "closed"`) {
+		t.Fatalf("validated %q", prob)
 	}
 }

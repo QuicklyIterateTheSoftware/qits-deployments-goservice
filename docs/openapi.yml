@@ -2778,7 +2778,7 @@ components:
             type: string
     Claim:
       type: object
-      required: [principal, application, environment, deployedVersion, prefix]
+      required: [principal, application, environment, deployedVersion, prefix, access]
       properties:
         principal:
           type: string
@@ -2794,6 +2794,11 @@ components:
           type: array
           items:
             type: string
+        access:
+          type: string
+          enum: [open, key]
+          description: "open: qits-public forwards any request on the prefix. key: only one that carries\
+            \ a valid download key (qits-5197). The `access` of the claim in public.yml, open when it says none"
     CreateEnvironmentRequest:
       type: object
       required: [name]
@@ -3468,7 +3473,7 @@ components:
           type: [string, "null"]
     PublicClaimTableDto:
       type: object
-      required: [version, claims, refused]
+      required: [version, claims, refused, issuers]
       properties:
         version:
           type: integer
@@ -3481,6 +3486,12 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/Refused1"
+        issuers:
+          type: array
+          description: "The principals whose granted claims come from a public.yml with `issuer: true`,\
+            \ sorted. qits-public takes their download-key lines and nobody else's"
+          items:
+            type: string
     PurgeOutcome:
       type: string
       enum:

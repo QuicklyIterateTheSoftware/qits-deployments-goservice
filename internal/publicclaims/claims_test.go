@@ -322,26 +322,27 @@ func TestTheTableIsWrittenInTheFormQitsPublicParses(t *testing.T) {
 	want := `{"version":12,"claims":[` +
 		`{"principal":"application:qits-onboarding-service",` +
 		`"application":"qits-onboarding-service","environment":"dev",` +
-		`"deployedVersion":"2026.1210.101500","prefix":"/onboarding/api/ping"},` +
+		`"deployedVersion":"2026.1210.101500","prefix":"/onboarding/api/ping","access":"open"},` +
 		`{"principal":"application:qits-onboarding-service",` +
 		`"application":"qits-onboarding-service","environment":"dev",` +
 		`"deployedVersion":"2026.1210.101500","prefix":"/onboarding/api/redeem",` +
-		`"cookies":["state","sid"]}` +
-		`],"refused":[]}`
+		`"cookies":["state","sid"],"access":"open"}` +
+		`],"refused":[],"issuers":[]}`
 	if string(body) != want {
 		t.Fatalf("body\n%s\nwant\n%s", body, want)
 	}
 }
 
-// PublicClaimTablesTest.aTableWithoutCookiesKeepsItsBytesAndDigest
+// PublicClaimTablesTest.aTableWithoutCookiesKeepsItsBytesAndDigest; since qits-5197 every claim
+// has its access, and the table its issuers.
 func TestATableWithoutCookiesKeepsItsBytesAndHash(t *testing.T) {
 	claims := `[{"principal":"application:qits-docs","application":"qits-docs","environment":"dev",` +
-		`"deployedVersion":"2026.1208.1","prefix":"/docs"}]`
-	before := `{"version":7,"claims":` + claims + `,"refused":[]}`
+		`"deployedVersion":"2026.1208.1","prefix":"/docs","access":"open"}]`
+	before := `{"version":7,"claims":` + claims + `,"refused":[],"issuers":[]}`
 	table := ClaimTableDTO{Version: 7, Claims: []GrantedClaim{{
 		Principal: "application:qits-docs", Application: strPtr("qits-docs"), Environment: strPtr("dev"),
-		DeployedVersion: strPtr("2026.1208.1"), Prefix: "/docs",
-	}}, Refused: []RefusedClaim{}}
+		DeployedVersion: strPtr("2026.1208.1"), Prefix: "/docs", Access: AccessOpen,
+	}}, Refused: []RefusedClaim{}, Issuers: []string{}}
 	body, _ := json.Marshal(table)
 	if string(body) != before {
 		t.Fatalf("body %s", body)
@@ -372,6 +373,10 @@ func TestTheDigestCoversWhatQitsPublicDecidesByAndNothingElse(t *testing.T) {
 		"a renamed application": {func(d *ClaimTableDTO) { d.Claims[0].Principal = "application:b" }, true},
 		"a cookie":              {func(d *ClaimTableDTO) { d.Claims[0].Cookies = []string{"x", "z"} }, true},
 		"a removed claim":       {func(d *ClaimTableDTO) { d.Claims = nil }, true},
+		"an open access":        {func(d *ClaimTableDTO) { d.Claims[0].Access = AccessOpen }, false},
+		"no issuers":            {func(d *ClaimTableDTO) { d.Issuers = []string{} }, false},
+		"a key access":          {func(d *ClaimTableDTO) { d.Claims[0].Access = AccessKey }, true},
+		"an issuer":             {func(d *ClaimTableDTO) { d.Issuers = []string{"application:a"} }, true},
 	} {
 		d := table()
 		c.change(&d)
@@ -1085,4 +1090,111 @@ func TestAGoneDatabaseIsAnErrorOrNoAnswer(t *testing.T) {
 		t.Fatal("ReleasePublishOwners answered without a database")
 	}
 	svc.CheckRollout(f.ctx)
+}
+
+// The digest of a table that has only open claims and no issuer is the one from before qits-5197, so
+// that the deployer that brings access restarts no qits-public.
+func TestTheDigestOfAnOpenTableIsTheOneFromBeforeAccess(t *testing.T) {
+	table := ClaimTableDTO{Version: 7, Claims: []GrantedClaim{
+		{Principal: "application:a", Application: strPtr("a"), Prefix: "/a", Cookies: []string{"y", "x"}, Access: AccessOpen},
+		{Principal: "application:a", Prefix: "/a/b"},
+	}, Issuers: []string{}}
+	if got := Digest(table); got != "894698e116076244b1036b511e59c53c2ea08730e101c0067bc7b553ede0b984" {
+		t.Fatalf("digest %s", got)
+	}
+}
+
+// qits-5197: the stored list keeps the shapes from before, a prefix and {prefix, cookies}, and
+// writes access and issuer only when they are not the default.
+func TestAStoredDeclarationKeepsItsAccessAndIssuer(t *testing.T) {
+	claims := []DeclaredClaim{
+		{Prefix: "/a"},
+		{Prefix: "/b", Cookies: []string{"x"}},
+		{Prefix: "/b/k", Access: AccessKey},
+		{Prefix: "/c", Issuer: true},
+	}
+	stored := string(encodeStoredClaims(claims))
+	if stored != `["/a",{"prefix":"/b","cookies":["x"]},{"prefix":"/b/k","access":"key"},{"prefix":"/c","issuer":true}]` {
+		t.Fatalf("stored form %s", stored)
+	}
+	if got := decodeStoredClaims([]byte(stored)); !reflect.DeepEqual(got, claims) {
+		t.Fatalf("round trip %+v", got)
+	}
+	// open written out reads as the default; another access is kept for ValidateClaims to refuse.
+	got := decodeStoredClaims([]byte(`[{"prefix":"/a","access":"open"},{"prefix":"/b","access":"shut"}]`))
+	if !reflect.DeepEqual(got, []DeclaredClaim{{Prefix: "/a"}, {Prefix: "/b", Access: "shut"}}) {
+		t.Fatalf("decoded %+v", got)
+	}
+}
+
+func TestTheTableHasTheAccessOfEachClaimAndItsIssuers(t *testing.T) {
+	f := newFixture(t)
+	dev, prod := f.env("dev"), f.env("prod")
+	// One application with nested prefixes of another access: the entry takes the longest.
+	f.declare("nodes", "1",
+		DeclaredClaim{Prefix: "/join", Issuer: true},
+		DeclaredClaim{Prefix: "/join/sh", Access: AccessKey, Issuer: true},
+		DeclaredClaim{Prefix: "/join/nodes-agent", Access: AccessKey, Issuer: true})
+	f.declare("nodes", "0", DeclaredClaim{Prefix: "/join"})
+	f.declare("docs", "1", DeclaredClaim{Prefix: "/docs", Access: AccessKey})
+	f.deploy("nodes", "1", dev, "ACTIVE")
+	f.deploy("docs", "1", dev, "ACTIVE")
+	f.deploy("nodes", "0", prod, "ACTIVE")
+
+	full := f.current()
+	if len(full.Refused) != 0 || !reflect.DeepEqual(full.Issuers, []string{"application:nodes"}) {
+		t.Fatalf("refused %+v, issuers %v", full.Refused, full.Issuers)
+	}
+	table := ForEnvironment(full, "dev")
+	table.Version = 1
+	for i := range table.Claims {
+		table.Claims[i].Application, table.Claims[i].Environment, table.Claims[i].DeployedVersion = nil, nil, nil
+	}
+	body, _ := json.Marshal(table)
+	want := `{"version":1,"claims":[` +
+		`{"principal":"application:docs","application":null,"environment":null,"deployedVersion":null,"prefix":"/docs","access":"key"},` +
+		`{"principal":"application:nodes","application":null,"environment":null,"deployedVersion":null,"prefix":"/join","access":"open"},` +
+		`{"principal":"application:nodes","application":null,"environment":null,"deployedVersion":null,"prefix":"/join/nodes-agent","access":"key"},` +
+		`{"principal":"application:nodes","application":null,"environment":null,"deployedVersion":null,"prefix":"/join/sh","access":"key"}` +
+		`],"refused":[],"issuers":["application:nodes"]}`
+	if string(body) != want {
+		t.Fatalf("body\n%s\nwant\n%s", body, want)
+	}
+	// In prod the release of nodes is no issuer.
+	if p := ForEnvironment(full, "prod"); len(p.Claims) != 1 || len(p.Issuers) != 0 || p.Claims[0].Access != AccessOpen {
+		t.Fatalf("prod %+v", p)
+	}
+	// The table served from the stored one says the same.
+	if again := ForEnvironment(f.current(), "dev"); !reflect.DeepEqual(again.Issuers, []string{"application:nodes"}) || again.Version != full.Version {
+		t.Fatalf("again %+v", again)
+	}
+}
+
+// Two deployed versions of one application that claim the same prefix give the narrower access.
+func TestTwoVersionsOfOnePrefixGiveTheNarrowerAccess(t *testing.T) {
+	f := newFixture(t)
+	dev := f.env("dev")
+	f.declare("a", "1", DeclaredClaim{Prefix: "/a"})
+	f.declare("a", "2", DeclaredClaim{Prefix: "/a", Access: AccessKey, Issuer: true})
+	f.deploy("a", "1", dev, "ACTIVE")
+	f.deploy("a", "2", dev, "STARTING")
+	table := ForEnvironment(f.current(), "dev")
+	if len(table.Claims) != 1 || table.Claims[0].Access != AccessKey || !reflect.DeepEqual(table.Issuers, []string{"application:a"}) {
+		t.Fatalf("table %+v", table)
+	}
+}
+
+func TestRecordStoresTheAccessAndTheIssuerOfTheFile(t *testing.T) {
+	f := newFixture(t)
+	bs := &blobServer{reply: func(string) (int, string) {
+		return 200, "version: 1\nissuer: true\nclaims:\n  - prefix: /join\n  - prefix: /join/sh\n    access: key\n"
+	}}
+	f.svc.GitHost = bs.start(t)
+	f.svc.Record(f.ctx, peers.RepositoryRef{RepoID: "repo-1"}, "nodes", "1", "")
+	d := f.declaration("nodes@1")
+	if d.Refused != nil || !reflect.DeepEqual(decodeStoredClaims(d.Claims), []DeclaredClaim{
+		{Prefix: "/join", Issuer: true}, {Prefix: "/join/sh", Access: AccessKey, Issuer: true},
+	}) {
+		t.Fatalf("stored %s refused %v", d.Claims, d.Refused)
+	}
 }
