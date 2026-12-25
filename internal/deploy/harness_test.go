@@ -44,6 +44,7 @@ import (
 	"qits.wohlben.eu/qits-integrations-golib/httpx"
 	"qits.wohlben.eu/qits-integrations-golib/ids"
 	"qits.wohlben.eu/qits-integrations-golib/pgtest"
+	"qits.wohlben.eu/qits-integrations-golib/toggles"
 )
 
 const specPath = ".config/qits/deployments.yml"
@@ -388,6 +389,7 @@ type harness struct {
 	events   *eventsRecorder
 	projects *peerServer
 	release  *peerServer
+	toggles  *peerServer
 	artifact *peerServer
 	certSrv  *peerServer
 	pg       *fakePg
@@ -416,6 +418,7 @@ func newHarness(t *testing.T) *harness {
 	h.events = newEventsRecorder(t)
 	h.projects = newPeerServer(t)
 	h.release = newPeerServer(t)
+	h.toggles = newPeerServer(t)
 	h.artifact = newPeerServer(t)
 	h.certSrv = newPeerServer(t)
 	h.pg = &fakePg{}
@@ -433,6 +436,13 @@ func newHarness(t *testing.T) *harness {
 		t.Fatal(err)
 	}
 	gitClient := &peers.GitHostClient{BaseURL: h.git.URL, Tokens: staticTokens{}, Log: discardLog}
+
+	toggleClient, err := toggles.New(toggles.Options{
+		URL: h.toggles.URL, Tokens: staticTokens{}, HTTP: httpx.NewClient(nil), CacheFor: -1, AllowedHosts: []string{h.toggles.URL}, // as main.go
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	h.e = NewEngine(&Engine{
 		Pool:           h.pool,
@@ -452,6 +462,7 @@ func newHarness(t *testing.T) *harness {
 		Artifacts:      &peers.ArtifactsClient{BaseURL: h.artifact.URL, Tokens: staticTokens{}},
 		Projects:       &peers.ProjectsClient{BaseURL: h.projects.URL + "/projects/api", Tokens: staticTokens{}},
 		Release:        &peers.ReleaseClient{BaseURL: h.release.URL + "/release/api", Tokens: staticTokens{}},
+		Toggles:        &peers.Toggles{Client: toggleClient},
 		PlatformDomain: "wohlben.eu",
 		Log:            discardLog,
 	})

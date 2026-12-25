@@ -104,6 +104,8 @@ type DeploymentRequestDTO struct {
 	ApprovedAt                *time.Time `json:"approvedAt"`
 	DeclinedBy                *string    `json:"declinedBy"`
 	DeclinedAt                *time.Time `json:"declinedAt"`
+	// AutoResolve is what the request waits for, or nil.
+	AutoResolve *AutoResolveDTO `json:"autoResolve"`
 }
 
 // DeploymentRequestDetailResponse is returned by GET /approve /decline.
@@ -168,8 +170,10 @@ type Engine struct {
 	// ProjectSlugs when nil.
 	ProjectDirectory *projects.Directory
 	Release          *peers.ReleaseClient
-	PlatformDomain   string
-	ImageRepository  string
+	// Toggles reads the toggles that held deployments wait for; without it none can be read.
+	Toggles         ToggleReader
+	PlatformDomain  string
+	ImageRepository string
 	// PullRetryDelays are the waits between the attempts of an image pull that failed with an
 	// error (Java qits.deployments.pull-retry-delays, qits-3261): three waits, four attempts. A
 	// missing image and a refused credential are answers and are not retried. Nil pulls once.
@@ -184,6 +188,8 @@ type Engine struct {
 	Tips       *ReleaseTips
 	Observer   *Observer
 	HoldIssues *HoldIssues
+	// AutoResolve starts held deployments whose criterion is met.
+	AutoResolve *AutoResolver
 
 	instanceID string
 	workCh     chan func(context.Context)
@@ -242,6 +248,9 @@ func NewEngine(e *Engine) *Engine {
 	if e.HoldIssues == nil {
 		e.HoldIssues = &HoldIssues{Engine: e}
 	}
+	if e.AutoResolve == nil {
+		e.AutoResolve = &AutoResolver{Engine: e}
+	}
 	return e
 }
 
@@ -254,6 +263,8 @@ func (e *Engine) log() *slog.Logger {
 
 // Run starts the single serial deploy worker and background tickers until ctx is cancelled.
 func (e *Engine) Run(ctx context.Context) {
+	e.AutoResolve.holdBack()
+
 	// Worker goroutine.
 	go func() {
 		defer close(e.workerDone)
@@ -274,6 +285,9 @@ func (e *Engine) Run(ctx context.Context) {
 	// Startup sweeps.
 	e.Enqueue(func(wctx context.Context) {
 		left := e.sweepInFlight(wctx)
+		// Not before: the sweep lists what is QUEUED to deploy it again, so a deployment that a
+		// criterion had queued until then would be deployed twice. Nor after the rest, which is slow.
+		e.AutoResolve.begin(wctx)
 		e.SweepHeldSpecReads(wctx)
 		if e.Resources != nil {
 			e.Resources.BootRegister(wctx)
@@ -1732,6 +1746,10 @@ func (e *Engine) ListRequests(ctx context.Context, envID, appName, projectID, re
 	if err != nil {
 		return nil, err
 	}
+	criteria, err := criteriaOf(ctx, q, rows...)
+	if err != nil {
+		return nil, err
+	}
 	completedCount := 0
 	for _, r := range rows {
 		var st *string
@@ -1750,7 +1768,9 @@ func (e *Engine) ListRequests(ctx context.Context, envID, appName, projectID, re
 				completedCount++
 			}
 		}
-		out = append(out, e.named(ctx, toRequestDTO(r, st), names))
+		dto := e.named(ctx, toRequestDTO(r, st), names)
+		dto.AutoResolve = autoResolveOf(r, criteria)
+		out = append(out, dto)
 	}
 	return out, nil
 }
@@ -1854,10 +1874,13 @@ func (e *Engine) GetRequest(ctx context.Context, id string) (DeploymentRequestDe
 	}
 	// Without the names the answer is right too, and an approval must go on.
 	names, _ := requestNamesOf(ctx, q, r)
-	return DeploymentRequestDetailResponse{
-		DeploymentRequest: e.named(ctx, toRequestDTO(r, depStatus), names),
-		Deployment:        depDTO,
-	}, nil
+	dto := e.named(ctx, toRequestDTO(r, depStatus), names)
+	criteria, err := criteriaOf(ctx, q, r)
+	if err != nil {
+		e.log().Warn("could not read what a deployment request waits for", "request", id, "error", err)
+	}
+	dto.AutoResolve = autoResolveOf(r, criteria)
+	return DeploymentRequestDetailResponse{DeploymentRequest: dto, Deployment: depDTO}, nil
 }
 
 // ApproveRequest implements POST /deployments/api/deployment-requests/{id}/approve.
@@ -1865,36 +1888,73 @@ func (e *Engine) ApproveRequest(ctx context.Context, id, actor string) (Deployme
 	if strings.TrimSpace(actor) == "" {
 		actor = "an operator"
 	}
+	run, _, err := e.start(ctx, id, starter{by: actor, detail: "approved by " + actor})
+	if err != nil {
+		return DeploymentRequestDetailResponse{}, err
+	}
+	res, err := e.GetRequest(ctx, id)
+	if err != nil {
+		return DeploymentRequestDetailResponse{}, err
+	}
+	run()
+	return res, nil
+}
+
+// starter is who starts a held deployment: a person, or its criterion (autoresolve.go).
+type starter struct {
+	by, detail string // approved_by and gate_detail
+	// criterion runs in the transaction that starts the deployment, once the request is locked and
+	// still held. With an error nothing is started. Nil for a person.
+	criterion func(ctx context.Context, tx *store.Queries) error
+}
+
+// refusal is why start did not start a deployment, for the criterion, which nobody reads the text for.
+type refusal int
+
+const (
+	// refusedForNow: something could not be read or stored.
+	refusedForNow refusal = iota
+	// refusedSettled: the request is not held any more, or its criterion is another one.
+	refusedSettled
+	// refusedSuperseded: a newer release has taken its place.
+	refusedSuperseded
+	// refusedForGood: a person has to look.
+	refusedForGood
+)
+
+// start queues the deployment of a held request, and announces it. Of several callers at once, one
+// starts it: the request is locked, and has to be held still. The deployment begins with run.
+func (e *Engine) start(ctx context.Context, id string, by starter) (run func(), why refusal, _ error) {
 	q := store.New(e.Pool)
 	r, err := q.GetDeploymentRequestByID(ctx, id)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return DeploymentRequestDetailResponse{}, domain.NotFound("No deployment request " + id)
+		return nil, refusedSettled, domain.NotFound("No deployment request " + id)
 	}
 	if err != nil {
-		return DeploymentRequestDetailResponse{}, err
+		return nil, refusedForNow, err
 	}
 	if err := requireHeld(r, "approve"); err != nil {
-		return DeploymentRequestDetailResponse{}, err
+		return nil, refusedSettled, err
 	}
 	isTip, err := e.Tips.IsTip(ctx, r.ApplicationName, r.Version)
 	if err != nil {
-		return DeploymentRequestDetailResponse{}, err
+		return nil, refusedForNow, err
 	}
 	if !isTip {
-		return DeploymentRequestDetailResponse{}, domain.Conflict(fmt.Sprintf("%s@%s is no longer the newest release of %s, so approving it would be a rollback", r.ApplicationName, r.Version, r.ApplicationName))
+		return nil, refusedSuperseded, domain.Conflict(fmt.Sprintf("%s@%s is no longer the newest release of %s, so approving it would be a rollback", r.ApplicationName, r.Version, r.ApplicationName))
 	}
 	if r.RepoID == nil || *r.RepoID == "" {
-		return DeploymentRequestDetailResponse{}, domain.Conflict(fmt.Sprintf("The deployment request %s names no repository to read the spec of", id))
+		return nil, refusedForGood, domain.Conflict(fmt.Sprintf("The deployment request %s names no repository to read the spec of", id))
 	}
 	if r.EnvironmentID == nil {
-		return DeploymentRequestDetailResponse{}, domain.Conflict(fmt.Sprintf("The deployment request %s names a tier that no longer exists", id))
+		return nil, refusedForGood, domain.Conflict(fmt.Sprintf("The deployment request %s names a tier that no longer exists", id))
 	}
 	tier, err := q.GetEnvironmentByID(ctx, *r.EnvironmentID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return DeploymentRequestDetailResponse{}, domain.Conflict(fmt.Sprintf("The deployment request %s names a tier that no longer exists", id))
+		return nil, refusedForGood, domain.Conflict(fmt.Sprintf("The deployment request %s names a tier that no longer exists", id))
 	}
 	if err != nil {
-		return DeploymentRequestDetailResponse{}, err
+		return nil, refusedForNow, err
 	}
 
 	parsed := spec.Defaults()
@@ -1902,7 +1962,7 @@ func (e *Engine) ApproveRequest(ctx context.Context, id, actor string) (Deployme
 	if e.GitHost != nil {
 		s, sha, found, err := e.releasedSpec(ctx, r, r.Version)
 		if err != nil {
-			return DeploymentRequestDetailResponse{}, domain.BadGateway(fmt.Sprintf("could not read the spec of %s@%s to deploy it: %v", r.ApplicationName, r.Version, err))
+			return nil, refusedForNow, domain.BadGateway(fmt.Sprintf("could not read the spec of %s@%s to deploy it: %v", r.ApplicationName, r.Version, err))
 		}
 		if found {
 			parsed, commitSha = s, sha
@@ -1913,26 +1973,35 @@ func (e *Engine) ApproveRequest(ctx context.Context, id, actor string) (Deployme
 	if conflict := e.bindingConflict(ctx, r.ApplicationName, peers.RepositoryRef{
 		RepoID: deref(r.RepoID), ProjectID: deref(r.ProjectID), RepoName: deref(r.RepoName),
 	}); conflict != "" {
-		return DeploymentRequestDetailResponse{}, domain.Conflict(fmt.Sprintf("The deployment request %s cannot be approved: %s of %s@%s: %s", id, ".config/qits/deployments.yml", r.ApplicationName, r.Version, conflict))
+		return nil, refusedForGood, domain.Conflict(fmt.Sprintf("The deployment request %s cannot be approved: %s of %s@%s: %s", id, ".config/qits/deployments.yml", r.ApplicationName, r.Version, conflict))
 	}
 
 	now := time.Now().UTC()
 	depID := ids.New().String()
-	var depRow store.PdDeployment
 	err = domain.InTx(ctx, e.Pool, func(tx pgx.Tx) error {
 		tq := store.New(tx)
+		why = refusedForNow
 		locked, err := tq.GetDeploymentRequestByIDForUpdate(ctx, id)
 		if err != nil {
 			return err
 		}
 		if err := requireHeld(locked, "approve"); err != nil {
+			why = refusedSettled
 			return err
+		}
+		if by.criterion != nil {
+			if err := by.criterion(ctx, tq); err != nil {
+				if errors.Is(err, errCriterionChanged) {
+					why = refusedSettled
+				}
+				return err
+			}
 		}
 		port := int32(parsed.UpstreamPort)
 		if port <= 0 {
 			port = domain.DefaultUpstreamPort
 		}
-		depRow, err = tq.InsertDeployment(ctx, store.InsertDeploymentParams{
+		_, err = tq.InsertDeployment(ctx, store.InsertDeploymentParams{
 			ID:              depID,
 			ApplicationName: locked.ApplicationName,
 			EnvironmentID:   locked.EnvironmentID,
@@ -1949,17 +2018,16 @@ func (e *Engine) ApproveRequest(ctx context.Context, id, actor string) (Deployme
 		if err != nil {
 			return err
 		}
-		detail := "approved by " + actor
 		return tq.ApproveDeploymentRequestRow(ctx, store.ApproveDeploymentRequestRowParams{
 			ID:            locked.ID,
-			GateDetail:    &detail,
+			GateDetail:    &by.detail,
 			GateSettledAt: &now,
-			ApprovedBy:    &actor,
+			ApprovedBy:    &by.by,
 			DeploymentID:  &depID,
 		})
 	})
-	if err != nil {
-		return DeploymentRequestDetailResponse{}, err
+	if err != nil && (by.criterion == nil || !e.startedAs(ctx, id, depID)) {
+		return nil, why, err
 	}
 
 	if e.Announcer != nil {
@@ -1975,17 +2043,21 @@ func (e *Engine) ApproveRequest(ctx context.Context, id, actor string) (Deployme
 			Version:         r.Version,
 		})
 	}
-	res, err := e.GetRequest(ctx, id)
-	if err != nil {
-		return DeploymentRequestDetailResponse{}, err
-	}
-	e.Enqueue(func(wctx context.Context) {
-		e.recordEndpoints(wctx, peers.RepositoryRef{RepoID: deref(r.RepoID), ProjectID: deref(r.ProjectID), RepoName: deref(r.RepoName)}, r.ApplicationName, r.Version, deref(r.Variant), parsed)
-		e.executeDeployment(wctx, depID, r.ApplicationName, tier, deref(r.ProjectID), deref(r.RepoID), parsed, r.Version, commitSha, deref(r.Variant))
-	})
-	e.HoldIssues.Nudge()
-	_ = depRow
-	return res, nil
+	return func() {
+		e.Enqueue(func(wctx context.Context) {
+			e.recordEndpoints(wctx, peers.RepositoryRef{RepoID: deref(r.RepoID), ProjectID: deref(r.ProjectID), RepoName: deref(r.RepoName)}, r.ApplicationName, r.Version, deref(r.Variant), parsed)
+			e.executeDeployment(wctx, depID, r.ApplicationName, tier, deref(r.ProjectID), deref(r.RepoID), parsed, r.Version, commitSha, deref(r.Variant))
+		})
+		e.HoldIssues.Nudge()
+	}, 0, nil
+}
+
+// startedAs reports whether the transaction that failed was committed all the same: the connection
+// can break before the answer arrives. A person sees the refusal and looks; the criterion would not
+// look again at what is not held any more.
+func (e *Engine) startedAs(ctx context.Context, id, deploymentID string) bool {
+	r, err := store.New(e.Pool).GetDeploymentRequestByID(ctx, id)
+	return err == nil && deref(r.DeploymentID) == deploymentID
 }
 
 // DeclineRequest implements POST /deployments/api/deployment-requests/{id}/decline.

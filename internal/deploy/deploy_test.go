@@ -43,6 +43,7 @@ func TestHeldRequestApproveAndDeclineFlow(t *testing.T) {
 	if _, err := db.Migrate(ctx, pool, migrations.FS, db.MigrateOptions{}); err != nil {
 		t.Fatal(err)
 	}
+	truncateAll(t, pool)
 
 	envID := ids.New().String()
 	_, err = store.New(pool).InsertEnvironment(ctx, store.InsertEnvironmentParams{

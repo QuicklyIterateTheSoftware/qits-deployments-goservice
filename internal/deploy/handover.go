@@ -97,11 +97,18 @@ func (e *Engine) awaitReplacement(ctx context.Context, row store.PdDeployment) {
 	e.settleAdopted(ctx, a, conv)
 }
 
-// WaitStopped waits, for at most limit, until the worker has ended after Run's context did. A
-// process that exits earlier can lose the event of a verdict it has just recorded.
+// WaitStopped waits, for at most limit, until the worker and the keeper of the criteria have ended
+// after Run's context did. A process that exits earlier can lose the event of a verdict it has just
+// recorded.
 func (e *Engine) WaitStopped(limit time.Duration) {
+	late := time.After(limit)
 	select {
 	case <-e.workerDone:
-	case <-time.After(limit):
+	case <-late:
+		return
+	}
+	select {
+	case <-e.AutoResolve.stopped(): // the worker began it, so nothing begins it now
+	case <-late:
 	}
 }
