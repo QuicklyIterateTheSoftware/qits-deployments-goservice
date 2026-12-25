@@ -23,7 +23,7 @@ const (
 	ingressApp     = "public-ingress"
 	ingressService = "dev-public-ingress"
 	joinTable      = `{"version":1,"hosts":[{"host":"proj-1.public.wohlben.eu","project":"proj-1","endpoints":[` +
-		`{"path":"/join","principal":"application:one","application":"one","environment":"dev","cookies":["state"],"access":"open"}],"issuers":[]}]}`
+		`{"path":"/join","principal":"application:one","application":"one","environment":"dev","cookies":["state"]}]}]}`
 	emptyTable = `{"version":1,"hosts":[]}`
 )
 
@@ -469,6 +469,9 @@ func TestTheTableHasTheAccessOfEachPathAndTheIssuersOfItsHost(t *testing.T) {
 	h.answer("nodes-control", "/closed", false)
 	h.runsIngress("1.0.1")
 	entry := func(path, access string) string {
+		if access == "open" {
+			return `{"path":"` + path + `","principal":"application:nodes-control","application":"nodes-control","environment":"dev","cookies":[]}`
+		}
 		return `{"path":"` + path + `","principal":"application:nodes-control","application":"nodes-control","environment":"dev","cookies":[],"access":"` + access + `"}`
 	}
 	want := `{"version":1,"hosts":[{"host":"proj-1.public.wohlben.eu","project":"proj-1","endpoints":[` +
@@ -491,7 +494,7 @@ func TestTheTableHasTheAccessOfEachPathAndTheIssuersOfItsHost(t *testing.T) {
 	}
 	body, _ := table.Encode()
 	want = `{"version":1,"hosts":[{"host":"proj-1.public.wohlben.eu","project":"proj-1","endpoints":[` +
-		entry("/join", "key") + "," + entry("/join/sh", "key") + `],"issuers":[]}]}`
+		entry("/join", "key") + "," + entry("/join/sh", "key") + `]}]}`
 	if body != want {
 		t.Fatalf("the table is\n%s\nwant\n%s", body, want)
 	}

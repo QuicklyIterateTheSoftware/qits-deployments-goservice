@@ -38,7 +38,8 @@ type ClaimTableDTO struct {
 	Refused []RefusedClaim `json:"refused"`
 	// Issuers are the principals whose granted claims come from a public.yml with `issuer: true`,
 	// sorted (qits-5197). qits-public takes issuer-keys and ended lines from these and nobody else.
-	Issuers []string `json:"issuers"`
+	// Left out when there is none: the released qits-public refuses a member it does not know.
+	Issuers []string `json:"issuers,omitempty"`
 }
 
 // GrantedClaim matches PublicClaimTableDto.Claim (cookies omitted when empty via omitempty!).
@@ -49,9 +50,9 @@ type GrantedClaim struct {
 	DeployedVersion *string  `json:"deployedVersion"`
 	Prefix          string   `json:"prefix"`
 	Cookies         []string `json:"cookies,omitempty"`
-	// Access is open or key, always written. Two deployed versions of one application that claim
-	// the same prefix give the narrower one.
-	Access string `json:"access"`
+	// Access is key, or "" for open, which is left out (KeyOnly). Two deployed versions of one
+	// application that claim the same prefix give the narrower one.
+	Access string `json:"access,omitempty"`
 	// Issuer: the claim's public.yml says `issuer: true`. Only the stored table has it; ForEnvironment
 	// turns it into Issuers.
 	Issuer bool `json:"issuer,omitempty"`
@@ -493,7 +494,7 @@ func (s *Service) evaluate(ctx context.Context, q *store.Queries, rows []store.P
 			for i := range trial {
 				if trial[i].Principal == principal && trial[i].Prefix == dc.Prefix {
 					trial[i].Cookies = unionStrings(trial[i].Cookies, dc.Cookies)
-					trial[i].Access = NarrowerAccess(trial[i].Access, dc.Access)
+					trial[i].Access = KeyOnly(NarrowerAccess(trial[i].Access, dc.Access))
 					trial[i].Issuer = trial[i].Issuer || dc.Issuer
 					merged = true
 					break
@@ -507,7 +508,7 @@ func (s *Service) evaluate(ctx context.Context, q *store.Queries, rows []store.P
 					DeployedVersion: &verCopy,
 					Prefix:          dc.Prefix,
 					Cookies:         slices.Clone(dc.Cookies),
-					Access:          NarrowerAccess(dc.Access, AccessOpen),
+					Access:          KeyOnly(dc.Access),
 					Issuer:          dc.Issuer,
 				})
 			}
@@ -600,7 +601,7 @@ func ForEnvironment(table ClaimTableDTO, envName string) ClaimTableDTO {
 	out.Issuers = issuersOf(out.Claims)
 	for i := range out.Claims {
 		out.Claims[i].Issuer = false
-		out.Claims[i].Access = NarrowerAccess(out.Claims[i].Access, AccessOpen) // a table stored before qits-5197
+		out.Claims[i].Access = KeyOnly(out.Claims[i].Access)
 	}
 	for _, r := range table.Refused {
 		if r.Environment != nil && *r.Environment == envName {
@@ -610,9 +611,10 @@ func ForEnvironment(table ClaimTableDTO, envName string) ClaimTableDTO {
 	return out
 }
 
-// issuersOf is the sorted principals of the claims that come from a file with `issuer: true`.
+// issuersOf is the sorted principals of the claims that come from a file with `issuer: true`, nil
+// for none.
 func issuersOf(claims []GrantedClaim) []string {
-	out := []string{}
+	var out []string
 	for _, c := range claims {
 		if c.Issuer && !slices.Contains(out, c.Principal) {
 			out = append(out, c.Principal)
@@ -622,9 +624,9 @@ func issuersOf(claims []GrantedClaim) []string {
 	return out
 }
 
-// digestClaim is what Digest hashes of a claim. Its bytes are those of a GrantedClaim before
-// qits-5197 as long as the access is open, so that the digest of such a table did not change and
-// no qits-public was restarted for nothing.
+// digestClaim is what Digest hashes of a claim, the bytes of a GrantedClaim before qits-5197 as long
+// as the access is open: the digest of such a table did not change, and no qits-public was
+// restarted for nothing.
 type digestClaim struct {
 	Principal       string   `json:"principal"`
 	Application     *string  `json:"application"`

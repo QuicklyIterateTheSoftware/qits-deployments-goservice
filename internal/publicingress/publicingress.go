@@ -55,8 +55,10 @@ type HostEntries struct {
 	Project   string  `json:"project"`
 	Endpoints []Entry `json:"endpoints"`
 	// Issuers are the principals of this host's endpoints whose release declares `issuer: true`,
-	// sorted, [] for none (qits-5197). The ingress takes download-key lines from these alone.
-	Issuers []string `json:"issuers"`
+	// sorted (qits-5197). The ingress takes download-key lines from these alone. Left out when there
+	// is none: the released ingress refuses to start on a member it does not know (public-138), so a
+	// table in which nothing is key or an issuer stays byte for byte what it was.
+	Issuers []string `json:"issuers,omitempty"`
 }
 
 // Entry is one path prefix and the only service that may register it.
@@ -66,9 +68,10 @@ type Entry struct {
 	Application string   `json:"application"`
 	Environment string   `json:"environment"`
 	Cookies     []string `json:"cookies"`
-	// Access is open or key, always written (qits-5197). A request that a key path, or no path,
-	// covers needs a valid download key; the ingress takes the longest path a request lies within.
-	Access string `json:"access"`
+	// Access is key, or "" for open, which is left out like Issuers (qits-5197). A request that a
+	// key path, or no path, covers needs a valid download key; the ingress takes the longest path a
+	// request lies within.
+	Access string `json:"access,omitempty"`
 }
 
 // Encode is the table as the ingress is handed it, and its digest.
@@ -153,7 +156,7 @@ func tableOf(served []endpoints.Shown, platformDomain string) Table {
 		byProject[e.ProjectSlug] = append(byProject[e.ProjectSlug], Entry{
 			Path: e.Target, Principal: principal, Application: e.ApplicationName,
 			Environment: e.EnvironmentName, Cookies: append([]string{}, slices.Sorted(slices.Values(e.Cookies))...),
-			Access: publicclaims.NarrowerAccess(e.Access, publicclaims.AccessOpen),
+			Access: publicclaims.KeyOnly(e.Access),
 		})
 		if e.Issuer && !slices.Contains(issuers[e.ProjectSlug], principal) {
 			issuers[e.ProjectSlug] = append(issuers[e.ProjectSlug], principal)
@@ -163,7 +166,7 @@ func tableOf(served []endpoints.Shown, platformDomain string) Table {
 	for project, entries := range byProject {
 		slices.SortFunc(entries, func(a, b Entry) int { return cmp.Compare(a.Path, b.Path) })
 		out.Hosts = append(out.Hosts, HostEntries{Host: Host(project, platformDomain), Project: project, Endpoints: entries,
-			Issuers: append([]string{}, slices.Sorted(slices.Values(issuers[project]))...)})
+			Issuers: slices.Sorted(slices.Values(issuers[project]))})
 	}
 	slices.SortFunc(out.Hosts, func(a, b HostEntries) int { return cmp.Compare(a.Host, b.Host) })
 	return out

@@ -35,6 +35,16 @@ const (
 // ValidAccess reports whether a is an access a file may declare.
 func ValidAccess(a string) bool { return a == AccessOpen || a == AccessKey }
 
+// KeyOnly is a as the tables write it: key, or "" for open, which they leave out. The released
+// entries refuse a member they do not know, so a table in which nothing is key or an issuer stays
+// byte for byte what it was before qits-5197.
+func KeyOnly(a string) string {
+	if a == AccessKey {
+		return AccessKey
+	}
+	return ""
+}
+
 // NarrowerAccess is the narrower of two accesses: key when either is.
 func NarrowerAccess(a, b string) string {
 	if a == AccessKey || b == AccessKey {

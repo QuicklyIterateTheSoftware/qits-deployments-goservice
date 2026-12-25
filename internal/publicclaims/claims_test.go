@@ -322,26 +322,26 @@ func TestTheTableIsWrittenInTheFormQitsPublicParses(t *testing.T) {
 	want := `{"version":12,"claims":[` +
 		`{"principal":"application:qits-onboarding-service",` +
 		`"application":"qits-onboarding-service","environment":"dev",` +
-		`"deployedVersion":"2026.1210.101500","prefix":"/onboarding/api/ping","access":"open"},` +
+		`"deployedVersion":"2026.1210.101500","prefix":"/onboarding/api/ping"},` +
 		`{"principal":"application:qits-onboarding-service",` +
 		`"application":"qits-onboarding-service","environment":"dev",` +
 		`"deployedVersion":"2026.1210.101500","prefix":"/onboarding/api/redeem",` +
-		`"cookies":["state","sid"],"access":"open"}` +
-		`],"refused":[],"issuers":[]}`
+		`"cookies":["state","sid"]}` +
+		`],"refused":[]}`
 	if string(body) != want {
 		t.Fatalf("body\n%s\nwant\n%s", body, want)
 	}
 }
 
-// PublicClaimTablesTest.aTableWithoutCookiesKeepsItsBytesAndDigest; since qits-5197 every claim
-// has its access, and the table its issuers.
+// PublicClaimTablesTest.aTableWithoutCookiesKeepsItsBytesAndDigest; also without a key access
+// and an issuer (qits-5197).
 func TestATableWithoutCookiesKeepsItsBytesAndHash(t *testing.T) {
 	claims := `[{"principal":"application:qits-docs","application":"qits-docs","environment":"dev",` +
-		`"deployedVersion":"2026.1208.1","prefix":"/docs","access":"open"}]`
-	before := `{"version":7,"claims":` + claims + `,"refused":[],"issuers":[]}`
+		`"deployedVersion":"2026.1208.1","prefix":"/docs"}]`
+	before := `{"version":7,"claims":` + claims + `,"refused":[]}`
 	table := ClaimTableDTO{Version: 7, Claims: []GrantedClaim{{
 		Principal: "application:qits-docs", Application: strPtr("qits-docs"), Environment: strPtr("dev"),
-		DeployedVersion: strPtr("2026.1208.1"), Prefix: "/docs", Access: AccessOpen,
+		DeployedVersion: strPtr("2026.1208.1"), Prefix: "/docs",
 	}}, Refused: []RefusedClaim{}, Issuers: []string{}}
 	body, _ := json.Marshal(table)
 	if string(body) != before {
@@ -1096,7 +1096,7 @@ func TestAGoneDatabaseIsAnErrorOrNoAnswer(t *testing.T) {
 // that the deployer that brings access restarts no qits-public.
 func TestTheDigestOfAnOpenTableIsTheOneFromBeforeAccess(t *testing.T) {
 	table := ClaimTableDTO{Version: 7, Claims: []GrantedClaim{
-		{Principal: "application:a", Application: strPtr("a"), Prefix: "/a", Cookies: []string{"y", "x"}, Access: AccessOpen},
+		{Principal: "application:a", Application: strPtr("a"), Prefix: "/a", Cookies: []string{"y", "x"}},
 		{Principal: "application:a", Prefix: "/a/b"},
 	}, Issuers: []string{}}
 	if got := Digest(table); got != "894698e116076244b1036b511e59c53c2ea08730e101c0067bc7b553ede0b984" {
@@ -1153,7 +1153,7 @@ func TestTheTableHasTheAccessOfEachClaimAndItsIssuers(t *testing.T) {
 	body, _ := json.Marshal(table)
 	want := `{"version":1,"claims":[` +
 		`{"principal":"application:docs","application":null,"environment":null,"deployedVersion":null,"prefix":"/docs","access":"key"},` +
-		`{"principal":"application:nodes","application":null,"environment":null,"deployedVersion":null,"prefix":"/join","access":"open"},` +
+		`{"principal":"application:nodes","application":null,"environment":null,"deployedVersion":null,"prefix":"/join"},` +
 		`{"principal":"application:nodes","application":null,"environment":null,"deployedVersion":null,"prefix":"/join/nodes-agent","access":"key"},` +
 		`{"principal":"application:nodes","application":null,"environment":null,"deployedVersion":null,"prefix":"/join/sh","access":"key"}` +
 		`],"refused":[],"issuers":["application:nodes"]}`
@@ -1161,7 +1161,7 @@ func TestTheTableHasTheAccessOfEachClaimAndItsIssuers(t *testing.T) {
 		t.Fatalf("body\n%s\nwant\n%s", body, want)
 	}
 	// In prod the release of nodes is no issuer.
-	if p := ForEnvironment(full, "prod"); len(p.Claims) != 1 || len(p.Issuers) != 0 || p.Claims[0].Access != AccessOpen {
+	if p := ForEnvironment(full, "prod"); len(p.Claims) != 1 || len(p.Issuers) != 0 || p.Claims[0].Access != "" {
 		t.Fatalf("prod %+v", p)
 	}
 	// The table served from the stored one says the same.
@@ -1197,4 +1197,36 @@ func TestRecordStoresTheAccessAndTheIssuerOfTheFile(t *testing.T) {
 	}) {
 		t.Fatalf("stored %s refused %v", d.Claims, d.Refused)
 	}
+}
+
+// The released qits-public refuses a member it does not know: a claim table in which nothing is key
+// and nobody an issuer is byte for byte the one from before qits-5197, with neither "access" nor
+// "issuers" anywhere, also for a file that says `access: open` and `issuer: false`.
+func TestAnAllOpenClaimTableWithoutIssuersIsTheOneFromBefore(t *testing.T) {
+	f := newFixture(t)
+	dev := f.env("dev")
+	d, err := ParseDeclaration("version: 1\nissuer: false\nclaims:\n  - prefix: /a\n    access: open\n  - prefix: /a/b\n    cookies: [x]\n", "p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.declare("a", "1", d.Claims...)
+	f.deploy("a", "1", dev, "ACTIVE")
+	table := ForEnvironment(f.current(), "dev")
+	table.Version = 3
+	body, _ := json.Marshal(table)
+	want := `{"version":3,"claims":[` +
+		`{"principal":"application:a","application":"a","environment":"dev","deployedVersion":"1","prefix":"/a"},` +
+		`{"principal":"application:a","application":"a","environment":"dev","deployedVersion":"1","prefix":"/a/b","cookies":["x"]}` +
+		`],"refused":[]}`
+	if string(body) != want || strings.Contains(string(body), `"access"`) || strings.Contains(string(body), `"issuers"`) {
+		t.Fatalf("body\n%s\nwant\n%s", body, want)
+	}
+	if got := string(f.declarationClaims("a@1")); got != `["/a",{"prefix":"/a/b","cookies":["x"]}]` {
+		t.Fatalf("stored %s", got)
+	}
+}
+
+func (f *fixture) declarationClaims(id string) []byte {
+	f.t.Helper()
+	return encodeStoredClaims(decodeStoredClaims(f.declaration(id).Claims))
 }

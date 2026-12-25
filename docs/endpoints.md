@@ -64,6 +64,9 @@ endpoints:
   after a release or a retirement that dropped it, and for the successor of a rename. The list keeps it
   for that long, with `deployed: false` while no deployed release declares it.
 - It is for exactly that path: a later release may declare a longer one or the parent.
+- Refusing a nested key-only path takes it out of the table, so until no open path is left (qits-5197
+  step 5) it then falls under an open parent prefix of the same application: `/join/sh` refused is
+  answered by `/join`, without a key.
 - **A refused path** is free for others. Its service is deployed and runs.
 - **A refused port** is free for others. A deployment that still publishes it fails with the reason,
   since swarm opens the port with the service: a release, a redeploy, a rollback, a rename and what a
@@ -108,13 +111,13 @@ It is on no private network, so its deployment hands it everything:
 
 | Variable | Content |
 |---|---|
-| `QITS_PUBLIC_ENDPOINT_TABLE` | the endpoints that are deployed and not refused, as JSON sorted by host and path. No version is in it. Each endpoint has its `access`, `open` or `key`; each host its `issuers`, the sorted principals of its endpoints whose release says `issuer: true`, `[]` for none |
+| `QITS_PUBLIC_ENDPOINT_TABLE` | the endpoints that are deployed and not refused, as JSON sorted by host and path. No version is in it. An endpoint with `access: key` has `"access":"key"`; a host has `"issuers"`, the sorted principals of its endpoints whose release says `issuer: true`. Both are left out otherwise: the released ingress refuses to start on a member it does not know (public-138), so a table in which nothing is key and nobody an issuer is byte for byte the one from before qits-5197 |
 | `QITS_TLS_CERT_FILE`, `QITS_TLS_KEY_FILE` | its own certificate for `*.public.<domain>`, never the shared one |
 | `QITS_TRUST_ANCHORS` | as for every service |
 
 ```json
 {"version":1,"hosts":[{"host":"nodes.public.example.org","project":"nodes","endpoints":[
-  {"path":"/join","principal":"application:nodes-control","application":"nodes-control","environment":"dev","cookies":["state"],"access":"open"},
+  {"path":"/join","principal":"application:nodes-control","application":"nodes-control","environment":"dev","cookies":["state"]},
   {"path":"/join/sh","principal":"application:nodes-control","application":"nodes-control","environment":"dev","cookies":[],"access":"key"}],
   "issuers":["application:nodes-control"]}]}
 ```
@@ -176,9 +179,10 @@ claims:
 
 - `access` is `open` or `key`, `issuer` `true` or `false`; any other value, or either twice, refuses the
   file, as an unknown key does. Prefixes of one file may lie within each other with another access each.
-- `QITS_PUBLIC_CLAIM_TABLE`, the table qits-public is handed, has `"access"` on every claim and a
+- `QITS_PUBLIC_CLAIM_TABLE`, the table qits-public is handed, has `"access":"key"` on a key claim and a
   top-level `"issuers"`, the sorted principals of the environment's granted claims whose file says
-  `issuer: true`:
+  `issuer: true`. Both are left out otherwise, as in the ingress's table: the released qits-public
+  refuses a member it does not know.
 
 ```json
 {"version":1766650000000,"claims":[{"principal":"application:qits-onboarding","application":"qits-onboarding",
@@ -188,6 +192,7 @@ claims:
 
 - Two deployed versions of one application that claim the same prefix, during a deployment, give the
   narrower access, and either's `issuer: true` counts.
-- `GET /deployments/api/public-claims` answers the same, for every environment.
+- `GET /deployments/api/public-claims` answers the same for every environment, but always with
+  `access` (`open` or `key`) and `issuers` (`[]` for none).
 - qits-public is deployed again when the access of a claim or the issuers change; a table that is all open
   and has no issuer keeps the digest it had before qits-5197.
