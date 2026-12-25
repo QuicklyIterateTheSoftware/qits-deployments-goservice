@@ -72,7 +72,7 @@ func TestAGreenBuildDeploysAndAnnouncesQueuedStartedActiveInOrder(t *testing.T) 
 	}
 
 	// The service was created with the conventional image reference.
-	creates := h.docker.callsLike("service", "create")
+	creates := h.docker.CallsLike("service", "create")
 	if len(creates) != 1 || creates[0][len(creates[0])-1] != "registry.qits.wohlben.eu/qits/qits-demo:2026.1220.100000" {
 		t.Fatalf("create argv %v", creates)
 	}
@@ -90,10 +90,10 @@ func TestTheNextGreenBuildCutsOverAndDecommissionsThePrevious(t *testing.T) {
 		t.Fatalf("unexpected rows %+v", deps)
 	}
 	// The second build updates the service in place rather than reaping it.
-	if len(h.docker.callsLike("service", "update")) != 1 || len(h.docker.callsLike("service", "rm")) != 0 {
-		t.Fatalf("expected one in-place update and no removal: %v", h.docker.calls)
+	if len(h.docker.CallsLike("service", "update")) != 1 || len(h.docker.CallsLike("service", "rm")) != 0 {
+		t.Fatalf("expected one in-place update and no removal: %v", h.docker.Calls)
 	}
-	if h.docker.svc("dev-qits-demo").Image != "registry.qits.wohlben.eu/qits/qits-demo:1.0.1" {
+	if h.docker.Service("dev-qits-demo").Image != "registry.qits.wohlben.eu/qits/qits-demo:1.0.1" {
 		t.Fatal("service not moved to the new image")
 	}
 }
@@ -118,9 +118,9 @@ func TestPullOutcomes(t *testing.T) {
 			h.spec("1.0.0", "routes: /demo\n")
 			ref := "registry.qits.wohlben.eu/qits/qits-demo:1.0.0"
 			if c.digest {
-				h.docker.digests[ref] = "registry.qits.wohlben.eu/qits/qits-demo@sha256:abc"
+				h.docker.Digests[ref] = "registry.qits.wohlben.eu/qits/qits-demo@sha256:abc"
 			}
-			h.docker.setScript(func(args []string) (swarm.CmdResult, bool) {
+			h.docker.SetScript(func(args []string) (swarm.CmdResult, bool) {
 				if args[0] == "pull" {
 					return failRes(c.pullOut), true
 				}
@@ -135,7 +135,7 @@ func TestPullOutcomes(t *testing.T) {
 				mustContain(t, deref(d.Detail), c.wantDetail)
 			}
 			if c.wantStatus != "ACTIVE" {
-				if len(h.docker.callsLike("service", "create")) != 0 {
+				if len(h.docker.CallsLike("service", "create")) != 0 {
 					t.Fatal("nothing should be applied after a failed pull")
 				}
 				failed := h.events.named("DeploymentFailed")
@@ -151,7 +151,7 @@ func TestAVersionWhoseDeploymentFailedDeploysWhenItIsReleasedAgain(t *testing.T)
 	h := newHarness(t)
 	h.spec("1.0.0", "routes: /demo\n")
 	fail := true
-	h.docker.setScript(func(args []string) (swarm.CmdResult, bool) {
+	h.docker.SetScript(func(args []string) (swarm.CmdResult, bool) {
 		if args[0] == "pull" && fail {
 			return failRes("manifest unknown"), true
 		}
@@ -172,7 +172,7 @@ const snapshotRace = `failed to cleanup "extract-1": snapshot extract-1 does not
 // failPulls scripts the first n pulls to answer out (n < 0: every pull).
 func failPulls(h *harness, n int, out string) {
 	failed := 0
-	h.docker.setScript(func(args []string) (swarm.CmdResult, bool) {
+	h.docker.SetScript(func(args []string) (swarm.CmdResult, bool) {
 		if args[0] == "pull" && (n < 0 || failed < n) {
 			failed++
 			return failRes(out), true
@@ -193,10 +193,10 @@ func TestAPullThatFailsTwiceAndThenSucceedsDeploys(t *testing.T) {
 	if d.Status != "ACTIVE" {
 		t.Fatalf("status %s (%s)", d.Status, deref(d.Detail))
 	}
-	if got := len(h.docker.callsLike("pull")); got != 3 {
+	if got := len(h.docker.CallsLike("pull")); got != 3 {
 		t.Fatalf("two failed pulls and the one that worked, got %d", got)
 	}
-	if got := len(h.docker.callsLike("service", "create")); got != 1 {
+	if got := len(h.docker.CallsLike("service", "create")); got != 1 {
 		t.Fatalf("applied %d times", got)
 	}
 }
@@ -214,10 +214,10 @@ func TestAPullThatAlwaysFailsFailsTheDeploymentAfterFourAttempts(t *testing.T) {
 	}
 	// The error, not a progress line.
 	mustContain(t, deref(d.Detail), "[image pull failed: failed to cleanup")
-	if got := len(h.docker.callsLike("pull")); got != 4 {
+	if got := len(h.docker.CallsLike("pull")); got != 4 {
 		t.Fatalf("one pull and three retries, got %d", got)
 	}
-	if got := len(h.docker.callsLike("service", "create")); got != 0 {
+	if got := len(h.docker.CallsLike("service", "create")); got != 0 {
 		t.Fatalf("nothing applied after a failed pull, got %d creates", got)
 	}
 }
@@ -233,7 +233,7 @@ func TestAMissingImageIsNotTriedAgain(t *testing.T) {
 			h.spec("1.0.0", "routes: /demo\n")
 			failPulls(h, -1, out)
 			h.announce(rel{app: "qits-demo", version: "1.0.0"})
-			if got := len(h.docker.callsLike("pull")); got != 1 {
+			if got := len(h.docker.CallsLike("pull")); got != 1 {
 				t.Fatalf("an answer, not an outage: %d pulls", got)
 			}
 		})
@@ -260,10 +260,10 @@ func TestABlankOrDotlessDomainFailsTheDeployNamingQitsDomainRatherThanBuildAHost
 				t.Fatalf("never a reference built on nothing: %s", detail)
 			}
 			// No pull, no apply and no provisioning were ever attempted.
-			if got := h.docker.callsLike("pull"); len(got) != 0 {
+			if got := h.docker.CallsLike("pull"); len(got) != 0 {
 				t.Fatalf("pulled %v", got)
 			}
-			if got := h.docker.callsLike("service", "create"); len(got) != 0 {
+			if got := h.docker.CallsLike("service", "create"); len(got) != 0 {
 				t.Fatalf("applied %v", got)
 			}
 			if len(h.pg.calls) != 0 {
@@ -279,7 +279,7 @@ func TestConvergenceOutcomes(t *testing.T) {
 		h.spec("1.0.0", "routes: /demo\n")
 		h.spec("1.0.1", "routes: /demo\n")
 		h.announce(rel{app: "qits-demo", version: "1.0.0"})
-		h.docker.svc("dev-qits-demo").Tasks = "Starting 1 second ago"
+		h.docker.Service("dev-qits-demo").Tasks = "Starting 1 second ago"
 		h.announce(rel{app: "qits-demo", version: "1.0.1"})
 		deps := h.deployments("qits-demo")
 		if deps[0].Status != "FAILED" || deps[1].Status != "ACTIVE" {
@@ -297,7 +297,7 @@ func TestConvergenceOutcomes(t *testing.T) {
 		h.spec("1.0.0", "routes: /demo\n")
 		h.spec("1.0.1", "routes: /demo\n")
 		h.announce(rel{app: "qits-demo", version: "1.0.0"})
-		h.docker.outcome = func(string) (string, string) {
+		h.docker.Outcome = func(string) (string, string) {
 			return "rollback_completed", "rollback completed: task failed health check"
 		}
 		h.announce(rel{app: "qits-demo", version: "1.0.1"})
@@ -312,7 +312,7 @@ func TestConvergenceOutcomes(t *testing.T) {
 	t.Run("a refused apply is a failed deployment", func(t *testing.T) {
 		h := newHarness(t)
 		h.spec("1.0.0", "routes: /demo\n")
-		h.docker.setScript(func(args []string) (swarm.CmdResult, bool) {
+		h.docker.SetScript(func(args []string) (swarm.CmdResult, bool) {
 			if len(args) > 1 && args[0] == "service" && args[1] == "create" {
 				return failRes("network not found"), true
 			}
@@ -330,9 +330,9 @@ func TestConvergenceOutcomes(t *testing.T) {
 		h.spec("1.0.0", "routes: /demo\n")
 		h.spec("1.0.1", "routes: /demo\n")
 		h.announce(rel{app: "qits-demo", version: "1.0.0"})
-		h.docker.svc("dev-qits-demo").Networks = []string{"netid"}
-		h.docker.resetCalls()
-		h.docker.setScript(func(args []string) (swarm.CmdResult, bool) {
+		h.docker.Service("dev-qits-demo").Networks = []string{"netid"}
+		h.docker.ResetCalls()
+		h.docker.SetScript(func(args []string) (swarm.CmdResult, bool) {
 			if len(args) > 3 && args[0] == "network" && args[3] == "{{.Name}}" {
 				return failRes("Error response from daemon: rpc error: context deadline exceeded"), true
 			}
@@ -345,7 +345,7 @@ func TestConvergenceOutcomes(t *testing.T) {
 		}
 		mustContain(t, deref(deps[0].Detail), "could not be read")
 		for _, verb := range []string{"rm", "create", "update"} {
-			if calls := h.docker.callsLike("service", verb); len(calls) != 0 {
+			if calls := h.docker.CallsLike("service", verb); len(calls) != 0 {
 				t.Fatalf("the live service was touched: %v", calls)
 			}
 		}
@@ -353,8 +353,8 @@ func TestConvergenceOutcomes(t *testing.T) {
 	t.Run("a self update leaves the row STARTING for whoever survives", func(t *testing.T) {
 		h := newHarness(t)
 		h.spec("1.0.0", "routes: /deployments\n")
-		h.docker.self = "dev-qits-deployments"
-		h.docker.put("dev-qits-deployments", &fakeSvc{Image: "old", Tasks: "Running"})
+		h.docker.Self = "dev-qits-deployments"
+		h.docker.Put("dev-qits-deployments", &fakeSvc{Image: "old", Tasks: "Running"})
 		h.announce(rel{app: "qits-deployments", version: "1.0.0"})
 		d := h.deployments("qits-deployments")[0]
 		if d.Status != "STARTING" || d.FinishedAt != nil {
@@ -369,9 +369,9 @@ func TestConvergenceOutcomes(t *testing.T) {
 func TestAStopFirstDeploymentRunsTheWarmedUpImageByDigest(t *testing.T) {
 	h := newHarness(t)
 	h.spec("1.0.0", "routes: /demo\nupdate_order: stop-first\nstop_grace_period: 90s\n")
-	h.docker.digests["registry.qits.wohlben.eu/qits/qits-demo:1.0.0"] = "registry.qits.wohlben.eu/qits/qits-demo@sha256:feed"
+	h.docker.Digests["registry.qits.wohlben.eu/qits/qits-demo:1.0.0"] = "registry.qits.wohlben.eu/qits/qits-demo@sha256:feed"
 	h.announce(rel{app: "qits-demo", version: "1.0.0"})
-	creates := h.docker.callsLike("service", "create")
+	creates := h.docker.CallsLike("service", "create")
 	if len(creates) != 1 || creates[0][len(creates[0])-1] != "registry.qits.wohlben.eu/qits/qits-demo@sha256:feed" {
 		t.Fatalf("create argv %v", creates)
 	}
@@ -384,8 +384,8 @@ func TestADeclaredImageNameIsPulledInsteadOfTheApplicationName(t *testing.T) {
 	h := newHarness(t)
 	h.spec("1.0.0", "image: qits-shared\n")
 	h.announce(rel{app: "qits-demo", version: "1.0.0"})
-	if len(h.docker.callsLike("pull", "registry.qits.wohlben.eu/qits/qits-shared:1.0.0")) != 1 {
-		t.Fatalf("pulls %v", h.docker.callsLike("pull"))
+	if len(h.docker.CallsLike("pull", "registry.qits.wohlben.eu/qits/qits-shared:1.0.0")) != 1 {
+		t.Fatalf("pulls %v", h.docker.CallsLike("pull"))
 	}
 }
 
@@ -399,7 +399,7 @@ func TestImageDefaultsIsIgnoredWithAWarning(t *testing.T) {
 		t.Fatalf("row %s %s", d.Status, deref(d.Detail))
 	}
 	mustContain(t, logs.String(), "image_defaults is retired and ignored")
-	if create := h.docker.callsLike("service", "create")[0]; strings.Contains(strings.Join(create, " "), "SOME_KEY") {
+	if create := h.docker.CallsLike("service", "create")[0]; strings.Contains(strings.Join(create, " "), "SOME_KEY") {
 		t.Fatalf("applied: %v", create)
 	}
 }
@@ -412,7 +412,7 @@ func TestDeclaredResources(t *testing.T) {
 		if len(h.pg.calls) != 1 || !strings.HasPrefix(h.pg.calls[0], "db:") {
 			t.Fatalf("provisioner calls %v", h.pg.calls)
 		}
-		create := h.docker.callsLike("service", "create")[0]
+		create := h.docker.CallsLike("service", "create")[0]
 		envs := strings.Join(argsAfter(create, "--env"), " ")
 		mustContain(t, envs, "QITS_RESOURCE_DB_URL=")
 		mustContain(t, envs, "QITS_RESOURCE_DB_USERNAME=")
@@ -430,7 +430,7 @@ func TestDeclaredResources(t *testing.T) {
 			t.Fatalf("row %+v", d)
 		}
 		mustContain(t, deref(d.Detail), "[resource provisioning failed:")
-		if len(h.docker.callsLike("pull")) != 0 {
+		if len(h.docker.CallsLike("pull")) != 0 {
 			t.Fatal("nothing should be pulled")
 		}
 	})
@@ -491,7 +491,7 @@ func TestExposureReachesTheDriverAndTheAnnouncement(t *testing.T) {
 			if len(active) != 1 || active[0].Payload["exposure"] != c.wantExposure {
 				t.Fatalf("active %v / %v", active, h.events.names())
 			}
-			ensured := h.docker.callsLike("network", "inspect", "--format", "{{.ID}}")
+			ensured := h.docker.CallsLike("network", "inspect", "--format", "{{.ID}}")
 			if c.ensure != (len(ensured) == 1) {
 				t.Fatalf("network ensure calls %v", ensured)
 			}
@@ -516,7 +516,7 @@ func TestADirectApplicationAnnouncesItsIngressAndPublicName(t *testing.T) {
 		t.Fatalf("payload %v", p)
 	}
 	// A public-name service is handed the claim table.
-	envs := strings.Join(argsAfter(h.docker.callsLike("service", "create")[0], "--env"), "\n")
+	envs := strings.Join(argsAfter(h.docker.CallsLike("service", "create")[0], "--env"), "\n")
 	mustContain(t, envs, domain.EnvPublicClaimTable+"=")
 }
 
@@ -540,7 +540,7 @@ func TestHostNaming(t *testing.T) {
 		if len(p["endpoints"].([]any)) != 0 {
 			t.Fatal("no endpoints expected")
 		}
-		if len(h.docker.callsLike("service", "create")) != 1 {
+		if len(h.docker.CallsLike("service", "create")) != 1 {
 			t.Fatal("still deployed")
 		}
 	})
@@ -557,7 +557,7 @@ func TestHostNaming(t *testing.T) {
 		h := newHarness(t)
 		h.spec("1.0.0", "routes: /demo\n")
 		h.announce(rel{app: "qits-demo", version: "1.0.0"})
-		envs := strings.Join(argsAfter(h.docker.callsLike("service", "create")[0], "--env"), "\n")
+		envs := strings.Join(argsAfter(h.docker.CallsLike("service", "create")[0], "--env"), "\n")
 		if strings.Contains(envs, domain.EnvPublicClaimTable) {
 			t.Fatal("unexpected claim table")
 		}
@@ -587,7 +587,7 @@ func TestARenamedApplicationRetiresItsPredecessorsRoutesBeforeAnnouncingItsOwn(t
 func TestAHostClashFailsTheDeploymentAndChangesNothing(t *testing.T) {
 	h := newHarness(t)
 	h.spec("1.0.0", "routes: /demo\nhost: shared\n")
-	h.docker.put("dev-qits-other", &fakeSvc{Image: "x", Tasks: "Running", Labels: map[string]string{
+	h.docker.Put("dev-qits-other", &fakeSvc{Image: "x", Tasks: "Running", Labels: map[string]string{
 		domain.LabelEnvironment: h.env.ID, domain.LabelAppName: "qits-other", domain.LabelHosts: "shared",
 		domain.LabelExposure: "public",
 	}})
@@ -597,7 +597,7 @@ func TestAHostClashFailsTheDeploymentAndChangesNothing(t *testing.T) {
 		t.Fatalf("row %+v", d)
 	}
 	mustContain(t, deref(d.Detail), "nothing was changed")
-	if len(h.docker.callsLike("service", "create")) != 0 {
+	if len(h.docker.CallsLike("service", "create")) != 0 {
 		t.Fatal("nothing applied")
 	}
 }
@@ -612,10 +612,10 @@ func TestCertificates(t *testing.T) {
 		if h.deployments("qits-demo")[0].Status != "ACTIVE" {
 			t.Fatalf("row %+v", h.deployments("qits-demo")[0])
 		}
-		if len(h.docker.callsLike("secret", "create")) != 2 {
-			t.Fatalf("secrets %v", h.docker.callsLike("secret"))
+		if len(h.docker.CallsLike("secret", "create")) != 2 {
+			t.Fatalf("secrets %v", h.docker.CallsLike("secret"))
 		}
-		create := h.docker.callsLike("service", "create")[0]
+		create := h.docker.CallsLike("service", "create")[0]
 		if len(argsAfter(create, "--secret")) != 2 {
 			t.Fatalf("create argv lacks secrets %v", create)
 		}
@@ -634,7 +634,7 @@ func TestCertificates(t *testing.T) {
 	t.Run("an unavailable certificate fails once any service holds one", func(t *testing.T) {
 		h := newHarness(t)
 		h.certSrv.handle(jsonReply(500, map[string]string{}))
-		h.docker.put("dev-qits-other", &fakeSvc{Tasks: "Running", Labels: map[string]string{domain.LabelCertificateSerial: "01"}})
+		h.docker.Put("dev-qits-other", &fakeSvc{Tasks: "Running", Labels: map[string]string{domain.LabelCertificateSerial: "01"}})
 		h.spec("1.0.0", "routes: /demo\ningress: direct\ntls: wildcard\n")
 		h.announce(rel{app: "qits-demo", version: "1.0.0"})
 		d := h.deployments("qits-demo")[0]
@@ -646,8 +646,8 @@ func TestCertificates(t *testing.T) {
 	t.Run("services that cannot be listed are no cold boot", func(t *testing.T) {
 		h := newHarness(t)
 		h.certSrv.handle(jsonReply(503, map[string]string{}))
-		h.docker.put("dev-qits-demo", &fakeSvc{Tasks: "Running", Labels: map[string]string{domain.LabelCertificateSerial: "01", domain.LabelTLS: "wildcard"}})
-		h.docker.setScript(func(args []string) (swarm.CmdResult, bool) {
+		h.docker.Put("dev-qits-demo", &fakeSvc{Tasks: "Running", Labels: map[string]string{domain.LabelCertificateSerial: "01", domain.LabelTLS: "wildcard"}})
+		h.docker.SetScript(func(args []string) (swarm.CmdResult, bool) {
 			if args[0] == "service" && args[1] == "ls" {
 				return failRes("daemon busy"), true
 			}
@@ -656,8 +656,8 @@ func TestCertificates(t *testing.T) {
 		h.spec("1.0.0", "routes: /demo\ningress: direct\ntls: wildcard\n")
 		h.announce(rel{app: "qits-demo", version: "1.0.0"})
 		d := h.deployments("qits-demo")[0]
-		if d.Status != "FAILED" || len(h.docker.callsLike("service", "update")) != 0 {
-			t.Fatalf("the live service keeps its certificate: %s %v", d.Status, h.docker.callsLike("service"))
+		if d.Status != "FAILED" || len(h.docker.CallsLike("service", "update")) != 0 {
+			t.Fatalf("the live service keeps its certificate: %s %v", d.Status, h.docker.CallsLike("service"))
 		}
 		mustContain(t, deref(d.Detail), "could not be listed")
 	})
@@ -673,7 +673,7 @@ func TestCertificates(t *testing.T) {
 			jsonReply(200, cert)(w, r)
 		})
 		live := func(tls string) {
-			h.docker.put("dev-qits-demo", &fakeSvc{Tasks: "Running", Labels: map[string]string{domain.LabelTLS: tls, domain.LabelAppName: "qits-demo"}})
+			h.docker.Put("dev-qits-demo", &fakeSvc{Tasks: "Running", Labels: map[string]string{domain.LabelTLS: tls, domain.LabelAppName: "qits-demo"}})
 		}
 		deploy := func(version string) {
 			h.spec(version, "routes: /demo\ningress: direct\ntls: wildcard\n")
@@ -706,8 +706,8 @@ func TestASpecThePlatformCannotHonourFailsBeforeAnythingIsPulled(t *testing.T) {
 		h.spec("1.0.0", c.spec)
 		h.announce(rel{app: c.app, version: "1.0.0"})
 		d := h.deployments(c.app)[0]
-		if d.Status != "FAILED" || len(h.docker.callsLike("pull")) != 0 {
-			t.Fatalf("%s: %s, pulls %v", c.app, d.Status, h.docker.callsLike("pull"))
+		if d.Status != "FAILED" || len(h.docker.CallsLike("pull")) != 0 {
+			t.Fatalf("%s: %s, pulls %v", c.app, d.Status, h.docker.CallsLike("pull"))
 		}
 		mustContain(t, deref(d.Detail), c.want)
 	}
@@ -731,7 +731,7 @@ func TestTheSettingsOfThePlaceBecomeTheServicesEnvironment(t *testing.T) {
 	}
 	h.spec("1.0.0", "routes: /demo\n")
 	h.announce(rel{app: "qits-demo", version: "1.0.0"})
-	envs := argsAfter(h.docker.callsLike("service", "create")[0], "--env")
+	envs := argsAfter(h.docker.CallsLike("service", "create")[0], "--env")
 	if !slices.Contains(envs, "FEATURE_X=on") || !slices.Contains(envs, "SECRET_TOKEN=s3cr=t") {
 		t.Fatalf("settings not rendered: %v", envs)
 	}
@@ -745,13 +745,13 @@ func TestTrustAnchorsAreHandedToTheService(t *testing.T) {
 	t.Setenv(domain.EnvTrustAnchors, "-----BEGIN CERTIFICATE-----\nanchor\n-----END CERTIFICATE-----")
 	h.spec("1.0.0", "routes: /demo\n")
 	h.announce(rel{app: "qits-demo", version: "1.0.0"})
-	create := h.docker.callsLike("service", "create")[0]
+	create := h.docker.CallsLike("service", "create")[0]
 	mustContain(t, strings.Join(argsAfter(create, "--env"), "\n"), domain.EnvTrustAnchors+"=")
 }
 
 func pulledImages(h *harness) []string {
 	var out []string
-	for _, argv := range h.docker.callsLike("pull") {
+	for _, argv := range h.docker.CallsLike("pull") {
 		out = append(out, strings.TrimPrefix(argv[1], "registry.qits.wohlben.eu/qits/"))
 	}
 	return out
@@ -860,8 +860,8 @@ func TestNoDesignatedTierQueuesNothing(t *testing.T) {
 	h.announce(rel{app: "qits-demo", version: "1.0.0"})
 	var n int
 	_ = h.pool.QueryRow(h.ctx, "SELECT count(*) FROM pd_deployment_request").Scan(&n)
-	if n != 0 || len(h.docker.calls) != 0 {
-		t.Fatalf("nothing expected: %d requests, calls %v", n, h.docker.calls)
+	if n != 0 || len(h.docker.Calls) != 0 {
+		t.Fatalf("nothing expected: %d requests, calls %v", n, h.docker.Calls)
 	}
 }
 
@@ -917,9 +917,9 @@ func TestRegistration(t *testing.T) {
 			t.Fatalf("service %+v", svc)
 		}
 		h.spec("1.0.1", "health_cmd: pgrep demo\n")
-		h.docker.resetCalls()
+		h.docker.ResetCalls()
 		h.announce(rel{app: "qits-worker", version: "1.0.1"})
-		create := h.docker.callsLike("service", "create")[0]
+		create := h.docker.CallsLike("service", "create")[0]
 		if argAfter(create, "--health-cmd") == "" {
 			t.Fatalf("no health cmd: %v", create)
 		}
@@ -1050,11 +1050,11 @@ func TestAnUpdateIsNotLiveOnThePreviousUpdatesStatus(t *testing.T) {
 				h.spec(v, "routes: /demo\n")
 			}
 			h.ship("qits-demo", "1.0.0")
-			svc := h.docker.svc("dev-qits-demo")
+			svc := h.docker.Service("dev-qits-demo")
 			svc.UpdateState, svc.StartedAt = old, "2026-12-21 10:00:00.123456789 +0000 UTC"
 			// The update is accepted and its status stays the old one.
-			h.docker.outcome = func(string) (string, string) { return "", "" }
-			h.docker.setScript(func(args []string) (swarmRes, bool) {
+			h.docker.Outcome = func(string) (string, string) { return "", "" }
+			h.docker.SetScript(func(args []string) (swarmRes, bool) {
 				if len(args) > 3 && strings.HasPrefix(args[3], "{{if .UpdateStatus}}") {
 					return outRes(old + "|2026-12-21 10:00:00.123456789 +0000 UTC|"), true
 				}

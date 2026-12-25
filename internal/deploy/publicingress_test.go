@@ -58,7 +58,7 @@ func (h *harness) ingressIsActive() {
 	if d := h.deployments(ingressApp)[0]; d.Status != "ACTIVE" {
 		h.t.Fatalf("%s %s", d.Status, deref(d.Detail))
 	}
-	h.docker.svc(ingressService).Networks = nil
+	h.docker.Service(ingressService).Networks = nil
 }
 
 // env is a variable of the last command that created or updated svc, "" without it.
@@ -120,7 +120,7 @@ func TestAServiceIsToldWhereItRegisters(t *testing.T) {
 	where("one", "proj-1.public.wohlben.eu", "8443")
 	h.ships("one", "1.0.1", "proj-1", "", "  - nothing: 1\n") // unknown: it keeps what it has
 	where("one", "proj-1.public.wohlben.eu", "8443")
-	h.docker.svc("dev-one").Env = []string{domain.EnvPublicEndpointHost + "=proj-1.public.wohlben.eu"}
+	h.docker.Service("dev-one").Env = []string{domain.EnvPublicEndpointHost + "=proj-1.public.wohlben.eu"}
 	h.ships("one", "1.0.2", "proj-1", "", "")
 	where("one", "", "")
 	all := h.applied("dev-one")
@@ -166,7 +166,7 @@ func TestOnlyOneServiceCanBeTheIngress(t *testing.T) {
 			if len(d) != 1 || d[0].Status != "FAILED" || !strings.Contains(deref(d[0].Detail), "public_ingress is for the application public-ingress") {
 				t.Fatalf("%+v", d)
 			}
-			if h.docker.svc("dev-"+r.app) != nil || len(h.certSrv.recorded()) != 0 {
+			if h.docker.Service("dev-"+r.app) != nil || len(h.certSrv.recorded()) != 0 {
 				t.Fatal("something was deployed or ordered")
 			}
 		})
@@ -197,7 +197,7 @@ func TestTheIngressWaitsForACertificateThatMayComeLater(t *testing.T) {
 		waits := func() {
 			t.Helper()
 			d := h.deployments(ingressApp)
-			if len(d) != 1 || d[0].Status != "QUEUED" || !strings.Contains(deref(d[0].Detail), "waiting for the certificate") || h.docker.svc(ingressService) != nil {
+			if len(d) != 1 || d[0].Status != "QUEUED" || !strings.Contains(deref(d[0].Detail), "waiting for the certificate") || h.docker.Service(ingressService) != nil {
 				t.Fatalf("%d: %+v", status, d)
 			}
 		}
@@ -226,7 +226,7 @@ func TestTheIngressDoesNotWaitForeverOrForARefusal(t *testing.T) {
 	if d := h.deployments(ingressApp)[0]; d.Status != "FAILED" || !strings.Contains(deref(d.Detail), "answered 503") {
 		t.Fatalf("%s %s", d.Status, deref(d.Detail))
 	}
-	if h.docker.svc(ingressService) != nil {
+	if h.docker.Service(ingressService) != nil {
 		t.Fatal("it runs without its certificate")
 	}
 }

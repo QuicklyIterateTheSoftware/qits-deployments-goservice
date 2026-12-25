@@ -17,7 +17,7 @@ const undeclaredVer = "1.1.0"
 // envRemovals are the keys every service update of svc removes.
 func (h *renameHarness) envRemovals(svc string) []string {
 	var out []string
-	for _, c := range h.docker.callsLike("service", "update") {
+	for _, c := range h.docker.CallsLike("service", "update") {
 		if c[len(c)-1] == svc {
 			out = append(out, argsAfter(c, "--env-rm")...)
 		}
@@ -31,7 +31,7 @@ func TestAnIdpClientTheDeploymentNoLongerDeclaresLeavesTheServiceAndTheIdpOnceLi
 	if h.claim(oldApp, "idp") == nil {
 		t.Fatal("the idp client was provisioned")
 	}
-	h.docker.resetCalls()
+	h.docker.ResetCalls()
 
 	h.spec(undeclaredVer, "routes: /old\n")
 	h.announce(rel{app: oldApp, version: undeclaredVer})

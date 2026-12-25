@@ -1,0 +1,13 @@
+{
+  "applicationName": "contract-app",
+  "containerName": "",
+  "deploymentId": "00000000-0000-4000-8000-000000000001",
+  "endpoints": [],
+  "environmentId": "00000000-0000-4000-8000-000000000002",
+  "environmentName": "dev",
+  "exposure": "private",
+  "finishedAt": "2026-01-01T00:00:00Z",
+  "ingress": "direct",
+  "navigation": [],
+  "publicName": true
+}

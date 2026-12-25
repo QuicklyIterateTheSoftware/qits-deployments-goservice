@@ -1,0 +1,9 @@
+{
+  "applicationName": "contract-app",
+  "commitSha": "0000000000000000000000000000000000000001",
+  "deploymentId": "00000000-0000-4000-8000-000000000001",
+  "environmentId": "00000000-0000-4000-8000-000000000002",
+  "environmentName": "dev",
+  "startedAt": "2026-01-01T00:00:00Z",
+  "version": "2026.102.120000"
+}

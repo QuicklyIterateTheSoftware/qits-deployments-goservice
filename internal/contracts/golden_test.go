@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -13,10 +14,11 @@ import (
 	"testing"
 )
 
+const goldenDir = "../../golden-masters"
+
 // TestGoldenMastersHaveTheAnswersMembers asks for each recorded answer again: the status is the
 // recorded one, and every object has the recorded members. The values are frozen, so they differ.
 func TestGoldenMastersHaveTheAnswersMembers(t *testing.T) {
-	const dir = "../../golden-masters"
 	var index struct {
 		States []struct {
 			Name       string
@@ -28,7 +30,7 @@ func TestGoldenMastersHaveTheAnswersMembers(t *testing.T) {
 			}
 		}
 	}
-	raw, err := os.ReadFile(filepath.Join(dir, "index.json"))
+	raw, err := os.ReadFile(filepath.Join(goldenDir, "index.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +80,7 @@ func TestGoldenMastersHaveTheAnswersMembers(t *testing.T) {
 				if op.File == "" || op.Status == http.StatusNoContent {
 					return
 				}
-				want, err := os.ReadFile(filepath.Join(dir, op.File))
+				want, err := os.ReadFile(filepath.Join(goldenDir, op.File))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -89,6 +91,51 @@ func TestGoldenMastersHaveTheAnswersMembers(t *testing.T) {
 				sameMembers(t, "$", gotValue, wantValue)
 			})
 		}
+	}
+}
+
+// TestGoldenMastersHoldNoOtherFile fails for a file that the index does not name: an answer, or the
+// payload of an event of an operation or a scenario. Nothing replays such a file, but it is released.
+func TestGoldenMastersHoldNoOtherFile(t *testing.T) {
+	type events []struct{ File string }
+	var index struct {
+		States []struct {
+			Operations []struct {
+				File   string
+				Events events
+			}
+		}
+		Scenarios []struct{ Events events }
+	}
+	raw, err := os.ReadFile(filepath.Join(goldenDir, "index.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &index); err != nil {
+		t.Fatal(err)
+	}
+	named := map[string]bool{"index.json": true}
+	name := func(list events) {
+		for _, e := range list {
+			named[e.File] = true
+		}
+	}
+	for _, state := range index.States {
+		for _, op := range state.Operations {
+			named[op.File] = true
+			name(op.Events)
+		}
+	}
+	for _, scenario := range index.Scenarios {
+		name(scenario.Events)
+	}
+	if err := fs.WalkDir(os.DirFS(goldenDir), ".", func(file string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && !named[file] {
+			t.Errorf("golden-masters/%s is not named by index.json; delete it", file)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 

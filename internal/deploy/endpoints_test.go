@@ -124,7 +124,7 @@ func TestAPortHasOneServiceInAllProjects(t *testing.T) {
 	h := newHarness(t)
 	h.ships("one", "1.0.0", "proj-1", publishes, port)
 	h.ships("two", "1.0.1", "qits", publishes, port)
-	if d := h.deployments("two")[0]; d.Status != "FAILED" || h.docker.svc("dev-two") != nil ||
+	if d := h.deployments("two")[0]; d.Status != "FAILED" || h.docker.Service("dev-two") != nil ||
 		!strings.Contains(deref(d.Detail), "a port that another service has: 27812/udp is already published by one of the project proj-1 in dev, and a port has one service; nothing was changed") {
 		t.Fatalf("%s %s", d.Status, deref(d.Detail))
 	}
@@ -141,7 +141,7 @@ func TestAPortAServicePublishesWithoutDeclaringItIsTaken(t *testing.T) {
 	h.ships("two", "1.0.1", "proj-1", "publishes: 47812:1/udp\n", "  - port: 47812/udp\n")
 	d := h.deployments("two")[0]
 	const reason = "47812/udp is already published by gateway of the project qits in dev, and a port has one service"
-	if d.Status != "FAILED" || !strings.Contains(deref(d.Detail), reason) || h.docker.svc("dev-two") != nil {
+	if d.Status != "FAILED" || !strings.Contains(deref(d.Detail), reason) || h.docker.Service("dev-two") != nil {
 		t.Fatalf("%s %s", d.Status, deref(d.Detail))
 	}
 	h.e.Endpoints.Reconcile(h.ctx)
@@ -196,10 +196,10 @@ func TestAVersionIsNotPartOfAnEndpoint(t *testing.T) {
 func TestAFailedReleaseTakesNothingAndLosesNothing(t *testing.T) {
 	h := newHarness(t)
 	h.ships("one", "1.0.0", "proj-1", "", joinPath)
-	h.docker.outcome = func(string) (string, string) { return "rollback_completed", "unhealthy" }
+	h.docker.Outcome = func(string) (string, string) { return "rollback_completed", "unhealthy" }
 	h.ships("one", "1.0.1", "proj-1", "", "  - https: /new\n")
 	h.wantHas("one /join")
-	h.docker.outcome = nil
+	h.docker.Outcome = nil
 	h.ships("two", "1.0.2", "proj-1", "", "  - https: /new\n") // declared by one, but never deployed
 	h.wantHas("one /join, two /new")
 }
@@ -294,8 +294,8 @@ func TestTheFileChangesNothingOfTheDeployedService(t *testing.T) {
 			if _, err := h.pool.Exec(h.ctx, "TRUNCATE pd_deployment, pd_deployment_request, pd_deployment_access"); err != nil {
 				t.Fatal(err)
 			}
-			h.docker.answer([]string{"service", "rm", "dev-one"})
-			h.docker.resetCalls()
+			h.docker.Answer([]string{"service", "rm", "dev-one"})
+			h.docker.ResetCalls()
 		}
 	}
 	h.wantHas("one /join, one 27812/udp")

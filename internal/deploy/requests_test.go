@@ -119,7 +119,7 @@ func TestAnApprovalWithoutAnActorIsAnOperatorsAndReadsAVariantFile(t *testing.T)
 		t.Fatalf("row %+v", d)
 	}
 	// Neither file names the application, so the main one's own request does.
-	if pulls := h.docker.callsLike("pull"); len(pulls) != 1 || !strings.HasSuffix(pulls[0][1], "/qits/qits-edge:1.0.0") {
+	if pulls := h.docker.CallsLike("pull"); len(pulls) != 1 || !strings.HasSuffix(pulls[0][1], "/qits/qits-edge:1.0.0") {
 		t.Fatalf("pulls %v", pulls)
 	}
 }

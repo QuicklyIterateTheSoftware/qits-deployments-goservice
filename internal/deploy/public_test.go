@@ -61,7 +61,7 @@ func (h *harness) exposable() string {
 func (h *harness) opened(port string) int {
 	n := 0
 	for _, verb := range []string{"create", "update"} {
-		for _, c := range h.docker.callsLike("service", verb) {
+		for _, c := range h.docker.CallsLike("service", verb) {
 			if strings.Contains(strings.Join(c, " "), "published="+port+",") {
 				n++
 			}
@@ -235,11 +235,11 @@ func TestWhatNoDeployedReleaseDeclaresIsNotOpen(t *testing.T) {
 	h.announce(rel{app: "held", version: "1.0.0", project: "proj-1", hold: true})
 	h.ships("one", "1.0.1", "proj-1", "", "")
 	h.wantHas("")
-	h.docker.outcome = func(string) (string, string) { return "rollback_completed", "unhealthy" }
+	h.docker.Outcome = func(string) (string, string) { return "rollback_completed", "unhealthy" }
 	h.ships("one", "1.0.2", "proj-1", opens, joinPath)
-	h.docker.outcome = nil
+	h.docker.Outcome = nil
 	h.e.Endpoints.Reconcile(h.ctx)
-	if h.has() != "" || h.exposable() != "" || h.docker.svc("dev-held") != nil {
+	if h.has() != "" || h.exposable() != "" || h.docker.Service("dev-held") != nil {
 		t.Fatalf("%q %q", h.has(), h.exposable())
 	}
 	h.wantPorts("dev-one")
@@ -274,7 +274,7 @@ func TestARefusalOutlivesTheReleasesThatDoNotDeclareIt(t *testing.T) {
 		if got := h.exposable(); got != "" {
 			t.Fatalf("%s: served %q", what, got)
 		}
-		if svc := h.docker.svc("dev-one"); svc != nil && len(svc.Ports) != 0 {
+		if svc := h.docker.Service("dev-one"); svc != nil && len(svc.Ports) != 0 {
 			t.Fatalf("%s: open %v", what, svc.Ports)
 		}
 	}
@@ -327,7 +327,7 @@ func TestARefusalOutlivesARename(t *testing.T) {
 	h.spec("1.0.2", "application: successor\nrenamed_from: one\nroutes: /one\n"+opens)
 	h.git.file("1.0.2", endpointsPath, "version: 1\nendpoints:\n"+joinPath+"    cookies: [state]\n", "")
 	h.announce(rel{app: "one", version: "1.0.2", project: "proj-1"})
-	if d := h.deployments("successor")[0]; d.Status != "FAILED" || h.exposable() != "" || len(h.docker.svc("dev-successor").Ports) != 0 {
+	if d := h.deployments("successor")[0]; d.Status != "FAILED" || h.exposable() != "" || len(h.docker.Service("dev-successor").Ports) != 0 {
 		t.Fatalf("%s %s, served %q", d.Status, deref(d.Detail), h.exposable())
 	}
 	h.answer("successor", "27812/udp", true)

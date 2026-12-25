@@ -92,6 +92,7 @@ func TestConsumerPacts(t *testing.T) {
 				Provider:         name,
 				DeployedPactsDir: dir,
 				Required:         true,
+				Golden:           golden(t),
 				Request: provider.VerifyRequest{
 					ProviderBaseURL: f.url,
 					StateHandlers:   handlers,

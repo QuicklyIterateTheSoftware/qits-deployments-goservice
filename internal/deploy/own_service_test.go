@@ -19,7 +19,7 @@ func (h *harness) startedAs(app string) {
 
 // stops counts the calls that stop, remove or restart a service.
 func (h *harness) stops() int {
-	return len(h.docker.callsLike("service", "rm")) + len(h.docker.callsLike("service", "update"))
+	return len(h.docker.CallsLike("service", "rm")) + len(h.docker.CallsLike("service", "update"))
 }
 
 func TestALeverThatStopsTheDeployerIsRefusedWithItsReason(t *testing.T) {
@@ -48,16 +48,16 @@ func TestALeverThatStopsTheDeployerIsRefusedWithItsReason(t *testing.T) {
 			t.Run(lever+", "+c.name, func(t *testing.T) {
 				h := newHarness(t)
 				h.startedAs(c.started)
-				h.docker.self = c.self
+				h.docker.Self = c.self
 				row := h.served(c.app, "1.0.0")
-				h.docker.put("dev-"+c.app, &fakeSvc{Tasks: "Running", Replicas: 1})
+				h.docker.Put("dev-"+c.app, &fakeSvc{Tasks: "Running", Replicas: 1})
 				err := pull(h, c.app)
 				h.drain()
 				if c.status == 0 {
 					if err != nil || h.stops() != 1 {
 						t.Fatalf("%v, %d calls", err, h.stops())
 					}
-					if lever == "retire" && (h.docker.svc("dev-"+c.app) != nil || h.deployment(row.ID).Status != "DECOMMISSIONED") {
+					if lever == "retire" && (h.docker.Service("dev-"+c.app) != nil || h.deployment(row.ID).Status != "DECOMMISSIONED") {
 						t.Fatal("not retired")
 					}
 					return
@@ -77,7 +77,7 @@ func TestALeverThatStopsTheDeployerIsRefusedWithItsReason(t *testing.T) {
 	}
 	// Scaling up stops nothing, so it needs no answer.
 	h := newHarness(t)
-	h.docker.self = ""
+	h.docker.Self = ""
 	h.served(selfApp, "1.0.0")
 	if _, err := h.e.Scale(h.ctx, h.appID(selfApp), ip(1), "a"); err != nil {
 		t.Fatal(err)
@@ -95,20 +95,20 @@ func TestARenameOfTheRunningDeployerIsRefusedBeforeAnythingMoves(t *testing.T) {
 			t.Run(order+", "+c.name, func(t *testing.T) {
 				h := newRenameHarness(t)
 				h.startedAs(c.started)
-				h.docker.self = c.self
+				h.docker.Self = c.self
 				body := idpOnly + "update_order: " + order + "\n"
 				old := h.served(oldApp, oldVer)
-				h.docker.put(oldSvc, &fakeSvc{Image: "old", DeploymentID: old.ID, Tasks: "Running", Replicas: 1})
+				h.docker.Put(oldSvc, &fakeSvc{Image: "old", DeploymentID: old.ID, Tasks: "Running", Replicas: 1})
 				d := h.deploySuccessor(newVer, body)
 				h.e.RetryRetirements(h.ctx)
 				if c.detail == "" {
-					if d.Status != "ACTIVE" || h.docker.svc(oldSvc) != nil || h.deployment(old.ID).Status != "DECOMMISSIONED" {
+					if d.Status != "ACTIVE" || h.docker.Service(oldSvc) != nil || h.deployment(old.ID).Status != "DECOMMISSIONED" {
 						t.Fatalf("not renamed: %+v", d)
 					}
 					return
 				}
-				if h.docker.svc(oldSvc) == nil || h.docker.svc(newSvc) != nil || h.stops() != 0 {
-					t.Fatalf("something moved: %v", h.docker.calls)
+				if h.docker.Service(oldSvc) == nil || h.docker.Service(newSvc) != nil || h.stops() != 0 {
+					t.Fatalf("something moved: %v", h.docker.Calls)
 				}
 				if d.Status != "FAILED" || h.deployment(old.ID).Status != "ACTIVE" {
 					t.Fatalf("successor %+v", d)
@@ -125,8 +125,8 @@ func TestADeploymentChangesNothingWhileDockerDoesNotSayWhichServiceIsTheOwn(t *t
 	deploy := func(t *testing.T, app, self string) (*harness, string) {
 		h := newHarness(t)
 		h.startedAs(selfApp)
-		h.docker.self = self
-		h.docker.put("dev-"+app, &fakeSvc{Image: "old", Tasks: "Running", Replicas: 1, Networks: []string{"qits-elsewhere"}})
+		h.docker.Self = self
+		h.docker.Put("dev-"+app, &fakeSvc{Image: "old", Tasks: "Running", Replicas: 1, Networks: []string{"qits-elsewhere"}})
 		h.served(app, "1.0.0")
 		h.spec("1.0.1", "routes: /x\n")
 		h.announce(rel{app: app, version: "1.0.1"})
@@ -135,18 +135,18 @@ func TestADeploymentChangesNothingWhileDockerDoesNotSayWhichServiceIsTheOwn(t *t
 	}
 	for _, app := range []string{selfApp, "qits-x"} {
 		h, row := deploy(t, app, "")
-		if h.stops() != 0 || h.docker.svc("dev-"+app).Image != "old" {
-			t.Fatalf("%s was changed: %v", app, h.docker.calls)
+		if h.stops() != 0 || h.docker.Service("dev-"+app).Image != "old" {
+			t.Fatalf("%s was changed: %v", app, h.docker.Calls)
 		}
 		if !strings.HasPrefix(row, "FAILED ") {
 			t.Fatal(row)
 		}
 		mustContain(t, row, "dev-"+app+" was not changed, since it may be this deployer's own service")
 	}
-	if h, row := deploy(t, selfApp, selfSvc); !strings.HasPrefix(row, "STARTING") || len(h.docker.callsLike("service", "rm")) != 0 {
+	if h, row := deploy(t, selfApp, selfSvc); !strings.HasPrefix(row, "STARTING") || len(h.docker.CallsLike("service", "rm")) != 0 {
 		t.Fatalf("the deployer updates itself in place: %s", row)
 	}
-	if h, row := deploy(t, "qits-x", selfSvc); !strings.HasPrefix(row, "ACTIVE") || len(h.docker.callsLike("service", "rm")) != 1 {
+	if h, row := deploy(t, "qits-x", selfSvc); !strings.HasPrefix(row, "ACTIVE") || len(h.docker.CallsLike("service", "rm")) != 1 {
 		t.Fatalf("another application is created again: %s", row)
 	}
 }
@@ -163,30 +163,30 @@ func TestDeletingAnEnvironmentNeverRemovesTheDeployer(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHarness(t)
-			h.docker.self = c.self
+			h.docker.Self = c.self
 			gone := h.seedEnv("gone", false)
 			tier := h.env.ID
 			if c.inTier {
 				tier = gone.ID
 			}
-			h.docker.setScript(func(args []string) (swarmRes, bool) {
+			h.docker.SetScript(func(args []string) (swarmRes, bool) {
 				if len(args) > 4 && args[1] == "inspect" && strings.Contains(args[3], domain.LabelEnvironment) {
 					return outRes(tier), true
 				}
 				return swarmRes{}, false
 			})
-			h.docker.put("dev-self", &fakeSvc{Tasks: "Running"})
-			h.docker.put("gone-qits-x", &fakeSvc{Tasks: "Running", Labels: map[string]string{domain.LabelEnvironment: gone.ID}})
+			h.docker.Put("dev-self", &fakeSvc{Tasks: "Running"})
+			h.docker.Put("gone-qits-x", &fakeSvc{Tasks: "Running", Labels: map[string]string{domain.LabelEnvironment: gone.ID}})
 			row := h.seedDeployment(depSeed{app: "qits-x", status: "ACTIVE", version: "1", container: "gone-qits-x", env: &gone.ID})
 			err := h.e.Topology.DeleteEnvironment(h.ctx, gone.ID)
 			if c.status == 0 {
-				if err != nil || len(h.docker.callsLike("service", "rm")) != 1 || h.docker.svc("gone-qits-x") != nil {
-					t.Fatalf("%v, calls %v", err, h.docker.calls)
+				if err != nil || len(h.docker.CallsLike("service", "rm")) != 1 || h.docker.Service("gone-qits-x") != nil {
+					t.Fatalf("%v, calls %v", err, h.docker.Calls)
 				}
 				return
 			}
-			if len(h.docker.callsLike("service", "rm"))+len(h.docker.callsLike("network", "rm")) != 0 {
-				t.Fatalf("something was removed: %v", h.docker.calls)
+			if len(h.docker.CallsLike("service", "rm"))+len(h.docker.CallsLike("network", "rm")) != 0 {
+				t.Fatalf("something was removed: %v", h.docker.Calls)
 			}
 			if got := statusOf(t, err); got != c.status {
 				t.Fatalf("status %d: %v", got, err)
@@ -218,18 +218,18 @@ func TestDeletingAnEnvironmentDeletesNothingWhileAServiceMayRun(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHarness(t)
-			h.docker.self = "dev-self"
+			h.docker.Self = "dev-self"
 			gone := h.seedEnv("gone", false)
 			labels := map[string]string{domain.LabelEnvironment: gone.ID}
-			h.docker.put("dev-self", &fakeSvc{Tasks: "Running"})
-			h.docker.put("gone-qits-x", &fakeSvc{Tasks: "Running", Labels: labels})
-			h.docker.put("gone-qits-y", &fakeSvc{Tasks: "Running", Labels: labels})
+			h.docker.Put("dev-self", &fakeSvc{Tasks: "Running"})
+			h.docker.Put("gone-qits-x", &fakeSvc{Tasks: "Running", Labels: labels})
+			h.docker.Put("gone-qits-y", &fakeSvc{Tasks: "Running", Labels: labels})
 			var rows []string
 			for _, app := range []string{"qits-x", "qits-y"} {
 				rows = append(rows, h.seedDeployment(depSeed{app: app, status: "ACTIVE", version: "1", container: "gone-" + app, env: &gone.ID}).ID)
 			}
 			broken := true
-			h.docker.setScript(func(args []string) (swarmRes, bool) {
+			h.docker.SetScript(func(args []string) (swarmRes, bool) {
 				// The listing has no order of its own: qits-x is always asked for first.
 				if broken && len(args) > 1 && args[0] == "service" && args[1] == "ls" && !c.fails(args) {
 					return outRes("gone-qits-x\ngone-qits-y"), true
@@ -248,16 +248,16 @@ func TestDeletingAnEnvironmentDeletesNothingWhileAServiceMayRun(t *testing.T) {
 			if c.gone {
 				mustContain(t, err.Error(), "gone-qits-y")
 			}
-			if (h.docker.svc("gone-qits-x") == nil) != c.gone || h.docker.svc("gone-qits-y") == nil {
-				t.Fatalf("calls %v", h.docker.calls)
+			if (h.docker.Service("gone-qits-x") == nil) != c.gone || h.docker.Service("gone-qits-y") == nil {
+				t.Fatalf("calls %v", h.docker.Calls)
 			}
 			for _, id := range rows {
 				if h.deployment(id).Status != "ACTIVE" {
 					t.Fatal("its rows were touched")
 				}
 			}
-			if _, err := h.e.Topology.GetEnvironment(h.ctx, gone.ID); err != nil || len(h.docker.callsLike("network", "rm")) != 0 {
-				t.Fatalf("more than services was deleted: %v, calls %v", err, h.docker.calls)
+			if _, err := h.e.Topology.GetEnvironment(h.ctx, gone.ID); err != nil || len(h.docker.CallsLike("network", "rm")) != 0 {
+				t.Fatalf("more than services was deleted: %v, calls %v", err, h.docker.Calls)
 			}
 
 			broken = false
@@ -268,8 +268,8 @@ func TestDeletingAnEnvironmentDeletesNothingWhileAServiceMayRun(t *testing.T) {
 			if err := h.pool.QueryRow(h.ctx, `SELECT count(*) FROM pd_deployment WHERE environment_id = $1`, gone.ID).Scan(&left); err != nil || left != 0 {
 				t.Fatalf("%d rows are left, %v", left, err)
 			}
-			if _, err := h.e.Topology.GetEnvironment(h.ctx, gone.ID); err == nil || h.docker.svc("gone-qits-y") != nil || h.docker.svc("dev-self") == nil {
-				t.Fatalf("%v, calls %v", err, h.docker.calls)
+			if _, err := h.e.Topology.GetEnvironment(h.ctx, gone.ID); err == nil || h.docker.Service("gone-qits-y") != nil || h.docker.Service("dev-self") == nil {
+				t.Fatalf("%v, calls %v", err, h.docker.Calls)
 			}
 		})
 	}
@@ -282,10 +282,10 @@ func TestTheStartupKnowsItsOwnRowWhileDockerIsSilent(t *testing.T) {
 		for app, want := range map[string]string{selfApp: "ACTIVE", "qits-x": "FAILED"} {
 			h := newHarness(t)
 			h.startedAs(selfApp)
-			h.docker.self = ""
+			h.docker.Self = ""
 			row := h.seedDeployment(depSeed{app: app, status: "STARTING", version: vNew, container: "dev-" + app})
-			h.docker.put("dev-"+app, &fakeSvc{Image: "registry/qits/" + app + ":" + vNew, DeploymentID: row.ID, Tasks: "Running",
-				Replicas: 1, UpdateState: "updating", StartedAt: h.docker.stamp()})
+			h.docker.Put("dev-"+app, &fakeSvc{Image: "registry/qits/" + app + ":" + vNew, DeploymentID: row.ID, Tasks: "Running",
+				Replicas: 1, UpdateState: "updating", StartedAt: h.docker.Stamp()})
 			h.e.SweepInFlight(h.ctx)
 			waitFor(t, func() bool { h.drain(); return h.deployment(row.ID).Status != "STARTING" })
 			if got := h.deployment(row.ID); got.Status != want {
@@ -296,13 +296,13 @@ func TestTheStartupKnowsItsOwnRowWhileDockerIsSilent(t *testing.T) {
 	t.Run("it runs another deployment", func(t *testing.T) {
 		h := newHarness(t)
 		h.startedAs(selfApp)
-		h.docker.self = ""
+		h.docker.Self = ""
 		h.spec(vNew, "routes: /x\n")
 		live := h.seedDeployment(depSeed{app: selfApp, status: "ACTIVE", version: vOld, container: selfSvc})
 		row := h.seedDeployment(depSeed{app: selfApp, status: "STARTING", version: vNew, container: selfSvc})
 		h.seedRequest(reqSeed{app: selfApp, version: vNew, repo: "r", settled: true, depID: row.ID})
-		h.docker.put(selfSvc, &fakeSvc{Image: "registry/qits/" + selfApp + ":" + vOld, DeploymentID: live.ID, Tasks: "Running",
-			UpdateState: "completed", StartedAt: h.docker.stamp()})
+		h.docker.Put(selfSvc, &fakeSvc{Image: "registry/qits/" + selfApp + ":" + vOld, DeploymentID: live.ID, Tasks: "Running",
+			UpdateState: "completed", StartedAt: h.docker.Stamp()})
 		h.e.SweepInFlight(h.ctx)
 		got := h.deployment(row.ID)
 		if got.Status != "FAILED" || h.stops() != 0 || h.deployment(live.ID).Status != "ACTIVE" {

@@ -106,18 +106,18 @@ func (h *harness) live(app string) {
 	h.spec(vOld, "routes: /x\n")
 	h.spec(vNew, "routes: /x\n")
 	h.ship(app, vOld)
-	h.docker.mu.Lock()
-	h.docker.outcome = func(string) (string, string) { return "updating", "" }
-	h.docker.mu.Unlock()
+	h.docker.Mu.Lock()
+	h.docker.Outcome = func(string) (string, string) { return "updating", "" }
+	h.docker.Mu.Unlock()
 	h.events.reset()
-	h.docker.resetCalls()
+	h.docker.ResetCalls()
 }
 
 func (h *harness) completes(service string) {
-	h.docker.mu.Lock()
-	defer h.docker.mu.Unlock()
-	h.docker.outcome = nil
-	svc := h.docker.services[service]
+	h.docker.Mu.Lock()
+	defer h.docker.Mu.Unlock()
+	h.docker.Outcome = nil
+	svc := h.docker.Services[service]
 	svc.UpdateState, svc.TaskDep = "completed", svc.DeploymentID
 }
 
@@ -127,7 +127,7 @@ func TestReplayADeploymentTheSuccessorTakesOverIsNotAnnouncedAsFailed(t *testing
 	h.newProcess()
 	h.takeRelease("qits-public", vNew)
 	old := h.work()
-	waitFor(t, func() bool { return len(h.docker.callsLike("service", "update")) > 0 })
+	waitFor(t, func() bool { return len(h.docker.CallsLike("service", "update")) > 0 })
 	old.end(t)
 
 	h.wantEvents("DeploymentFailed", 0)
@@ -149,15 +149,15 @@ func TestReplayADeploymentTheSuccessorTakesOverIsNotAnnouncedAsFailed(t *testing
 
 func TestReplayADeployerBeingReplacedBeginsNoOtherDeployment(t *testing.T) {
 	h := newHarness(t)
-	h.docker.self = selfSvc
-	h.docker.put(selfSvc, &fakeSvc{Image: "registry/qits/" + selfApp + ":" + vOld, DeploymentID: "previous", Tasks: "Running", Replicas: 1})
+	h.docker.Self = selfSvc
+	h.docker.Put(selfSvc, &fakeSvc{Image: "registry/qits/" + selfApp + ":" + vOld, DeploymentID: "previous", Tasks: "Running", Replicas: 1})
 	h.live("qits-public")
 	h.newProcess()
 	h.takeRelease(selfApp, vNew)
 	h.takeRelease("qits-public", vNew)
 	old := h.work()
 	waitFor(t, func() bool {
-		return slices.ContainsFunc(h.docker.callsLike("service", "update"), func(a []string) bool { return isUpdateOf(a, selfSvc) })
+		return slices.ContainsFunc(h.docker.CallsLike("service", "update"), func(a []string) bool { return isUpdateOf(a, selfSvc) })
 	})
 	select { // the seconds until swarm stops it
 	case <-old.done:
@@ -168,7 +168,7 @@ func TestReplayADeployerBeingReplacedBeginsNoOtherDeployment(t *testing.T) {
 	}
 	old.end(t)
 	h.wantEvents("DeploymentFailed", 0)
-	if n := len(h.docker.callsLike("pull")); n != 1 {
+	if n := len(h.docker.CallsLike("pull")); n != 1 {
 		t.Fatalf("%d pulls, want the deployer's own", n)
 	}
 
@@ -200,7 +200,7 @@ func TestReplayAStopBeforeTheUpdateReachedSwarm(t *testing.T) {
 			h.takeRelease("qits-public", vNew)
 			var old *process
 			ready := make(chan struct{})
-			h.docker.setScript(func(args []string) (swarmRes, bool) {
+			h.docker.SetScript(func(args []string) (swarmRes, bool) {
 				if at(args) {
 					<-ready
 					old.stop()
@@ -216,8 +216,8 @@ func TestReplayAStopBeforeTheUpdateReachedSwarm(t *testing.T) {
 				t.Fatalf("the request shows %s", deref(r.DeploymentStatus))
 			}
 
-			h.docker.setScript(nil)
-			h.docker.outcome = nil
+			h.docker.SetScript(nil)
+			h.docker.Outcome = nil
 			h.newProcess()
 			h.e.SweepInFlight(h.ctx)
 			rows := h.deployments("qits-public")
@@ -236,15 +236,15 @@ func TestReplayADeploymentThatReallyFailedAroundTheReplacementIsAnnouncedOnce(t 
 	h.newProcess()
 	h.takeRelease("qits-public", vNew)
 	old := h.work()
-	waitFor(t, func() bool { return len(h.docker.callsLike("service", "update")) > 0 })
+	waitFor(t, func() bool { return len(h.docker.CallsLike("service", "update")) > 0 })
 	old.end(t)
 
 	// Swarm takes the update back while no deployer runs.
-	h.docker.mu.Lock()
-	svc := h.docker.services["dev-qits-public"]
-	h.docker.revert(svc)
-	svc.UpdateState, svc.UpdateMsg, svc.StartedAt = "rollback_completed", "task failed its health check", h.docker.stamp()
-	h.docker.mu.Unlock()
+	h.docker.Mu.Lock()
+	svc := h.docker.Services["dev-qits-public"]
+	h.docker.Revert(svc)
+	svc.UpdateState, svc.UpdateMsg, svc.StartedAt = "rollback_completed", "task failed its health check", h.docker.Stamp()
+	h.docker.Mu.Unlock()
 
 	h.newProcess()
 	h.e.SweepInFlight(h.ctx)

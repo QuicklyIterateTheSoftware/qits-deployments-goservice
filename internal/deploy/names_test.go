@@ -78,7 +78,7 @@ func TestThePlatformsNamesAreListedAsQitsDnsComposesThem(t *testing.T) {
 			h.seedRequest(reqSeed{app: s.app, version: version, settled: true, depID: d.ID, project: "p-qits"})
 			labels := h.labels(s.app)
 			labels[domain.LabelDeployment] = d.ID
-			h.docker.put("dev-"+s.app, &fakeSvc{Tasks: "Running", Labels: labels})
+			h.docker.Put("dev-"+s.app, &fakeSvc{Tasks: "Running", Labels: labels})
 			continue
 		}
 		h.spec(version, content)
@@ -210,11 +210,11 @@ func TestAnIncompleteListIsNoList(t *testing.T) {
 	h.namesError("qits", apigen.NameSourceErrorCodeUnavailable, "the exposure of qits-old in dev")
 	labels := h.labels("qits-old")
 	labels[domain.LabelDeployment] = "another"
-	h.docker.put("dev-qits-old", &fakeSvc{Tasks: "Running", Labels: labels})
+	h.docker.Put("dev-qits-old", &fakeSvc{Tasks: "Running", Labels: labels})
 	h.e.Observer.ObserveOnce(h.ctx)
 	h.namesError("qits", apigen.NameSourceErrorCodeUnavailable, "the exposure of qits-old in dev")
 	labels[domain.LabelDeployment] = d.ID
-	h.docker.put("dev-qits-old", &fakeSvc{Tasks: "Running", Labels: labels})
+	h.docker.Put("dev-qits-old", &fakeSvc{Tasks: "Running", Labels: labels})
 	h.e.Observer.ObserveOnce(h.ctx)
 	h.wantNames("complete", "qits", "old private dev-qits-old", "x private dev-qits-x")
 }

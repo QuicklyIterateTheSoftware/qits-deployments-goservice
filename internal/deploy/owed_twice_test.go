@@ -94,7 +94,7 @@ func TestARestartBetweenTwoEnvironmentsDeploysEachOnce(t *testing.T) {
 				prod := h.seedEnv("prod", true) // comes first
 				ev := h.takeRelease("qits-x", "1.0.0")
 				ctx, cancel := contextWithCancel(h)
-				h.docker.setScript(func(args []string) (swarmRes, bool) {
+				h.docker.SetScript(func(args []string) (swarmRes, bool) {
 					if args[0] == "service" && args[1] == "create" && slices.Contains(args, stopIn+"-qits-x") {
 						cancel()
 						return failRes("stopped"), true
@@ -105,8 +105,8 @@ func TestARestartBetweenTwoEnvironmentsDeploysEachOnce(t *testing.T) {
 				if ctx.Err() == nil {
 					t.Fatal("not stopped")
 				}
-				h.docker.setScript(nil)
-				h.docker.resetCalls()
+				h.docker.SetScript(nil)
+				h.docker.ResetCalls()
 				h.wantOutcome(ev, "")
 				if n := owedAttempts(h, ev); n != 0 {
 					t.Fatalf("the restart used up %d attempts", n)
@@ -126,7 +126,7 @@ func TestARestartBetweenTwoEnvironmentsDeploysEachOnce(t *testing.T) {
 					if stopIn == "dev" && app == "prod-qits-x" {
 						want = 0 // it was live before the restart
 					}
-					if n := len(slices.DeleteFunc(h.docker.callsLike("service", "create"), func(a []string) bool { return !slices.Contains(a, app) })); n != want {
+					if n := len(slices.DeleteFunc(h.docker.CallsLike("service", "create"), func(a []string) bool { return !slices.Contains(a, app) })); n != want {
 						t.Fatalf("%s was created %d times after the restart", app, n)
 					}
 				}
@@ -383,7 +383,7 @@ func TestADeclinedReleaseIsNotAskedForInTheOtherEnvironment(t *testing.T) {
 		}
 		var n int
 		_ = h.pool.QueryRow(h.ctx, "SELECT count(*) FROM pd_deployment_request").Scan(&n)
-		if n != 1 || owedOutcome(h, ev) == "" || len(h.docker.callsLike("pull")) != 0 {
+		if n != 1 || owedOutcome(h, ev) == "" || len(h.docker.CallsLike("pull")) != 0 {
 			t.Fatalf("restart %t: %d requests, outcome %q", restarts, n, owedOutcome(h, ev))
 		}
 	}
@@ -471,8 +471,8 @@ func TestAReleaseByHandDoesNotLoseTheOwedOne(t *testing.T) {
 // The deployer releases itself while a second environment and other releases wait.
 func TestTheDeployersOwnReleaseIsDeployedOnceOverItsRestart(t *testing.T) {
 	h := newHarness(t)
-	h.docker.self = selfSvc
-	h.docker.put(selfSvc, &fakeSvc{Image: "registry/qits/" + selfApp + ":" + vOld, DeploymentID: "previous", Tasks: "Running", Replicas: 1})
+	h.docker.Self = selfSvc
+	h.docker.Put(selfSvc, &fakeSvc{Image: "registry/qits/" + selfApp + ":" + vOld, DeploymentID: "previous", Tasks: "Running", Replicas: 1})
 	h.live(selfApp)
 	h.git.answer("3.0.0", specPath, http.StatusServiceUnavailable, "")
 	h.newProcess()
@@ -481,7 +481,7 @@ func TestTheDeployersOwnReleaseIsDeployedOnceOverItsRestart(t *testing.T) {
 	own := h.takeRelease(selfApp, vNew)
 	old := h.work()
 	updates := func() int {
-		return len(slices.DeleteFunc(h.docker.callsLike("service", "update"), func(a []string) bool { return !isUpdateOf(a, selfSvc) || !slices.Contains(a, "--image") }))
+		return len(slices.DeleteFunc(h.docker.CallsLike("service", "update"), func(a []string) bool { return !isUpdateOf(a, selfSvc) || !slices.Contains(a, "--image") }))
 	}
 	waitFor(t, func() bool { return updates() > 0 })
 	old.end(t)

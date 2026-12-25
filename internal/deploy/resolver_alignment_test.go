@@ -33,13 +33,13 @@ func newResolverFleet(t *testing.T, services ...string) *resolverFleet {
 	f := &resolverFleet{harness: newHarness(t), vip: 5, dns: map[string]string{}, refuse: map[string]bool{}, order: map[string]string{}}
 	f.e.Log = slog.New(slog.NewTextHandler(&f.log, nil))
 	f.driver.Cfg.ResolvConfPath = t.TempDir() + "/none"
-	f.docker.self = "dev-self"
-	f.docker.put(resolverSvc, &fakeSvc{Tasks: "Running", Replicas: 2, Labels: map[string]string{domain.LabelAppName: resolverApp, domain.LabelExposure: "private"}})
+	f.docker.Self = "dev-self"
+	f.docker.Put(resolverSvc, &fakeSvc{Tasks: "Running", Replicas: 2, Labels: map[string]string{domain.LabelAppName: resolverApp, domain.LabelExposure: "private"}})
 	for _, s := range services {
 		f.dns[s] = "10.231.0.5"
-		f.docker.put(s, &fakeSvc{Image: "x", Tasks: "Running", Replicas: 1, Labels: map[string]string{domain.LabelAppName: strings.TrimPrefix(s, "dev-"), domain.LabelExposure: "private"}})
+		f.docker.Put(s, &fakeSvc{Image: "x", Tasks: "Running", Replicas: 1, Labels: map[string]string{domain.LabelAppName: strings.TrimPrefix(s, "dev-"), domain.LabelExposure: "private"}})
 	}
-	f.docker.setScript(f.answer)
+	f.docker.SetScript(f.answer)
 	return f
 }
 
@@ -49,7 +49,7 @@ func (f *resolverFleet) answer(args []string) (swarm.CmdResult, bool) {
 	line, last := strings.Join(args, " "), args[len(args)-1]
 	switch {
 	case strings.HasPrefix(line, "service ls -q --filter label="+domain.LabelAppName+"="+resolverApp):
-		if f.docker.svc(resolverSvc) == nil {
+		if f.docker.Service(resolverSvc) == nil {
 			return okRes, true
 		}
 		return outRes(resolverSvc), true
@@ -83,9 +83,9 @@ func (f *resolverFleet) answer(args []string) (swarm.CmdResult, bool) {
 	case strings.HasPrefix(line, "service update") && argAfter(args, "--dns-add") != "":
 		f.moved = append(f.moved, last)
 		if f.refuse[last] {
-			f.docker.outcome = func(string) (string, string) { return "rollback_completed", "task failed" }
+			f.docker.Outcome = func(string) (string, string) { return "rollback_completed", "task failed" }
 		} else {
-			f.docker.outcome = nil
+			f.docker.Outcome = nil
 			f.dns[last] = argAfter(args, "--dns-add")
 		}
 	}
@@ -158,8 +158,8 @@ func TestARollbackThatRecreatedTheResolverMovesTheServicesToo(t *testing.T) {
 	f.spec(vNew, privateDNS)
 	f.ship(resolverApp, vOld)
 	f.neverHealthy(vNew)
-	unhealthy := f.docker.script
-	f.docker.setScript(func(args []string) (swarm.CmdResult, bool) {
+	unhealthy := f.docker.Script
+	f.docker.SetScript(func(args []string) (swarm.CmdResult, bool) {
 		if res, ok := unhealthy(args); ok {
 			return res, true
 		}
@@ -176,7 +176,7 @@ func TestARollbackThatRecreatedTheResolverMovesTheServicesToo(t *testing.T) {
 func TestAnUpdatedResolverThatKeepsItsAddressMovesNothing(t *testing.T) {
 	f := settledFleet(t, "dev-a")
 	f.spec(vNew, "routes: /dns\n") // updated in place
-	f.docker.resetCalls()
+	f.docker.ResetCalls()
 	f.ship(resolverApp, vNew)
 	f.observe(5)
 	if len(f.applied(resolverSvc)) != 1 || f.applied(resolverSvc)[0][1] != "update" || len(f.moved) != 0 {
@@ -234,15 +234,15 @@ func TestNothingMovesWhileTheAddressIsUnreadableOrTheResolverIsNotHealthy(t *tes
 	f.vip = 0
 	f.observe(3)
 	f.vip = 7
-	f.docker.svc(resolverSvc).Tasks = "Starting 1 second ago"
+	f.docker.Service(resolverSvc).Tasks = "Starting 1 second ago"
 	f.observe(3)
-	f.docker.svc(resolverSvc).Tasks = "Running"
-	f.docker.svc(resolverSvc).UpdateState = "updating"
+	f.docker.Service(resolverSvc).Tasks = "Running"
+	f.docker.Service(resolverSvc).UpdateState = "updating"
 	f.observe(3)
 	if len(f.moved) != 0 {
 		t.Fatalf("moved %v", f.moved)
 	}
-	f.docker.svc(resolverSvc).UpdateState = "completed"
+	f.docker.Service(resolverSvc).UpdateState = "completed"
 	f.observe(1)
 	if !slices.Equal(f.moved, []string{"dev-a"}) {
 		t.Fatalf("moved %v", f.moved)
@@ -336,7 +336,7 @@ func TestAnAddressThatComesBackMovesTheServicesBack(t *testing.T) {
 func TestAServiceThatIsStillUpdatingComesLaterAndIsNoFailure(t *testing.T) {
 	f := settledFleet(t, "dev-a", "dev-b", "dev-c", "dev-d")
 	for _, s := range []string{"dev-a", "dev-b", "dev-c"} {
-		f.docker.svc(s).UpdateState = "updating"
+		f.docker.Service(s).UpdateState = "updating"
 	}
 	f.vip++
 	f.observe(2)
@@ -346,7 +346,7 @@ func TestAServiceThatIsStillUpdatingComesLaterAndIsNoFailure(t *testing.T) {
 		t.Fatalf("%+v", a)
 	}
 	for _, s := range []string{"dev-a", "dev-b", "dev-c"} {
-		f.docker.svc(s).UpdateState = "completed"
+		f.docker.Service(s).UpdateState = "completed"
 	}
 	f.observe(3)
 	f.wantMoved(t, "dev-d", "dev-a", "dev-b", "dev-c")
@@ -357,10 +357,10 @@ func TestTheAlignmentStaysOpenWhileAServiceIsUpdatingOrUnreadable(t *testing.T) 
 	f := settledFleet(t, "dev-a")
 	f.vip++
 	f.dns["dev-a"] = f.address()
-	f.docker.svc("dev-a").UpdateState = "updating"
+	f.docker.Service("dev-a").UpdateState = "updating"
 	f.observe(5)
 	f.dns["dev-a"] = "10.231.0.5"
-	f.docker.svc("dev-a").UpdateState = "rollback_completed"
+	f.docker.Service("dev-a").UpdateState = "rollback_completed"
 	f.observe(1)
 	f.wantMoved(t, "dev-a")
 

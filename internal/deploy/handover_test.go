@@ -13,10 +13,10 @@ import (
 
 func TestADeployerSwarmPutsBackSettlesItsOwnRowAndGoesOn(t *testing.T) {
 	h := newHarness(t)
-	h.docker.self = selfSvc
-	h.docker.put(selfSvc, &fakeSvc{Image: "registry/qits/" + selfApp + ":" + vOld, DeploymentID: "previous", Tasks: "Running", Replicas: 1})
+	h.docker.Self = selfSvc
+	h.docker.Put(selfSvc, &fakeSvc{Image: "registry/qits/" + selfApp + ":" + vOld, DeploymentID: "previous", Tasks: "Running", Replicas: 1})
 	h.live("qits-public")
-	h.docker.outcome = func(image string) (string, string) {
+	h.docker.Outcome = func(image string) (string, string) {
 		if strings.Contains(image, selfApp) {
 			return "rollback_completed", "the new deployer never went healthy"
 		}
@@ -41,12 +41,12 @@ func TestTheOldDeployerSettlesTheRowOfASuccessorThatNeverCame(t *testing.T) {
 	for name, state := range map[string]string{"swarm says it took it back": "rollback_completed", "swarm says nothing": "completed"} {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t)
-			h.docker.self = selfSvc
+			h.docker.Self = selfSvc
 			live := h.seedDeployment(depSeed{app: selfApp, status: "ACTIVE", version: vOld, container: selfSvc})
 			row := h.seedDeployment(depSeed{app: selfApp, status: "STARTING", version: vNew, container: selfSvc})
 			h.seedRequest(reqSeed{app: selfApp, version: vNew, repo: "r", settled: true, depID: row.ID})
-			h.docker.put(selfSvc, &fakeSvc{Image: "registry/qits/" + selfApp + ":" + vOld, DeploymentID: live.ID, Tasks: "Running",
-				UpdateState: state, UpdateMsg: "never healthy", StartedAt: h.docker.stamp()})
+			h.docker.Put(selfSvc, &fakeSvc{Image: "registry/qits/" + selfApp + ":" + vOld, DeploymentID: live.ID, Tasks: "Running",
+				UpdateState: state, UpdateMsg: "never healthy", StartedAt: h.docker.Stamp()})
 			h.e.SweepInFlight(h.ctx)
 			want := map[string]string{"rollback_completed": "ROLLED_BACK", "completed": "FAILED"}[state]
 			if got := h.deployment(row.ID); got.Status != want || got.Interrupted || h.deployment(live.ID).Status != "ACTIVE" {
@@ -86,7 +86,7 @@ func TestAnInterruptedRowThatIsNotDeployedAgainFailsAndSaysSo(t *testing.T) {
 		}, "nothing is live that it could replace"},
 		"docker does not answer": {func(h *harness) store.PdDeployment {
 			row := seeded(h, depSeed{status: "STARTING", container: "dev-qits-x"})
-			h.docker.setScript(func([]string) (swarmRes, bool) { return failRes("Cannot connect to the Docker daemon"), true })
+			h.docker.SetScript(func([]string) (swarmRes, bool) { return failRes("Cannot connect to the Docker daemon"), true })
 			return row
 		}, "docker did not say what dev-qits-x runs"},
 	} {
@@ -113,7 +113,7 @@ func TestAnInterruptedRollbackPutsTheOlderVersionBack(t *testing.T) {
 	h.ship("qits-x", vNew)
 	row := h.seedDeployment(depSeed{app: "qits-x", status: "STARTING", version: vOld, container: "dev-qits-x"})
 	h.e.SweepInFlight(h.ctx)
-	if got := h.deployment(row.ID); got.Status != "ACTIVE" || !strings.HasSuffix(h.docker.svc("dev-qits-x").Image, ":"+vOld) {
+	if got := h.deployment(row.ID); got.Status != "ACTIVE" || !strings.HasSuffix(h.docker.Service("dev-qits-x").Image, ":"+vOld) {
 		t.Fatalf("row %+v", got)
 	}
 }
@@ -124,7 +124,7 @@ func TestAnInterruptedRowALaterDeploymentReplacedIsSuperseded(t *testing.T) {
 	h.seedRequest(reqSeed{app: "qits-x", version: vNew, repo: "r", settled: true, depID: row.ID})
 	h.seedDeployment(depSeed{app: "qits-x", status: "ACTIVE", version: vNew})
 	h.e.SweepInFlight(h.ctx)
-	if got := h.deployment(row.ID); got.Status != "SUPERSEDED" || len(h.docker.callsLike("pull")) != 0 {
+	if got := h.deployment(row.ID); got.Status != "SUPERSEDED" || len(h.docker.CallsLike("pull")) != 0 {
 		t.Fatalf("row %+v", got)
 	}
 }
@@ -134,7 +134,7 @@ func TestAnInterruptedReleaseIsDeployedAgainWithItsVariants(t *testing.T) {
 	h.spec(vNew, "routes: /x\nvariants: blue\n")
 	h.git.file(vNew, ".config/qits/deployments.blue.yml", "routes: /blue\n", "sha")
 	ctx, cancel := contextWithCancel(h)
-	h.docker.setScript(func(args []string) (swarmRes, bool) {
+	h.docker.SetScript(func(args []string) (swarmRes, bool) {
 		if args[0] == "pull" {
 			cancel()
 		}
@@ -143,7 +143,7 @@ func TestAnInterruptedReleaseIsDeployedAgainWithItsVariants(t *testing.T) {
 	h.newProcess()
 	h.takeRelease("qits-x", vNew)
 	(<-h.e.workCh)(ctx)
-	h.docker.setScript(nil)
+	h.docker.SetScript(nil)
 	h.newProcess()
 	h.e.SweepInFlight(h.ctx)
 	for _, app := range []string{"qits-x", "qits-x-blue"} {

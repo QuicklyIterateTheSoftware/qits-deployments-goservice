@@ -1,0 +1,29 @@
+{
+  "apiDocsPath": "/contract/q/openapi",
+  "applicationName": "contract-app",
+  "browserHost": "contract",
+  "commitSha": "0000000000000000000000000000000000000001",
+  "containerName": "dev-contract-app",
+  "deploymentId": "00000000-0000-4000-8000-000000000001",
+  "endpoints": [
+    {
+      "path": "/contract",
+      "upstreamHost": "dev-contract-app",
+      "upstreamPort": 8080
+    }
+  ],
+  "environmentId": "00000000-0000-4000-8000-000000000002",
+  "environmentName": "dev",
+  "exposure": "private",
+  "finishedAt": "2026-01-01T00:00:00Z",
+  "ingress": "direct",
+  "navigation": [
+    {
+      "label": "Contract",
+      "position": 3,
+      "slot": "system"
+    }
+  ],
+  "publicName": true,
+  "version": "2026.101.120000"
+}

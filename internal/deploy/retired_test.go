@@ -39,7 +39,7 @@ func (h *harness) retired(app, spec string) {
 	h.announce(rel{app: app, version: "1.0.0"})
 	h.retire(app)
 	h.events.reset()
-	h.docker.resetCalls()
+	h.docker.ResetCalls()
 }
 
 func (h *harness) retire(app string) {
@@ -67,7 +67,7 @@ func (h *harness) wantSkipped(app, version string) {
 		if deref(d.Version) != version || d.Status != "DECOMMISSIONED" || deref(d.Detail) != skippedRelease || d.FinishedAt == nil {
 			h.t.Fatalf("listed %+v", d)
 		}
-		if h.docker.svc("dev-"+app) != nil {
+		if h.docker.Service("dev-"+app) != nil {
 			h.t.Fatal("it runs")
 		}
 		return

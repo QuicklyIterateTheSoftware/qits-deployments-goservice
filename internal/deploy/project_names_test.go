@@ -94,7 +94,7 @@ func TestTheNamesOfThePlatformsServicesAreUnchanged(t *testing.T) {
 			// `registry` is reserved for qits-artifacts, and its successor may only keep it.
 			held := h.labels("qits-artifacts-goservice")
 			held[domain.LabelHosts] = "registry"
-			h.docker.put("dev-qits-artifacts-goservice", &fakeSvc{Tasks: "Running", Labels: held})
+			h.docker.Put("dev-qits-artifacts-goservice", &fakeSvc{Tasks: "Running", Labels: held})
 			for i, s := range platformNames {
 				if s.app == selfApp {
 					// It hands its own update over to its next process, which this harness has not.
@@ -138,7 +138,7 @@ func TestAServiceServesTheNamesOfItsOwnProject(t *testing.T) {
 
 	// A redeploy has no request of its own and keeps the project.
 	applies := len(h.applied("dev-nodes-api"))
-	h.docker.svc("dev-nodes-api").Labels[domain.LabelSpecHash] = "another"
+	h.docker.Service("dev-nodes-api").Labels[domain.LabelSpecHash] = "another"
 	if _, err := h.e.Redeploy(h.ctx, h.appID("nodes-api")); err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +155,7 @@ func TestAServiceServesTheNamesOfItsOwnProject(t *testing.T) {
 	if status != "FAILED" || detail != "[the dev host `landing` is claimed by both nodes-other and nodes-site; nothing was changed]" {
 		t.Fatalf("%s: %s", status, detail)
 	}
-	if h.docker.svc("dev-nodes-other") != nil {
+	if h.docker.Service("dev-nodes-other") != nil {
 		t.Fatal("the refused service runs")
 	}
 }
@@ -189,8 +189,8 @@ func TestADeploymentWithoutAKnownProjectFailsAndChangesNothing(t *testing.T) {
 			if row.Status != "FAILED" || !strings.HasPrefix(deref(row.Detail), want) || !strings.HasSuffix(deref(row.Detail), "; nothing was changed]") {
 				t.Fatalf("%s: %s", row.Status, deref(row.Detail))
 			}
-			if len(h.pg.calls) != 0 || len(h.certSrv.recorded()) != 0 || len(h.docker.callsLike("pull")) != 0 || len(h.applied("dev-x-app")) != 0 {
-				t.Fatalf("databases %v, certificates %v, docker %v", h.pg.calls, h.certSrv.recorded(), h.docker.calls)
+			if len(h.pg.calls) != 0 || len(h.certSrv.recorded()) != 0 || len(h.docker.CallsLike("pull")) != 0 || len(h.applied("dev-x-app")) != 0 {
+				t.Fatalf("databases %v, certificates %v, docker %v", h.pg.calls, h.certSrv.recorded(), h.docker.Calls)
 			}
 			if !slices.Contains(h.events.names(), "DeploymentFailed") {
 				t.Fatalf("events %v", h.events.names())

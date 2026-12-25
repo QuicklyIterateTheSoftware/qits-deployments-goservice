@@ -30,7 +30,7 @@ func TestTheDockerCommandsOfQitsPublicAreAsBefore(t *testing.T) {
 		if d := h.deployments("qits-public")[0]; d.Status != "ACTIVE" {
 			t.Fatalf("%s %s", d.Status, deref(d.Detail))
 		}
-		h.docker.svc("dev-qits-public").Networks = nil // it is isolated, else it is created again
+		h.docker.Service("dev-qits-public").Networks = nil // it is isolated, else it is created again
 	}
 	h.wantCommands("dev-qits-public", "testdata/qits-public.commands")
 }
@@ -50,14 +50,14 @@ func TestTheDockerCommandsOfTheGatewayAreAsBefore(t *testing.T) {
 		if d := h.deployments("qits-gateway")[0]; d.Status != "ACTIVE" {
 			t.Fatalf("%s %s", d.Status, deref(d.Detail))
 		}
-		svc := h.docker.svc("dev-qits-gateway")
+		svc := h.docker.Service("dev-qits-gateway")
 		svc.Mounts = []string{"qits-gateway-state|/state"}
-		if create := h.docker.callsLike("service", "create")[0]; argAfter(create, "--network") != "" {
+		if create := h.docker.CallsLike("service", "create")[0]; argAfter(create, "--network") != "" {
 			name, _, _ := strings.Cut(strings.TrimPrefix(argAfter(create, "--network"), "name="), ",")
 			svc.Networks = []string{name}
 		}
 	}
-	if n := len(h.docker.callsLike("service", "create")); n != 1 {
+	if n := len(h.docker.CallsLike("service", "create")); n != 1 {
 		t.Fatalf("created %d times", n)
 	}
 	h.wantCommands("dev-qits-gateway", "testdata/qits-gateway.commands")

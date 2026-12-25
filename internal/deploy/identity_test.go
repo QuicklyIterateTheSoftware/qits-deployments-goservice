@@ -167,7 +167,7 @@ func TestAnApplicationIsBoundToTheRepositoryThatReleasedItFirst(t *testing.T) {
 	if other := h.deployments("swarm-bound-other"); len(other) != 1 || other[0].Status != "ACTIVE" {
 		t.Fatalf("the refused variant never stops its main deployment: %+v", other)
 	}
-	if got := h.docker.callsLike("pull"); len(got) != 2 {
+	if got := h.docker.CallsLike("pull"); len(got) != 2 {
 		t.Fatalf("a refused application pulls nothing: %v", got)
 	}
 }

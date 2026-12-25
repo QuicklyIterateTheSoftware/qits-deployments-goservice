@@ -65,7 +65,7 @@ func TestThePreviewStatesWhatTheDeploymentSubmits(t *testing.T) {
 				t.Fatalf("deployment %+v", d)
 			}
 			got := h.preview("qits-demo")
-			submitted := len(h.docker.svc("dev-qits-demo").Env)
+			submitted := len(h.docker.Service("dev-qits-demo").Env)
 			if len(got.Added)+len(got.Removed)+len(got.Changed) != 0 || int(got.Unchanged) != submitted-len(c.kept) ||
 				!slices.Equal(previewKeys(got.Kept), c.kept) {
 				t.Fatalf("of %d submitted, kept %v:\n%s", submitted, previewKeys(got.Kept), got.Text)
@@ -79,7 +79,7 @@ func TestThePreviewOfAVariantStatesItsVariant(t *testing.T) {
 	h.spec("1.0.0", "routes: /demo\nvariants: blue\n")
 	h.git.file("1.0.0", ".config/qits/deployments.blue.yml", "routes: /blue\n", "sha-blue")
 	h.announce(rel{app: "qits-demo", version: "1.0.0"})
-	if got := h.preview("qits-demo-blue"); int(got.Unchanged) != len(h.docker.svc("dev-qits-demo-blue").Env) || len(got.Kept) != 0 {
+	if got := h.preview("qits-demo-blue"); int(got.Unchanged) != len(h.docker.Service("dev-qits-demo-blue").Env) || len(got.Kept) != 0 {
 		t.Fatalf("%s", got.Text)
 	}
 }
@@ -90,7 +90,7 @@ func TestThePreviewRemovesExactlyWhatTheDeploymentRemoves(t *testing.T) {
 	h.put("qits-demo", "GREETING", "hello", false)
 	h.spec("1.0.0", everyResource+"ingress: direct\ntls: own\nroutes: /demo\n")
 	h.announce(rel{app: "qits-demo", version: "1.0.0"})
-	live := h.docker.svc("dev-qits-demo")
+	live := h.docker.Service("dev-qits-demo")
 	live.Env = append(live.Env, "HAND_ADDED=x", "QITS_RESOURCE_CERTIFICATE_PEM=old")
 	if err := h.e.Settings.Delete(h.ctx, "qits-demo", "dev", "GREETING"); err != nil {
 		t.Fatal(err)
@@ -104,7 +104,7 @@ func TestThePreviewRemovesExactlyWhatTheDeploymentRemoves(t *testing.T) {
 			t.Errorf("%s is not listed as removed: %v", k, removed)
 		}
 	}
-	h.docker.resetCalls()
+	h.docker.ResetCalls()
 	if _, err := h.e.Redeploy(h.ctx, domain.ApplicationKeyOf(&h.env.ID, "qits-demo")); err != nil {
 		t.Fatal(err)
 	}
@@ -118,13 +118,13 @@ func TestThePreviewStatesAnAddedResourceAndCertificate(t *testing.T) {
 	h := newPreviewHarness(t)
 	h.spec("1.0.0", "routes: /demo\n")
 	h.announce(rel{app: "qits-demo", version: "1.0.0"})
-	h.docker.put("dev-qits-other", &fakeSvc{Tasks: "Running"})
+	h.docker.Put("dev-qits-other", &fakeSvc{Tasks: "Running"})
 	h.spec("1.0.0", everyResource+"ingress: direct\ntls: wildcard\nroutes: /demo\n")
 	got := h.preview("qits-demo")
 	if added := previewKeys(got.Added); len(added) != 10 || slices.Contains(added, domain.EnvTLSCertFile) || !slices.Contains(added, domain.EnvServedHosts) {
 		t.Fatalf("while no service holds a certificate a deployment may go without one:\n%s", got.Text)
 	}
-	h.docker.put("dev-qits-other", &fakeSvc{Tasks: "Running", Labels: map[string]string{domain.LabelCertificateSerial: "0A"}})
+	h.docker.Put("dev-qits-other", &fakeSvc{Tasks: "Running", Labels: map[string]string{domain.LabelCertificateSerial: "0A"}})
 	if got = h.preview("qits-demo"); !slices.Contains(previewKeys(got.Added), domain.EnvTLSCertFile) {
 		t.Fatalf("%s", got.Text)
 	}
@@ -173,12 +173,12 @@ func TestThePreviewWritesNoRow(t *testing.T) {
 		return n
 	}
 	before := rows()
-	h.docker.resetCalls()
+	h.docker.ResetCalls()
 	h.preview("qits-demo")
 	if after := rows(); !maps.Equal(before, after) {
 		t.Fatalf("before %v, after %v", before, after)
 	}
-	for _, c := range h.docker.calls {
+	for _, c := range h.docker.Calls {
 		if !slices.Contains([]string{"service ls", "service inspect"}, strings.Join(c[:2], " ")) {
 			t.Errorf("a preview only reads docker: %v", c)
 		}

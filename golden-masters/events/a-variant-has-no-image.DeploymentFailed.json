@@ -1,0 +1,12 @@
+{
+  "applicationName": "contract-app-private",
+  "commitSha": "0000000000000000000000000000000000000001",
+  "deploymentId": "00000000-0000-4000-8000-000000000003",
+  "detail": "[manifest unknown]",
+  "environmentId": "00000000-0000-4000-8000-000000000002",
+  "environmentName": "dev",
+  "finishedAt": "2026-01-01T00:00:00Z",
+  "status": "IMAGE_MISSING",
+  "variant": "private",
+  "version": "2026.101.120000"
+}

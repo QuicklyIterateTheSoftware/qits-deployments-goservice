@@ -15,7 +15,7 @@ const tunnelPort = "27812:51820/udp/host"
 
 func (h *harness) wantPorts(service string, want ...string) {
 	h.t.Helper()
-	if got := h.docker.svc(service).Ports; !slices.Equal(got, want) {
+	if got := h.docker.Service(service).Ports; !slices.Equal(got, want) {
 		h.t.Fatalf("%s publishes %v, want %v", service, got, want)
 	}
 }
@@ -38,7 +38,7 @@ func TestAReleaseThatDropsAPortClosesIt(t *testing.T) {
 	if len(h.listed().Endpoints) != 0 {
 		t.Fatalf("%+v", h.listed().Endpoints)
 	}
-	if n := len(h.docker.callsLike("service", "create")); n != 1 {
+	if n := len(h.docker.CallsLike("service", "create")); n != 1 {
 		t.Fatalf("created %d times", n)
 	}
 }
@@ -81,9 +81,9 @@ func TestARefusalClosesAnOpenPort(t *testing.T) {
 	if d := h.deployments("one"); len(d) != 1 || d[0].Status != "ACTIVE" {
 		t.Fatalf("%+v", d)
 	}
-	h.docker.resetCalls()
+	h.docker.ResetCalls()
 	h.e.CloseRefusedPorts(h.ctx)
-	if got := h.docker.callsLike("service", "update"); len(got) != 0 {
+	if got := h.docker.CallsLike("service", "update"); len(got) != 0 {
 		t.Fatalf("closed again: %v", got)
 	}
 
@@ -97,9 +97,9 @@ func TestARefusalClosesAnOpenPort(t *testing.T) {
 	h.wantPorts("dev-one")
 
 	// Approved again it opens with the next deployment, although nothing else has changed.
-	h.docker.mu.Lock()
-	h.docker.digests["registry.qits.wohlben.eu/qits/one:1.0.0"] = "registry.qits.wohlben.eu/qits/one@sha256:1"
-	h.docker.mu.Unlock()
+	h.docker.Mu.Lock()
+	h.docker.Digests["registry.qits.wohlben.eu/qits/one:1.0.0"] = "registry.qits.wohlben.eu/qits/one@sha256:1"
+	h.docker.Mu.Unlock()
 	h.answer("one", "27812/udp", true)
 	h.wantPorts("dev-one")
 	if _, err := h.e.Redeploy(h.ctx, h.env.ID+":one"); err != nil {
@@ -114,9 +114,9 @@ func TestARefusalClosesAnOpenPort(t *testing.T) {
 func TestSwarmsRollbackDoesNotReopenARefusedPort(t *testing.T) {
 	h := opensPort(t)
 	rollsBack := func(string) (string, string) { return "rollback_completed", "task failed" }
-	h.docker.mu.Lock()
-	h.docker.outcome = rollsBack
-	h.docker.mu.Unlock()
+	h.docker.Mu.Lock()
+	h.docker.Outcome = rollsBack
+	h.docker.Mu.Unlock()
 	h.answer("one", "27812/udp", false)
 	h.wantPorts("dev-one")
 
@@ -133,11 +133,11 @@ func TestSwarmsRollbackDoesNotReopenARefusedPort(t *testing.T) {
 func TestAPortRefusedDuringARolloutThatRollsBackIsClosed(t *testing.T) {
 	h := opensPort(t)
 	id := h.endpoint("one", "27812/udp").ID
-	h.docker.mu.Lock()
-	h.docker.outcome = func(string) (string, string) { return "rollback_completed", "task failed" }
-	h.docker.mu.Unlock()
+	h.docker.Mu.Lock()
+	h.docker.Outcome = func(string) (string, string) { return "rollback_completed", "task failed" }
+	h.docker.Mu.Unlock()
 	refused := false
-	h.docker.setScript(func(args []string) (swarmRes, bool) {
+	h.docker.SetScript(func(args []string) (swarmRes, bool) {
 		if !refused && len(args) > 3 && args[1] == "update" && slices.Contains(args, "--image") {
 			refused = true
 			if _, err := h.e.Endpoints.Decide(h.ctx, id, false, "alice"); err != nil {
@@ -156,9 +156,9 @@ func TestAPortRefusedDuringARolloutThatRollsBackIsClosed(t *testing.T) {
 // A port that swarm rolls back to without a refusal stays: it is that of the release that runs.
 func TestAFailedReleaseLeavesThePortsOfTheRunningOne(t *testing.T) {
 	h := opensPort(t)
-	h.docker.mu.Lock()
-	h.docker.outcome = func(string) (string, string) { return "rollback_completed", "task failed" }
-	h.docker.mu.Unlock()
+	h.docker.Mu.Lock()
+	h.docker.Outcome = func(string) (string, string) { return "rollback_completed", "task failed" }
+	h.docker.Mu.Unlock()
 	h.ships("one", "1.0.1", "proj-1", "", "")
 	h.wantPorts("dev-one", tunnelPort)
 	h.wantState("one", "27812/udp", apigen.DeclaredEndpointStateAllowed)
@@ -166,13 +166,13 @@ func TestAFailedReleaseLeavesThePortsOfTheRunningOne(t *testing.T) {
 
 func TestAServiceWhosePortsCannotBeReadIsNotChanged(t *testing.T) {
 	h := opensPort(t)
-	h.docker.setScript(func(args []string) (swarmRes, bool) {
+	h.docker.SetScript(func(args []string) (swarmRes, bool) {
 		if len(args) == 5 && strings.Contains(args[3], "EndpointSpec") && args[4] == "dev-one" && !strings.Contains(args[3], ".Spec.Name") {
 			return failRes("docker is away"), true
 		}
 		return swarmRes{}, false
 	})
-	h.docker.resetCalls()
+	h.docker.ResetCalls()
 	h.ships("one", "1.0.1", "proj-1", "", "")
 	if d := h.deployments("one")[0]; d.Status != "FAILED" || !strings.Contains(deref(d.Detail), "published ports of the live service dev-one could not be read") {
 		t.Fatalf("%s %s", d.Status, deref(d.Detail))
@@ -186,12 +186,12 @@ func TestAServiceWhosePortsCannotBeReadIsNotChanged(t *testing.T) {
 // dropped the port, and is applied all the same.
 func TestAPortLeftOpenBeforeIsShownAndClosedByTheNextDeployment(t *testing.T) {
 	h := newHarness(t)
-	h.docker.mu.Lock()
-	h.docker.digests["registry.qits.wohlben.eu/qits/one:1.0.0"] = "registry.qits.wohlben.eu/qits/one@sha256:1"
-	h.docker.mu.Unlock()
+	h.docker.Mu.Lock()
+	h.docker.Digests["registry.qits.wohlben.eu/qits/one:1.0.0"] = "registry.qits.wohlben.eu/qits/one@sha256:1"
+	h.docker.Mu.Unlock()
 	h.ships("one", "1.0.0", "proj-1", "", "")
-	h.docker.svc("dev-one").Ports = []string{tunnelPort}
-	h.docker.put("elsewhere", &fakeSvc{Ports: []string{"9000:9000/tcp/ingress"}})
+	h.docker.Service("dev-one").Ports = []string{tunnelPort}
+	h.docker.Put("elsewhere", &fakeSvc{Ports: []string{"9000:9000/tcp/ingress"}})
 
 	list := h.listed()
 	if len(list.Endpoints) != 2 || !list.OpenPortsKnown {
@@ -220,7 +220,7 @@ func TestTheListSaysWhenDockerDoesNotAnswer(t *testing.T) {
 	if e := h.endpoint("one", "27812/udp"); e.Open == nil || !*e.Open {
 		t.Fatalf("%+v", e)
 	}
-	h.docker.setScript(func(args []string) (swarmRes, bool) { return failRes("away"), args[1] == "ls" })
+	h.docker.SetScript(func(args []string) (swarmRes, bool) { return failRes("away"), args[1] == "ls" })
 	if list := h.listed(); list.OpenPortsKnown || len(list.Endpoints) != 1 || list.Endpoints[0].Open != nil {
 		t.Fatalf("%+v", list)
 	}
@@ -229,17 +229,17 @@ func TestTheListSaysWhenDockerDoesNotAnswer(t *testing.T) {
 // The deployer's own update follows its release too.
 func TestTheDeployersOwnPortsFollowItsRelease(t *testing.T) {
 	h := newHarness(t)
-	h.docker.put(h.docker.self, &fakeSvc{Ports: []string{tunnelPort}, Labels: map[string]string{domain.LabelAppName: "qits-deployments-goservice", domain.LabelEnvironment: h.env.ID}})
+	h.docker.Put(h.docker.Self, &fakeSvc{Ports: []string{tunnelPort}, Labels: map[string]string{domain.LabelAppName: "qits-deployments-goservice", domain.LabelEnvironment: h.env.ID}})
 	h.spec("1.0.1", "")
 	h.announce(rel{app: "qits-deployments-goservice", version: "1.0.1"})
-	h.wantPorts(h.docker.self)
+	h.wantPorts(h.docker.Self)
 }
 
 // Refused after the last check, while the service is being created, a port is closed when the
 // deployment is done.
 func TestAPortRefusedWhileItsServiceIsCreatedIsClosed(t *testing.T) {
 	h := newHarness(t)
-	h.docker.setScript(func(args []string) (swarmRes, bool) {
+	h.docker.SetScript(func(args []string) (swarmRes, bool) {
 		if len(args) > 1 && args[1] == "create" {
 			if _, err := h.e.Endpoints.Decide(h.ctx, h.endpoint("one", "27812/udp").ID, false, "alice"); err != nil {
 				t.Error(err)

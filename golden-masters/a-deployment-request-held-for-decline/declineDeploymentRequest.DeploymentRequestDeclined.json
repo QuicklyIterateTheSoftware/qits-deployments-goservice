@@ -1,0 +1,11 @@
+{
+  "appName": "contract-decline",
+  "declinedAt": "2026-01-01T00:00:00Z",
+  "declinedBy": "an-operator",
+  "deploymentRequestId": "00000000-0000-4000-8000-000000000002",
+  "environment": "dev",
+  "note": "the change is wrong",
+  "projectId": "00000000-0000-4000-8000-000000000003",
+  "releaseRequestQualifiedId": "qits-rr-2",
+  "version": "2026.1.1"
+}

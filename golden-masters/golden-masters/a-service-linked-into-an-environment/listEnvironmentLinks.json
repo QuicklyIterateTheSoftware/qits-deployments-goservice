@@ -1,9 +1,0 @@
-{
-  "services": [
-    {
-      "name": "contract-svc-00000001",
-      "availableOnEnv": false,
-      "healthPath": "/q/health"
-    }
-  ]
-}

@@ -1,0 +1,21 @@
+{
+  "applicationName": "contract-app-private",
+  "browserHost": "contract-app-private",
+  "commitSha": "0000000000000000000000000000000000000001",
+  "containerName": "dev-contract-app-private",
+  "deploymentId": "00000000-0000-4000-8000-000000000003",
+  "endpoints": [
+    {
+      "path": "/contract",
+      "upstreamHost": "dev-contract-app-private",
+      "upstreamPort": 8080
+    }
+  ],
+  "environmentId": "00000000-0000-4000-8000-000000000002",
+  "environmentName": "dev",
+  "exposure": "private",
+  "finishedAt": "2026-01-01T00:00:00Z",
+  "navigation": [],
+  "variant": "private",
+  "version": "2026.101.120000"
+}

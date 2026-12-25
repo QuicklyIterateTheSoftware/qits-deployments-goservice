@@ -18,14 +18,14 @@ const keepRepo = "registry.qits.wohlben.eu/qits/qits-demo"
 // sameImage makes every version's tag resolve to one digest, as a reproducible build does.
 func (h *harness) sameImage(versions ...string) {
 	for _, v := range versions {
-		h.docker.digests[keepRepo+":"+v] = keepRepo + "@sha256:feed"
+		h.docker.Digests[keepRepo+":"+v] = keepRepo + "@sha256:feed"
 	}
 }
 
 // imageUpdates are the updates that replace the service's task template.
 func (h *harness) imageUpdates() [][]string {
 	var out [][]string
-	for _, c := range h.docker.callsLike("service", "update") {
+	for _, c := range h.docker.CallsLike("service", "update") {
 		if slices.Contains(c, "--image") {
 			out = append(out, c)
 		}
@@ -41,7 +41,7 @@ func keptPair(t *testing.T, h *harness, file string) (previous, kept store.PdDep
 	h.sameImage("1.0.0", "1.0.1")
 	h.announce(rel{app: "qits-demo", version: "1.0.0"})
 	h.events.reset()
-	h.docker.resetCalls()
+	h.docker.ResetCalls()
 	h.announce(rel{app: "qits-demo", version: "1.0.1"})
 	deps := h.deployments("qits-demo")
 	if len(deps) != 2 {
@@ -78,7 +78,7 @@ func TestAReleaseOfTheSameImageAndSpecKeepsTheRunningTask(t *testing.T) {
 				t.Fatalf("the task was replaced: %v", u)
 			}
 			// Only the service label moved; the task still carries the deployment it was started for.
-			svc := h.docker.svc("dev-qits-demo")
+			svc := h.docker.Service("dev-qits-demo")
 			if svc.DeploymentID != kept.ID || svc.Labels[domain.LabelTaskDeployment] != previous.ID || svc.TaskDep != previous.ID {
 				t.Fatalf("service %+v", svc)
 			}
@@ -89,7 +89,7 @@ func TestAReleaseOfTheSameImageAndSpecKeepsTheRunningTask(t *testing.T) {
 func TestAChangedReleaseRollsOutAsBefore(t *testing.T) {
 	cases := map[string]func(h *harness){
 		"another image": func(h *harness) {
-			h.docker.digests[keepRepo+":1.0.1"] = keepRepo + "@sha256:beef"
+			h.docker.Digests[keepRepo+":1.0.1"] = keepRepo + "@sha256:beef"
 		},
 		"another spec": func(h *harness) {
 			h.spec("1.0.1", "routes: /demo\nmemory: 512M\n")
@@ -103,7 +103,7 @@ func TestAChangedReleaseRollsOutAsBefore(t *testing.T) {
 			}
 		},
 		"a service deployed before the fingerprint": func(h *harness) {
-			delete(h.docker.svc("dev-qits-demo").Labels, domain.LabelSpecHash)
+			delete(h.docker.Service("dev-qits-demo").Labels, domain.LabelSpecHash)
 		},
 	}
 	for name, change := range cases {
@@ -114,7 +114,7 @@ func TestAChangedReleaseRollsOutAsBefore(t *testing.T) {
 			h.sameImage("1.0.0", "1.0.1")
 			h.announce(rel{app: "qits-demo", version: "1.0.0"})
 			change(h)
-			h.docker.resetCalls()
+			h.docker.ResetCalls()
 			h.announce(rel{app: "qits-demo", version: "1.0.1"})
 
 			deps := h.deployments("qits-demo")
@@ -122,9 +122,9 @@ func TestAChangedReleaseRollsOutAsBefore(t *testing.T) {
 				t.Fatalf("rows %+v", deps)
 			}
 			if u := h.imageUpdates(); len(u) != 1 {
-				t.Fatalf("expected the release applied once, got %v", h.docker.calls)
+				t.Fatalf("expected the release applied once, got %v", h.docker.Calls)
 			}
-			if svc := h.docker.svc("dev-qits-demo"); svc.TaskDep != deps[0].ID || svc.Labels[domain.LabelSpecHash] == "" {
+			if svc := h.docker.Service("dev-qits-demo"); svc.TaskDep != deps[0].ID || svc.Labels[domain.LabelSpecHash] == "" {
 				t.Fatalf("service %+v", svc)
 			}
 		})
@@ -169,8 +169,8 @@ func TestTheNextChangedReleaseAfterAKeptOneReplacesTheTask(t *testing.T) {
 	h := newHarness(t)
 	_, kept := keptPair(t, h, "routes: /demo\n")
 	h.spec("1.0.2", "routes: /demo\n")
-	h.docker.digests[keepRepo+":1.0.2"] = keepRepo + "@sha256:beef"
-	h.docker.resetCalls()
+	h.docker.Digests[keepRepo+":1.0.2"] = keepRepo + "@sha256:beef"
+	h.docker.ResetCalls()
 	h.announce(rel{app: "qits-demo", version: "1.0.2"})
 
 	deps := h.deployments("qits-demo")
@@ -181,7 +181,7 @@ func TestTheNextChangedReleaseAfterAKeptOneReplacesTheTask(t *testing.T) {
 	if len(up) != 1 || !slices.Contains(up[0], domain.LabelTaskDeployment) {
 		t.Fatalf("the update removes the kept-task label: %v", up)
 	}
-	if svc := h.docker.svc("dev-qits-demo"); svc.TaskDep != deps[0].ID {
+	if svc := h.docker.Service("dev-qits-demo"); svc.TaskDep != deps[0].ID {
 		t.Fatalf("service %+v", svc)
 	}
 }

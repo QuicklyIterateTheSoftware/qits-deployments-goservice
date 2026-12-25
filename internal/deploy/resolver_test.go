@@ -24,15 +24,15 @@ const (
 // Running beside it, and a task of a service created with it stay in Starting. Either has a failed
 // task and its log behind it.
 func (h *harness) neverHealthy(version string) {
-	h.docker.outcome = func(image string) (string, string) {
+	h.docker.Outcome = func(image string) (string, string) {
 		if strings.HasSuffix(image, ":"+version) {
 			return "updating", ""
 		}
 		return "completed", ""
 	}
-	h.docker.setScript(func(args []string) (swarm.CmdResult, bool) {
+	h.docker.SetScript(func(args []string) (swarm.CmdResult, bool) {
 		if len(args) > 2 && args[0] == "service" && args[1] == "ps" {
-			svc := h.docker.svc(args[2])
+			svc := h.docker.Service(args[2])
 			if svc == nil || !strings.HasSuffix(svc.Image, ":"+version) {
 				return swarm.CmdResult{}, false
 			}
@@ -51,7 +51,7 @@ func (h *harness) neverHealthy(version string) {
 // applied are the creates and updates of svc, in order.
 func (h *harness) applied(svc string) [][]string {
 	var out [][]string
-	for _, c := range h.docker.callsLike("service") {
+	for _, c := range h.docker.CallsLike("service") {
 		if (c[1] == "create" && argAfter(c, "--name") == svc) || (c[1] == "update" && c[len(c)-1] == svc) {
 			out = append(out, c)
 		}
@@ -86,7 +86,7 @@ func TestAResolverThatNeverGoesHealthyPutsThePreviousVersionBackAndFailsTheNewOn
 			if previous.Status != "ACTIVE" {
 				t.Fatalf("first %+v", previous)
 			}
-			h.docker.resetCalls()
+			h.docker.ResetCalls()
 			h.events.reset()
 			h.neverHealthy(vNew)
 			h.ship(resolverApp, vNew)
@@ -114,10 +114,10 @@ func TestAResolverThatNeverGoesHealthyPutsThePreviousVersionBackAndFailsTheNewOn
 			if !strings.HasSuffix(appliedImage(applied[0]), ":"+vNew) || !strings.HasSuffix(appliedImage(applied[1]), "/qits/"+resolverApp+":"+vOld) {
 				t.Fatalf("images %s then %s", appliedImage(applied[0]), appliedImage(applied[1]))
 			}
-			if got := h.docker.svc(resolverSvc).DeploymentID; got != previous.ID {
+			if got := h.docker.Service(resolverSvc).DeploymentID; got != previous.ID {
 				t.Fatalf("the service is labelled %s, not the restored %s", got, previous.ID)
 			}
-			if got := h.docker.svc(resolverSvc).Labels[domain.LabelRoutes]; got != "/dns" {
+			if got := h.docker.Service(resolverSvc).Labels[domain.LabelRoutes]; got != "/dns" {
 				t.Fatalf("the restored service serves its own routes, got %q", got)
 			}
 			if len(h.events.named("DeploymentFailed")) != 1 || len(h.events.named("DeploymentActive")) != 0 {
@@ -138,7 +138,7 @@ func TestAResolverWhoseRecreateIsRefusedIsPutBackToo(t *testing.T) {
 	h.spec(vOld, "routes: /dns\nexposure: private\n")
 	h.spec(vNew, "routes: /dns\nexposure: private\n")
 	h.ship(resolverApp, vOld)
-	h.docker.setScript(func(args []string) (swarm.CmdResult, bool) {
+	h.docker.SetScript(func(args []string) (swarm.CmdResult, bool) {
 		if args[0] == "service" && args[1] == "create" && strings.HasSuffix(args[len(args)-1], ":"+vNew) {
 			return failRes("no suitable node"), true
 		}
@@ -151,7 +151,7 @@ func TestAResolverWhoseRecreateIsRefusedIsPutBackToo(t *testing.T) {
 	}
 	mustContain(t, deref(rows[0].Detail), "[rolled back: ")
 	mustContain(t, deref(rows[0].Detail), "no suitable node")
-	if svc := h.docker.svc(resolverSvc); svc == nil || !strings.HasSuffix(svc.Image, ":"+vOld) {
+	if svc := h.docker.Service(resolverSvc); svc == nil || !strings.HasSuffix(svc.Image, ":"+vOld) {
 		t.Fatalf("service %+v", svc)
 	}
 }
@@ -162,7 +162,7 @@ func TestARollbackThatIsRefusedOrDoesNotConvergeSaysSo(t *testing.T) {
 		h.spec(vOld, "routes: /dns\n")
 		h.spec(vNew, "routes: /dns\n")
 		h.ship(resolverApp, vOld)
-		h.docker.setScript(func(args []string) (swarm.CmdResult, bool) {
+		h.docker.SetScript(func(args []string) (swarm.CmdResult, bool) {
 			if args[0] == "service" && args[1] == "update" && strings.HasSuffix(argAfter(args, "--image"), ":"+vOld) {
 				return failRes("update out of sequence"), true
 			}
@@ -179,7 +179,7 @@ func TestARollbackThatIsRefusedOrDoesNotConvergeSaysSo(t *testing.T) {
 		h.spec(vOld, "routes: /dns\n")
 		h.spec(vNew, "routes: /dns\n")
 		h.ship(resolverApp, vOld)
-		h.docker.setScript(func(args []string) (swarm.CmdResult, bool) {
+		h.docker.SetScript(func(args []string) (swarm.CmdResult, bool) {
 			return outRes("Starting 1 second ago"), args[0] == "service" && args[1] == "ps"
 		})
 		h.ship(resolverApp, vNew)
@@ -194,7 +194,7 @@ func TestTheEdgeVariantsAndOtherApplicationsAreNotRolledBack(t *testing.T) {
 			h.spec(vOld, "routes: /other\n")
 			h.spec(vNew, "routes: /other\n")
 			h.ship(app, vOld)
-			h.docker.resetCalls()
+			h.docker.ResetCalls()
 			h.neverHealthy(vNew)
 			h.ship(app, vNew)
 			failed := h.deployments(app)[0]
@@ -213,7 +213,7 @@ func TestAHealthyResolverRestoresNothing(t *testing.T) {
 	h.spec(vOld, "routes: /dns\nexposure: private\n")
 	h.spec(vNew, "routes: /dns\nexposure: private\n")
 	h.ship(resolverApp, vOld)
-	h.docker.resetCalls()
+	h.docker.ResetCalls()
 	h.ship(resolverApp, vNew)
 	rows := h.deployments(resolverApp)
 	if rows[0].Status != "ACTIVE" || rows[1].Status != "DECOMMISSIONED" {
@@ -229,8 +229,8 @@ func TestAResolverUpdateSwarmRolledBackIsNotRestoredAgain(t *testing.T) {
 	h.spec(vOld, "routes: /dns\n")
 	h.spec(vNew, "routes: /dns\n")
 	h.ship(resolverApp, vOld)
-	h.docker.outcome = func(string) (string, string) { return "rollback_completed", "update rolled back" }
-	h.docker.resetCalls()
+	h.docker.Outcome = func(string) (string, string) { return "rollback_completed", "update rolled back" }
+	h.docker.ResetCalls()
 	h.ship(resolverApp, vNew)
 	rows := h.deployments(resolverApp)
 	if rows[0].Status != "ROLLED_BACK" || rows[1].Status != "ACTIVE" {
@@ -299,7 +299,7 @@ func TestAFailedRowWhoseServiceSwarmRevertedToTheActiveOneIsNotRecovered(t *test
 	h := newHarness(t)
 	active := h.seedDeployment(depSeed{app: "qits-obs", status: "ACTIVE", version: "1.0.0", container: "dev-qits-obs"})
 	failed := h.seedDeployment(depSeed{app: "qits-obs", status: "FAILED", version: "1.0.1", container: "dev-qits-obs"})
-	h.docker.put("dev-qits-obs", &fakeSvc{Image: obsImage + "1.0.0", DeploymentID: active.ID, Tasks: "Running"})
+	h.docker.Put("dev-qits-obs", &fakeSvc{Image: obsImage + "1.0.0", DeploymentID: active.ID, Tasks: "Running"})
 	h.e.Observer.ObserveOnce(h.ctx)
 	if a, b := h.deployment(active.ID).Status, h.deployment(failed.ID).Status; a != "ACTIVE" || b != "FAILED" {
 		t.Fatalf("active row %s, failed row %s", a, b)
@@ -321,11 +321,11 @@ func TestARolledBackDeploymentRecordsItsFailedTasksWithoutTheSecretsItWasHanded(
 		t.Fatalf("password %q: %v", password, err)
 	}
 	failedImage := ""
-	h.docker.outcome = func(image string) (string, string) {
+	h.docker.Outcome = func(image string) (string, string) {
 		failedImage = image
 		return "rollback_completed", "update rolled back"
 	}
-	h.docker.setScript(func(args []string) (swarm.CmdResult, bool) {
+	h.docker.SetScript(func(args []string) (swarm.CmdResult, bool) {
 		switch {
 		case args[0] == "service" && args[1] == "ps" && strings.Contains(argAfter(args, "--format"), "{{.Error}}"):
 			return outRes("t9|" + failedImage + "|Shutdown|Failed 2 seconds ago|exit 1"), true
@@ -364,7 +364,7 @@ func TestARestoredResolverIsConfiguredByItsOwnRelease(t *testing.T) {
 	h.spec(vOld, "routes: /dns\nhealth_path: /dns/q/health/live\nreplicas: 2\n")
 	h.spec(vNew, "routes: /dns\nhealth_cmd: \"false\"\nmemory: 6m\nbinds: /nowhere:/data\n")
 	h.ship(resolverApp, vOld)
-	h.docker.resetCalls()
+	h.docker.ResetCalls()
 	h.neverHealthy(vNew)
 	h.ship(resolverApp, vNew)
 	applied := h.applied(resolverSvc)
@@ -400,7 +400,7 @@ func TestARestoreWhoseOwnConfigurationCannotBeReadSaysWhatItUsed(t *testing.T) {
 			}
 			mustContain(t, deref(rows[0].Detail), tc.want)
 			mustContain(t, deref(rows[0].Detail), "could not be read (")
-			svc := h.docker.svc(resolverSvc)
+			svc := h.docker.Service(resolverSvc)
 			if !strings.HasSuffix(svc.Image, ":"+vOld) || svc.TaskDep != rows[1].ID {
 				t.Fatalf("service %+v", svc)
 			}
@@ -411,7 +411,7 @@ func TestARestoreWhoseOwnConfigurationCannotBeReadSaysWhatItUsed(t *testing.T) {
 func TestDockersOwnErrorIsStoredWithoutTheSecretsItRepeats(t *testing.T) {
 	h := newHarness(t)
 	h.spec("1.0.0", "routes: /demo\nresources: postgresql:db\n")
-	h.docker.setScript(func(args []string) (swarm.CmdResult, bool) {
+	h.docker.SetScript(func(args []string) (swarm.CmdResult, bool) {
 		if args[0] == "service" && args[1] == "create" {
 			return failRes("invalid argument: " + strings.Join(args, " ")), true
 		}

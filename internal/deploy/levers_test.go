@@ -72,7 +72,7 @@ func TestScaleRefusals(t *testing.T) {
 func TestScalingToZeroStopsTheWorkloadAndTheRowSaysSo(t *testing.T) {
 	h := newHarness(t)
 	d := h.seedDeployment(depSeed{app: "qits-x", status: "ACTIVE", version: "1", container: "dev-qits-x", detail: "[adopted at startup: fine]"})
-	h.docker.put("dev-qits-x", &fakeSvc{Tasks: "Running", Replicas: 1})
+	h.docker.Put("dev-qits-x", &fakeSvc{Tasks: "Running", Replicas: 1})
 	res, err := h.e.Scale(h.ctx, h.appID("qits-x"), ip(0), "alice")
 	if err != nil {
 		t.Fatal(err)
@@ -81,7 +81,7 @@ func TestScalingToZeroStopsTheWorkloadAndTheRowSaysSo(t *testing.T) {
 		t.Fatalf("response %+v", res)
 	}
 	h.drain()
-	if h.docker.svc("dev-qits-x").Replicas != 0 {
+	if h.docker.Service("dev-qits-x").Replicas != 0 {
 		t.Fatal("the orchestrator was not asked")
 	}
 	row := h.deployment(d.ID)
@@ -109,7 +109,7 @@ func TestScalingToZeroStopsTheWorkloadAndTheRowSaysSo(t *testing.T) {
 func TestScaleKeepsAnInFlightStatusAndARefusedScaleLeavesTheRowAlone(t *testing.T) {
 	h := newHarness(t)
 	d := h.seedDeployment(depSeed{app: "qits-x", status: "STARTING", version: "1", container: "dev-qits-x"})
-	h.docker.put("dev-qits-x", &fakeSvc{Replicas: 1})
+	h.docker.Put("dev-qits-x", &fakeSvc{Replicas: 1})
 	if _, err := h.e.Scale(h.ctx, h.appID("qits-x"), ip(0), "a"); err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +119,7 @@ func TestScaleKeepsAnInFlightStatusAndARefusedScaleLeavesTheRowAlone(t *testing.
 	}
 	h2 := newHarness(t)
 	d2 := h2.seedDeployment(depSeed{app: "qits-y", status: "ACTIVE", version: "1", container: "dev-qits-y"})
-	h2.docker.setScript(func(args []string) (swarm.CmdResult, bool) {
+	h2.docker.SetScript(func(args []string) (swarm.CmdResult, bool) {
 		if len(args) > 1 && args[1] == "update" {
 			return failRes("no such service"), true
 		}
@@ -154,14 +154,14 @@ func TestAPlatformApplicationIsAddressedByPlatformColonName(t *testing.T) {
 func TestARestartBouncesTheServiceAndCreatesNoDeploymentRow(t *testing.T) {
 	h := newHarness(t)
 	d := h.seedDeployment(depSeed{app: "qits-x", status: "ACTIVE", version: "1", container: "dev-qits-x", detail: "[scaled to 1 by bob at t: x]\n[own diagnosis]"})
-	h.docker.put("dev-qits-x", &fakeSvc{Tasks: "Running", Replicas: 1})
+	h.docker.Put("dev-qits-x", &fakeSvc{Tasks: "Running", Replicas: 1})
 	res, err := h.e.Restart(h.ctx, h.appID("qits-x"), "")
 	if err != nil || res.Replicas != nil || res.ServiceName != "dev-qits-x" {
 		t.Fatalf("%v %+v", err, res)
 	}
 	h.drain()
-	if len(h.docker.callsLike("service", "update", "--detach", "--force", "dev-qits-x")) != 1 {
-		t.Fatalf("calls %v", h.docker.calls)
+	if len(h.docker.CallsLike("service", "update", "--detach", "--force", "dev-qits-x")) != 1 {
+		t.Fatalf("calls %v", h.docker.Calls)
 	}
 	if len(h.deployments("qits-x")) != 1 {
 		t.Fatal("no new row")
@@ -269,7 +269,7 @@ func TestStartRefusesTheDeployerAndARedeploySaysItReplacesItself(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHarness(t)
 			t.Setenv(domain.EnvApplication, c.started)
-			h.docker.self = c.self
+			h.docker.Self = c.self
 			h.served(c.app, "1.0.0")
 			_, err := h.e.Start(h.ctx, h.appID(c.app))
 			if c.own {
@@ -317,8 +317,8 @@ func TestAReleaseARedeployAndARolloutUpdateTheDeployer(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t)
 			t.Setenv(domain.EnvApplication, app)
-			h.docker.self = "dev-" + app
-			h.docker.put("dev-"+app, &fakeSvc{Image: "old", Tasks: "Running"})
+			h.docker.Self = "dev-" + app
+			h.docker.Put("dev-"+app, &fakeSvc{Image: "old", Tasks: "Running"})
 			h.spec("1.0.0", "routes: /deployments\n")
 			h.spec("1.0.1", "routes: /deployments\n")
 			h.served(app, "1.0.0")
@@ -327,7 +327,7 @@ func TestAReleaseARedeployAndARolloutUpdateTheDeployer(t *testing.T) {
 			if rows := h.deployments(app); len(rows) != 2 || rows[0].Status != "STARTING" {
 				t.Fatalf("rows %+v", rows)
 			}
-			if len(h.docker.callsLike("service", "update")) == 0 {
+			if len(h.docker.CallsLike("service", "update")) == 0 {
 				t.Fatal("the service was not updated")
 			}
 		})
@@ -389,7 +389,7 @@ func TestAVariantIsRedeployedAloneFromItsOwnFile(t *testing.T) {
 	if row := h.deployment(res.DeploymentID); row.Status != "ACTIVE" || deref(row.CommitSha) != "sha-v" {
 		t.Fatalf("row %+v", row)
 	}
-	if pulls := h.docker.callsLike("pull"); len(pulls) != 1 || !strings.HasSuffix(pulls[0][1], "/qits/qits-edge:1.0.0") {
+	if pulls := h.docker.CallsLike("pull"); len(pulls) != 1 || !strings.HasSuffix(pulls[0][1], "/qits/qits-edge:1.0.0") {
 		t.Fatalf("a variant runs its main application's image, and it alone is redeployed: %v", pulls)
 	}
 }
@@ -419,7 +419,7 @@ func TestARedeployWhoseFileCannotBeReadChangesNothing(t *testing.T) {
 			if row.Status != "FAILED" || !strings.Contains(deref(row.Detail), "nothing was changed") || !strings.Contains(deref(row.Detail), c.want) {
 				t.Fatalf("row %s %s", row.Status, deref(row.Detail))
 			}
-			if h.deployment(active.ID).Status != "ACTIVE" || len(h.docker.callsLike("service", "update"))+len(h.docker.callsLike("service", "create")) != 0 {
+			if h.deployment(active.ID).Status != "ACTIVE" || len(h.docker.CallsLike("service", "update"))+len(h.docker.CallsLike("service", "create")) != 0 {
 				t.Fatal("the serving deployment stays as it is")
 			}
 			if len(h.events.named("DeploymentFailed")) != 1 {
@@ -433,7 +433,7 @@ func TestRedeployOneRecordsAnInsertFailureAndStops(t *testing.T) {
 	h := newHarness(t)
 	existing := h.seedDeployment(depSeed{app: "qits-x", status: "ACTIVE", version: "1"})
 	h.e.redeployOne(h.ctx, redeployJob{depID: existing.ID, appName: "qits-x", tier: h.env, reqRow: store.PdDeploymentRequest{RepoID: sp("r")}, version: "1"})
-	if len(h.deployments("qits-x")) != 1 || len(h.docker.calls) != 0 {
+	if len(h.deployments("qits-x")) != 1 || len(h.docker.Calls) != 0 {
 		t.Fatal("a duplicate id inserts and runs nothing")
 	}
 }
@@ -500,7 +500,7 @@ func TestRollback(t *testing.T) {
 	t.Run("a rollback whose image is gone ends IMAGE_MISSING and the serving deployment stays", func(t *testing.T) {
 		h, active := setup(t)
 		h.spec("1.0.2", "routes: /x\n")
-		h.docker.setScript(func(args []string) (swarm.CmdResult, bool) {
+		h.docker.SetScript(func(args []string) (swarm.CmdResult, bool) {
 			if args[0] == "pull" {
 				return failRes("manifest unknown"), true
 			}
@@ -600,7 +600,7 @@ func TestAnActiveApplicationIsRetiredCompletely(t *testing.T) {
 	older := h.seedDeployment(depSeed{app: "qits-x", status: "FAILED", version: "0.9", detail: "[pull failed]"})
 	held := h.seedDeployment(depSeed{app: "qits-x", status: "SPEC_UNREADABLE", version: "1.0"})
 	active := h.seedDeployment(depSeed{app: "qits-x", status: "ACTIVE", version: "1.1", container: "dev-qits-x"})
-	h.docker.put("dev-qits-x", &fakeSvc{Tasks: "Running", Labels: map[string]string{domain.LabelExposure: "private"}})
+	h.docker.Put("dev-qits-x", &fakeSvc{Tasks: "Running", Labels: map[string]string{domain.LabelExposure: "private"}})
 	if _, _, err := h.e.Topology.UpsertService(h.ctx, "qits-x", topology.UpsertServiceRequest{EnvironmentIds: []string{h.env.ID}}); err != nil {
 		t.Fatal(err)
 	}
@@ -633,7 +633,7 @@ func TestAnActiveApplicationIsRetiredCompletely(t *testing.T) {
 	if got := h.deployment(older.ID); got.Status != "FAILED" || deref(got.Detail) != "[pull failed]" {
 		t.Fatal("every older row keeps the word it earned")
 	}
-	if h.docker.svc("dev-qits-x") != nil {
+	if h.docker.Service("dev-qits-x") != nil {
 		t.Fatal("service removed")
 	}
 	if _, err := h.q.GetServiceByName(h.ctx, "qits-x"); err == nil {
@@ -664,7 +664,7 @@ func TestRetireRefusals(t *testing.T) {
 	h.seedDeployment(depSeed{app: "qits-busy", status: "STARTING", version: "1", container: "c"})
 	h.seedDeployment(depSeed{app: "qits-plat", status: "ACTIVE", version: "1", container: "c", noEnv: true})
 	h.seedDeployment(depSeed{app: "qits-deployments", status: "ACTIVE", version: "1", container: "dev-qits-deployments"})
-	h.docker.self = "qits_dev-qits-deployments"
+	h.docker.Self = "qits_dev-qits-deployments"
 	cases := []struct {
 		id     string
 		status int
@@ -991,7 +991,7 @@ func TestAHeldRedeployNeverUndoesWhatHappenedMeanwhile(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t)
 			h.served("qits-x", "1.0.0")
-			h.docker.put("dev-qits-x", &fakeSvc{Tasks: "Running", Replicas: 1})
+			h.docker.Put("dev-qits-x", &fakeSvc{Tasks: "Running", Replicas: 1})
 			h.git.answer("1.0.0", specPath, http.StatusServiceUnavailable, "")
 			res, err := h.e.Redeploy(h.ctx, h.appID("qits-x"))
 			if err != nil {
@@ -1000,13 +1000,13 @@ func TestAHeldRedeployNeverUndoesWhatHappenedMeanwhile(t *testing.T) {
 			h.drain()
 			meanwhile(h)
 			h.spec("1.0.0", "routes: /x\n")
-			h.docker.resetCalls()
+			h.docker.ResetCalls()
 			h.e.RetryRedeploys(h.ctx)
 			if row := h.deployment(res.DeploymentID); row.Status != "SUPERSEDED" || !strings.Contains(deref(row.Detail), "nothing was changed") {
 				t.Fatalf("row %s %s", row.Status, deref(row.Detail))
 			}
-			if len(h.docker.calls) != 0 {
-				t.Fatalf("docker was asked %v", h.docker.calls)
+			if len(h.docker.Calls) != 0 {
+				t.Fatalf("docker was asked %v", h.docker.Calls)
 			}
 		})
 	}
@@ -1017,7 +1017,7 @@ func TestACertificateRolloutSurvivesAGitHostThatIsDown(t *testing.T) {
 	h := newHarness(t)
 	d := h.seedDeployment(depSeed{app: "qits-x", status: "ACTIVE", version: "1.0.0", container: "dev-qits-x", created: time.Now().UTC().Add(-time.Hour)})
 	h.seedRequest(reqSeed{app: "qits-x", version: "1.0.0", repo: "repo-x", settled: true, depID: d.ID})
-	h.docker.put("dev-qits-x", &fakeSvc{Tasks: "Running", Replicas: 1, Labels: map[string]string{
+	h.docker.Put("dev-qits-x", &fakeSvc{Tasks: "Running", Replicas: 1, Labels: map[string]string{
 		domain.LabelAppName: "qits-x", domain.LabelEnvironment: h.env.ID, domain.LabelTLS: "wildcard", domain.LabelCertificateSerial: "aa",
 	}})
 	h.certSrv.handle(jsonReply(200, map[string]any{"serial": "bb", "chain": "c", "key": "k"}))
@@ -1046,7 +1046,7 @@ func TestACertificateRolloutSurvivesAGitHostThatIsDown(t *testing.T) {
 	if rows := h.deployments("qits-x"); asked != 2 || len(rows) != 2 || rows[0].Status != "ACTIVE" {
 		t.Fatalf("asked %d, rows %+v", asked, rows)
 	}
-	if got := h.docker.svc("dev-qits-x").Labels[domain.LabelCertificateSerial]; got != "bb" {
+	if got := h.docker.Service("dev-qits-x").Labels[domain.LabelCertificateSerial]; got != "bb" {
 		t.Fatalf("serial %q", got)
 	}
 }
@@ -1082,7 +1082,7 @@ func (h *harness) refusedOnTop(app, liveStatus string) (live, refused store.PdDe
 	h.t.Helper()
 	live = h.seedDeployment(depSeed{app: app, status: liveStatus, version: "1", container: "dev-" + app})
 	refused = h.seedDeployment(depSeed{app: app, status: "FAILED", version: "1", detail: "[not redeployed]"})
-	h.docker.put("dev-"+app, &fakeSvc{Tasks: "Running", Replicas: 1, Labels: map[string]string{domain.LabelExposure: "private"}})
+	h.docker.Put("dev-"+app, &fakeSvc{Tasks: "Running", Replicas: 1, Labels: map[string]string{domain.LabelExposure: "private"}})
 	return live, refused
 }
 
@@ -1097,7 +1097,7 @@ func TestRestartAndScaleReachTheServiceUnderARefusedRedeploy(t *testing.T) {
 		t.Fatalf("%v %+v", err, res)
 	}
 	h.drain()
-	if h.docker.svc("dev-qits-x").Replicas != 0 || h.deployment(live.ID).Status != "SCALED_TO_ZERO" || h.deployment(refused.ID).Status != "FAILED" {
+	if h.docker.Service("dev-qits-x").Replicas != 0 || h.deployment(live.ID).Status != "SCALED_TO_ZERO" || h.deployment(refused.ID).Status != "FAILED" {
 		t.Fatalf("rows %+v", h.deployments("qits-x"))
 	}
 }
@@ -1145,7 +1145,7 @@ func TestARetirementSettlesTheLiveRowUnderARefusedRedeploy(t *testing.T) {
 			t.Fatal(err)
 		}
 		h.drain()
-		if a, b := h.deployment(live.ID).Status, h.deployment(refused.ID).Status; a != "DECOMMISSIONED" || b != "DECOMMISSIONED" || h.docker.svc("dev-qits-x") != nil {
+		if a, b := h.deployment(live.ID).Status, h.deployment(refused.ID).Status; a != "DECOMMISSIONED" || b != "DECOMMISSIONED" || h.docker.Service("dev-qits-x") != nil {
 			t.Fatalf("live row %s, refused row %s", a, b)
 		}
 		if _, err := h.e.Decommission(h.ctx, h.appID("qits-x"), sp("qits"), nil, "a"); err != nil {

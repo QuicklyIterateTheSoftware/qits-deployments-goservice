@@ -1,0 +1,12 @@
+{
+  "applicationName": "contract-app",
+  "deploymentId": "00000000-0000-4000-8000-000000000001",
+  "environmentId": "00000000-0000-4000-8000-000000000002",
+  "environmentName": "dev",
+  "fromVersion": "2026.1.2",
+  "projectId": "00000000-0000-4000-8000-000000000003",
+  "reason": "the newer version answers 500",
+  "requestedAt": "2026-01-01T00:00:00Z",
+  "requestedBy": "an-operator",
+  "toVersion": "2026.1.1"
+}

@@ -21,7 +21,7 @@ import (
 func TestARefusalDuringADeploymentIsHonoured(t *testing.T) {
 	h := newHarness(t)
 	refused := false
-	h.docker.setScript(func(args []string) (swarmRes, bool) {
+	h.docker.SetScript(func(args []string) (swarmRes, bool) {
 		if args[0] == "pull" && !refused {
 			refused = true
 			if _, err := h.e.Endpoints.Decide(h.ctx, h.endpoint("one", "27812/udp").ID, false, "alice"); err != nil {
@@ -32,9 +32,9 @@ func TestARefusalDuringADeploymentIsHonoured(t *testing.T) {
 	})
 	h.ships("one", "1.0.0", "proj-1", opens, "")
 	d := h.deployments("one")[0]
-	if !refused || h.docker.svc("dev-one") != nil || d.Status != "FAILED" || !strings.Contains(deref(d.Detail), "a person refused: 27812/udp was refused by alice") ||
+	if !refused || h.docker.Service("dev-one") != nil || d.Status != "FAILED" || !strings.Contains(deref(d.Detail), "a person refused: 27812/udp was refused by alice") ||
 		!strings.Contains(deref(d.Detail), "no service was changed") {
-		t.Fatalf("%v %s %s", h.docker.svc("dev-one"), d.Status, deref(d.Detail))
+		t.Fatalf("%v %s %s", h.docker.Service("dev-one"), d.Status, deref(d.Detail))
 	}
 }
 
@@ -44,7 +44,7 @@ func TestARefusalDuringARenameLeavesThePredecessor(t *testing.T) {
 	h.ships("one", "1.0.0", "proj-1", opens, "")
 	h.spec("1.0.1", "application: successor\nrenamed_from: one\n"+opens)
 	refused := false
-	h.docker.setScript(func(args []string) (swarmRes, bool) {
+	h.docker.SetScript(func(args []string) (swarmRes, bool) {
 		if args[0] == "pull" && !refused {
 			refused = true
 			if _, err := h.e.Endpoints.Decide(h.ctx, h.endpoint("successor", "27812/udp").ID, false, "alice"); err != nil {
@@ -53,10 +53,10 @@ func TestARefusalDuringARenameLeavesThePredecessor(t *testing.T) {
 		}
 		return swarmRes{}, false
 	})
-	h.docker.resetCalls()
+	h.docker.ResetCalls()
 	h.announce(rel{app: "one", version: "1.0.1", project: "proj-1"})
-	if h.docker.svc("dev-successor") != nil || h.docker.svc("dev-one").Replicas != 1 || len(h.docker.callsLike("service", "scale")) != 0 || len(h.docker.callsLike("service", "update")) != 0 {
-		t.Fatalf("%+v %v", h.docker.svc("dev-one"), h.docker.calls)
+	if h.docker.Service("dev-successor") != nil || h.docker.Service("dev-one").Replicas != 1 || len(h.docker.CallsLike("service", "scale")) != 0 || len(h.docker.CallsLike("service", "update")) != 0 {
+		t.Fatalf("%+v %v", h.docker.Service("dev-one"), h.docker.Calls)
 	}
 }
 
@@ -80,11 +80,11 @@ func TestTheNameOfARetiredApplicationIsNotReusedWhileTheIngressServesIt(t *testi
 	h.ships("one", "1.0.0", "proj-1", "", joinPath)
 	h.runsIngress("1.0.1")
 	rollsBack := func(on bool) {
-		h.docker.mu.Lock()
-		defer h.docker.mu.Unlock()
-		h.docker.outcome = nil
+		h.docker.Mu.Lock()
+		defer h.docker.Mu.Unlock()
+		h.docker.Outcome = nil
 		if on {
-			h.docker.outcome = func(image string) (string, string) {
+			h.docker.Outcome = func(image string) (string, string) {
 				if strings.Contains(image, ingressApp) {
 					return "rollback_completed", "task failed"
 				}
@@ -101,12 +101,12 @@ func TestTheNameOfARetiredApplicationIsNotReusedWhileTheIngressServesIt(t *testi
 	}
 	other("2.0.0")
 	d := h.deployments("one")[0]
-	if h.docker.svc("dev-one") != nil || d.Status != "QUEUED" || !strings.Contains(deref(d.Detail), "the public ingress still serves the application one of the project proj-1") {
+	if h.docker.Service("dev-one") != nil || d.Status != "QUEUED" || !strings.Contains(deref(d.Detail), "the public ingress still serves the application one of the project proj-1") {
 		t.Fatalf("%s %s", d.Status, deref(d.Detail))
 	}
 	h.e.RetryRedeploys(h.ctx)
 	h.drain()
-	if h.docker.svc("dev-one") != nil {
+	if h.docker.Service("dev-one") != nil {
 		t.Fatal("deployed while the ingress still names it")
 	}
 	// Once the ingress has the new table, it goes on by itself.
@@ -130,7 +130,7 @@ func TestTheOwnRepositoryDeploysANameTheIngressServes(t *testing.T) {
 		t.Fatalf("%s %s", d.Status, deref(d.Detail))
 	}
 	// An ingress that cannot be read holds up only a name that another repository had.
-	h.docker.setScript(func(args []string) (swarmRes, bool) {
+	h.docker.SetScript(func(args []string) (swarmRes, bool) {
 		return failRes("away"), len(args) > 4 && args[1] == "inspect" && strings.Contains(args[3], "ContainerSpec.Env") && args[4] == ingressService
 	})
 	h.ships("one", "1.0.3", "proj-1", "", joinPath)
@@ -140,7 +140,7 @@ func TestTheOwnRepositoryDeploysANameTheIngressServes(t *testing.T) {
 	h.decommissions("one")
 	h.spec("2.0.0", "routes: /one\n")
 	h.announce(rel{app: "one", version: "2.0.0", project: "proj-1", repo: "repo-other", repoName: "taken"})
-	if d := h.deployments("one")[0]; d.Status != "QUEUED" || !strings.Contains(deref(d.Detail), "is not known") || h.docker.svc("dev-one") != nil {
+	if d := h.deployments("one")[0]; d.Status != "QUEUED" || !strings.Contains(deref(d.Detail), "is not known") || h.docker.Service("dev-one") != nil {
 		t.Fatalf("%s %s", d.Status, deref(d.Detail))
 	}
 }
@@ -178,9 +178,9 @@ func TestARemovalIsRolledOutAtOnceAndRetriedSoon(t *testing.T) {
 
 	// A rollout that fails is tried again soon, and less and less often. A retired application has no
 	// endpoint any more, and is listed all the same while its path is served.
-	h.docker.mu.Lock()
-	h.docker.outcome = func(string) (string, string) { return "rollback_completed", "task failed" }
-	h.docker.mu.Unlock()
+	h.docker.Mu.Lock()
+	h.docker.Outcome = func(string) (string, string) { return "rollback_completed", "task failed" }
+	h.docker.Mu.Unlock()
 	h.decommissions("one")
 	if n := h.ticks(&at, 4*time.Minute); n != 2 { // after one and three minutes, beside the first one
 		t.Fatalf("%d deployments in 4 minutes", n)
@@ -191,9 +191,9 @@ func TestARemovalIsRolledOutAtOnceAndRetriedSoon(t *testing.T) {
 	if n := h.ticks(&at, 3*time.Hour); n > 10 {
 		t.Fatalf("%d more deployments in 3 hours", n)
 	}
-	h.docker.mu.Lock()
-	h.docker.outcome = nil
-	h.docker.mu.Unlock()
+	h.docker.Mu.Lock()
+	h.docker.Outcome = nil
+	h.docker.Mu.Unlock()
 	h.ticks(&at, time.Hour)
 	for _, e := range h.listed().Endpoints {
 		if e.ApplicationName == "one" && (e.Target != "/join" || still("/join")) { // the refusal is kept
@@ -309,7 +309,7 @@ func TestAnOddlySpelledPortIsRefused(t *testing.T) {
 	for _, odd := range []string{"0443:8443", "+443:8443", "443:08443", "443:+8443"} {
 		h := newHarness(t)
 		h.ships("one", "1.0.0", "proj-1", "publishes: "+odd+"\n", "")
-		if h.docker.svc("dev-one") != nil || len(h.listed().Endpoints) != 0 {
+		if h.docker.Service("dev-one") != nil || len(h.listed().Endpoints) != 0 {
 			t.Fatalf("%s: %+v", odd, h.listed())
 		}
 		if _, err := spec.Parse("application: one\npublishes: "+odd+"\n", "deployments.yml"); err == nil {

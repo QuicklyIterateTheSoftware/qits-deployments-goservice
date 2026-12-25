@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/api"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/bus"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/deploy"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/egress"
@@ -124,6 +125,8 @@ type stateBackend struct {
 	splitCheck *splitcheck.Checker
 	githostSrv *httptest.Server
 	blobs      map[string]string
+	events     *eventRecorder // what the service published
+	announcer  *bus.Announcer // what publishes to it
 }
 
 // newStateBackend is the REST surface on an empty database. With a validator it checks the bearer
@@ -190,7 +193,10 @@ func newStateBackend(t testing.TB, validator *auth.Validator) *stateBackend {
 	githostClient := &peers.GitHostClient{BaseURL: b.githostSrv.URL, Tokens: staticToken("tok")}
 	artClient := &peers.ArtifactsClient{BaseURL: artSrv.URL, Tokens: staticToken("tok")}
 
-	topoSvc := &topology.Service{Pool: pool}
+	b.events = newEventRecorder(t)
+	b.announcer = b.events.announcer(t, pool)
+
+	topoSvc := &topology.Service{Pool: pool, Announcer: b.announcer}
 	settingsSvc := &settings.Service{Pool: pool}
 	readsSvc := &reads.Service{Pool: pool}
 	hostChecker := &hostclaims.Checker{Pool: pool, Reader: driver}
@@ -204,7 +210,7 @@ func newStateBackend(t testing.TB, validator *auth.Validator) *stateBackend {
 		Pool: pool, Driver: driver, Topology: topoSvc, Settings: settingsSvc,
 		HostClaims: hostChecker, SplitCheck: b.splitCheck,
 		Egress: egressSvc, PublicClaims: publicSvc, Endpoints: endpointsSvc, GitHost: githostClient, Artifacts: artClient,
-		PlatformDomain: "wohlben.eu",
+		Announcer: b.announcer, PlatformDomain: "wohlben.eu",
 	})
 	settingsSvc.Driver = eng
 	readsSvc.Projects = eng.ProjectDirectory

@@ -311,7 +311,7 @@ func TestEngineRunSweepsAtStartupAndOnEveryTicker(t *testing.T) {
 
 func TestTheObservationRetriesAnOwedCertificateRollout(t *testing.T) {
 	h := newHarness(t)
-	h.docker.put("dev-qits-x", &fakeSvc{Tasks: "Running", Replicas: 1, Labels: map[string]string{
+	h.docker.Put("dev-qits-x", &fakeSvc{Tasks: "Running", Replicas: 1, Labels: map[string]string{
 		domain.LabelAppName: "qits-x", domain.LabelEnvironment: h.env.ID, domain.LabelTLS: "wildcard",
 	}})
 	var asked atomic.Int32
@@ -388,8 +388,8 @@ func TestTheRunLoopRunsOptionalSweepersOnlyWhenWired(t *testing.T) {
 
 func TestLiveEnvironment(t *testing.T) {
 	h := newHarness(t)
-	h.docker.put("dev-qits-x", &fakeSvc{Env: []string{"B=2", "A=1", "PEM=-----BEGIN CERTIFICATE-----", "abc", "-----END CERTIFICATE-----"}})
-	h.docker.put("dev-qits-empty", &fakeSvc{})
+	h.docker.Put("dev-qits-x", &fakeSvc{Env: []string{"B=2", "A=1", "PEM=-----BEGIN CERTIFICATE-----", "abc", "-----END CERTIFICATE-----"}})
+	h.docker.Put("dev-qits-empty", &fakeSvc{})
 	got := h.e.LiveEnvironment(h.ctx, "dev-qits-x")
 	if !slices.Equal(got, []string{"A=1", "B=2", "PEM=-----BEGIN CERTIFICATE-----\nabc\n-----END CERTIFICATE-----"}) {
 		t.Fatalf("%q", got)

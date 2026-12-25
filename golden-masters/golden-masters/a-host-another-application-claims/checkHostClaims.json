@@ -1,6 +1,0 @@
-{
-  "application": "contract-claimant",
-  "problems": [
-    "the contract-00000001 host `claimed-00000001` is claimed by both contract-claimant and contract-holder"
-  ]
-}

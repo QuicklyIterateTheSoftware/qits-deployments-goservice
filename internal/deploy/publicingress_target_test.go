@@ -23,7 +23,7 @@ func TestThePublicHostsFollowTheIngress(t *testing.T) {
 		return slices.Contains(answering, name)
 	})
 	tasks := func(lines string) {
-		h.docker.setScript(func(args []string) (swarmRes, bool) {
+		h.docker.SetScript(func(args []string) (swarmRes, bool) {
 			if len(args) > 2 && args[0] == "service" && args[1] == "ps" && args[2] == ingressService {
 				return outRes(lines), true
 			}

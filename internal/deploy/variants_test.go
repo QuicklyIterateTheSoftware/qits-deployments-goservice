@@ -143,7 +143,7 @@ func TestAReleaseThatStopsTheGitHostStillDeploysItsVariant(t *testing.T) {
 	h := newHarness(t)
 	h.spec("1.0.0", "routes: /x\nvariants: blue\n")
 	h.git.file("1.0.0", bluePath, "routes: /blue\n", "sha")
-	h.docker.setScript(func(args []string) (swarmRes, bool) {
+	h.docker.SetScript(func(args []string) (swarmRes, bool) {
 		if args[0] == "pull" {
 			h.git.answer("1.0.0", bluePath, http.StatusBadGateway, "")
 			h.git.answer("1.0.0", specPath, http.StatusBadGateway, "")
@@ -282,14 +282,14 @@ func TestARestartBetweenAMainApplicationAndItsVariantLosesNothing(t *testing.T) 
 	h.newProcess()
 	ev := h.takeRelease("qits-x", "1.0.0")
 	ctx, cancel := contextWithCancel(h)
-	h.docker.setScript(func(args []string) (swarmRes, bool) {
+	h.docker.SetScript(func(args []string) (swarmRes, bool) {
 		if len(args) > 2 && args[0] == "service" && args[1] == "ps" {
 			cancel() // the service is created, and is being waited for
 		}
 		return swarmRes{}, false
 	})
 	(<-h.e.workCh)(ctx)
-	h.docker.setScript(nil)
+	h.docker.SetScript(nil)
 	h.wantRows("qits-x-blue")
 	h.newProcess()
 	h.e.SweepInFlight(h.ctx)

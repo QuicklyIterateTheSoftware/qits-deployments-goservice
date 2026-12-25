@@ -1,0 +1,12 @@
+{
+  "applicationName": "contract-app-private",
+  "commitSha": "0000000000000000000000000000000000000001",
+  "deploymentId": "00000000-0000-4000-8000-000000000003",
+  "detail": "the application contract-app-private is retired, and nobody asked for this release",
+  "environmentId": "00000000-0000-4000-8000-000000000002",
+  "environmentName": "dev",
+  "finishedAt": "2026-01-01T00:00:00Z",
+  "projectId": "contract",
+  "variant": "private",
+  "version": "2026.102.120000"
+}
