@@ -274,3 +274,158 @@ func TestFormatHoldDescription(t *testing.T) {
 		t.Fatal("capitalize")
 	}
 }
+
+// ---------------------------------------------------------------- one that starts by itself
+
+// openIssues are the ids of the issues that were filed and not resolved.
+func (d *holdDesk) openIssues() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return len(d.opened) - len(d.resolved)
+}
+
+func TestACriterionResolvesTheIssueAndItsRemovalFilesOneAgain(t *testing.T) {
+	h := newHarness(t)
+	desk := newHoldDesk(h)
+	w := newReleaseWorld(h)
+	w.is("b-rr-1", "READY")
+	r := h.held("a", "a-rr-1")
+	h.e.HoldIssues.Sweep(h.ctx)
+	h.set(r.ID, forRequest("b-rr-1"))
+	for range 2 {
+		h.e.HoldIssues.Sweep(h.ctx)
+		if len(desk.opened) != 1 || desk.resolved["qits-1"] != "Starts by itself when release request b-rr-1 is FINALIZED." {
+			t.Fatalf("opened %v, resolved %v", desk.opened, desk.resolved)
+		}
+	}
+	remove := func() {
+		if _, err := h.e.AutoResolve.Remove(h.ctx, r.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	remove()
+	h.e.HoldIssues.Sweep(h.ctx)
+	h.e.HoldIssues.Sweep(h.ctx)
+	if len(desk.opened) != 2 || desk.openIssues() != 1 || desk.opened[1]["title"] != desk.opened[0]["title"] || desk.opened[1]["description"] != desk.opened[0]["description"] {
+		t.Fatalf("opened %v, resolved %v", desk.opened, desk.resolved)
+	}
+	// Set and removed before a sweep sees it: the issue stays as it is.
+	h.set(r.ID, forRequest("b-rr-1"))
+	remove()
+	h.e.HoldIssues.Sweep(h.ctx)
+	if len(desk.opened) != 2 || desk.openIssues() != 1 {
+		t.Fatalf("opened %v, resolved %v", desk.opened, desk.resolved)
+	}
+	// While qits-projects is away nothing is lost.
+	h.set(r.ID, forRequest("b-rr-1"))
+	desk.down.Store(true)
+	h.e.HoldIssues.Sweep(h.ctx)
+	desk.down.Store(false)
+	h.e.HoldIssues.Sweep(h.ctx)
+	if len(desk.opened) != 2 || desk.openIssues() != 0 {
+		t.Fatalf("opened %v, resolved %v", desk.opened, desk.resolved)
+	}
+	// Started by itself: there is no issue.
+	w.is("b-rr-1", "FINALIZED")
+	h.event("b-rr-1")
+	h.looks()
+	h.e.HoldIssues.Sweep(h.ctx)
+	if len(desk.opened) != 2 || desk.openIssues() != 0 {
+		t.Fatalf("opened %v, resolved %v", desk.opened, desk.resolved)
+	}
+}
+
+func TestAStartBeforeTheSweepSaysWhatStartedIt(t *testing.T) {
+	h := newHarness(t)
+	desk := newHoldDesk(h)
+	newReleaseWorld(h).is("b-rr-1", "FINALIZED")
+	r := h.held("a", "a-rr-1")
+	h.e.HoldIssues.Sweep(h.ctx)
+	h.set(r.ID, forRequest("b-rr-1"))
+	h.e.HoldIssues.Sweep(h.ctx)
+	if desk.resolved["qits-1"] != "Started by itself: release request b-rr-1 is FINALIZED; app-a@1.0.0 deploys in dev." || len(desk.opened) != 1 {
+		t.Fatalf("opened %v, resolved %v", desk.opened, desk.resolved)
+	}
+}
+
+func TestACriterionThatCanNoLongerBeMetFilesOneIssueWithItsCause(t *testing.T) {
+	for name, swept := range map[string]bool{"after the first issue was resolved": true, "while the first issue is open": false} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			desk := newHoldDesk(h)
+			w := newReleaseWorld(h)
+			w.is("b-rr-1", "READY")
+			r := h.held("a", "a-rr-1")
+			h.e.HoldIssues.Sweep(h.ctx)
+			h.set(r.ID, forRequest("b-rr-1"))
+			if swept {
+				h.e.HoldIssues.Sweep(h.ctx)
+			}
+			w.is("b-rr-1", "WITHDRAWN")
+			h.event("b-rr-1")
+			h.looks()
+			for range 3 {
+				h.e.HoldIssues.Sweep(h.ctx)
+			}
+			want := "Does not start by itself any more: release request b-rr-1 was withdrawn. Approve: qits deployments requests approve --request " + r.ID + " (or decline)."
+			if len(desk.opened) != 2 || desk.openIssues() != 1 || desk.resolved["qits-2"] != "" || desk.opened[1]["title"] != "Deploy held: app-a@1.0.0 in dev" || desk.opened[1]["description"] != want {
+				t.Fatalf("opened %v, resolved %v", desk.opened, desk.resolved)
+			}
+			// Removing the criterion leaves that issue: somebody still has to act.
+			if _, err := h.e.AutoResolve.Remove(h.ctx, r.ID); err != nil {
+				t.Fatal(err)
+			}
+			h.e.HoldIssues.Sweep(h.ctx)
+			if len(desk.opened) != 2 || desk.openIssues() != 1 {
+				t.Fatalf("opened %v, resolved %v", desk.opened, desk.resolved)
+			}
+			if _, err := h.e.ApproveRequest(h.ctx, r.ID, "carol"); err != nil {
+				t.Fatal(err)
+			}
+			h.e.HoldIssues.Sweep(h.ctx)
+			if desk.openIssues() != 0 || desk.resolved["qits-2"] != "Approved by carol; app-a@1.0.0 deploys in dev." {
+				t.Fatalf("resolved %v", desk.resolved)
+			}
+		})
+	}
+}
+
+func TestASupersededRequestGetsNoIssueAgain(t *testing.T) {
+	h := newHarness(t)
+	desk := newHoldDesk(h)
+	w := newReleaseWorld(h)
+	w.is("b-rr-1", "READY")
+	open, waits := h.held("a", "a-rr-1"), h.held("c", "c-rr-1")
+	h.e.HoldIssues.Sweep(h.ctx)
+	h.set(waits.ID, forRequest("b-rr-1"))
+	for _, app := range []string{"app-a", "app-c"} {
+		h.seedRequest(reqSeed{app: app, version: "1.0.1", repo: "r", settled: true})
+	}
+	h.e.HoldIssues.Sweep(h.ctx)
+	for _, issue := range []string{"qits-1", "qits-2"} {
+		mustContain(t, desk.resolved[issue], "Superseded by ")
+	}
+	w.is("b-rr-1", "WITHDRAWN")
+	h.event("b-rr-1")
+	h.looks()
+	if _, err := h.e.AutoResolve.Remove(h.ctx, waits.ID); err != nil {
+		t.Fatal(err)
+	}
+	h.e.HoldIssues.Sweep(h.ctx)
+	if len(desk.opened) != 2 || desk.openIssues() != 0 {
+		t.Fatalf("opened %v", desk.opened)
+	}
+	if row, _ := h.q.GetDeploymentRequestByID(h.ctx, open.ID); deref(row.HoldIssue) != "qits-1" || row.HoldIssueResolvedAt == nil {
+		t.Fatalf("a request without a criterion keeps its record: %+v", row)
+	}
+}
+
+func TestADescriptionIsNotCutInsideACharacter(t *testing.T) {
+	id := "01a295e7-0000-7000-8000-000000000000"
+	for n := range 4 {
+		got := withApproveCommand(id, strings.Repeat("r", n)+strings.Repeat("ü", 300))
+		if !utf8.ValidString(got) || !strings.Contains(got, "ü… Approve: ") || len(got) > 283 {
+			t.Fatalf("description %q", got)
+		}
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -253,8 +254,14 @@ func (h *HoldIssues) Sweep(ctx context.Context) {
 		envNames[e.ID] = e.Name
 	}
 
+	h.releaseIssues(ctx, q)
+
 	// Open pass.
 	if rows, err := q.ListHeldRequestsNeedingIssue(ctx); err == nil {
+		criteria, err := criteriaOf(ctx, q, rows...)
+		if err != nil {
+			rows = nil // the next pass files them, with the cause
+		}
 		for _, r := range rows {
 			if r.ProjectID == nil || *r.ProjectID == "" {
 				continue
@@ -274,12 +281,24 @@ func (h *HoldIssues) Sweep(ctx context.Context) {
 				}
 			}
 			desc := formatHoldDescription(r.ID, holder, reason)
+			c, ended := criteria[r.ID]
+			if ended = ended && c.State == AutoResolveImpossible; ended {
+				desc = withApproveCommand(r.ID, "Does not start by itself any more: "+strings.TrimSuffix(deref(c.Detail), ".")+".")
+			}
 			qid, err := h.Engine.Projects.OpenHoldIssue(ctx, *r.ProjectID, title, desc, workItem)
 			if err != nil || qid == "" {
 				continue
 			}
-			_ = q.SetDeploymentRequestHoldIssue(ctx, store.SetDeploymentRequestHoldIssueParams{
-				ID: r.ID, HoldIssue: &qid,
+			_ = domain.InTx(ctx, h.Engine.Pool, func(tx pgx.Tx) error {
+				tq := store.New(tx)
+				if ended {
+					if err := tq.SetAutoResolveIssue(ctx, store.SetAutoResolveIssueParams{RequestID: r.ID, Revision: c.Revision, Issue: &qid}); err != nil {
+						return err
+					}
+				}
+				return tq.SetDeploymentRequestHoldIssue(ctx, store.SetDeploymentRequestHoldIssueParams{
+					ID: r.ID, HoldIssue: &qid,
+				})
 			})
 		}
 	}
@@ -287,6 +306,10 @@ func (h *HoldIssues) Sweep(ctx context.Context) {
 	// Resolve pass.
 	if rows, err := q.ListOpenHoldIssues(ctx); err == nil {
 		now := time.Now().UTC()
+		criteria, err := criteriaOf(ctx, q, rows...)
+		if err != nil {
+			rows = nil // who approved is not known; the next pass resolves them
+		}
 		for _, r := range rows {
 			if r.HoldIssue == nil || *r.HoldIssue == "" {
 				continue
@@ -297,6 +320,8 @@ func (h *HoldIssues) Sweep(ctx context.Context) {
 			}
 			var resolveReason string
 			switch {
+			case r.ApprovedAt != nil && criteria[r.ID].State == AutoResolveMet:
+				resolveReason = fmt.Sprintf("%s; %s@%s deploys%s.", capitalize(deref(r.GateDetail)), r.ApplicationName, r.Version, tierSuffix)
 			case r.ApprovedAt != nil:
 				by := deref(r.ApprovedBy)
 				if by == "" {
@@ -333,8 +358,48 @@ func (h *HoldIssues) Sweep(ctx context.Context) {
 	}
 }
 
+// releaseIssues resolves the issues that do not fit what a held request waits for: nobody has to act
+// while it starts by itself, and once it can no longer, an issue with the cause takes the place of the
+// one that was filed before. The request then counts as one without an issue. So one is filed again when
+// somebody has to act again, also by the deployer before this one, which knows no criteria, when it is
+// put back.
+func (h *HoldIssues) releaseIssues(ctx context.Context, q *store.Queries) {
+	rows, err := q.ListOpenHoldIssues(ctx)
+	if err != nil {
+		return
+	}
+	criteria, err := criteriaOf(ctx, q, rows...)
+	if err != nil {
+		return
+	}
+	for _, r := range rows {
+		c, ok := criteria[r.ID]
+		if !ok || r.QualityGate == "MET" || r.GateSettledAt != nil {
+			continue
+		}
+		var why string
+		switch {
+		case c.State == AutoResolveWaiting:
+			if c.Follows != nil {
+				c.ReleaseRequest = c.Follows
+			}
+			why = "Starts by itself when " + criterionText(c) + "."
+		case c.State == AutoResolveImpossible && deref(c.Issue) != deref(r.HoldIssue):
+			why = "Does not start by itself any more; a new issue says why."
+		default:
+			continue
+		}
+		if isTip, err := h.Engine.Tips.IsTip(ctx, r.ApplicationName, r.Version); err != nil || !isTip {
+			continue // superseded, which the resolve pass says
+		}
+		if err := h.Engine.Projects.ResolveHoldIssue(ctx, *r.HoldIssue, why); err != nil {
+			continue
+		}
+		_ = q.ForgetHoldIssue(ctx, store.ForgetHoldIssueParams{ID: r.ID, HoldIssue: r.HoldIssue})
+	}
+}
+
 func formatHoldDescription(reqID, holder, reason string) string {
-	tail := fmt.Sprintf(" Approve: qits deployments requests approve --request %s (or decline).", reqID)
 	var head string
 	switch {
 	case holder != "" && reason != "":
@@ -346,6 +411,12 @@ func formatHoldDescription(reqID, holder, reason string) string {
 	default:
 		head = "Deployment request held for manual deployment."
 	}
+	return withApproveCommand(reqID, head)
+}
+
+// withApproveCommand is head and how to approve the request, in at most 280 characters: head is cut.
+func withApproveCommand(reqID, head string) string {
+	tail := fmt.Sprintf(" Approve: qits deployments requests approve --request %s (or decline).", reqID)
 	full := head + tail
 	if len(full) <= 280 {
 		return full
@@ -353,6 +424,9 @@ func formatHoldDescription(reqID, holder, reason string) string {
 	budget := 280 - len(tail) - 1
 	if budget <= 0 {
 		return strings.TrimSpace(tail)
+	}
+	for !utf8.RuneStart(head[budget]) {
+		budget-- // not inside a character
 	}
 	return head[:budget] + "…" + tail
 }
