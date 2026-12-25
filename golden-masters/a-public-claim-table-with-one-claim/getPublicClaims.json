@@ -6,8 +6,10 @@
       "application": "qits-onboarding-service",
       "environment": "contract-00000001",
       "deployedVersion": "2026.1201.101010",
-      "prefix": "/onboarding/api/redeem"
+      "prefix": "/onboarding/api/redeem",
+      "access": "open"
     }
   ],
-  "refused": []
+  "refused": [],
+  "issuers": []
 }

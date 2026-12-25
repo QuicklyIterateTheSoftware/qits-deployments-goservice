@@ -481,7 +481,7 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 		seedProject("public", true)
 		id := ids.New().String()
 		if err := q.UpsertEndpoint(ctx, store.UpsertEndpointParams{ID: id, EnvironmentID: envID, ProjectSlug: "contract", ApplicationName: "contract-app",
-			Kind: "https", Target: "/join", Cookies: []string{}, Deployed: true, DeclaredAt: now}); err != nil {
+			Kind: "https", Target: "/join", Cookies: []string{}, Deployed: true, DeclaredAt: now, Access: "open"}); err != nil {
 			t.Fatal(err)
 		}
 		return map[string]string{"project": "public"}, false
@@ -891,7 +891,7 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 			{Kind: "https", Target: "/join", Cookies: []string{"state"}, Deployed: true},
 			{Kind: "port", Target: "27812/udp", Cookies: []string{}, Refused: str("27812/udp is already published by the service dev-another-app, and a port has one service")},
 		} {
-			ep.ID, ep.EnvironmentID, ep.ProjectSlug, ep.ApplicationName, ep.DeclaredAt = ids.New().String(), envID, "contract", "contract-app", now
+			ep.ID, ep.EnvironmentID, ep.ProjectSlug, ep.ApplicationName, ep.DeclaredAt, ep.Access = ids.New().String(), envID, "contract", "contract-app", now, "open"
 			if err := q.UpsertEndpoint(ctx, ep); err != nil {
 				t.Fatal(err)
 			}
@@ -908,7 +908,7 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 		envID := seedEnv("dev", true)
 		id := ids.New().String()
 		if err := q.UpsertEndpoint(ctx, store.UpsertEndpointParams{ID: id, EnvironmentID: envID, ProjectSlug: "contract", ApplicationName: "contract-app",
-			Kind: "port", Target: "27812/udp", Cookies: []string{}, DeclaredAt: now}); err != nil {
+			Kind: "port", Target: "27812/udp", Cookies: []string{}, DeclaredAt: now, Access: "open"}); err != nil {
 			t.Fatal(err)
 		}
 		if err := q.DecideEndpoint(ctx, store.DecideEndpointParams{EndpointID: id, Approved: false, DecidedBy: "a-person", DecidedAt: now}); err != nil {

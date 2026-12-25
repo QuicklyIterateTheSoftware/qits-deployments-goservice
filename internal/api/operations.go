@@ -560,7 +560,11 @@ func (h *Handlers) GetPublicClaims(ctx context.Context, call apigen.GetPublicCla
 		if ifNoneMatchMatches(call.IfNoneMatch(), version) {
 			return apigen.GetPublicClaims304().With("ETag", `"`+version+`"`), nil
 		}
-		return apigen.GetPublicClaims200(claimTableOf(res)).With("ETag", `"`+version+`"`), nil
+		table, err := claimTableOf(res)
+		if err != nil {
+			return apigen.GetPublicClaimsAnswer{}, err
+		}
+		return apigen.GetPublicClaims200(table).With("ETag", `"`+version+`"`), nil
 	})
 }
 

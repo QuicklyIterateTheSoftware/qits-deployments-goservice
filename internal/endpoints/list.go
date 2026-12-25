@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/apigen"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 )
 
@@ -51,6 +52,10 @@ type Shown struct {
 	Note *string `json:"note"`
 	// DeclaredAt is null for what is open or still served and declared no more.
 	DeclaredAt *time.Time `json:"declaredAt"`
+	// Access is open or key for a path, "" for a port (qits-5197); Issuer: its release declares
+	// `issuer: true`. Only the public ingress's table has them.
+	Access string `json:"-"`
+	Issuer bool   `json:"-"`
 }
 
 // RefusedFile is an application whose last release has an endpoints.yml that is invalid or could not
@@ -207,6 +212,10 @@ func shownOf(r store.ListEndpointsRow) Shown {
 		ID: r.ID, EnvironmentName: r.EnvironmentName, ProjectSlug: r.ProjectSlug, ApplicationName: r.ApplicationName,
 		Kind: r.Kind, Target: r.Target, Cookies: r.Cookies, Deployed: r.Deployed,
 		State: stateOf(r), DecidedBy: r.DecidedBy, Refused: r.Refused, DeclaredAt: &declaredAt,
+		Issuer: r.Issuer,
+	}
+	if r.Kind == apigen.DeclaredEndpointKindHttps.String() {
+		e.Access = publicclaims.NarrowerAccess(r.Access, publicclaims.AccessOpen)
 	}
 	if r.DecidedAt != nil {
 		utc := r.DecidedAt.UTC()

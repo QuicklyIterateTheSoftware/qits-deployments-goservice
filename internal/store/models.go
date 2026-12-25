@@ -130,6 +130,8 @@ type PdEndpoint struct {
 	Refused         *string
 	DeclaredAt      time.Time
 	ContainerPort   *int32
+	Access          string
+	Issuer          bool
 }
 
 type PdEndpointDecision struct {

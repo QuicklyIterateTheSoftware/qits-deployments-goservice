@@ -25,10 +25,51 @@ var (
 	}
 )
 
+// The access of a path (qits-5197): open answers anybody, key only a request with a valid download
+// key. A path that no claim covers is key on the entries.
+const (
+	AccessOpen = "open"
+	AccessKey  = "key"
+)
+
+// ValidAccess reports whether a is an access a file may declare.
+func ValidAccess(a string) bool { return a == AccessOpen || a == AccessKey }
+
+// KeyOnly is a as the tables write it: key, or "" for open, which they leave out. The released
+// entries refuse a member they do not know, so a table in which nothing is key or an issuer stays
+// byte for byte what it was before qits-5197.
+func KeyOnly(a string) string {
+	if a == AccessKey {
+		return AccessKey
+	}
+	return ""
+}
+
+// NarrowerAccess is the narrower of two accesses: key when either is.
+func NarrowerAccess(a, b string) string {
+	if a == AccessKey || b == AccessKey {
+		return AccessKey
+	}
+	return AccessOpen
+}
+
 // DeclaredClaim is one parsed claim from .config/qits/public.yml.
 type DeclaredClaim struct {
 	Prefix  string   `json:"prefix"`
 	Cookies []string `json:"cookies,omitempty"`
+	// Access is key, or "" for open: Parse and the stored list write open as "".
+	Access string `json:"access,omitempty"`
+	// Issuer is the file's top-level `issuer:`, the same on each claim of a file. It is kept on
+	// each claim so that the stored list stays a list that an older deployer reads.
+	Issuer bool `json:"issuer,omitempty"`
+}
+
+// Declaration is a whole public.yml.
+type Declaration struct {
+	Claims []DeclaredClaim
+	// Issuer: the application issues download keys, and the entry takes its issuer-keys and ended
+	// lines (qits-5197).
+	Issuer bool
 }
 
 // Overlaps reports whether two path prefixes collide on qits-public.
@@ -38,18 +79,38 @@ func Overlaps(a, b string) bool {
 
 // Parse parses .config/qits/public[.variant].yml strictly matching PublicDeclarationParser.
 func Parse(raw, source string) ([]DeclaredClaim, error) {
+	d, err := ParseDeclaration(raw, source)
+	return d.Claims, err
+}
+
+// ParseDeclaration is Parse with the file's top-level `issuer:`, which it also writes on each claim.
+func ParseDeclaration(raw, source string) (Declaration, error) {
+	claims, issuer, err := parse(raw, source)
+	if err != nil {
+		return Declaration{}, err
+	}
+	for i := range claims {
+		claims[i].Issuer = issuer
+	}
+	return Declaration{Claims: claims, Issuer: issuer}, nil
+}
+
+func parse(raw, source string) ([]DeclaredClaim, bool, error) {
 	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
 	seenVersion := false
 	seenClaims := false
+	seenIssuer := false
+	issuer := false
 	inClaims := false
 	var claims []DeclaredClaim
 	var cur *DeclaredClaim
 	seenCookiesOnCur := false
+	seenAccessOnCur := false
 
 	for i, line := range lines {
 		lineNo := i + 1
 		if strings.ContainsRune(line, '\t') {
-			return nil, fmt.Errorf("%s:%d: tabs are not allowed", source, lineNo)
+			return nil, false, fmt.Errorf("%s:%d: tabs are not allowed", source, lineNo)
 		}
 		stripped := stripComment(line)
 		trimmed := strings.TrimSpace(stripped)
@@ -62,69 +123,96 @@ func Parse(raw, source string) ([]DeclaredClaim, error) {
 			cur = nil
 			k, v, ok := strings.Cut(trimmed, ":")
 			if !ok {
-				return nil, fmt.Errorf("%s:%d: expected key: value", source, lineNo)
+				return nil, false, fmt.Errorf("%s:%d: expected key: value", source, lineNo)
 			}
 			k = strings.TrimSpace(k)
 			v = unquote(strings.TrimSpace(v))
 			switch k {
 			case "version":
 				if seenVersion {
-					return nil, fmt.Errorf("%s:%d: duplicate `version`", source, lineNo)
+					return nil, false, fmt.Errorf("%s:%d: duplicate `version`", source, lineNo)
 				}
 				seenVersion = true
 				if v != "1" {
-					return nil, fmt.Errorf("%s:%d: unsupported public.yml version %q", source, lineNo, v)
+					return nil, false, fmt.Errorf("%s:%d: unsupported public.yml version %q", source, lineNo, v)
 				}
 			case "claims":
 				if seenClaims {
-					return nil, fmt.Errorf("%s:%d: duplicate `claims`", source, lineNo)
+					return nil, false, fmt.Errorf("%s:%d: duplicate `claims`", source, lineNo)
 				}
 				seenClaims = true
 				if v == "[]" {
 					continue
 				}
 				if v != "" {
-					return nil, fmt.Errorf("%s:%d: `claims` must be a block list or []", source, lineNo)
+					return nil, false, fmt.Errorf("%s:%d: `claims` must be a block list or []", source, lineNo)
 				}
 				inClaims = true
+			case "issuer":
+				if seenIssuer {
+					return nil, false, fmt.Errorf("%s:%d: duplicate `issuer`", source, lineNo)
+				}
+				seenIssuer = true
+				switch v {
+				case "true":
+					issuer = true
+				case "false":
+				default:
+					return nil, false, fmt.Errorf("%s:%d: `issuer` must be true or false, not %q", source, lineNo, v)
+				}
 			default:
-				return nil, fmt.Errorf("%s:%d: unknown key %q", source, lineNo, k)
+				return nil, false, fmt.Errorf("%s:%d: unknown key %q", source, lineNo, k)
 			}
 			continue
 		}
 
 		if !inClaims {
-			return nil, fmt.Errorf("%s:%d: unexpected indented line outside `claims:`", source, lineNo)
+			return nil, false, fmt.Errorf("%s:%d: unexpected indented line outside `claims:`", source, lineNo)
 		}
 		if strings.HasPrefix(trimmed, "- ") {
 			rest := strings.TrimSpace(strings.TrimPrefix(trimmed, "- "))
 			k, v, ok := strings.Cut(rest, ":")
 			if !ok || strings.TrimSpace(k) != "prefix" {
-				return nil, fmt.Errorf("%s:%d: each claim must start with `- prefix: <prefix>`", source, lineNo)
+				return nil, false, fmt.Errorf("%s:%d: each claim must start with `- prefix: <prefix>`", source, lineNo)
 			}
 			claims = append(claims, DeclaredClaim{Prefix: unquote(strings.TrimSpace(v))})
 			cur = &claims[len(claims)-1]
 			seenCookiesOnCur = false
+			seenAccessOnCur = false
 			continue
 		}
 		if cur == nil {
-			return nil, fmt.Errorf("%s:%d: expected `- prefix:` item", source, lineNo)
+			return nil, false, fmt.Errorf("%s:%d: expected `- prefix:` item", source, lineNo)
 		}
 		k, v, ok := strings.Cut(trimmed, ":")
 		if !ok {
-			return nil, fmt.Errorf("%s:%d: expected key: value", source, lineNo)
+			return nil, false, fmt.Errorf("%s:%d: expected key: value", source, lineNo)
 		}
 		k = strings.TrimSpace(k)
 		v = strings.TrimSpace(v)
+		if k == "access" {
+			if seenAccessOnCur {
+				return nil, false, fmt.Errorf("%s:%d: duplicate `access` on claim %q", source, lineNo, cur.Prefix)
+			}
+			seenAccessOnCur = true
+			access := unquote(v)
+			if !ValidAccess(access) {
+				return nil, false, fmt.Errorf("%s:%d: `access` of claim %q must be open or key, not %q", source, lineNo, cur.Prefix, access)
+			}
+			if access == AccessKey {
+				cur.Access = AccessKey
+			}
+			continue
+		}
 		if k != "cookies" {
-			return nil, fmt.Errorf("%s:%d: unknown claim key %q (only `prefix` and `cookies` allowed)", source, lineNo, k)
+			return nil, false, fmt.Errorf("%s:%d: unknown claim key %q (only `prefix`, `cookies` and `access` allowed)", source, lineNo, k)
 		}
 		if seenCookiesOnCur {
-			return nil, fmt.Errorf("%s:%d: duplicate `cookies` on claim %q", source, lineNo, cur.Prefix)
+			return nil, false, fmt.Errorf("%s:%d: duplicate `cookies` on claim %q", source, lineNo, cur.Prefix)
 		}
 		seenCookiesOnCur = true
 		if !strings.HasPrefix(v, "[") || !strings.HasSuffix(v, "]") {
-			return nil, fmt.Errorf("%s:%d: `cookies` must be a flow list [a, b] or []", source, lineNo)
+			return nil, false, fmt.Errorf("%s:%d: `cookies` must be a flow list [a, b] or []", source, lineNo)
 		}
 		inner := strings.TrimSpace(v[1 : len(v)-1])
 		if inner != "" {
@@ -135,21 +223,25 @@ func Parse(raw, source string) ([]DeclaredClaim, error) {
 	}
 
 	if !seenVersion {
-		return nil, fmt.Errorf("%s: missing required `version: 1`", source)
+		return nil, false, fmt.Errorf("%s: missing required `version: 1`", source)
 	}
 	if !seenClaims {
-		return nil, fmt.Errorf("%s: missing required `claims:`", source)
+		return nil, false, fmt.Errorf("%s: missing required `claims:`", source)
 	}
 	if prob := ValidateClaims(claims); prob != "" {
-		return nil, fmt.Errorf("%s: %s", source, prob)
+		return nil, false, fmt.Errorf("%s: %s", source, prob)
 	}
-	return claims, nil
+	return claims, issuer, nil
 }
 
-// ValidateClaims validates prefixes, reserved paths, uniqueness, and cookie names.
+// ValidateClaims validates prefixes, reserved paths, uniqueness, access, and cookie names. Nested
+// prefixes of one file are fine, also with another access: the entries take the longest one.
 func ValidateClaims(claims []DeclaredClaim) string {
 	seenPrefixes := map[string]bool{}
 	for _, c := range claims {
+		if c.Access != "" && !ValidAccess(c.Access) {
+			return fmt.Sprintf("invalid access %q on %q", c.Access, c.Prefix)
+		}
 		if !prefixRe.MatchString(c.Prefix) {
 			return fmt.Sprintf("invalid public prefix %q", c.Prefix)
 		}

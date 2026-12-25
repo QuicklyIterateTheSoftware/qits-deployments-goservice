@@ -12,8 +12,8 @@ import (
 
 const carryRefusals = `-- name: CarryRefusals :exec
 WITH carried AS (
-    INSERT INTO pd_endpoint (id, environment_id, project_slug, application_name, kind, target, cookies, deployed, refused, declared_at, container_port)
-    SELECT gen_random_uuid()::text, p.environment_id, p.project_slug, $3::varchar, p.kind, p.target, p.cookies, false, p.refused, p.declared_at, p.container_port
+    INSERT INTO pd_endpoint (id, environment_id, project_slug, application_name, kind, target, cookies, deployed, refused, declared_at, container_port, access, issuer)
+    SELECT gen_random_uuid()::text, p.environment_id, p.project_slug, $3::varchar, p.kind, p.target, p.cookies, false, p.refused, p.declared_at, p.container_port, p.access, p.issuer
     FROM pd_endpoint p
     JOIN pd_endpoint_decision d ON d.endpoint_id = p.id AND NOT d.approved
     WHERE p.environment_id = $1 AND p.application_name = $2
@@ -188,7 +188,7 @@ func (q *Queries) ListEndpointPlaces(ctx context.Context) ([]ListEndpointPlacesR
 
 const listEndpoints = `-- name: ListEndpoints :many
 SELECT p.id, p.environment_id, e.name AS environment_name, p.project_slug, p.application_name, p.kind,
-       p.target, p.cookies, p.container_port, p.deployed, p.refused, p.declared_at,
+       p.target, p.cookies, p.container_port, p.deployed, p.refused, p.declared_at, p.access, p.issuer,
        d.approved, d.decided_by, d.decided_at,
        EXISTS (
            SELECT 1
@@ -222,6 +222,8 @@ type ListEndpointsRow struct {
 	Deployed        bool
 	Refused         *string
 	DeclaredAt      time.Time
+	Access          string
+	Issuer          bool
 	Approved        *bool
 	DecidedBy       *string
 	DecidedAt       *time.Time
@@ -252,6 +254,8 @@ func (q *Queries) ListEndpoints(ctx context.Context) ([]ListEndpointsRow, error)
 			&i.Deployed,
 			&i.Refused,
 			&i.DeclaredAt,
+			&i.Access,
+			&i.Issuer,
 			&i.Approved,
 			&i.DecidedBy,
 			&i.DecidedAt,
@@ -372,10 +376,11 @@ func (q *Queries) LockEndpoints(ctx context.Context) error {
 }
 
 const upsertEndpoint = `-- name: UpsertEndpoint :exec
-INSERT INTO pd_endpoint (id, environment_id, project_slug, application_name, kind, target, cookies, deployed, refused, declared_at, container_port)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+INSERT INTO pd_endpoint (id, environment_id, project_slug, application_name, kind, target, cookies, deployed, refused, declared_at, container_port, access, issuer)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 ON CONFLICT (id) DO UPDATE
-    SET deployed = excluded.deployed, refused = excluded.refused, container_port = excluded.container_port
+    SET deployed = excluded.deployed, refused = excluded.refused, container_port = excluded.container_port,
+        access = excluded.access, issuer = excluded.issuer
 `
 
 type UpsertEndpointParams struct {
@@ -390,6 +395,8 @@ type UpsertEndpointParams struct {
 	Refused         *string
 	DeclaredAt      time.Time
 	ContainerPort   *int32
+	Access          string
+	Issuer          bool
 }
 
 func (q *Queries) UpsertEndpoint(ctx context.Context, arg UpsertEndpointParams) error {
@@ -405,6 +412,8 @@ func (q *Queries) UpsertEndpoint(ctx context.Context, arg UpsertEndpointParams) 
 		arg.Refused,
 		arg.DeclaredAt,
 		arg.ContainerPort,
+		arg.Access,
+		arg.Issuer,
 	)
 	return err
 }

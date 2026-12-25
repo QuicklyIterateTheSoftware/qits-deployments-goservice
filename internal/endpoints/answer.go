@@ -3,6 +3,14 @@ package endpoints
 // qits-5120: what a deployed release declares is public, since its release request was approved. A
 // person can close one path or port by hand. That holds for every later version, also after one that
 // did not declare it, with other cookies and after a rename, until a person opens it again.
+//
+// qits-5197, the access and `issuer:`: no answer is asked for either. A new endpoint needs none beyond
+// the approved release request, so neither does what would need "an approval like a new endpoint": a
+// path that goes from key to open, or a release that declares `issuer: true`. Both are in the release's
+// own endpoints.yml, which is reviewed on that request. Open to key narrows, and needs nothing at all.
+// A person's refusal is for the place and holds whatever the access is, as it holds whatever the
+// cookies are. Neither is part of claim.identity, so a change of either updates the endpoint, and its
+// refusal and id stay.
 
 import (
 	"context"
@@ -170,7 +178,8 @@ func (s *Service) overLimit(c claim, granted []claim, oldHost oldHostCookies) st
 }
 
 func (c claim) shown() Shown {
-	return Shown{EnvironmentName: c.environment, ProjectSlug: c.project, ApplicationName: c.application, Kind: c.Kind, Target: c.Target, Cookies: c.Cookies}
+	return Shown{EnvironmentName: c.environment, ProjectSlug: c.project, ApplicationName: c.application, Kind: c.Kind, Target: c.Target, Cookies: c.Cookies,
+		Access: c.AccessOf(), Issuer: c.Issuer}
 }
 
 // ServedCookies counts the cookie names of an environment's public paths, for the limit that

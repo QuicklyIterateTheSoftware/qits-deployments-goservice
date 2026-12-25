@@ -18,6 +18,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/projects"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
@@ -411,7 +412,8 @@ func (s *Service) reconcile(ctx context.Context) error {
 				granted = append(granted, c)
 			}
 			wanted[id] = true
-			if ok && r.Deployed && deref(r.Refused) == why && deref(r.ContainerPort) == int32(c.ContainerPort) {
+			if ok && r.Deployed && deref(r.Refused) == why && deref(r.ContainerPort) == int32(c.ContainerPort) &&
+				r.Access == c.AccessOf() && r.Issuer == c.Issuer {
 				continue
 			}
 			if !ok {
@@ -475,7 +477,8 @@ func first(a, b bool) int {
 
 func claimOf(r store.ListEndpointsRow) claim {
 	return claim{
-		Endpoint:      Endpoint{Kind: r.Kind, Target: r.Target, Cookies: r.Cookies, Refused: deref(r.Refused), ContainerPort: int(deref(r.ContainerPort))},
+		Endpoint: Endpoint{Kind: r.Kind, Target: r.Target, Cookies: r.Cookies, Refused: deref(r.Refused), ContainerPort: int(deref(r.ContainerPort)),
+			Access: accessOfRow(r.Access), Issuer: r.Issuer},
 		environmentID: r.EnvironmentID, environment: r.EnvironmentName, project: r.ProjectSlug, application: r.ApplicationName,
 	}
 }
@@ -517,6 +520,7 @@ func (c claim) params(id string, deployed bool, refused string, since time.Time)
 	p := store.UpsertEndpointParams{
 		ID: id, EnvironmentID: c.environmentID, ProjectSlug: c.project, ApplicationName: c.application,
 		Kind: c.Kind, Target: c.Target, Cookies: c.Cookies, Deployed: deployed, DeclaredAt: since,
+		Access: c.AccessOf(), Issuer: c.Issuer,
 	}
 	if p.Cookies == nil {
 		p.Cookies = []string{}
@@ -547,6 +551,14 @@ func decode(raw []byte) ([]Endpoint, error) {
 		return nil, fmt.Errorf("a stored endpoint declaration cannot be read: %w", err)
 	}
 	return eps, nil
+}
+
+// accessOfRow is the access of a stored row as an Endpoint has it, "" for open.
+func accessOfRow(a string) string {
+	if a == publicclaims.AccessKey {
+		return a
+	}
+	return ""
 }
 
 func deref[T any](p *T) (v T) {

@@ -36,6 +36,10 @@ type ClaimTableDTO struct {
 	Version int64          `json:"version"`
 	Claims  []GrantedClaim `json:"claims"`
 	Refused []RefusedClaim `json:"refused"`
+	// Issuers are the principals whose granted claims come from a public.yml with `issuer: true`,
+	// sorted (qits-5197). qits-public takes issuer-keys and ended lines from these and nobody else.
+	// Left out when there is none: the released qits-public refuses a member it does not know.
+	Issuers []string `json:"issuers,omitempty"`
 }
 
 // GrantedClaim matches PublicClaimTableDto.Claim (cookies omitted when empty via omitempty!).
@@ -46,6 +50,12 @@ type GrantedClaim struct {
 	DeployedVersion *string  `json:"deployedVersion"`
 	Prefix          string   `json:"prefix"`
 	Cookies         []string `json:"cookies,omitempty"`
+	// Access is key, or "" for open, which is left out (KeyOnly). Two deployed versions of one
+	// application that claim the same prefix give the narrower one.
+	Access string `json:"access,omitempty"`
+	// Issuer: the claim's public.yml says `issuer: true`. Only the stored table has it; ForEnvironment
+	// turns it into Issuers.
+	Issuer bool `json:"issuer,omitempty"`
 }
 
 // RefusedClaim matches PublicClaimTableDto.Refused.
@@ -125,7 +135,8 @@ func (s *Service) Record(ctx context.Context, ref peers.RepositoryRef, appName, 
 		})
 		return
 	}
-	claims, parseErr := Parse(blob.Content, path+" of "+appName+"@"+version)
+	decl, parseErr := ParseDeclaration(blob.Content, path+" of "+appName+"@"+version)
+	claims := decl.Claims
 	if parseErr != nil {
 		reason := parseErr.Error()
 		_ = store.New(s.Pool).UpsertPublicDeclaration(ctx, store.UpsertPublicDeclarationParams{
@@ -181,6 +192,7 @@ func (s *Service) Current(ctx context.Context) (ClaimTableDTO, error) {
 	}
 	hash := ContentHash(claims, refused)
 	if storedErr == nil && storedTable.ContentHash == hash && prevDTO != nil {
+		prevDTO.Issuers = issuersOf(prevDTO.Claims)
 		return *prevDTO, nil
 	}
 	var prevVer *int64
@@ -194,6 +206,7 @@ func (s *Service) Current(ctx context.Context) (ClaimTableDTO, error) {
 		Version: nextVer,
 		Claims:  claims,
 		Refused: refused,
+		Issuers: issuersOf(claims),
 	}
 	body, _ := json.Marshal(dto)
 	if err := q.UpsertPublicClaimTable(ctx, store.UpsertPublicClaimTableParams{
@@ -481,6 +494,8 @@ func (s *Service) evaluate(ctx context.Context, q *store.Queries, rows []store.P
 			for i := range trial {
 				if trial[i].Principal == principal && trial[i].Prefix == dc.Prefix {
 					trial[i].Cookies = unionStrings(trial[i].Cookies, dc.Cookies)
+					trial[i].Access = KeyOnly(NarrowerAccess(trial[i].Access, dc.Access))
+					trial[i].Issuer = trial[i].Issuer || dc.Issuer
 					merged = true
 					break
 				}
@@ -493,6 +508,8 @@ func (s *Service) evaluate(ctx context.Context, q *store.Queries, rows []store.P
 					DeployedVersion: &verCopy,
 					Prefix:          dc.Prefix,
 					Cookies:         slices.Clone(dc.Cookies),
+					Access:          KeyOnly(dc.Access),
+					Issuer:          dc.Issuer,
 				})
 			}
 		}
@@ -567,7 +584,9 @@ func checkCookieLimits(claims []GrantedClaim, principal string) string {
 	return ""
 }
 
-// ForEnvironment filters a ClaimTableDTO to a single environment's rows keeping Version.
+// ForEnvironment filters a ClaimTableDTO to a single environment's rows keeping Version. Its
+// Issuers are those of the environment, and its claims carry no Issuer: this is the table that
+// qits-public is handed.
 func ForEnvironment(table ClaimTableDTO, envName string) ClaimTableDTO {
 	out := ClaimTableDTO{
 		Version: table.Version,
@@ -579,6 +598,11 @@ func ForEnvironment(table ClaimTableDTO, envName string) ClaimTableDTO {
 			out.Claims = append(out.Claims, c)
 		}
 	}
+	out.Issuers = issuersOf(out.Claims)
+	for i := range out.Claims {
+		out.Claims[i].Issuer = false
+		out.Claims[i].Access = KeyOnly(out.Claims[i].Access)
+	}
 	for _, r := range table.Refused {
 		if r.Environment != nil && *r.Environment == envName {
 			out.Refused = append(out.Refused, r)
@@ -587,15 +611,54 @@ func ForEnvironment(table ClaimTableDTO, envName string) ClaimTableDTO {
 	return out
 }
 
-// Digest fingerprints what qits-public decides by: principal, prefix and cookie names of the
-// granted claims. The deployed versions and the refusals change with releases that change no path,
-// and a new digest restarts qits-public (qits-5001).
-func Digest(table ClaimTableDTO) string {
-	claims := make([]GrantedClaim, len(table.Claims))
-	for i, c := range table.Claims {
-		claims[i] = GrantedClaim{Principal: c.Principal, Prefix: c.Prefix, Cookies: slices.Sorted(slices.Values(c.Cookies))}
+// issuersOf is the sorted principals of the claims that come from a file with `issuer: true`, nil
+// for none.
+func issuersOf(claims []GrantedClaim) []string {
+	var out []string
+	for _, c := range claims {
+		if c.Issuer && !slices.Contains(out, c.Principal) {
+			out = append(out, c.Principal)
+		}
 	}
-	return ContentHash(claims, nil)
+	slices.Sort(out)
+	return out
+}
+
+// digestClaim is what Digest hashes of a claim, the bytes of a GrantedClaim before qits-5197 as long
+// as the access is open: the digest of such a table did not change, and no qits-public was
+// restarted for nothing.
+type digestClaim struct {
+	Principal       string   `json:"principal"`
+	Application     *string  `json:"application"`
+	Environment     *string  `json:"environment"`
+	DeployedVersion *string  `json:"deployedVersion"`
+	Prefix          string   `json:"prefix"`
+	Cookies         []string `json:"cookies,omitempty"`
+	Access          string   `json:"access,omitempty"` // key only
+}
+
+// Digest fingerprints what qits-public decides by: principal, prefix, cookie names and a key access
+// of the granted claims, and the issuers. The deployed versions and the refusals change with
+// releases that change no path, and a new digest restarts qits-public (qits-5001).
+func Digest(table ClaimTableDTO) string {
+	claims := make([]digestClaim, len(table.Claims))
+	for i, c := range table.Claims {
+		claims[i] = digestClaim{Principal: c.Principal, Prefix: c.Prefix, Cookies: slices.Sorted(slices.Values(c.Cookies))}
+		if c.Access == AccessKey {
+			claims[i].Access = AccessKey
+		}
+	}
+	issuers := table.Issuers
+	if len(issuers) == 0 {
+		issuers = nil
+	}
+	raw, _ := json.Marshal(struct {
+		Claims  []digestClaim  `json:"claims"`
+		Refused []RefusedClaim `json:"refused"`
+		Issuers []string       `json:"issuers,omitempty"`
+	}{Claims: claims, Issuers: slices.Sorted(slices.Values(issuers))})
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
 }
 
 // ContentHash hashes claims and refused arrays matching PublicClaimTables.digest.
@@ -708,10 +771,14 @@ func (s *Service) ReleasePublishOwners(ctx context.Context, envID, appName strin
 	return nil
 }
 
+// encodeStoredClaims writes the list of pd_public_declaration.claims: a claim with no cookies, open
+// and of no issuer is its prefix, any other one an object, {prefix, cookies, access, issuer} with
+// only what is not the default. An older deployer reads the prefix and the cookies of either, and
+// takes the rest as open and no issuer.
 func encodeStoredClaims(claims []DeclaredClaim) []byte {
 	arr := make([]any, 0, len(claims))
 	for _, c := range claims {
-		if len(c.Cookies) == 0 {
+		if len(c.Cookies) == 0 && c.Access == "" && !c.Issuer {
 			arr = append(arr, c.Prefix)
 		} else {
 			arr = append(arr, c)
@@ -738,7 +805,10 @@ func decodeStoredClaims(raw []byte) []DeclaredClaim {
 		}
 		var dc DeclaredClaim
 		if json.Unmarshal(it, &dc) == nil && dc.Prefix != "" {
-			out = append(out, dc)
+			if dc.Access == AccessOpen {
+				dc.Access = ""
+			}
+			out = append(out, dc) // another access is refused by ValidateClaims
 		}
 	}
 	return out

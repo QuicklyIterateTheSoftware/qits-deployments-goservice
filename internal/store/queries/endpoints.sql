@@ -68,7 +68,7 @@ SELECT pg_advisory_xact_lock(hashtext('pd_endpoint'));
 -- retired: its application was retired after it was declared. The answer is that to the path or port,
 -- whatever its cookies are, and a refusal comes first.
 SELECT p.id, p.environment_id, e.name AS environment_name, p.project_slug, p.application_name, p.kind,
-       p.target, p.cookies, p.container_port, p.deployed, p.refused, p.declared_at,
+       p.target, p.cookies, p.container_port, p.deployed, p.refused, p.declared_at, p.access, p.issuer,
        d.approved, d.decided_by, d.decided_at,
        EXISTS (
            SELECT 1
@@ -89,10 +89,11 @@ LEFT JOIN pd_endpoint_decision d ON d.endpoint_id = (
 ORDER BY e.name, p.project_slug, p.application_name, p.kind, p.target, p.cookies, p.id;
 
 -- name: UpsertEndpoint :exec
-INSERT INTO pd_endpoint (id, environment_id, project_slug, application_name, kind, target, cookies, deployed, refused, declared_at, container_port)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+INSERT INTO pd_endpoint (id, environment_id, project_slug, application_name, kind, target, cookies, deployed, refused, declared_at, container_port, access, issuer)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 ON CONFLICT (id) DO UPDATE
-    SET deployed = excluded.deployed, refused = excluded.refused, container_port = excluded.container_port;
+    SET deployed = excluded.deployed, refused = excluded.refused, container_port = excluded.container_port,
+        access = excluded.access, issuer = excluded.issuer;
 
 -- name: DeleteEndpoints :exec
 DELETE FROM pd_endpoint WHERE id = ANY(sqlc.arg(ids)::text[]);
@@ -112,8 +113,8 @@ ON CONFLICT (endpoint_id) DO UPDATE
 -- What a person refused the predecessor of a rename is refused its successor, unless a person has
 -- answered that one.
 WITH carried AS (
-    INSERT INTO pd_endpoint (id, environment_id, project_slug, application_name, kind, target, cookies, deployed, refused, declared_at, container_port)
-    SELECT gen_random_uuid()::text, p.environment_id, p.project_slug, sqlc.arg(successor)::varchar, p.kind, p.target, p.cookies, false, p.refused, p.declared_at, p.container_port
+    INSERT INTO pd_endpoint (id, environment_id, project_slug, application_name, kind, target, cookies, deployed, refused, declared_at, container_port, access, issuer)
+    SELECT gen_random_uuid()::text, p.environment_id, p.project_slug, sqlc.arg(successor)::varchar, p.kind, p.target, p.cookies, false, p.refused, p.declared_at, p.container_port, p.access, p.issuer
     FROM pd_endpoint p
     JOIN pd_endpoint_decision d ON d.endpoint_id = p.id AND NOT d.approved
     WHERE p.environment_id = sqlc.arg(environment_id) AND p.application_name = sqlc.arg(predecessor)
