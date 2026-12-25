@@ -1,13 +1,15 @@
 -- What held deployments wait for (qits-5209). A criterion counts while its state is WAITING and its
--- request is still held; every write after the first names the revision it was decided on.
+-- request is still held; every write after the first names the revision it was decided on. A project slug
+-- that is known already is kept when a later look does not learn it.
 
 -- name: SetAutoResolve :exec
-INSERT INTO pd_auto_resolve (request_id, revision, release_request, follows, toggle, toggle_value, state, set_by, set_at)
-VALUES ($1, $2, $3, $4, $5, $6, 'WAITING', $7, $8)
+INSERT INTO pd_auto_resolve (request_id, revision, release_request, follows, toggle, toggle_value, state, set_by, set_at, release_request_project_slug)
+VALUES ($1, $2, $3, $4, $5, $6, 'WAITING', $7, $8, $9)
 ON CONFLICT (request_id) DO UPDATE
 SET revision = EXCLUDED.revision, release_request = EXCLUDED.release_request, follows = EXCLUDED.follows,
     toggle = EXCLUDED.toggle, toggle_value = EXCLUDED.toggle_value, state = EXCLUDED.state, detail = NULL,
-    set_by = EXCLUDED.set_by, set_at = EXCLUDED.set_at, ended_at = NULL, issue = NULL;
+    set_by = EXCLUDED.set_by, set_at = EXCLUDED.set_at, ended_at = NULL, issue = NULL,
+    release_request_project_slug = EXCLUDED.release_request_project_slug;
 
 -- name: DeleteAutoResolve :exec
 DELETE FROM pd_auto_resolve WHERE request_id = $1;
@@ -35,25 +37,27 @@ ORDER BY r.seq;
 
 -- name: MeetAutoResolve :execrows
 UPDATE pd_auto_resolve
-SET state = 'MET', follows = $3, detail = NULL, ended_at = $4
+SET state = 'MET', follows = $3, detail = NULL, ended_at = $4,
+    release_request_project_slug = COALESCE($5, release_request_project_slug)
 WHERE request_id = $1 AND revision = $2 AND state = 'WAITING';
 
 -- name: EndAutoResolve :execrows
 -- It can no longer be met.
 UPDATE pd_auto_resolve
-SET state = 'IMPOSSIBLE', follows = $3, detail = $4, ended_at = $5
+SET state = 'IMPOSSIBLE', follows = $3, detail = $4, ended_at = $5,
+    release_request_project_slug = COALESCE($6, release_request_project_slug)
 WHERE request_id = $1 AND revision = $2 AND state = 'WAITING';
 
 -- name: NoteAutoResolve :exec
 -- It goes on waiting: what it follows now, and why the last look at it failed.
 UPDATE pd_auto_resolve
-SET follows = $3, detail = $4
+SET follows = $3, detail = $4, release_request_project_slug = COALESCE($5, release_request_project_slug)
 WHERE request_id = $1 AND revision = $2 AND state = 'WAITING';
 
 -- name: ExplainAutoResolve :exec
 -- It goes on waiting, and the last look at it failed.
 UPDATE pd_auto_resolve
-SET detail = $3
+SET detail = $3, release_request_project_slug = COALESCE($4, release_request_project_slug)
 WHERE request_id = $1 AND revision = $2 AND state = 'WAITING';
 
 -- name: ListHeldReleaseRequests :many

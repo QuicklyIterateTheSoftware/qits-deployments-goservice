@@ -323,6 +323,8 @@ func allStateNames() map[string]bool {
 		"a held deployment request and a release request nobody knows":           true,
 		"a toggle a held deployment waits for":                                   true,
 		"no held deployment waits for a toggle":                                  true,
+
+		"a held deployment request that waits for a release request of another project": true,
 	}
 }
 

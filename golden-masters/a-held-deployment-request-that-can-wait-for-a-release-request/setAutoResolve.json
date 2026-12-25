@@ -24,6 +24,7 @@
     "declinedAt": null,
     "autoResolve": {
       "releaseRequest": "qprgs-rr-203",
+      "releaseRequestProjectSlug": "qits",
       "follows": null,
       "toggle": null,
       "value": null,

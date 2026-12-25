@@ -21,16 +21,18 @@ func (q *Queries) DeleteAutoResolve(ctx context.Context, requestID string) error
 
 const endAutoResolve = `-- name: EndAutoResolve :execrows
 UPDATE pd_auto_resolve
-SET state = 'IMPOSSIBLE', follows = $3, detail = $4, ended_at = $5
+SET state = 'IMPOSSIBLE', follows = $3, detail = $4, ended_at = $5,
+    release_request_project_slug = COALESCE($6, release_request_project_slug)
 WHERE request_id = $1 AND revision = $2 AND state = 'WAITING'
 `
 
 type EndAutoResolveParams struct {
-	RequestID string
-	Revision  string
-	Follows   *string
-	Detail    *string
-	EndedAt   *time.Time
+	RequestID                 string
+	Revision                  string
+	Follows                   *string
+	Detail                    *string
+	EndedAt                   *time.Time
+	ReleaseRequestProjectSlug *string
 }
 
 // It can no longer be met.
@@ -41,6 +43,7 @@ func (q *Queries) EndAutoResolve(ctx context.Context, arg EndAutoResolveParams) 
 		arg.Follows,
 		arg.Detail,
 		arg.EndedAt,
+		arg.ReleaseRequestProjectSlug,
 	)
 	if err != nil {
 		return 0, err
@@ -50,19 +53,25 @@ func (q *Queries) EndAutoResolve(ctx context.Context, arg EndAutoResolveParams) 
 
 const explainAutoResolve = `-- name: ExplainAutoResolve :exec
 UPDATE pd_auto_resolve
-SET detail = $3
+SET detail = $3, release_request_project_slug = COALESCE($4, release_request_project_slug)
 WHERE request_id = $1 AND revision = $2 AND state = 'WAITING'
 `
 
 type ExplainAutoResolveParams struct {
-	RequestID string
-	Revision  string
-	Detail    *string
+	RequestID                 string
+	Revision                  string
+	Detail                    *string
+	ReleaseRequestProjectSlug *string
 }
 
 // It goes on waiting, and the last look at it failed.
 func (q *Queries) ExplainAutoResolve(ctx context.Context, arg ExplainAutoResolveParams) error {
-	_, err := q.db.Exec(ctx, explainAutoResolve, arg.RequestID, arg.Revision, arg.Detail)
+	_, err := q.db.Exec(ctx, explainAutoResolve,
+		arg.RequestID,
+		arg.Revision,
+		arg.Detail,
+		arg.ReleaseRequestProjectSlug,
+	)
 	return err
 }
 
@@ -85,7 +94,7 @@ func (q *Queries) ForgetHoldIssue(ctx context.Context, arg ForgetHoldIssueParams
 }
 
 const getWaitingAutoResolve = `-- name: GetWaitingAutoResolve :one
-SELECT a.request_id, a.revision, a.release_request, a.follows, a.toggle, a.toggle_value, a.state, a.detail, a.set_by, a.set_at, a.ended_at, a.issue, r.id, r.causation_id, r.application_name, r.version, r.environment_id, r.package_name, r.repo_id, r.project_id, r.quality_gate, r.gate_detail, r.deployment_id, r.created_at, r.gate_settled_at, r.seq, r.priority, r.variant, r.deploy_hold, r.release_request_qualified_id, r.approved_by, r.approved_at, r.declined_by, r.declined_at, r.declared_variants, r.hold_issue, r.hold_issue_resolved_at, r.repo_name, r.refusal_announced_at, r.waiting_endpoints, r.replaces_deployment_id
+SELECT a.request_id, a.revision, a.release_request, a.follows, a.toggle, a.toggle_value, a.state, a.detail, a.set_by, a.set_at, a.ended_at, a.issue, a.release_request_project_slug, r.id, r.causation_id, r.application_name, r.version, r.environment_id, r.package_name, r.repo_id, r.project_id, r.quality_gate, r.gate_detail, r.deployment_id, r.created_at, r.gate_settled_at, r.seq, r.priority, r.variant, r.deploy_hold, r.release_request_qualified_id, r.approved_by, r.approved_at, r.declined_by, r.declined_at, r.declared_variants, r.hold_issue, r.hold_issue_resolved_at, r.repo_name, r.refusal_announced_at, r.waiting_endpoints, r.replaces_deployment_id
 FROM pd_auto_resolve a
 JOIN pd_deployment_request r ON r.id = a.request_id
 WHERE a.request_id = $1 AND a.state = 'WAITING'
@@ -113,6 +122,7 @@ func (q *Queries) GetWaitingAutoResolve(ctx context.Context, requestID string) (
 		&i.PdAutoResolve.SetAt,
 		&i.PdAutoResolve.EndedAt,
 		&i.PdAutoResolve.Issue,
+		&i.PdAutoResolve.ReleaseRequestProjectSlug,
 		&i.PdDeploymentRequest.ID,
 		&i.PdDeploymentRequest.CausationID,
 		&i.PdDeploymentRequest.ApplicationName,
@@ -147,7 +157,7 @@ func (q *Queries) GetWaitingAutoResolve(ctx context.Context, requestID string) (
 }
 
 const listAutoResolves = `-- name: ListAutoResolves :many
-SELECT request_id, revision, release_request, follows, toggle, toggle_value, state, detail, set_by, set_at, ended_at, issue FROM pd_auto_resolve WHERE request_id = ANY($1::text[])
+SELECT request_id, revision, release_request, follows, toggle, toggle_value, state, detail, set_by, set_at, ended_at, issue, release_request_project_slug FROM pd_auto_resolve WHERE request_id = ANY($1::text[])
 `
 
 func (q *Queries) ListAutoResolves(ctx context.Context, requestIds []string) ([]PdAutoResolve, error) {
@@ -172,6 +182,7 @@ func (q *Queries) ListAutoResolves(ctx context.Context, requestIds []string) ([]
 			&i.SetAt,
 			&i.EndedAt,
 			&i.Issue,
+			&i.ReleaseRequestProjectSlug,
 		); err != nil {
 			return nil, err
 		}
@@ -319,15 +330,17 @@ func (q *Queries) ListWaitingAutoResolves(ctx context.Context, arg ListWaitingAu
 
 const meetAutoResolve = `-- name: MeetAutoResolve :execrows
 UPDATE pd_auto_resolve
-SET state = 'MET', follows = $3, detail = NULL, ended_at = $4
+SET state = 'MET', follows = $3, detail = NULL, ended_at = $4,
+    release_request_project_slug = COALESCE($5, release_request_project_slug)
 WHERE request_id = $1 AND revision = $2 AND state = 'WAITING'
 `
 
 type MeetAutoResolveParams struct {
-	RequestID string
-	Revision  string
-	Follows   *string
-	EndedAt   *time.Time
+	RequestID                 string
+	Revision                  string
+	Follows                   *string
+	EndedAt                   *time.Time
+	ReleaseRequestProjectSlug *string
 }
 
 func (q *Queries) MeetAutoResolve(ctx context.Context, arg MeetAutoResolveParams) (int64, error) {
@@ -336,6 +349,7 @@ func (q *Queries) MeetAutoResolve(ctx context.Context, arg MeetAutoResolveParams
 		arg.Revision,
 		arg.Follows,
 		arg.EndedAt,
+		arg.ReleaseRequestProjectSlug,
 	)
 	if err != nil {
 		return 0, err
@@ -345,15 +359,16 @@ func (q *Queries) MeetAutoResolve(ctx context.Context, arg MeetAutoResolveParams
 
 const noteAutoResolve = `-- name: NoteAutoResolve :exec
 UPDATE pd_auto_resolve
-SET follows = $3, detail = $4
+SET follows = $3, detail = $4, release_request_project_slug = COALESCE($5, release_request_project_slug)
 WHERE request_id = $1 AND revision = $2 AND state = 'WAITING'
 `
 
 type NoteAutoResolveParams struct {
-	RequestID string
-	Revision  string
-	Follows   *string
-	Detail    *string
+	RequestID                 string
+	Revision                  string
+	Follows                   *string
+	Detail                    *string
+	ReleaseRequestProjectSlug *string
 }
 
 // It goes on waiting: what it follows now, and why the last look at it failed.
@@ -363,33 +378,37 @@ func (q *Queries) NoteAutoResolve(ctx context.Context, arg NoteAutoResolveParams
 		arg.Revision,
 		arg.Follows,
 		arg.Detail,
+		arg.ReleaseRequestProjectSlug,
 	)
 	return err
 }
 
 const setAutoResolve = `-- name: SetAutoResolve :exec
 
-INSERT INTO pd_auto_resolve (request_id, revision, release_request, follows, toggle, toggle_value, state, set_by, set_at)
-VALUES ($1, $2, $3, $4, $5, $6, 'WAITING', $7, $8)
+INSERT INTO pd_auto_resolve (request_id, revision, release_request, follows, toggle, toggle_value, state, set_by, set_at, release_request_project_slug)
+VALUES ($1, $2, $3, $4, $5, $6, 'WAITING', $7, $8, $9)
 ON CONFLICT (request_id) DO UPDATE
 SET revision = EXCLUDED.revision, release_request = EXCLUDED.release_request, follows = EXCLUDED.follows,
     toggle = EXCLUDED.toggle, toggle_value = EXCLUDED.toggle_value, state = EXCLUDED.state, detail = NULL,
-    set_by = EXCLUDED.set_by, set_at = EXCLUDED.set_at, ended_at = NULL, issue = NULL
+    set_by = EXCLUDED.set_by, set_at = EXCLUDED.set_at, ended_at = NULL, issue = NULL,
+    release_request_project_slug = EXCLUDED.release_request_project_slug
 `
 
 type SetAutoResolveParams struct {
-	RequestID      string
-	Revision       string
-	ReleaseRequest *string
-	Follows        *string
-	Toggle         *string
-	ToggleValue    *bool
-	SetBy          string
-	SetAt          time.Time
+	RequestID                 string
+	Revision                  string
+	ReleaseRequest            *string
+	Follows                   *string
+	Toggle                    *string
+	ToggleValue               *bool
+	SetBy                     string
+	SetAt                     time.Time
+	ReleaseRequestProjectSlug *string
 }
 
 // What held deployments wait for (qits-5209). A criterion counts while its state is WAITING and its
-// request is still held; every write after the first names the revision it was decided on.
+// request is still held; every write after the first names the revision it was decided on. A project slug
+// that is known already is kept when a later look does not learn it.
 func (q *Queries) SetAutoResolve(ctx context.Context, arg SetAutoResolveParams) error {
 	_, err := q.db.Exec(ctx, setAutoResolve,
 		arg.RequestID,
@@ -400,6 +419,7 @@ func (q *Queries) SetAutoResolve(ctx context.Context, arg SetAutoResolveParams) 
 		arg.ToggleValue,
 		arg.SetBy,
 		arg.SetAt,
+		arg.ReleaseRequestProjectSlug,
 	)
 	return err
 }

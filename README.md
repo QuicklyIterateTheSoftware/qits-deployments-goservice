@@ -44,11 +44,12 @@ A held deployment can wait for one thing and then start by itself (qits-5209):
 
 ```bash
 qits deployments requests auto-resolve --request <id> --when-request qits-ci-rr-141       # is FINALIZED
-qits deployments requests auto-resolve --request <id> --when-toggle new-ui --value true   # has this value
+qits deployments requests auto-resolve --request <id> --when-toggle new-ui --value on     # has this value; true and false work too
 qits deployments requests auto-resolve off --request <id>
 ```
 
 - It blocks nothing: `approve` and `decline` work as before. Setting it again replaces it.
+- The release request can be of any project; `releaseRequestProjectSlug` of the answer names it.
 - A release request that was replaced is followed to its successor. One that was withdrawn, or a toggle
   that is gone, can never be met: the deployment stays held, and an issue says why.
 - A toggle is read as "everybody else". USER rules do not apply, STATIC and TIME rules do.

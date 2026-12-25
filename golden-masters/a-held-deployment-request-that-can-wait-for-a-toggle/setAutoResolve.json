@@ -24,6 +24,7 @@
     "declinedAt": null,
     "autoResolve": {
       "releaseRequest": null,
+      "releaseRequestProjectSlug": null,
       "follows": null,
       "toggle": "new-ui",
       "value": true,

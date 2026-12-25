@@ -535,6 +535,35 @@
       ]
     },
     {
+      "name": "a held deployment request that waits for a release request of another project",
+      "slug": "a-held-deployment-request-that-waits-for-a-release-request-of-another-project",
+      "params": {
+        "id": "00000000-0000-4000-8000-000000000001",
+        "projectSlug": "qits"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "getDeploymentRequest",
+          "method": "GET",
+          "path": "/deployments/api/deployment-requests/{id}",
+          "status": 200,
+          "file": "a-held-deployment-request-that-waits-for-a-release-request-of-another-project/getDeploymentRequest.json",
+          "frozen": {
+            "ids": [
+              "$.deploymentRequest.id"
+            ],
+            "instants": [
+              "$.deploymentRequest.createdAt",
+              "$.deploymentRequest.autoResolve.setAt"
+            ],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
       "name": "a held deployment request that waits for a successor",
       "slug": "a-held-deployment-request-that-waits-for-a-successor",
       "params": {

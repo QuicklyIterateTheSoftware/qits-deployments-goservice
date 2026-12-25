@@ -495,6 +495,9 @@ type PdApplicationDto struct {
 type PdAutoResolveDto struct {
 	// The qualified id of the release request that has to be FINALIZED
 	ReleaseRequest *string `json:"releaseRequest"`
+	// The project of that release request, which can be another one than the deployment's. The
+	// one that took its place is of the same project. Null for a toggle, and when it is not known
+	ReleaseRequestProjectSlug *string `json:"releaseRequestProjectSlug"`
 	// The release request that took its place, when it was replaced. This one counts
 	Follows *string `json:"follows"`
 	// The slug of the toggle

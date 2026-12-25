@@ -440,7 +440,7 @@ func TestTheRevisionIsCheckedInTheTransactionThatStarts(t *testing.T) {
 	if err := h.e.AutoResolve.startMet(h.ctx, old.PdAutoResolve, sight{met: true}, keep); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.e.AutoResolve.end(h.ctx, old.PdAutoResolve, nil, "no"); err != nil {
+	if err := h.e.AutoResolve.end(h.ctx, old.PdAutoResolve, sight{}, "no"); err != nil {
 		t.Fatal(err)
 	}
 	h.wantCriterion(r.ID, AutoResolveWaiting, "")
@@ -748,6 +748,11 @@ func TestWhatKeepsAMetDeploymentFromStarting(t *testing.T) {
 	}
 	mustContain(t, deref(got.AutoResolve.Detail), "release request b-rr-1 is FINALIZED, but it could not be started: could not read the spec of app-a@1.0.0")
 	h.wantStarts("app-a", 0)
+	h.setByTheOneBefore(r.ID, sp("b-rr-1"), nil, nil)
+	h.e.AutoResolve.look(h.ctx, r.ID)
+	if project := h.request(r.ID).AutoResolve.ProjectSlug; deref(project) != "proj-1" {
+		t.Fatalf("project %q: it was read, although the start failed", deref(project))
+	}
 	c.add(h.looks())
 	h.spec("1.0.0", "routes: /x\n")
 	h.looks()
@@ -879,6 +884,111 @@ func TestAnEventOfASuccessorBeforeItIsFollowedIsNotMissed(t *testing.T) {
 	h.looks()
 	h.wantCriterion(r.ID, AutoResolveMet, "")
 	h.wantStarts("app-a", 1)
+}
+
+// ---------------------------------------------------------------- the project of a release request
+
+// setByTheOneBefore writes a criterion with the statement of the deployer that did not store the project
+// (V0014). It left such rows, and it writes them again when it is put back.
+func (h *harness) setByTheOneBefore(id string, request, toggle *string, value *bool) {
+	h.t.Helper()
+	if _, err := h.pool.Exec(h.ctx, `INSERT INTO pd_auto_resolve (request_id, revision, release_request, follows, toggle, toggle_value, state, set_by, set_at)
+VALUES ($1, $2, $3, $4, $5, $6, 'WAITING', $7, $8)
+ON CONFLICT (request_id) DO UPDATE
+SET revision = EXCLUDED.revision, release_request = EXCLUDED.release_request, follows = EXCLUDED.follows,
+    toggle = EXCLUDED.toggle, toggle_value = EXCLUDED.toggle_value, state = EXCLUDED.state, detail = NULL,
+    set_by = EXCLUDED.set_by, set_at = EXCLUDED.set_at, ended_at = NULL, issue = NULL`,
+		id, ids.New().String(), request, nil, toggle, value, "bob", time.Now()); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// inProject moves a release request to a project; "" is one that names none.
+func (w *releaseWorld) inProject(id, slug string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.requests[id]["projectSlug"] = slug
+}
+
+func (h *harness) wantProject(id, state, detail, slug string) {
+	h.t.Helper()
+	if got := h.wantCriterion(id, state, detail).AutoResolve.ProjectSlug; deref(got) != slug || (got == nil) != (slug == "") {
+		h.t.Fatalf("project %q, want %q", deref(got), slug)
+	}
+}
+
+func TestTheProjectOfTheReleaseRequestIsShown(t *testing.T) {
+	h := newHarness(t)
+	w := newReleaseWorld(h)
+	h.toggles.handle(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("false")) })
+	w.is("b-rr-1", "READY")
+	w.inProject("b-rr-1", "other")
+	w.is("c-rr-1", "READY")
+	w.inProject("c-rr-1", "")
+	r := h.held("a", "a-rr-1")
+	h.set(r.ID, forRequest("b-rr-1"))
+	h.wantProject(r.ID, AutoResolveWaiting, "", "other")
+	h.set(r.ID, forRequest("c-rr-1")) // what was known of the one before does not count
+	h.wantProject(r.ID, AutoResolveWaiting, "", "")
+	h.set(r.ID, forRequest("b-rr-1"))
+	h.set(r.ID, forToggle("new-ui", true))
+	h.wantProject(r.ID, AutoResolveWaiting, "", "")
+
+	// The successor names it when the first one does not.
+	w.is("c-rr-2", "READY")
+	w.inProject("c-rr-2", "third")
+	w.replaced("c-rr-1", "c-rr-2")
+	w.inProject("c-rr-1", "")
+	h.set(r.ID, forRequest("c-rr-1"))
+	h.wantProject(r.ID, AutoResolveWaiting, "", "third")
+	// It is kept when nobody names it any more.
+	w.mu.Lock()
+	delete(w.requests, "c-rr-1")
+	w.mu.Unlock()
+	h.event("c-rr-1")
+	h.looks()
+	h.wantProject(r.ID, AutoResolveImpossible, "qits-release knows no release request c-rr-1 any more", "third")
+}
+
+func TestACriterionFromBeforeGetsItsProjectWithTheFirstReadThatSucceeds(t *testing.T) {
+	h := newHarness(t)
+	h.clocked()
+	w := newReleaseWorld(h)
+	atTheStart := func() { h.e.AutoResolve.plan(everything, h.e.AutoResolve.now()); h.looks() }
+	waits, met, gone := h.held("a", "a-rr-1"), h.held("m", "m-rr-1"), h.held("g", "g-rr-1")
+	w.is("b-rr-1", "READY")
+	w.is("f-rr-1", "FINALIZED")
+	w.is("w-rr-1", "WITHDRAWN")
+	h.setByTheOneBefore(waits.ID, sp("b-rr-1"), nil, nil)
+	h.setByTheOneBefore(met.ID, sp("f-rr-1"), nil, nil)
+	h.setByTheOneBefore(gone.ID, sp("w-rr-1"), nil, nil)
+	h.wantProject(waits.ID, AutoResolveWaiting, "", "")
+
+	w.breaks("b-rr-1", jsonReply(503, map[string]string{}))
+	atTheStart()
+	h.wantProject(waits.ID, AutoResolveWaiting, "release request b-rr-1 could not be read: qits-release answered 503", "")
+	h.wantProject(met.ID, AutoResolveMet, "", "proj-1")
+	h.wantProject(gone.ID, AutoResolveImpossible, "release request w-rr-1 was withdrawn", "proj-1")
+
+	// Without an error on it before, nothing but the project changes.
+	h.setByTheOneBefore(waits.ID, sp("b-rr-1"), nil, nil)
+	w.breaks("b-rr-1", nil)
+	w.onRead(nil)
+	atTheStart()
+	h.wantProject(waits.ID, AutoResolveWaiting, "", "proj-1")
+	if n := w.readsOf("b-rr-1"); n != 2 {
+		t.Fatalf("%d reads: the one that writes it, and the one after that write", n)
+	}
+	atTheStart()
+	if n := w.readsOf("b-rr-1"); n != 3 {
+		t.Fatalf("%d reads: once it is known nothing is written", n)
+	}
+
+	// The deployer before this one is put back, and somebody sets a toggle there: the project stays in
+	// the row, and is not shown.
+	yes := true
+	h.setByTheOneBefore(waits.ID, nil, sp("new-ui"), &yes)
+	h.wantProject(waits.ID, AutoResolveWaiting, "", "")
 }
 
 // ---------------------------------------------------------------- what is refused

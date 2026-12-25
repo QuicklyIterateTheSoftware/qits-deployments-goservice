@@ -58,8 +58,8 @@ func requestOf(r deploy.DeploymentRequestDTO) (none apigen.PdDeploymentRequestDt
 			return none, err
 		}
 		auto = &apigen.PdAutoResolveDto{
-			ReleaseRequest: a.ReleaseRequest, Follows: a.Follows, Toggle: a.Toggle, Value: a.Value, State: state,
-			Detail: a.Detail, SetBy: a.SetBy, SetAt: a.SetAt, EndedAt: a.EndedAt,
+			ReleaseRequest: a.ReleaseRequest, ReleaseRequestProjectSlug: a.ProjectSlug, Follows: a.Follows,
+			Toggle: a.Toggle, Value: a.Value, State: state, Detail: a.Detail, SetBy: a.SetBy, SetAt: a.SetAt, EndedAt: a.EndedAt,
 		}
 	}
 	return apigen.PdDeploymentRequestDto{

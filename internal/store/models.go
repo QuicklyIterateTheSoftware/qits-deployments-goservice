@@ -9,18 +9,19 @@ import (
 )
 
 type PdAutoResolve struct {
-	RequestID      string
-	Revision       string
-	ReleaseRequest *string
-	Follows        *string
-	Toggle         *string
-	ToggleValue    *bool
-	State          string
-	Detail         *string
-	SetBy          string
-	SetAt          time.Time
-	EndedAt        *time.Time
-	Issue          *string
+	RequestID                 string
+	Revision                  string
+	ReleaseRequest            *string
+	Follows                   *string
+	Toggle                    *string
+	ToggleValue               *bool
+	State                     string
+	Detail                    *string
+	SetBy                     string
+	SetAt                     time.Time
+	EndedAt                   *time.Time
+	Issue                     *string
+	ReleaseRequestProjectSlug *string
 }
 
 type PdDecommission struct {

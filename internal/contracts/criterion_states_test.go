@@ -70,8 +70,12 @@ func (o *criteriaOwners) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 	default:
 		state, successor, _ := strings.Cut(states[0], " ")
+		project, repository := "qits", "qits-projects-goservice"
+		if id == foreignRequest {
+			project, repository = "shop", "shop-web"
+		}
 		_, _ = w.Write([]byte(`{"request":{"qualifiedId":"` + id + `","state":"` + state + `","supersededByQualifiedId":"` + successor +
-			`","projectSlug":"qits","repoName":"qits-projects-goservice","sources":[{"name":"main"}]}}`))
+			`","projectSlug":"` + project + `","repoName":"` + repository + `","sources":[{"name":"main"}]}}`))
 	}
 }
 
@@ -80,6 +84,8 @@ const (
 	otherRequest = "qprgs-rr-203" // what it waits for
 	successor    = "qprgs-rr-207" // took the place of that one
 	awaited      = "new-ui"       // or this toggle
+
+	foreignRequest = "shop-web-rr-12" // or this release request of another project
 )
 
 // seedCriterionState sets a state up, or reports that it is none of these. What the deployment waits
@@ -132,6 +138,9 @@ func seedCriterionState(t testing.TB, b *stateBackend, state string) (map[string
 		return seed(nil), true
 	case "a held deployment request that waits for a release request":
 		return seed(&forRequest, "READY"), true
+	case "a held deployment request that waits for a release request of another project":
+		b.owners.requests[foreignRequest] = []string{"READY"}
+		return seed(&deploy.AutoResolveCriterion{ReleaseRequest: foreignRequest}), true
 	case "a held deployment request that waits for a toggle":
 		return seed(&forToggle), true
 	case "a held deployment request that waits for a successor":

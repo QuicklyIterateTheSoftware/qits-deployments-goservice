@@ -68,6 +68,7 @@ type AutoResolveCriterion struct {
 // AutoResolveDTO is what PdAutoResolveDto is made from.
 type AutoResolveDTO struct {
 	ReleaseRequest *string    `json:"releaseRequest"`
+	ProjectSlug    *string    `json:"releaseRequestProjectSlug"`
 	Follows        *string    `json:"follows"`
 	Toggle         *string    `json:"toggle"`
 	Value          *bool      `json:"value"`
@@ -181,7 +182,7 @@ func (a *AutoResolver) setReleaseRequest(ctx context.Context, r store.PdDeployme
 	if seen.unknown {
 		return domain.BadRequest("qits-release knows no release request " + ref)
 	}
-	row.ReleaseRequest, row.Follows = &seen.request, seen.follows
+	row.ReleaseRequest, row.Follows, row.ReleaseRequestProjectSlug = &seen.request, seen.follows, seen.project
 	own, target := deref(r.ReleaseRequestQualifiedID), seen.target()
 	refuse := func(why string) error {
 		return domain.Conflict(fmt.Sprintf("%s@%s cannot wait for %s: %s", r.ApplicationName, r.Version, seen.request, why))
@@ -282,6 +283,15 @@ type sight struct {
 	// request is its qualified id as qits-release spells it, and follows the one that took its place.
 	request string
 	follows *string
+	// project is the slug of their project, or nil: a request is replaced by one of the same repository.
+	project *string
+}
+
+// learnProject keeps the project that t names, if it names one.
+func (s *sight) learnProject(t peers.ReleaseTarget) {
+	if t.ProjectSlug != "" {
+		s.project = &t.ProjectSlug
+	}
 }
 
 // target is the request that counts.
@@ -327,6 +337,7 @@ func (a *AutoResolver) readRelease(ctx context.Context, ref string, facts map[st
 		return sight{request: ref, unknown: true, impossible: "qits-release knows no release request " + ref + " any more"}, nil
 	}
 	out := sight{request: first.QualifiedID}
+	out.learnProject(first)
 	at, name := first, "release request "+first.QualifiedID
 	for followed := 0; at.State == releaseObsolete && at.SupersededBy != ""; followed++ {
 		if followed == maxFollowed {
@@ -342,6 +353,7 @@ func (a *AutoResolver) readRelease(ctx context.Context, ref string, facts map[st
 		}
 		at = next
 		out.follows = &next.QualifiedID
+		out.learnProject(next)
 		name = "release request " + first.QualifiedID + " was replaced by " + at.QualifiedID + ", which"
 	}
 	switch at.State {
@@ -470,17 +482,17 @@ func (a *AutoResolver) evaluate(ctx context.Context, id string) error {
 	if isTip, err := a.Engine.Tips.IsTip(ctx, r.ApplicationName, r.Version); err != nil || !isTip {
 		return err // a newer release has taken its place, and it never starts
 	}
+	facts := map[string]requestFacts{}
+	var seen sight
 	// explain says on the criterion why this look failed.
 	explain := func(err error) error {
 		if !stopping(ctx) {
 			detail := err.Error()
-			_ = q.ExplainAutoResolve(ctx, store.ExplainAutoResolveParams{RequestID: id, Revision: c.Revision, Detail: &detail})
+			_ = q.ExplainAutoResolve(ctx, store.ExplainAutoResolveParams{RequestID: id, Revision: c.Revision, Detail: &detail, ReleaseRequestProjectSlug: seen.project})
 		}
 		return err
 	}
 
-	facts := map[string]requestFacts{}
-	var seen sight
 	if c.Toggle != nil {
 		value, err := a.toggle(ctx, *c.Toggle)
 		switch {
@@ -497,21 +509,22 @@ func (a *AutoResolver) evaluate(ctx context.Context, id string) error {
 
 	switch {
 	case seen.impossible != "":
-		return a.end(ctx, c, seen.follows, seen.impossible)
+		return a.end(ctx, c, seen, seen.impossible)
 	case seen.met:
 		return a.startMet(ctx, c, seen, explain)
 	}
 	// An event of the request that is followed from now on found nothing until this write. So it is
 	// looked at once more, and then nothing is left to write.
 	note := func() error {
-		err := q.NoteAutoResolve(ctx, store.NoteAutoResolveParams{RequestID: id, Revision: c.Revision, Follows: seen.follows})
+		err := q.NoteAutoResolve(ctx, store.NoteAutoResolveParams{RequestID: id, Revision: c.Revision, Follows: seen.follows, ReleaseRequestProjectSlug: seen.project})
 		if err == nil {
 			a.plan(id, a.now())
 		}
 		return err
 	}
 	if deref(seen.follows) == deref(c.Follows) {
-		if c.Detail == nil {
+		// A criterion from before the project was stored gets it with its first look.
+		if c.Detail == nil && (seen.project == nil || deref(seen.project) == deref(c.ReleaseRequestProjectSlug)) {
 			return nil
 		}
 		return note()
@@ -520,7 +533,7 @@ func (a *AutoResolver) evaluate(ctx context.Context, id string) error {
 	// edge any more, so the others of the circle go on waiting, and one issue is filed.
 	circle, err := a.withoutCircle(ctx, deref(r.ReleaseRequestQualifiedID), seen.target(), facts, note)
 	if circle != "" {
-		return a.end(ctx, c, seen.follows, fmt.Sprintf("release request %s was replaced by %s, and they would wait for each other. %s", seen.request, seen.target(), circle))
+		return a.end(ctx, c, seen, fmt.Sprintf("release request %s was replaced by %s, and they would wait for each other. %s", seen.request, seen.target(), circle))
 	}
 	var missing unreadFacts
 	if errors.As(err, &missing) {
@@ -530,10 +543,10 @@ func (a *AutoResolver) evaluate(ctx context.Context, id string) error {
 }
 
 // end settles a criterion that can never be met. Only a person changes that.
-func (a *AutoResolver) end(ctx context.Context, c store.PdAutoResolve, follows *string, why string) error {
+func (a *AutoResolver) end(ctx context.Context, c store.PdAutoResolve, seen sight, why string) error {
 	now := a.now().UTC()
 	ended, err := store.New(a.Engine.Pool).EndAutoResolve(ctx, store.EndAutoResolveParams{
-		RequestID: c.RequestID, Revision: c.Revision, Follows: follows, Detail: &why, EndedAt: &now,
+		RequestID: c.RequestID, Revision: c.Revision, Follows: seen.follows, Detail: &why, EndedAt: &now, ReleaseRequestProjectSlug: seen.project,
 	})
 	if err == nil && ended > 0 {
 		a.Engine.HoldIssues.Nudge()
@@ -553,7 +566,7 @@ func (a *AutoResolver) startMet(ctx context.Context, c store.PdAutoResolve, seen
 	run, why, err := a.Engine.start(ctx, c.RequestID, starter{
 		by: "auto-resolve (" + strings.TrimSuffix(criterionText(c), " is FINALIZED") + ")", detail: "started by itself: " + met,
 		criterion: func(ctx context.Context, tx *store.Queries) error {
-			n, err := tx.MeetAutoResolve(ctx, store.MeetAutoResolveParams{RequestID: c.RequestID, Revision: c.Revision, Follows: seen.follows, EndedAt: &now})
+			n, err := tx.MeetAutoResolve(ctx, store.MeetAutoResolveParams{RequestID: c.RequestID, Revision: c.Revision, Follows: seen.follows, EndedAt: &now, ReleaseRequestProjectSlug: seen.project})
 			if err == nil && n == 0 {
 				err = errCriterionChanged
 			}
@@ -568,7 +581,7 @@ func (a *AutoResolver) startMet(ctx context.Context, c store.PdAutoResolve, seen
 	case refusedSettled, refusedSuperseded:
 		return nil
 	case refusedForGood:
-		return a.end(ctx, c, seen.follows, "it "+strings.TrimPrefix(err.Error(), "The deployment request "+c.RequestID+" "))
+		return a.end(ctx, c, seen, "it "+strings.TrimPrefix(err.Error(), "The deployment request "+c.RequestID+" "))
 	}
 	return explain(fmt.Errorf("%s, but it could not be started: %w", met, err))
 }
@@ -806,8 +819,12 @@ func autoResolveOf(r store.PdDeploymentRequest, criteria map[string]store.PdAuto
 	if state != AutoResolveMet && (r.GateSettledAt != nil || r.QualityGate == "MET") {
 		state = AutoResolveNotUsed
 	}
+	project := c.ReleaseRequestProjectSlug
+	if c.ReleaseRequest == nil {
+		project = nil // an older deployer that put a toggle in place of a release request left it there
+	}
 	return &AutoResolveDTO{
-		ReleaseRequest: c.ReleaseRequest, Follows: c.Follows, Toggle: c.Toggle, Value: c.ToggleValue,
+		ReleaseRequest: c.ReleaseRequest, ProjectSlug: project, Follows: c.Follows, Toggle: c.Toggle, Value: c.ToggleValue,
 		State: state, Detail: c.Detail, SetBy: c.SetBy, SetAt: c.SetAt.UTC(), EndedAt: c.EndedAt,
 	}
 }

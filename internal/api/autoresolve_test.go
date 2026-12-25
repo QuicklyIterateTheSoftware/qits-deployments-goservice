@@ -170,6 +170,7 @@ type shownRequest struct {
 			ReleaseRequest, Follows, Toggle, Detail, EndedAt *string
 			Value                                            *bool
 			State, SetBy, SetAt                              string
+			ReleaseRequestProjectSlug                        *string
 		}
 	}
 	Deployment *struct{ Status string }
@@ -213,19 +214,19 @@ func TestAHeldDeploymentIsSetToWaitAndStartsWithTheEvent(t *testing.T) {
 	for _, c := range []struct {
 		name, body, event, payload string
 		before, meet               func(*waiting)
-		by, detail                 string
+		by, detail, project        string
 	}{
 		{
 			"a release request", `{"releaseRequest":"qits-ci-rr-141"}`,
 			"ReleaseRequestStateChanged", `{"releaseRequestQualifiedId":"qits-ci-rr-141","state":"FINALIZED"}`,
 			func(w *waiting) { w.is("qits-ci-rr-141", "READY") }, func(w *waiting) { w.is("qits-ci-rr-141", "FINALIZED") },
-			"auto-resolve (release request qits-ci-rr-141)", "started by itself: release request qits-ci-rr-141 is FINALIZED",
+			"auto-resolve (release request qits-ci-rr-141)", "started by itself: release request qits-ci-rr-141 is FINALIZED", "qits",
 		},
 		{
 			"a toggle", `{"toggle":"new-ui","value":true}`,
 			"ToggleChanged", `{"slug":"new-ui","change":"RULES","version":2}`,
 			func(w *waiting) { w.turns("new-ui", false) }, func(w *waiting) { w.turns("new-ui", true) },
-			"auto-resolve (toggle new-ui is true)", "started by itself: toggle new-ui is true",
+			"auto-resolve (toggle new-ui is true)", "started by itself: toggle new-ui is true", "<null>",
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -247,7 +248,7 @@ func TestAHeldDeploymentIsSetToWaitAndStartsWithTheEvent(t *testing.T) {
 			}
 			c.before(w)
 			r := w.ask("PUT", path+"/auto-resolve", c.body, 200)
-			if a := r.DeploymentRequest.AutoResolve; a == nil || a.State != "WAITING" || a.SetBy != "an operator" || a.EndedAt != nil || r.Deployment != nil || r.DeploymentRequest.QualityGate != "UNMET" {
+			if a := r.DeploymentRequest.AutoResolve; a == nil || a.State != "WAITING" || a.SetBy != "an operator" || a.EndedAt != nil || text(a.ReleaseRequestProjectSlug) != c.project || r.Deployment != nil || r.DeploymentRequest.QualityGate != "UNMET" {
 				t.Fatalf("after the set: %+v %+v", r, a)
 			}
 

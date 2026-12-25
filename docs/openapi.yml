@@ -1026,15 +1026,15 @@ paths:
         command: deployments requests auto-resolve
         summary: "Let a held deployment start by itself, once a release request is FINALIZED or a toggle has a stated value."
         notes:
-        - "Give either --when-request, or --when-toggle with --value. It replaces what the deployment waited for before. If it is met already, the deployment starts at once."
+        - "Give either --when-request, or --when-toggle with --value: neither or both is refused before anything is sent, with exit 2. --value is `on` or `off`; `true` and `false` are taken as well. It replaces what the deployment waited for before. If it is met already, the deployment starts at once."
         - "It blocks nothing. Starting the deployment by hand always works, with `qits deployments requests approve`, and so does `decline`. `qits deployments requests auto-resolve off` takes it back."
         - "A release request that was replaced is followed to the one that took its place."
         - "A toggle is read as \"everybody else\": the value it has for people whom no rule names. A USER rule does not apply, so switching a toggle on for some people starts nothing. STATIC and TIME rules apply."
         - "If it can never be met any more, because the release request was withdrawn or the toggle is gone, the deployment stays held, `state` is IMPOSSIBLE, `detail` says why, and an issue asks somebody to decide."
-        - "HTTP 400: neither or both were given, --value is missing or stands without a toggle, or there is no such release request or toggle. HTTP 404: no deployment request of that id. HTTP 409: it is not held any more, its version is no longer the application's newest release, the release request was withdrawn, or the two would wait for each other; the message says how. HTTP 503: qits-release or qits-toggles could not be asked. Each is exit 1, and nothing was changed."
+        - "HTTP 400: --value is missing or stands without a toggle, or there is no such release request or toggle. HTTP 404: no deployment request of that id. HTTP 409: it is not held any more, its version is no longer the application's newest release, the release request was withdrawn, or the two would wait for each other; the message says how. HTTP 503: qits-release or qits-toggles could not be asked. Each is exit 1, and nothing was changed."
         examples:
         - "qits deployments requests auto-resolve --request 6f1c2d3e-4a5b-6c7d-8e9f-0a1b2c3d4e5f --when-request qits-ci-rr-141"
-        - "qits deployments requests auto-resolve --request 6f1c2d3e-4a5b-6c7d-8e9f-0a1b2c3d4e5f --when-toggle new-ui --value true"
+        - "qits deployments requests auto-resolve --request 6f1c2d3e-4a5b-6c7d-8e9f-0a1b2c3d4e5f --when-toggle new-ui --value on"
         args:
           id: { option: --request }
           body.releaseRequest: { option: --when-request }
@@ -3079,11 +3079,16 @@ components:
       type: object
       description: "What a held deployment waits for before it starts by itself. Either releaseRequest is\
         \ set, or toggle and value"
-      required: [releaseRequest, follows, toggle, value, state, detail, setBy, setAt, endedAt]
+      required: [releaseRequest, releaseRequestProjectSlug, follows, toggle, value, state, detail, setBy,
+        setAt, endedAt]
       properties:
         releaseRequest:
           type: [string, "null"]
           description: "The qualified id of the release request that has to be FINALIZED"
+        releaseRequestProjectSlug:
+          type: [string, "null"]
+          description: "The project of that release request, which can be another one than the deployment's.\
+            \ The one that took its place is of the same project. Null for a toggle, and when it is not known"
         follows:
           type: [string, "null"]
           description: "The release request that took its place, when it was replaced. This one counts"
