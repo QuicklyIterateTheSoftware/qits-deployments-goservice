@@ -189,7 +189,7 @@ func (s *Service) ServedCookies(ctx context.Context, environmentID string) (int,
 	rows, err := store.New(s.Pool).ListEndpoints(ctx)
 	n := 0
 	for _, r := range rows {
-		if r.EnvironmentID == environmentID && shownOf(r).served() {
+		if r.EnvironmentID == environmentID && shownOf(r).IsServed() {
 			n += len(r.Cookies)
 		}
 	}
@@ -208,12 +208,30 @@ func (s *Service) Served(ctx context.Context) ([]Shown, error) {
 		return nil, err
 	}
 	return slices.DeleteFunc(list.Endpoints, func(e Shown) bool {
-		return !e.served()
+		return !e.IsServed()
 	}), nil
 }
 
-func (e Shown) served() bool {
+// IsServed reports whether e is a path that is declared, deployed and not refused.
+func (e Shown) IsServed() bool {
 	return e.Kind == apigen.DeclaredEndpointKindHttps.String() && e.Deployed && e.State == apigen.DeclaredEndpointStateAllowed && e.Refused == nil
+}
+
+// PlatformPaths are the HTTPS endpoints of the platform's environment, the only one with public hosts,
+// whether they are served or not.
+func (s *Service) PlatformPaths(ctx context.Context) ([]Shown, error) {
+	envs, err := store.New(s.Pool).ListEnvironments(ctx)
+	if err != nil {
+		return nil, err
+	}
+	list, err := s.declared(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(list.Endpoints, func(e Shown) bool {
+		return e.Kind != apigen.DeclaredEndpointKindHttps.String() ||
+			!slices.ContainsFunc(envs, func(env store.PdEnvironment) bool { return env.Designated && env.Name == e.EnvironmentName })
+	}), nil
 }
 
 // RefusedPorts are those of ports, what docker reports as published, that a person refused. ports is

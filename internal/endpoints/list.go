@@ -151,7 +151,7 @@ func (s *Service) addHanded(ctx context.Context, out *List) {
 			return e.Kind == apigen.DeclaredEndpointKindHttps.String() && e.EnvironmentName == h.Environment && e.ProjectSlug == h.Project && e.ApplicationName == h.Application &&
 				e.Target == h.Path && slices.Equal(e.Cookies, h.Cookies)
 		}); i >= 0 {
-			still[i] = !out.Endpoints[i].served()
+			still[i] = !out.Endpoints[i].IsServed()
 			continue
 		}
 		yes, why := true, h.Path+" is no longer declared like this, and still served until the public ingress has its new table"
@@ -168,7 +168,7 @@ func addNotes(list []Shown) {
 	for i := range list {
 		for j := range list {
 			parent, child := &list[i], &list[j]
-			if !parent.served() || child.Kind != apigen.DeclaredEndpointKindHttps.String() || child.Refused == nil || !strings.HasPrefix(child.Target, strings.TrimSuffix(parent.Target, "/")+"/") || child.Target == parent.Target ||
+			if !parent.IsServed() || child.Kind != apigen.DeclaredEndpointKindHttps.String() || child.Refused == nil || !strings.HasPrefix(child.Target, strings.TrimSuffix(parent.Target, "/")+"/") || child.Target == parent.Target ||
 				child.EnvironmentName != parent.EnvironmentName || child.ProjectSlug != parent.ProjectSlug || child.ApplicationName != parent.ApplicationName {
 				continue
 			}

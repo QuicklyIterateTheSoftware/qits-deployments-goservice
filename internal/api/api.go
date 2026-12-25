@@ -21,6 +21,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/hostclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/names"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/publicedge"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicingress"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/reads"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/settings"
@@ -71,6 +72,7 @@ type Handlers struct {
 	Driver       *swarm.Driver
 	Names        *names.Deployed
 	PublicNames  *publicingress.Service
+	PublicEdge   *publicedge.Service
 	// ReadPatience bounds how long a GET route repeats a read that lost its database connection.
 	ReadPatience ReadPatience
 	Log          *slog.Logger
@@ -116,6 +118,7 @@ func (h *Handlers) Register(mux RouteMux) map[string]bool {
 	apigen.RegisterPdIdpClientClaimController(mux, h, gate, h.failed)
 	apigen.RegisterPdPinController(mux, h, gate, h.failed)
 	apigen.RegisterPdPublicClaimController(mux, h, gate, h.failed)
+	apigen.RegisterPdPublicEdgeController(mux, h, gate, h.failed)
 	apigen.RegisterPdRepositoryController(mux, h, gate, h.failed)
 	apigen.RegisterPdResolverDriftController(mux, h, gate, h.failed)
 	apigen.RegisterPdServiceController(mux, h, gate, h.failed)
@@ -143,6 +146,8 @@ func (h *Handlers) lacks(op apicall.Operation) bool {
 		return h.Egress == nil
 	case apigen.OpGetPublicClaims:
 		return h.PublicClaims == nil
+	case apigen.OpGetPublicEdge:
+		return h.PublicEdge == nil
 	case apigen.OpListEndpoints, apigen.OpApproveEndpoint, apigen.OpRefuseEndpoint:
 		return h.Endpoints == nil
 	case apigen.OpGetResolverDrift, apigen.OpAlignResolvers:
@@ -212,6 +217,7 @@ var rules = map[apicall.Operation]rule{
 	apigen.OpGetEgressGrants:  {roles: RolesTables},
 	apigen.OpGetPublicClaims:  {roles: RolesTables},
 	apigen.OpListEndpoints:    {roles: RolesOpsAgentSy},
+	apigen.OpGetPublicEdge:    {roles: RolesOpsAgentSy},
 	apigen.OpApproveEndpoint:  {roles: RolesPerson, person: true},
 	apigen.OpRefuseEndpoint:   {roles: RolesPerson, person: true},
 	apigen.OpGetResolverDrift: {roles: RolesOpsAgent},

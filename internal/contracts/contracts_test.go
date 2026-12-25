@@ -25,6 +25,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/names"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/projects"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/publicedge"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicingress"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/splitcheck"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
@@ -42,6 +43,7 @@ func TestOpenAPI(t *testing.T) {
 		Driver:       &swarm.Driver{},
 		Names:        &names.Deployed{},
 		PublicNames:  &publicingress.Service{},
+		PublicEdge:   &publicedge.Service{},
 	}
 	contracts.CheckOpenAPI(t, contracts.OpenAPIOptions{
 		File:     docs.OpenAPIFile,

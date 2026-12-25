@@ -25,6 +25,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/hostclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/projects"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/publicedge"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/reads"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/settings"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/splitcheck"
@@ -211,6 +212,7 @@ func newHarness(t *testing.T, pool *db.Pool, validator *auth.Validator, disableA
 		Egress:       &egress.Service{Pool: pool},
 		PublicClaims: &publicclaims.Service{Pool: pool},
 		Endpoints:    endpointsSvc,
+		PublicEdge:   &publicedge.Service{Declared: endpointsSvc.PlatformPaths},
 		Driver:       driver,
 	}
 	mux, _ := h.RouteSet()

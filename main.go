@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"time"
 
+	"go.opentelemetry.io/otel"
+
 	"qits.wohlben.eu/qits-deployments-goservice/docs"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/api"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/apidocs"
@@ -30,6 +32,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/names"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/publicedge"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicingress"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/reads"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/repositorynames"
@@ -48,6 +51,7 @@ import (
 	"qits.wohlben.eu/qits-integrations-golib/tlscert"
 	"qits.wohlben.eu/qits-integrations-golib/tlsserve"
 	"qits.wohlben.eu/qits-integrations-golib/toggles"
+	"qits.wohlben.eu/qits-integrations-golib/trust"
 )
 
 // Publisher names this service on every event it publishes.
@@ -222,6 +226,14 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 		Log:          log,
 	}
 	endpointsSvc.Handed, endpointsSvc.CheckTable = publicIngress.HandedPaths, publicIngress.CheckServed
+	publicEdge := &publicedge.Service{
+		Declared: endpointsSvc.PlatformPaths, Running: publicIngress.Running, Domain: cfg.Domain,
+		Certificate: &trust.Workload{URL: trust.WorkloadURL(), Tokens: tokens},
+		Log:         telemetry.Logger("public-edge"),
+	}
+	if err := publicEdge.RegisterGauges(otel.Meter("qits-deployments-goservice/publicedge")); err != nil {
+		log.Warn("no alarm for the public paths: their gauges could not be registered", "error", err)
+	}
 	certMgr := &certs.Manager{
 		Pool: pool, Client: certsClient, Driver: driver, PlatformDomain: cfg.Domain,
 		CertificatesApp: strings.TrimSpace(os.Getenv("QITS_DEPLOYMENTS_CERTIFICATES_APPLICATION")),
@@ -273,6 +285,7 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 	go eventBus.Run(ctx)
 	engine.Run(ctx)
 	go publicIngress.KeepTarget(ctx, time.Minute)
+	go publicEdge.Run(ctx)
 	go repositoryNames.Run(ctx, repositorynames.CompareEvery)
 
 	var probes health.Registry
@@ -302,6 +315,7 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 		Driver:       driver,
 		Names:        &names.Deployed{Pool: pool, Projects: engine.ProjectDirectory, Domain: cfg.Domain},
 		PublicNames:  publicIngress,
+		PublicEdge:   publicEdge,
 		ReadPatience: api.ReadPatience{Deadline: cfg.DBRetryDeadline},
 		Log:          log,
 	}

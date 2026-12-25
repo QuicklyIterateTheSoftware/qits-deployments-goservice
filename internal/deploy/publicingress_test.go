@@ -108,6 +108,35 @@ func TestAnIngressWithoutAnyEndpointIsHandedAnEmptyTable(t *testing.T) {
 	}
 }
 
+// qits-5261: whom internal/publicedge asks, and what it compares the answer with.
+func TestTheRunningIngressIsAskedAtAHostOfItsTable(t *testing.T) {
+	h := newIngressHarness(t)
+	running := func(host string, deployed bool) {
+		t.Helper()
+		if got, is, err := h.e.PublicIngress.Running(h.ctx); got != host || is != deployed || err != nil {
+			t.Fatalf("%q %v %v", got, is, err)
+		}
+	}
+	running("", false)
+	h.runsIngress("1.0.0")
+	running("", true)
+	h.ships("one", "1.0.1", "proj-1", "", joinPath+"    cookies: [state]\n  - https: /closed\n")
+	h.answer("one", "/closed", false)
+	h.runsIngress("1.0.2")
+	running("proj-1.public.wohlben.eu", true)
+	paths, err := h.e.Endpoints.PlatformPaths(h.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	served := map[string]bool{}
+	for _, p := range paths {
+		served[p.Target] = p.IsServed()
+	}
+	if len(served) != 2 || !served["/join"] || served["/closed"] {
+		t.Fatalf("%v", served)
+	}
+}
+
 func TestAServiceIsToldWhereItRegisters(t *testing.T) {
 	h := newIngressHarness(t)
 	where := func(app, host, port string) {

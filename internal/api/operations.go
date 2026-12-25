@@ -585,6 +585,16 @@ func (h *Handlers) ListEndpoints(ctx context.Context, _ apigen.ListEndpointsCall
 	})
 }
 
+func (h *Handlers) GetPublicEdge(ctx context.Context, _ apigen.GetPublicEdgeCall) (apigen.GetPublicEdgeAnswer, error) {
+	return patiently(ctx, h, apigen.OpGetPublicEdge, func() (apigen.GetPublicEdgeAnswer, error) {
+		res, err := h.PublicEdge.Answer(ctx)
+		if err != nil {
+			return apigen.GetPublicEdgeAnswer{}, err
+		}
+		return apigen.GetPublicEdge200(res), nil
+	})
+}
+
 func (h *Handlers) ApproveEndpoint(ctx context.Context, call apigen.ApproveEndpointCall) (apigen.ApproveEndpointAnswer, error) {
 	res, err := h.decide(ctx, call.ID(), true)
 	if err != nil {
