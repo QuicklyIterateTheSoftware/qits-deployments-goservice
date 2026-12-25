@@ -51,6 +51,17 @@ func requestOf(r deploy.DeploymentRequestDTO) (none apigen.PdDeploymentRequestDt
 		}
 		status = &s
 	}
+	var auto *apigen.PdAutoResolveDto
+	if a := r.AutoResolve; a != nil {
+		state, err := apigen.ParsePdAutoResolveState(a.State)
+		if err != nil {
+			return none, err
+		}
+		auto = &apigen.PdAutoResolveDto{
+			ReleaseRequest: a.ReleaseRequest, Follows: a.Follows, Toggle: a.Toggle, Value: a.Value, State: state,
+			Detail: a.Detail, SetBy: a.SetBy, SetAt: a.SetAt, EndedAt: a.EndedAt,
+		}
+	}
 	return apigen.PdDeploymentRequestDto{
 		ID: r.ID, ApplicationName: r.ApplicationName, Variant: r.Variant, Variants: r.Variants, Version: r.Version,
 		EnvironmentName: r.EnvironmentName, PackageName: r.PackageName, Priority: r.Priority,
@@ -58,6 +69,7 @@ func requestOf(r deploy.DeploymentRequestDTO) (none apigen.PdDeploymentRequestDt
 		DeploymentID: r.DeploymentID, CreatedAt: r.CreatedAt, GateSettledAt: r.GateSettledAt, DeploymentStatus: status,
 		DeployHold: r.DeployHold, ReleaseRequestQualifiedID: r.ReleaseRequestQualifiedID,
 		ApprovedBy: r.ApprovedBy, ApprovedAt: r.ApprovedAt, DeclinedBy: r.DeclinedBy, DeclinedAt: r.DeclinedAt,
+		AutoResolve: auto,
 	}, nil
 }
 

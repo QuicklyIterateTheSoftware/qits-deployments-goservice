@@ -279,6 +279,20 @@ type ActiveApplication struct {
 	Status          string  `json:"status"`
 }
 
+// AutoResolveRequest: What a held deployment waits for: either a release request, or a toggle
+// and its value
+type AutoResolveRequest struct {
+	// Start it when this release request is FINALIZED: its qualified id, qits-ci-rr-141, of any
+	// project.
+	ReleaseRequest *string `json:"releaseRequest"`
+	// Start it when this toggle has the value given beside it: its slug, new-ui. It is read as
+	// "everybody else", so a rule that names people does not count.
+	Toggle *string `json:"toggle"`
+	// The value the toggle has to have, true or false. Needed with a toggle, and refused without
+	// one.
+	Value *bool `json:"value"`
+}
+
 // Bridged is the document's schema.
 type Bridged struct {
 	Service  string   `json:"service"`
@@ -423,6 +437,11 @@ type ListSettingsResponse struct {
 	Settings []PdSettingDto `json:"settings"`
 }
 
+// ListToggleClaimsResponse is the document's schema.
+type ListToggleClaimsResponse struct {
+	Claims []PdToggleClaimDto `json:"claims"`
+}
+
 // Misplaced is the document's schema.
 type Misplaced struct {
 	Service   string   `json:"service"`
@@ -469,6 +488,75 @@ type PdApplicationDto struct {
 	Branch          *string `json:"branch"`
 	HealthPath      *string `json:"healthPath"`
 	CreatedAt       Instant `json:"createdAt"`
+}
+
+// PdAutoResolveDto: What a held deployment waits for before it starts by itself. Either
+// releaseRequest is set, or toggle and value
+type PdAutoResolveDto struct {
+	// The qualified id of the release request that has to be FINALIZED
+	ReleaseRequest *string `json:"releaseRequest"`
+	// The release request that took its place, when it was replaced. This one counts
+	Follows *string `json:"follows"`
+	// The slug of the toggle
+	Toggle *string `json:"toggle"`
+	// The value the toggle has to have
+	Value *bool              `json:"value"`
+	State PdAutoResolveState `json:"state"`
+	// Why it can never be met any more. While it is WAITING: why the last look at it, or the
+	// start, failed; it is tried again
+	Detail *string `json:"detail"`
+	SetBy  string  `json:"setBy"`
+	SetAt  Instant `json:"setAt"`
+	// When it was MET, or became IMPOSSIBLE
+	EndedAt *time.Time `json:"endedAt"`
+}
+
+// PdAutoResolveState: WAITING: not met yet. MET: the deployment was started by it.
+// IMPOSSIBLE: it can never be met any more, and a person has to decide. NOT_USED: somebody
+// started or declined the deployment before it was met
+type PdAutoResolveState struct{ isPdAutoResolveState string }
+
+// The values of PdAutoResolveState. There are no others: the zero PdAutoResolveState is no value, and is not written.
+var (
+	PdAutoResolveStateWaiting    = PdAutoResolveState{"WAITING"}
+	PdAutoResolveStateMet        = PdAutoResolveState{"MET"}
+	PdAutoResolveStateImpossible = PdAutoResolveState{"IMPOSSIBLE"}
+	PdAutoResolveStateNotUsed    = PdAutoResolveState{"NOT_USED"}
+)
+
+// ParsePdAutoResolveState is the PdAutoResolveState that s names, or an *apicall.EnumError.
+func ParsePdAutoResolveState(s string) (PdAutoResolveState, error) {
+	switch s {
+	case "WAITING":
+		return PdAutoResolveStateWaiting, nil
+	case "MET":
+		return PdAutoResolveStateMet, nil
+	case "IMPOSSIBLE":
+		return PdAutoResolveStateImpossible, nil
+	case "NOT_USED":
+		return PdAutoResolveStateNotUsed, nil
+	}
+	return PdAutoResolveState{}, &apicall.EnumError{Enum: "PdAutoResolveState", Value: s}
+}
+
+// String is the value as the document writes it, "" for the zero PdAutoResolveState.
+func (e PdAutoResolveState) String() string { return e.isPdAutoResolveState }
+
+// IsZero reports whether e is no value.
+func (e PdAutoResolveState) IsZero() bool { return e == PdAutoResolveState{} }
+
+// MarshalText refuses the zero PdAutoResolveState.
+func (e PdAutoResolveState) MarshalText() ([]byte, error) {
+	if e.IsZero() {
+		return nil, &apicall.EnumError{Enum: "PdAutoResolveState"}
+	}
+	return []byte(e.isPdAutoResolveState), nil
+}
+
+// UnmarshalText refuses a value the document lacks.
+func (e *PdAutoResolveState) UnmarshalText(text []byte) (err error) {
+	*e, err = ParsePdAutoResolveState(string(text))
+	return err
 }
 
 // PdDatabaseClaimDto is the document's schema.
@@ -534,12 +622,15 @@ type PdDeploymentRequestDto struct {
 	GateSettledAt    *time.Time          `json:"gateSettledAt"`
 	DeploymentStatus *PdDeploymentStatus `json:"deploymentStatus"`
 	// It is, or was, held for manual deployment
-	DeployHold                bool       `json:"deployHold"`
-	ReleaseRequestQualifiedID *string    `json:"releaseRequestQualifiedId"`
-	ApprovedBy                *string    `json:"approvedBy"`
-	ApprovedAt                *time.Time `json:"approvedAt"`
-	DeclinedBy                *string    `json:"declinedBy"`
-	DeclinedAt                *time.Time `json:"declinedAt"`
+	DeployHold                bool    `json:"deployHold"`
+	ReleaseRequestQualifiedID *string `json:"releaseRequestQualifiedId"`
+	// Who started it. When it started by itself: auto-resolve, with what it waited for
+	ApprovedBy *string    `json:"approvedBy"`
+	ApprovedAt *time.Time `json:"approvedAt"`
+	DeclinedBy *string    `json:"declinedBy"`
+	DeclinedAt *time.Time `json:"declinedAt"`
+	// What it waits for, or waited for, to start by itself. Null when nothing was set
+	AutoResolve *PdAutoResolveDto `json:"autoResolve"`
 }
 
 // PdDeploymentStatus is the document's schema.
@@ -718,6 +809,18 @@ type PdSettingsPreviewDto struct {
 	// The difference as lines for a person: + added, - removed, ~ changed, = kept (with
 	// includeExtras). A secret's value is ********.
 	Text string `json:"text"`
+}
+
+// PdToggleClaimDto is the document's schema.
+type PdToggleClaimDto struct {
+	// The toggle
+	Slug string `json:"slug"`
+	// The value the deployment waits for
+	Value           bool   `json:"value"`
+	ApplicationName string `json:"applicationName"`
+	Version         string `json:"version"`
+	// Null when the environment was deleted since
+	EnvironmentName *string `json:"environmentName"`
 }
 
 // PendingRequest is the document's schema.
@@ -1620,6 +1723,32 @@ func ListIdpClientClaims403() ListIdpClientClaimsAnswer {
 	return ListIdpClientClaimsAnswer{apicall.Empty(403)}
 }
 
+// OpListToggleClaims is the operation listToggleClaims.
+var OpListToggleClaims = apicall.Operation{ID: "listToggleClaims", Pattern: "GET /deployments/api/claims/toggles"}
+
+// ListToggleClaimsCall is a call of listToggleClaims.
+type ListToggleClaimsCall struct{ isListToggleClaimsCall apicall.Call }
+
+// ListToggleClaimsAnswer is an answer of listToggleClaims. Only the functions below make one.
+type ListToggleClaimsAnswer struct{ isListToggleClaimsAnswer apicall.Answer }
+
+// With is a with the header name set to value.
+func (a ListToggleClaimsAnswer) With(name, value string) ListToggleClaimsAnswer {
+	return ListToggleClaimsAnswer{a.isListToggleClaimsAnswer.With(name, value)}
+}
+
+// ListToggleClaims200 answers 200. One entry per held deployment that waits for a toggle and
+// can still start. One that a newer release has replaced is not in it
+func ListToggleClaims200(body ListToggleClaimsResponse) ListToggleClaimsAnswer {
+	return ListToggleClaimsAnswer{apicall.JSON(200, body)}
+}
+
+// ListToggleClaims401 answers 401. Not Authorized
+func ListToggleClaims401() ListToggleClaimsAnswer { return ListToggleClaimsAnswer{apicall.Empty(401)} }
+
+// ListToggleClaims403 answers 403. Not Allowed
+func ListToggleClaims403() ListToggleClaimsAnswer { return ListToggleClaimsAnswer{apicall.Empty(403)} }
+
 // OpListDeploymentRequests is the operation listDeploymentRequests.
 var OpListDeploymentRequests = apicall.Operation{ID: "listDeploymentRequests", Pattern: "GET /deployments/api/deployment-requests"}
 
@@ -1874,6 +2003,111 @@ func DeclineDeploymentRequest401() DeclineDeploymentRequestAnswer {
 // DeclineDeploymentRequest403 answers 403. Not Allowed
 func DeclineDeploymentRequest403(body Message) DeclineDeploymentRequestAnswer {
 	return DeclineDeploymentRequestAnswer{apicall.JSON(403, body)}
+}
+
+// OpSetAutoResolve is the operation setAutoResolve.
+var OpSetAutoResolve = apicall.Operation{ID: "setAutoResolve", Pattern: "PUT /deployments/api/deployment-requests/{id}/auto-resolve"}
+
+// SetAutoResolveCall is a call of setAutoResolve.
+type SetAutoResolveCall struct{ isSetAutoResolveCall apicall.Call }
+
+// ID is the path parameter id. The deployment request's id, as qits-deployments names it.
+func (c SetAutoResolveCall) ID() string { return c.isSetAutoResolveCall.Text("path", "id") }
+
+// Body is the call's body, of at most limit bytes.
+func (c SetAutoResolveCall) Body(limit int64) (AutoResolveRequest, error) {
+	return apicall.Body[AutoResolveRequest](c.isSetAutoResolveCall, limit)
+}
+
+// ContentType is the header of that name.
+func (c SetAutoResolveCall) ContentType() string { return c.isSetAutoResolveCall.ContentType() }
+
+// SetAutoResolveAnswer is an answer of setAutoResolve. Only the functions below make one.
+type SetAutoResolveAnswer struct{ isSetAutoResolveAnswer apicall.Answer }
+
+// With is a with the header name set to value.
+func (a SetAutoResolveAnswer) With(name, value string) SetAutoResolveAnswer {
+	return SetAutoResolveAnswer{a.isSetAutoResolveAnswer.With(name, value)}
+}
+
+// SetAutoResolve200 answers 200. Set; the request, and its queued deployment when it was met
+// already
+func SetAutoResolve200(body DeploymentRequestResponse) SetAutoResolveAnswer {
+	return SetAutoResolveAnswer{apicall.JSON(200, body)}
+}
+
+// SetAutoResolve400 answers 400. Neither or both of releaseRequest and toggle, a value
+// missing or without a toggle, a malformed id or slug, or a release request or toggle that
+// does not exist
+func SetAutoResolve400(body Message) SetAutoResolveAnswer {
+	return SetAutoResolveAnswer{apicall.JSON(400, body)}
+}
+
+// SetAutoResolve404 answers 404. No such deployment request
+func SetAutoResolve404(body Message) SetAutoResolveAnswer {
+	return SetAutoResolveAnswer{apicall.JSON(404, body)}
+}
+
+// SetAutoResolve409 answers 409. The request is not held or its gate already settled; its
+// version is no longer the application's newest release; the release request can never be
+// FINALIZED any more; or it is the deployment's own, or waits for this deployment itself, and
+// the message says how
+func SetAutoResolve409(body Message) SetAutoResolveAnswer {
+	return SetAutoResolveAnswer{apicall.JSON(409, body)}
+}
+
+// SetAutoResolve503 answers 503. qits-release or qits-toggles gave no usable answer; nothing
+// was changed
+func SetAutoResolve503(body Message) SetAutoResolveAnswer {
+	return SetAutoResolveAnswer{apicall.JSON(503, body)}
+}
+
+// SetAutoResolve401 answers 401. Not Authorized
+func SetAutoResolve401() SetAutoResolveAnswer { return SetAutoResolveAnswer{apicall.Empty(401)} }
+
+// SetAutoResolve403 answers 403. Not Allowed
+func SetAutoResolve403() SetAutoResolveAnswer { return SetAutoResolveAnswer{apicall.Empty(403)} }
+
+// OpRemoveAutoResolve is the operation removeAutoResolve.
+var OpRemoveAutoResolve = apicall.Operation{ID: "removeAutoResolve", Pattern: "DELETE /deployments/api/deployment-requests/{id}/auto-resolve"}
+
+// RemoveAutoResolveCall is a call of removeAutoResolve.
+type RemoveAutoResolveCall struct{ isRemoveAutoResolveCall apicall.Call }
+
+// ID is the path parameter id. The deployment request's id, as qits-deployments names it.
+func (c RemoveAutoResolveCall) ID() string { return c.isRemoveAutoResolveCall.Text("path", "id") }
+
+// RemoveAutoResolveAnswer is an answer of removeAutoResolve. Only the functions below make one.
+type RemoveAutoResolveAnswer struct{ isRemoveAutoResolveAnswer apicall.Answer }
+
+// With is a with the header name set to value.
+func (a RemoveAutoResolveAnswer) With(name, value string) RemoveAutoResolveAnswer {
+	return RemoveAutoResolveAnswer{a.isRemoveAutoResolveAnswer.With(name, value)}
+}
+
+// RemoveAutoResolve200 answers 200. The request, which is still held and waits for a person
+func RemoveAutoResolve200(body DeploymentRequestResponse) RemoveAutoResolveAnswer {
+	return RemoveAutoResolveAnswer{apicall.JSON(200, body)}
+}
+
+// RemoveAutoResolve404 answers 404. No such deployment request
+func RemoveAutoResolve404(body Message) RemoveAutoResolveAnswer {
+	return RemoveAutoResolveAnswer{apicall.JSON(404, body)}
+}
+
+// RemoveAutoResolve409 answers 409. The request is not held, or its gate already settled
+func RemoveAutoResolve409(body Message) RemoveAutoResolveAnswer {
+	return RemoveAutoResolveAnswer{apicall.JSON(409, body)}
+}
+
+// RemoveAutoResolve401 answers 401. Not Authorized
+func RemoveAutoResolve401() RemoveAutoResolveAnswer {
+	return RemoveAutoResolveAnswer{apicall.Empty(401)}
+}
+
+// RemoveAutoResolve403 answers 403. Not Allowed
+func RemoveAutoResolve403() RemoveAutoResolveAnswer {
+	return RemoveAutoResolveAnswer{apicall.Empty(403)}
 }
 
 // OpListDeployments is the operation listDeployments.
@@ -3140,6 +3374,23 @@ func RegisterPdIdpClientClaimController(mux apicall.Mux, h PdIdpClientClaimContr
 	}, options...)))
 }
 
+// PdToggleClaimControllerEndpoints are the operations of the tag Pd Toggle Claim Controller.
+type PdToggleClaimControllerEndpoints interface {
+	// ListToggleClaims answers GET /deployments/api/claims/toggles.
+	// Every toggle that a held deployment waits for, ordered by toggle — qits-toggles' read for
+	// telling a toggle that is still needed from one that nobody uses
+	ListToggleClaims(ctx context.Context, call ListToggleClaimsCall) (ListToggleClaimsAnswer, error)
+}
+
+// RegisterPdToggleClaimController registers them on mux, each behind gate. fail is the body of a 500.
+// options, one at most, say how calls are read and answers written.
+func RegisterPdToggleClaimController(mux apicall.Mux, h PdToggleClaimControllerEndpoints, gate apicall.Gate, fail apicall.Failure, options ...apicall.Options) {
+	mux.Handle(OpListToggleClaims.Pattern, gate(OpListToggleClaims, apicall.Handler(fail, func(ctx context.Context, c apicall.Call) (apicall.Answer, error) {
+		a, err := h.ListToggleClaims(ctx, ListToggleClaimsCall{c})
+		return a.isListToggleClaimsAnswer, err
+	}, options...)))
+}
+
 // PdDeploymentRequestControllerEndpoints are the operations of the tag Pd Deployment Request Controller.
 type PdDeploymentRequestControllerEndpoints interface {
 	// ListDeploymentRequests answers GET /deployments/api/deployment-requests.
@@ -3156,6 +3407,13 @@ type PdDeploymentRequestControllerEndpoints interface {
 	// DeclineDeploymentRequest answers POST /deployments/api/deployment-requests/{id}/decline.
 	// Decline a deployment request held for manual deployment — nothing deploys
 	DeclineDeploymentRequest(ctx context.Context, call DeclineDeploymentRequestCall) (DeclineDeploymentRequestAnswer, error)
+	// SetAutoResolve answers PUT /deployments/api/deployment-requests/{id}/auto-resolve.
+	// Let a held deployment start by itself once a release request is FINALIZED, or a toggle has
+	// a stated value
+	SetAutoResolve(ctx context.Context, call SetAutoResolveCall) (SetAutoResolveAnswer, error)
+	// RemoveAutoResolve answers DELETE /deployments/api/deployment-requests/{id}/auto-resolve.
+	// Let a held deployment wait for a person again, and not start by itself
+	RemoveAutoResolve(ctx context.Context, call RemoveAutoResolveCall) (RemoveAutoResolveAnswer, error)
 }
 
 // RegisterPdDeploymentRequestController registers them on mux, each behind gate. fail is the body of a 500.
@@ -3176,6 +3434,14 @@ func RegisterPdDeploymentRequestController(mux apicall.Mux, h PdDeploymentReques
 	mux.Handle(OpDeclineDeploymentRequest.Pattern, gate(OpDeclineDeploymentRequest, apicall.Handler(fail, func(ctx context.Context, c apicall.Call) (apicall.Answer, error) {
 		a, err := h.DeclineDeploymentRequest(ctx, DeclineDeploymentRequestCall{c})
 		return a.isDeclineDeploymentRequestAnswer, err
+	}, options...)))
+	mux.Handle(OpSetAutoResolve.Pattern, gate(OpSetAutoResolve, apicall.Handler(fail, func(ctx context.Context, c apicall.Call) (apicall.Answer, error) {
+		a, err := h.SetAutoResolve(ctx, SetAutoResolveCall{c})
+		return a.isSetAutoResolveAnswer, err
+	}, options...)))
+	mux.Handle(OpRemoveAutoResolve.Pattern, gate(OpRemoveAutoResolve, apicall.Handler(fail, func(ctx context.Context, c apicall.Call) (apicall.Answer, error) {
+		a, err := h.RemoveAutoResolve(ctx, RemoveAutoResolveCall{c})
+		return a.isRemoveAutoResolveAnswer, err
 	}, options...)))
 }
 

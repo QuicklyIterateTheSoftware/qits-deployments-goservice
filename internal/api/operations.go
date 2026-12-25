@@ -251,6 +251,17 @@ func (h *Handlers) ListIdpClientClaims(ctx context.Context, _ apigen.ListIdpClie
 	})
 }
 
+func (h *Handlers) ListToggleClaims(ctx context.Context, _ apigen.ListToggleClaimsCall) (apigen.ListToggleClaimsAnswer, error) {
+	return patiently(ctx, h, apigen.OpListToggleClaims, func() (apigen.ListToggleClaimsAnswer, error) {
+		res, err := h.Deploy.AutoResolve.ToggleClaims(ctx)
+		if err != nil {
+			return apigen.ListToggleClaimsAnswer{}, err
+		}
+		claims, _ := each(res, func(c deploy.ToggleClaim) (apigen.PdToggleClaimDto, error) { return apigen.PdToggleClaimDto(c), nil })
+		return apigen.ListToggleClaims200(apigen.ListToggleClaimsResponse{Claims: claims}), nil
+	})
+}
+
 func (h *Handlers) ListPins(ctx context.Context, _ apigen.ListPinsCall) (apigen.ListPinsAnswer, error) {
 	return patiently(ctx, h, apigen.OpListPins, func() (apigen.ListPinsAnswer, error) {
 		res, err := h.Reads.ListPins(ctx)
@@ -379,6 +390,37 @@ func (h *Handlers) DeclineDeploymentRequest(ctx context.Context, call apigen.Dec
 		return apigen.DeclineDeploymentRequestAnswer{}, err
 	}
 	return apigen.DeclineDeploymentRequest200(body), nil
+}
+
+func (h *Handlers) SetAutoResolve(ctx context.Context, call apigen.SetAutoResolveCall) (apigen.SetAutoResolveAnswer, error) {
+	refused := refusals[apigen.SetAutoResolveAnswer]{400: apigen.SetAutoResolve400, 404: apigen.SetAutoResolve404, 409: apigen.SetAutoResolve409, 503: apigen.SetAutoResolve503}
+	req, err := call.Body(maxBody)
+	if err != nil {
+		return refuse(unreadable(err, "deploy.AutoResolveRequest"), refused)
+	}
+	res, err := h.Deploy.AutoResolve.Set(ctx, call.ID(), deploy.AutoResolveCriterion{
+		ReleaseRequest: orZero(req.ReleaseRequest), Toggle: orZero(req.Toggle), Value: req.Value,
+	}, actorStr(ctx))
+	if err != nil {
+		return refuse(err, refused)
+	}
+	body, err := requestDetailOf(res)
+	if err != nil {
+		return apigen.SetAutoResolveAnswer{}, err
+	}
+	return apigen.SetAutoResolve200(body), nil
+}
+
+func (h *Handlers) RemoveAutoResolve(ctx context.Context, call apigen.RemoveAutoResolveCall) (apigen.RemoveAutoResolveAnswer, error) {
+	res, err := h.Deploy.AutoResolve.Remove(ctx, call.ID())
+	if err != nil {
+		return refuse(err, refusals[apigen.RemoveAutoResolveAnswer]{404: apigen.RemoveAutoResolve404, 409: apigen.RemoveAutoResolve409})
+	}
+	body, err := requestDetailOf(res)
+	if err != nil {
+		return apigen.RemoveAutoResolveAnswer{}, err
+	}
+	return apigen.RemoveAutoResolve200(body), nil
 }
 
 func (h *Handlers) ScaleApplication(ctx context.Context, call apigen.ScaleApplicationCall) (apigen.ScaleApplicationAnswer, error) {

@@ -672,6 +672,29 @@ paths:
       - SecurityScheme:
         - qits:system
         - qits:agent
+  /deployments/api/claims/toggles:
+    get:
+      summary: "Every toggle that a held deployment waits for, ordered by toggle — qits-toggles'\
+        \ read for telling a toggle that is still needed from one that nobody uses"
+      operationId: listToggleClaims
+      responses:
+        "200":
+          description: "One entry per held deployment that waits for a toggle and can still start. One\
+            \ that a newer release has replaced is not in it"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListToggleClaimsResponse"
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+      tags:
+      - Pd Toggle Claim Controller
+      security:
+      - SecurityScheme:
+        - qits:system
+        - qits:agent
   /deployments/api/deployment-requests:
     get:
       summary: "Deployment requests, newest-first — by environment, by project, or\
@@ -758,6 +781,7 @@ paths:
         command: deployments requests show
         summary: "Show one deployment request: its application and version, the gate it waits behind, who decided it, and the deployment it produced."
         notes:
+        - "The columns with autoResolve say what a held deployment waits for before it starts by itself (`qits deployments requests auto-resolve`). They are empty when it waits for nothing. `state` is WAITING; MET when that started it; IMPOSSIBLE when it can never be met any more, and then `detail` says why; NOT_USED when somebody started or declined it first."
         - "HTTP 404: no deployment request of that id."
         examples:
         - "qits deployments requests show --request 6f1c2d3e-4a5b-6c7d-8e9f-0a1b2c3d4e5f"
@@ -776,6 +800,12 @@ paths:
           - deploymentRequest.approvedAt
           - deploymentRequest.declinedBy
           - deploymentRequest.declinedAt
+          - deploymentRequest.autoResolve.releaseRequest
+          - deploymentRequest.autoResolve.follows
+          - deploymentRequest.autoResolve.toggle
+          - deploymentRequest.autoResolve.value
+          - deploymentRequest.autoResolve.state
+          - deploymentRequest.autoResolve.detail
           - deployment.id
           - deployment.status
       parameters:
@@ -973,6 +1003,183 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Message"
+      tags:
+      - Pd Deployment Request Controller
+      security:
+      - SecurityScheme:
+        - qits:admin
+        - qits:admin-agent
+        - qits:desk-admin
+        - qits:desk
+        - qits:agent
+  /deployments/api/deployment-requests/{id}/auto-resolve:
+    put:
+      summary: "Let a held deployment start by itself once a release request is FINALIZED, or a toggle has\
+        \ a stated value"
+      description: "It takes the place of what the deployment waited for before. When it is met already, the\
+        \ deployment starts at once, and the answer has it. It blocks nothing: approve and decline work as\
+        \ before. When it could not be read or started right after it was set, the answer is a 200 too, with\
+        \ the reason in autoResolve.detail, and it is tried again."
+      operationId: setAutoResolve
+      x-qits-action:
+        version: 2
+        command: deployments requests auto-resolve
+        summary: "Let a held deployment start by itself, once a release request is FINALIZED or a toggle has a stated value."
+        notes:
+        - "Give either --when-request, or --when-toggle with --value. It replaces what the deployment waited for before. If it is met already, the deployment starts at once."
+        - "It blocks nothing. Starting the deployment by hand always works, with `qits deployments requests approve`, and so does `decline`. `qits deployments requests auto-resolve off` takes it back."
+        - "A release request that was replaced is followed to the one that took its place."
+        - "A toggle is read as \"everybody else\": the value it has for people whom no rule names. A USER rule does not apply, so switching a toggle on for some people starts nothing. STATIC and TIME rules apply."
+        - "If it can never be met any more, because the release request was withdrawn or the toggle is gone, the deployment stays held, `state` is IMPOSSIBLE, `detail` says why, and an issue asks somebody to decide."
+        - "HTTP 400: neither or both were given, --value is missing or stands without a toggle, or there is no such release request or toggle. HTTP 404: no deployment request of that id. HTTP 409: it is not held any more, its version is no longer the application's newest release, the release request was withdrawn, or the two would wait for each other; the message says how. HTTP 503: qits-release or qits-toggles could not be asked. Each is exit 1, and nothing was changed."
+        examples:
+        - "qits deployments requests auto-resolve --request 6f1c2d3e-4a5b-6c7d-8e9f-0a1b2c3d4e5f --when-request qits-ci-rr-141"
+        - "qits deployments requests auto-resolve --request 6f1c2d3e-4a5b-6c7d-8e9f-0a1b2c3d4e5f --when-toggle new-ui --value true"
+        args:
+          id: { option: --request }
+          body.releaseRequest: { option: --when-request }
+          body.toggle: { option: --when-toggle, completes: toggles list }
+          body.value: { option: --value, values: { "on": true, "off": false } }
+        exactlyOne: [body.releaseRequest, body.toggle]
+        output:
+          columns:
+          - deploymentRequest.id
+          - deploymentRequest.applicationName
+          - deploymentRequest.version
+          - deploymentRequest.releaseRequestQualifiedId
+          - deploymentRequest.qualityGate
+          - deploymentRequest.gateDetail
+          - deploymentRequest.autoResolve.releaseRequest
+          - deploymentRequest.autoResolve.follows
+          - deploymentRequest.autoResolve.toggle
+          - deploymentRequest.autoResolve.value
+          - deploymentRequest.autoResolve.state
+          - deploymentRequest.autoResolve.detail
+          - deployment.id
+          - deployment.status
+      parameters:
+      - name: id
+        description: "The deployment request's id, as qits-deployments names it."
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        description: "Either releaseRequest, or toggle and value"
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AutoResolveRequest"
+        required: true
+      responses:
+        "200":
+          description: "Set; the request, and its queued deployment when it was met already"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeploymentRequestResponse"
+        "400":
+          description: "Neither or both of releaseRequest and toggle, a value missing or without a\
+            \ toggle, a malformed id or slug, or a release request or toggle that does not exist"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
+        "404":
+          description: No such deployment request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
+        "409":
+          description: "The request is not held or its gate already settled; its version is no longer the\
+            \ application's newest release; the release request can never be FINALIZED any more; or it is\
+            \ the deployment's own, or waits for this deployment itself, and the message says how"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
+        "503":
+          description: "qits-release or qits-toggles gave no usable answer; nothing was changed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+      tags:
+      - Pd Deployment Request Controller
+      security:
+      - SecurityScheme:
+        - qits:admin
+        - qits:admin-agent
+        - qits:desk-admin
+        - qits:desk
+        - qits:agent
+    delete:
+      summary: "Let a held deployment wait for a person again, and not start by itself"
+      description: "The deployment stays held. When it waits for nothing, nothing changes, and the answer is\
+        \ a 200 too."
+      operationId: removeAutoResolve
+      x-qits-action:
+        version: 1
+        command: deployments requests auto-resolve off
+        summary: "Take back what a held deployment waits for: it stays held and does not start by itself."
+        notes:
+        - "It stays held until somebody starts it with `qits deployments requests approve` or declines it. If it waited for nothing, nothing changes."
+        - "HTTP 404: no deployment request of that id. HTTP 409: it is not held any more. Each is exit 1."
+        examples:
+        - "qits deployments requests auto-resolve off --request 6f1c2d3e-4a5b-6c7d-8e9f-0a1b2c3d4e5f"
+        args:
+          id: { option: --request }
+        output:
+          columns:
+          - deploymentRequest.id
+          - deploymentRequest.applicationName
+          - deploymentRequest.version
+          - deploymentRequest.releaseRequestQualifiedId
+          - deploymentRequest.qualityGate
+          - deploymentRequest.gateDetail
+          - deploymentRequest.autoResolve.releaseRequest
+          - deploymentRequest.autoResolve.follows
+          - deploymentRequest.autoResolve.toggle
+          - deploymentRequest.autoResolve.value
+          - deploymentRequest.autoResolve.state
+          - deploymentRequest.autoResolve.detail
+          - deployment.id
+          - deployment.status
+      parameters:
+      - name: id
+        description: "The deployment request's id, as qits-deployments names it."
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          description: "The request, which is still held and waits for a person"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeploymentRequestResponse"
+        "404":
+          description: No such deployment request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
+        "409":
+          description: The request is not held, or its gate already settled
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
       tags:
       - Pd Deployment Request Controller
       security:
@@ -2363,7 +2570,7 @@ x-qits-action-groups:
   deployments requests:
     summary: "Deployment requests at qits-deployments: what a release asks to deploy, and the gate it waits behind."
     notes:
-    - "`show` prints one; `approve` deploys one held for manual deployment; `decline` refuses it for good."
+    - "`show` prints one; `approve` deploys one held for manual deployment; `decline` refuses it for good. `auto-resolve` lets a held one start by itself, once a release request is FINALIZED or a toggle has a stated value."
   egress grants:
     summary: "The outbound routes a repository has declared it needs, in its own .config/qits/egress.yml, read off the version qits-deployments has deployed. This only reads what was declared; it never grants or changes one."
 x-qits-subtrees:
@@ -2546,6 +2753,19 @@ components:
           type: [string, "null"]
         status:
           type: string
+    AutoResolveRequest:
+      type: object
+      description: "What a held deployment waits for: either a release request, or a toggle and its value"
+      properties:
+        releaseRequest:
+          description: "Start it when this release request is FINALIZED: its qualified id, qits-ci-rr-141, of any project."
+          type: [string, "null"]
+        toggle:
+          description: "Start it when this toggle has the value given beside it: its slug, new-ui. It is read as \"everybody else\", so a rule that names people does not count."
+          type: [string, "null"]
+        value:
+          description: "The value the toggle has to have, true or false. Needed with a toggle, and refused without one."
+          type: [boolean, "null"]
     Bridged:
       type: object
       required: [service, networks]
@@ -2773,6 +2993,14 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/PdSettingDto"
+    ListToggleClaimsResponse:
+      type: object
+      required: [claims]
+      properties:
+        claims:
+          type: array
+          items:
+            $ref: "#/components/schemas/PdToggleClaimDto"
     Misplaced:
       type: object
       required: [service, placement, networks]
@@ -2847,6 +3075,48 @@ components:
           type: [string, "null"]
         createdAt:
           $ref: "#/components/schemas/Instant"
+    PdAutoResolveDto:
+      type: object
+      description: "What a held deployment waits for before it starts by itself. Either releaseRequest is\
+        \ set, or toggle and value"
+      required: [releaseRequest, follows, toggle, value, state, detail, setBy, setAt, endedAt]
+      properties:
+        releaseRequest:
+          type: [string, "null"]
+          description: "The qualified id of the release request that has to be FINALIZED"
+        follows:
+          type: [string, "null"]
+          description: "The release request that took its place, when it was replaced. This one counts"
+        toggle:
+          type: [string, "null"]
+          description: "The slug of the toggle"
+        value:
+          type: [boolean, "null"]
+          description: "The value the toggle has to have"
+        state:
+          $ref: "#/components/schemas/PdAutoResolveState"
+        detail:
+          type: [string, "null"]
+          description: "Why it can never be met any more. While it is WAITING: why the last look at it, or\
+            \ the start, failed; it is tried again"
+        setBy:
+          type: string
+        setAt:
+          $ref: "#/components/schemas/Instant"
+        endedAt:
+          type: [string, "null"]
+          format: date-time
+          description: "When it was MET, or became IMPOSSIBLE"
+    PdAutoResolveState:
+      type: string
+      description: "WAITING: not met yet. MET: the deployment was started by it. IMPOSSIBLE: it can never be\
+        \ met any more, and a person has to decide. NOT_USED: somebody started or declined the deployment\
+        \ before it was met"
+      enum:
+      - WAITING
+      - MET
+      - IMPOSSIBLE
+      - NOT_USED
     PdDatabaseClaimDto:
       type: object
       required: [database, applicationName, environmentName, resourceName, roleName, server]
@@ -2928,7 +3198,7 @@ components:
       required: [id, applicationName, variant, variants, version, environmentName, packageName,
         priority, repositoryName, projectSlug, qualityGate, gateDetail, deploymentId,
         createdAt, gateSettledAt, deploymentStatus, deployHold, releaseRequestQualifiedId,
-        approvedBy, approvedAt, declinedBy, declinedAt]
+        approvedBy, approvedAt, declinedBy, declinedAt, autoResolve]
       properties:
         id:
           type: string
@@ -2978,6 +3248,7 @@ components:
           type: [string, "null"]
         approvedBy:
           type: [string, "null"]
+          description: "Who started it. When it started by itself: auto-resolve, with what it waited for"
         approvedAt:
           type: [string, "null"]
           format: date-time
@@ -2986,6 +3257,11 @@ components:
         declinedAt:
           type: [string, "null"]
           format: date-time
+        autoResolve:
+          description: "What it waits for, or waited for, to start by itself. Null when nothing was set"
+          oneOf:
+          - $ref: "#/components/schemas/PdAutoResolveDto"
+          - type: "null"
     PdDeploymentStatus:
       type: string
       enum:
@@ -3126,6 +3402,23 @@ components:
         text:
           description: "The difference as lines for a person: + added, - removed, ~ changed, = kept (with includeExtras). A secret's value is ********."
           type: string
+    PdToggleClaimDto:
+      type: object
+      required: [slug, value, applicationName, version, environmentName]
+      properties:
+        slug:
+          type: string
+          description: "The toggle"
+        value:
+          type: boolean
+          description: "The value the deployment waits for"
+        applicationName:
+          type: string
+        version:
+          type: string
+        environmentName:
+          type: [string, "null"]
+          description: "Null when the environment was deleted since"
     PendingRequest:
       type: object
       required: [id, applicationName, environmentName, status]

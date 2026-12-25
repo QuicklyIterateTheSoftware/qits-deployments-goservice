@@ -122,6 +122,7 @@ func (h *Handlers) Register(mux RouteMux) map[string]bool {
 	// includeExtras has always taken 1 and 0 too.
 	apigen.RegisterPdSettingController(mux, h, gate, h.failed, apicall.Options{ShortBooleans: true})
 	apigen.RegisterPdSplitCheckController(mux, h, gate, h.failed)
+	apigen.RegisterPdToggleClaimController(mux, h, gate, h.failed)
 	// The name sources end their answers with the JSON.
 	apigen.RegisterPdNameSource(mux, h, gate, h.failed, apicall.Options{NoNewline: true})
 	return implemented
@@ -148,6 +149,7 @@ func (h *Handlers) lacks(op apicall.Operation) bool {
 		return h.Driver == nil
 	case apigen.OpSoftwareReleased, apigen.OpListDeploymentRequests, apigen.OpGetDeploymentRequest,
 		apigen.OpApproveDeploymentRequest, apigen.OpDeclineDeploymentRequest,
+		apigen.OpSetAutoResolve, apigen.OpRemoveAutoResolve, apigen.OpListToggleClaims,
 		apigen.OpScaleApplication, apigen.OpRestartApplication, apigen.OpStartApplication,
 		apigen.OpRedeployApplication, apigen.OpRollbackApplication, apigen.OpRetireApplication,
 		apigen.OpDecommissionApplication:
@@ -185,6 +187,7 @@ var rules = map[apicall.Operation]rule{
 	apigen.OpListDecommissions:              {roles: RolesOpsAgent},
 	apigen.OpListDatabaseClaims:             {roles: RolesClaims},
 	apigen.OpListIdpClientClaims:            {roles: RolesClaims},
+	apigen.OpListToggleClaims:               {roles: RolesClaims},
 	apigen.OpListPins:                       {roles: RolesClaims},
 	apigen.OpGetRepositoryActiveDeployments: {roles: RolesOpsAgentSy},
 	apigen.OpCheckHostClaims:                {roles: RolesOpsAgentSy},
@@ -195,6 +198,8 @@ var rules = map[apicall.Operation]rule{
 	apigen.OpGetDeploymentRequest:     {roles: RolesOpsAgentSy},
 	apigen.OpApproveDeploymentRequest: {roles: RolesOpsAgent},
 	apigen.OpDeclineDeploymentRequest: {roles: RolesOpsAgent},
+	apigen.OpSetAutoResolve:           {roles: RolesOpsAgent},
+	apigen.OpRemoveAutoResolve:        {roles: RolesOpsAgent},
 
 	apigen.OpScaleApplication:        {roles: RolesOps},
 	apigen.OpRestartApplication:      {roles: RolesOps},
