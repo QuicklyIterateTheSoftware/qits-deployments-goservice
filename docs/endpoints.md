@@ -158,6 +158,41 @@ It is on no private network, so its deployment hands it everything:
   of the public paths may be 31 together. A path whose cookies are above that is not public, and a
   release that adds a name above it to its `public.yml` is refused.
 
+## What the ingress really serves
+
+A path is live only while its service holds a session with the ingress, so only the ingress knows which
+ones are. The deployer asks it every 30 seconds (qits-5261, `internal/publicedge`), the way services
+register: TLS to a host of its table on port 8443, with the workload certificate of this service, and
+`{"op":"status"}` on the control stream. It sends no bearer there. The ingress answers only the
+application that its `QITS_PUBLIC_STATUS_PRINCIPAL` names: `application:qits-deployments-goservice`, the
+name in that certificate.
+
+`qits deployments public-edge show`, `GET /deployments/api/public-edge`, shows each path beside what is
+declared:
+
+- `down`: declared, deployed and not refused, but not live. So is a path of an application that was scaled
+  to zero.
+- `undeclared`: live, but not expected.
+- `unknown`: the ingress could not be asked just now. `state` says why: `unreachable`, `unsupported` (it is
+  too old for the question, or allows another application to ask; it is then asked every five minutes) or
+  `absent`. The figures are those of the last good answer, at `askedAt`.
+- The answer and the samples for the requests per second are in memory: a restart of this service begins
+  again. Nothing here holds up a deployment or the readiness of this service.
+
+**The alarm.** A path that is `down` for three minutes opens a ticket. A restart of its service takes less,
+and a new start of the ingress begins the three minutes again. A path that the ingress does not have in its
+table yet, and one that is `undeclared` (`stillServed` in the list above), has ten minutes, since a changed table takes up
+to five until it is deployed.
+
+- The service counts these paths in the gauges `qits.public.edge.paths.down` and
+  `qits.public.edge.paths.undeclared`. The rules in `.config/qits/observability.yml` open one ticket each,
+  for however many paths, and close it 10 or 20 minutes after the last one is over.
+- Each path also has one line in the log, a WARN. An ERROR would be an error issue of its own in
+  qits-observability, for which the desk is asked to file a second ticket.
+- While the ingress cannot be asked, the gauges of the paths have no value, and an open ticket on them
+  closes. An ingress that gives no answer for three minutes has an alarm of its own: the gauge
+  `qits.public.edge.silent` and the rule `public-edge-silent`.
+
 ## What is reported
 
 A refused path never fails a deployment. The reason is on the deployment (`qits deployments list`) and

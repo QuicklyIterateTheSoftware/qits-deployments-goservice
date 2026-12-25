@@ -83,6 +83,7 @@
         }
       ]
     },
+    "deployments public-edge show": {},
     "deployments redeploy": {
       "args": [
         {

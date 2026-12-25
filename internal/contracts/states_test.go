@@ -3,6 +3,7 @@ package contracts_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -23,6 +24,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/names"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/publicedge"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicingress"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/reads"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/settings"
@@ -129,6 +131,7 @@ type stateBackend struct {
 	owners     *criteriaOwners // what a held deployment can wait for
 	events     *eventRecorder  // what the service published
 	announcer  *bus.Announcer  // what publishes to it
+	edge       *publicedge.Service
 }
 
 // newStateBackend is the REST surface on an empty database. With a validator it checks the bearer
@@ -208,6 +211,8 @@ func newStateBackend(t testing.TB, validator *auth.Validator) *stateBackend {
 
 	endpointsSvc := &endpoints.Service{Pool: pool, GitHost: githostClient}
 
+	b.edge = &publicedge.Service{Declared: endpointsSvc.PlatformPaths, Domain: "wohlben.eu"}
+
 	b.owners = newCriteriaOwners(t)
 	eng := deploy.NewEngine(&deploy.Engine{
 		Pool: pool, Driver: driver, Topology: topoSvc, Settings: settingsSvc,
@@ -235,6 +240,7 @@ func newStateBackend(t testing.TB, validator *auth.Validator) *stateBackend {
 		Driver:       driver,
 		Names:        &names.Deployed{Pool: pool, Projects: eng.ProjectDirectory, Domain: "wohlben.eu"},
 		PublicNames:  &publicingress.Service{Pool: pool, Projects: eng.ProjectDirectory, Domain: "wohlben.eu", Served: endpointsSvc.Served},
+		PublicEdge:   b.edge,
 	}
 	mux, _ := handlers.RouteSet()
 	if validator != nil {
@@ -301,6 +307,7 @@ func allStateNames() map[string]bool {
 		"the egress grants of one application":                                   true,
 		"an application with declared endpoints":                                 true,
 		"a published port waiting for a person":                                  true,
+		"a public ingress with a path that is down":                              true,
 		"an environment asked for by its name":                                   true,
 		"the deployments of an environment asked for by its name":                true,
 		"an application to roll back asked for by its name":                      true,
@@ -915,6 +922,38 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 			t.Fatal(err)
 		}
 		return map[string]string{"id": id}, false
+
+	case "a public ingress with a path that is down": // beside one with traffic, a refused one and an undeclared one
+		envID := seedEnv("dev", true)
+		for _, target := range []string{"/closed", "/down", "/join"} {
+			id := ids.New().String()
+			if err := q.UpsertEndpoint(ctx, store.UpsertEndpointParams{ID: id, EnvironmentID: envID, ProjectSlug: "contract", ApplicationName: "contract-app",
+				Kind: "https", Target: target, Cookies: []string{}, Deployed: true, DeclaredAt: now, Access: "open"}); err != nil {
+				t.Fatal(err)
+			}
+			if target == "/closed" {
+				if err := q.DecideEndpoint(ctx, store.DecideEndpointParams{EndpointID: id, Approved: false, DecidedBy: "a-person", DecidedAt: now}); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		clock, requests := now, 0
+		b.edge.SetClock(func() time.Time { return clock })
+		b.edge.Running = func(context.Context) (string, bool, error) { return "contract.public.wohlben.eu", true, nil }
+		b.edge.SetAsk(func(context.Context, string) ([]byte, error) {
+			requests += 12
+			at := clock.Format(time.RFC3339)
+			path := func(path string, live bool, more string) string {
+				return fmt.Sprintf(`{"host":"contract.public.wohlben.eu","path":%q,"principal":"application:contract-app","live":%v%s}`, path, live, more)
+			}
+			traffic := fmt.Sprintf(`,"liveSince":%q,"requests":%d,"lastRequestAt":%q`, at, requests, at)
+			return fmt.Appendf(nil, `{"startedAt":%q,"paths":[%s,%s,%s]}`, now.Format(time.RFC3339),
+				path("/down", false, ""), path("/join", true, traffic), path("/old", true, traffic)), nil
+		})
+		b.edge.Poll(ctx)
+		clock = clock.Add(30 * time.Second)
+		b.edge.Poll(ctx)
+		return map[string]string{}, false
 
 	case "a public claim table with one claim":
 		envID := seedEnv("dev", true)

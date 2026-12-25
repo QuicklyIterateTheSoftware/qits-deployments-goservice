@@ -1,0 +1,38 @@
+# Metric rules qits-observability evaluates on this service's own metrics (qits-5261), loaded at every
+# release of this repository. They read the source `_service/qits-deployments-goservice`: deployments.yml
+# names no application, so it is the one of the repository's image.
+#
+# The deployer asks the public ingress which paths are live and compares them with the declared ones
+# (internal/publicedge, docs/endpoints.md). Each gauge counts the paths that differ for longer than a
+# grace period, which the service keeps: 3 minutes for a path that is down, 10 for an undeclared one. So
+# any path at all is CRIT. CRIT opens a work issue, which the rule resolves once it leaves CRIT.
+#
+# Which paths: `qits deployments public-edge show`, or the WARN lines of the logger public-edge. They are
+# no ERROR on purpose: that would be a second issue for the same thing.
+#
+# `max` over a window that is longer than the grace period: a restart of this service forgets since when a
+# path differs and begins at 0. That must not close the issue and open another one.
+#
+# Descriptions are short: an issue's text leaves out a longer one.
+rules:
+  - id: public-path-down
+    description: "A declared public path stays down. See `qits deployments public-edge show`"
+    metric: qits.public.edge.paths.down
+    aggregation: max
+    window: 10m
+    crit: 0
+
+  - id: public-path-undeclared
+    description: "An undeclared public path stays live. See `qits deployments public-edge show`"
+    metric: qits.public.edge.paths.undeclared
+    aggregation: max
+    window: 20m
+    crit: 0
+
+  # The other two have no value while the ingress gives no answer, so this one speaks for all its paths.
+  - id: public-edge-silent
+    description: "The public ingress gives no answer. See `qits deployments public-edge show`"
+    metric: qits.public.edge.silent
+    aggregation: max
+    window: 10m
+    crit: 0

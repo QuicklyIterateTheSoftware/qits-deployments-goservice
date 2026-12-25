@@ -148,6 +148,153 @@ type DeclaredEndpoint struct {
 	DeclaredAt *time.Time `json:"declaredAt"`
 }
 
+// PublicEdgeState: ok: the ingress answered the last time it was asked. unreachable: it could
+// not be asked. unsupported: it runs, but gives this service no status; it is too old, or
+// allows another application to ask. absent: no public ingress is deployed
+type PublicEdgeState struct{ isPublicEdgeState string }
+
+// The values of PublicEdgeState. There are no others: the zero PublicEdgeState is no value, and is not written.
+var (
+	PublicEdgeStateOk          = PublicEdgeState{"ok"}
+	PublicEdgeStateUnreachable = PublicEdgeState{"unreachable"}
+	PublicEdgeStateUnsupported = PublicEdgeState{"unsupported"}
+	PublicEdgeStateAbsent      = PublicEdgeState{"absent"}
+)
+
+// ParsePublicEdgeState is the PublicEdgeState that s names, or an *apicall.EnumError.
+func ParsePublicEdgeState(s string) (PublicEdgeState, error) {
+	switch s {
+	case "ok":
+		return PublicEdgeStateOk, nil
+	case "unreachable":
+		return PublicEdgeStateUnreachable, nil
+	case "unsupported":
+		return PublicEdgeStateUnsupported, nil
+	case "absent":
+		return PublicEdgeStateAbsent, nil
+	}
+	return PublicEdgeState{}, &apicall.EnumError{Enum: "PublicEdgeState", Value: s}
+}
+
+// String is the value as the document writes it, "" for the zero PublicEdgeState.
+func (e PublicEdgeState) String() string { return e.isPublicEdgeState }
+
+// IsZero reports whether e is no value.
+func (e PublicEdgeState) IsZero() bool { return e == PublicEdgeState{} }
+
+// MarshalText refuses the zero PublicEdgeState.
+func (e PublicEdgeState) MarshalText() ([]byte, error) {
+	if e.IsZero() {
+		return nil, &apicall.EnumError{Enum: "PublicEdgeState"}
+	}
+	return []byte(e.isPublicEdgeState), nil
+}
+
+// UnmarshalText refuses a value the document lacks.
+func (e *PublicEdgeState) UnmarshalText(text []byte) (err error) {
+	*e, err = ParsePublicEdgeState(string(text))
+	return err
+}
+
+// PublicEdge is the document's schema.
+type PublicEdge struct {
+	// ok: the ingress answered the last time it was asked. unreachable: it could not be asked.
+	// unsupported: it runs, but gives this service no status; it is too old, or allows another
+	// application to ask. absent: no public ingress is deployed
+	State PublicEdgeState `json:"state"`
+	// The time of the last good answer, whose figures are shown. Null without one since this
+	// service started
+	AskedAt *time.Time `json:"askedAt"`
+	// When the ingress that gave that answer started. It counts requests from then
+	EdgeStartedAt *time.Time `json:"edgeStartedAt"`
+	// The public port of every host
+	Port int32 `json:"port"`
+	// Sorted by host, path and application
+	Paths []PublicEdgePath `json:"paths"`
+}
+
+// PublicEdgePathDifference: down: expected and not live. undeclared: live and not expected.
+// unknown: state is not ok
+type PublicEdgePathDifference struct{ isPublicEdgePathDifference string }
+
+// The values of PublicEdgePathDifference. There are no others: the zero PublicEdgePathDifference is no value, and is not written.
+var (
+	PublicEdgePathDifferenceNone       = PublicEdgePathDifference{"none"}
+	PublicEdgePathDifferenceDown       = PublicEdgePathDifference{"down"}
+	PublicEdgePathDifferenceUndeclared = PublicEdgePathDifference{"undeclared"}
+	PublicEdgePathDifferenceUnknown    = PublicEdgePathDifference{"unknown"}
+)
+
+// ParsePublicEdgePathDifference is the PublicEdgePathDifference that s names, or an *apicall.EnumError.
+func ParsePublicEdgePathDifference(s string) (PublicEdgePathDifference, error) {
+	switch s {
+	case "none":
+		return PublicEdgePathDifferenceNone, nil
+	case "down":
+		return PublicEdgePathDifferenceDown, nil
+	case "undeclared":
+		return PublicEdgePathDifferenceUndeclared, nil
+	case "unknown":
+		return PublicEdgePathDifferenceUnknown, nil
+	}
+	return PublicEdgePathDifference{}, &apicall.EnumError{Enum: "PublicEdgePathDifference", Value: s}
+}
+
+// String is the value as the document writes it, "" for the zero PublicEdgePathDifference.
+func (e PublicEdgePathDifference) String() string { return e.isPublicEdgePathDifference }
+
+// IsZero reports whether e is no value.
+func (e PublicEdgePathDifference) IsZero() bool { return e == PublicEdgePathDifference{} }
+
+// MarshalText refuses the zero PublicEdgePathDifference.
+func (e PublicEdgePathDifference) MarshalText() ([]byte, error) {
+	if e.IsZero() {
+		return nil, &apicall.EnumError{Enum: "PublicEdgePathDifference"}
+	}
+	return []byte(e.isPublicEdgePathDifference), nil
+}
+
+// UnmarshalText refuses a value the document lacks.
+func (e *PublicEdgePathDifference) UnmarshalText(text []byte) (err error) {
+	*e, err = ParsePublicEdgePathDifference(string(text))
+	return err
+}
+
+// PublicEdgePath is the document's schema.
+type PublicEdgePath struct {
+	Host string `json:"host"`
+	// The path prefix that the release declares, never the path of a request
+	Path string `json:"path"`
+	URL  string `json:"url"`
+	// The project's slug
+	Project     string `json:"project"`
+	Application string `json:"application"`
+	// The id that approve and refuse take, as in /deployments/api/endpoints. Null for a path that
+	// no release declares
+	EndpointID *string `json:"endpointId"`
+	// Declared, deployed and not refused
+	Expected bool `json:"expected"`
+	// The application holds a session for the path. Null unless state is ok
+	Live *bool `json:"live"`
+	// down: expected and not live. undeclared: live and not expected. unknown: state is not ok
+	Difference PublicEdgePathDifference `json:"difference"`
+	// Since when it is live without a gap, by the last good answer
+	LiveSince *time.Time `json:"liveSince"`
+	// When this service first saw the difference. Null without one, and until the next time the
+	// ingress is asked
+	DifferenceSince *time.Time `json:"differenceSince"`
+	// Requests forwarded since edgeStartedAt. Null while the ingress has not named the path
+	Requests *int64 `json:"requests"`
+	// Over the last 5 minutes. Null until one ingress process has answered twice in them
+	RequestsPerSecond *float64   `json:"requestsPerSecond"`
+	LastRequestAt     *time.Time `json:"lastRequestAt"`
+	// The application does not have the path: a person refused it, or another reason that
+	// /deployments/api/endpoints names
+	Refused bool `json:"refused"`
+	// The person who refused it, null when no person did
+	RefusedBy *string `json:"refusedBy"`
+}
+
 // RefusedEndpointFile: An application whose last release has an endpoints.yml that is invalid
 // or could not be read. It keeps the endpoints it had.
 type RefusedEndpointFile struct {
@@ -2687,6 +2834,31 @@ func ListEndpoints401() ListEndpointsAnswer { return ListEndpointsAnswer{apicall
 // ListEndpoints403 answers 403. Not Allowed
 func ListEndpoints403() ListEndpointsAnswer { return ListEndpointsAnswer{apicall.Empty(403)} }
 
+// OpGetPublicEdge is the operation getPublicEdge.
+var OpGetPublicEdge = apicall.Operation{ID: "getPublicEdge", Pattern: "GET /deployments/api/public-edge"}
+
+// GetPublicEdgeCall is a call of getPublicEdge.
+type GetPublicEdgeCall struct{ isGetPublicEdgeCall apicall.Call }
+
+// GetPublicEdgeAnswer is an answer of getPublicEdge. Only the functions below make one.
+type GetPublicEdgeAnswer struct{ isGetPublicEdgeAnswer apicall.Answer }
+
+// With is a with the header name set to value.
+func (a GetPublicEdgeAnswer) With(name, value string) GetPublicEdgeAnswer {
+	return GetPublicEdgeAnswer{a.isGetPublicEdgeAnswer.With(name, value)}
+}
+
+// GetPublicEdge200 answers 200. Every public path, sorted by host and path
+func GetPublicEdge200(body PublicEdge) GetPublicEdgeAnswer {
+	return GetPublicEdgeAnswer{apicall.JSON(200, body)}
+}
+
+// GetPublicEdge401 answers 401. Not Authorized
+func GetPublicEdge401() GetPublicEdgeAnswer { return GetPublicEdgeAnswer{apicall.Empty(401)} }
+
+// GetPublicEdge403 answers 403. Not Allowed
+func GetPublicEdge403() GetPublicEdgeAnswer { return GetPublicEdgeAnswer{apicall.Empty(403)} }
+
 // OpApproveEndpoint is the operation approveEndpoint.
 var OpApproveEndpoint = apicall.Operation{ID: "approveEndpoint", Pattern: "POST /deployments/api/endpoints/{id}/approve"}
 
@@ -3671,6 +3843,22 @@ func RegisterPdEndpointController(mux apicall.Mux, h PdEndpointControllerEndpoin
 	mux.Handle(OpRefuseEndpoint.Pattern, gate(OpRefuseEndpoint, apicall.Handler(fail, func(ctx context.Context, c apicall.Call) (apicall.Answer, error) {
 		a, err := h.RefuseEndpoint(ctx, RefuseEndpointCall{c})
 		return a.isRefuseEndpointAnswer, err
+	}, options...)))
+}
+
+// PdPublicEdgeControllerEndpoints are the operations of the tag Pd Public Edge Controller.
+type PdPublicEdgeControllerEndpoints interface {
+	// GetPublicEdge answers GET /deployments/api/public-edge.
+	// What the public ingress really serves, beside what is declared
+	GetPublicEdge(ctx context.Context, call GetPublicEdgeCall) (GetPublicEdgeAnswer, error)
+}
+
+// RegisterPdPublicEdgeController registers them on mux, each behind gate. fail is the body of a 500.
+// options, one at most, say how calls are read and answers written.
+func RegisterPdPublicEdgeController(mux apicall.Mux, h PdPublicEdgeControllerEndpoints, gate apicall.Gate, fail apicall.Failure, options ...apicall.Options) {
+	mux.Handle(OpGetPublicEdge.Pattern, gate(OpGetPublicEdge, apicall.Handler(fail, func(ctx context.Context, c apicall.Call) (apicall.Answer, error) {
+		a, err := h.GetPublicEdge(ctx, GetPublicEdgeCall{c})
+		return a.isGetPublicEdgeAnswer, err
 	}, options...)))
 }
 

@@ -190,6 +190,29 @@ func (s *Service) tableIn(ctx context.Context, service string) (Table, error) {
 	return t, nil
 }
 
+// Running is a host that the running ingress serves, "" when its table has none, and whether an ingress
+// is deployed at all. After an error neither is known.
+func (s *Service) Running(ctx context.Context) (host string, deployed bool, err error) {
+	if s.Driver == nil {
+		return "", false, nil
+	}
+	services, ok := s.ingresses(ctx)
+	if !ok {
+		return "", false, errors.New("docker did not list the services")
+	}
+	if len(services) == 0 {
+		return "", false, nil
+	}
+	table, err := s.tableIn(ctx, services[0].Service)
+	if err != nil {
+		return "", true, err
+	}
+	if len(table.Hosts) > 0 {
+		host = table.Hosts[0].Host
+	}
+	return host, true, nil
+}
+
 // Handed is every path that a running ingress serves. After an error it is not known.
 func (s *Service) Handed(ctx context.Context) ([]endpoints.HandedPath, error) {
 	if s.Driver == nil {

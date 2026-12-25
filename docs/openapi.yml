@@ -1767,6 +1767,59 @@ paths:
         - qits:desk
         - qits:agent
         - qits:system
+  /deployments/api/public-edge:
+    get:
+      summary: "What the public ingress really serves, beside what is declared"
+      description: "The deployer asks the ingress about every 30 seconds and answers with what it said last. The\
+        \ paths of public.yml, on public.qits.<domain>, are not in it."
+      operationId: getPublicEdge
+      x-qits-action:
+        version: 1
+        command: deployments public-edge show
+        summary: "Show what the public ingress really serves: each public path, whether it is live, its traffic, and where that differs from what is declared."
+        notes:
+        - "DIFFERENCE: down is a path that is declared, deployed and not refused, but its service holds no session with the ingress. undeclared is a path that is live although it is not expected. none is no difference."
+        - "unknown, with LIVE empty: the ingress could not be asked just now. The figures are those of its last good answer. -o json says why in state (unreachable, unsupported, absent) and the time of that answer in askedAt."
+        - "A path that stays down or undeclared opens a ticket, which closes by itself once it is over."
+        - "The ingress counts REQUESTS from its own start (edgeStartedAt). REQUESTS PER SECOND is over the last 5 minutes, and empty until it was asked twice."
+        examples:
+        - "qits deployments public-edge show"
+        - "qits deployments public-edge show -o json"
+        output:
+          rows: paths
+          columns:
+          - url
+          - application
+          - expected
+          - live
+          - difference
+          - differenceSince
+          - liveSince
+          - requests
+          - requestsPerSecond
+          - lastRequestAt
+          - refusedBy
+      responses:
+        "200":
+          description: "Every public path, sorted by host and path"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicEdge"
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+      tags:
+      - Pd Public Edge Controller
+      security:
+      - SecurityScheme:
+        - qits:admin
+        - qits:admin-agent
+        - qits:desk-admin
+        - qits:desk
+        - qits:agent
+        - qits:system
   /deployments/api/endpoints/{id}/approve:
     post:
       summary: "Open a refused public endpoint again, as a person"
@@ -2554,7 +2607,7 @@ x-qits-action-groups:
   deployments:
     summary: "The deployer, qits-deployments."
     notes:
-    - "`settings` reads and writes the values it hands each application in each environment. `requests` shows a deployment request and starts or declines one held for manual deployment. `endpoints` shows what is public and lets a person close it or open it again. `rollback` puts one application back on a version that served before. `redeploy` deploys one application again at the version it is serving, so changed settings reach it."
+    - "`settings` reads and writes the values it hands each application in each environment. `requests` shows a deployment request and starts or declines one held for manual deployment. `endpoints` shows what is public and lets a person close it or open it again. `public-edge` shows what the public ingress really serves. `rollback` puts one application back on a version that served before. `redeploy` deploys one application again at the version it is serving, so changed settings reach it."
     - "`retire` removes one application that nothing replaces. `decommission` then deletes the packages it published, for good; `decommissions` lists those runs."
     - "`resolver-drift` shows which private services resolve through other DNS servers than a deployment would hand them now; `resolver-drift align` moves the ones a rolling update can move."
     - "`environments` lists the environments, `applications` every application in every environment, and `list` one environment's deployments."
@@ -2563,6 +2616,8 @@ x-qits-action-groups:
     notes:
     - "A change reaches the application on its next deployment; `preview` shows what that deployment would change."
     - "A secret's value is never shown: the service does not send it back."
+  deployments public-edge:
+    summary: "What the public ingress, which serves the declared public paths of every project, says it serves right now."
   deployments endpoints:
     summary: "The public endpoints of the applications: the paths they declare and the ports they publish. Each is public with the deployment of its release, unless a person has refused it."
     notes:
@@ -2675,6 +2730,92 @@ components:
           type: [string, "null"]
           format: date-time
           description: "Null for an open port that no release declares, and for a path that is still served and declared no more"
+    PublicEdge:
+      type: object
+      required: [state, askedAt, edgeStartedAt, port, paths]
+      properties:
+        state:
+          type: string
+          enum: [ok, unreachable, unsupported, absent]
+          description: "ok: the ingress answered the last time it was asked. unreachable: it could not be asked.\
+            \ unsupported: it runs, but gives this service no status; it is too old, or allows another\
+            \ application to ask. absent: no public ingress is deployed"
+        askedAt:
+          type: [string, "null"]
+          format: date-time
+          description: "The time of the last good answer, whose figures are shown. Null without one since this\
+            \ service started"
+        edgeStartedAt:
+          type: [string, "null"]
+          format: date-time
+          description: "When the ingress that gave that answer started. It counts requests from then"
+        port:
+          type: integer
+          format: int32
+          description: "The public port of every host"
+        paths:
+          type: array
+          description: "Sorted by host, path and application"
+          items:
+            $ref: "#/components/schemas/PublicEdgePath"
+    PublicEdgePath:
+      type: object
+      required: [host, path, url, project, application, endpointId, expected, live, difference, liveSince,
+        differenceSince, requests, requestsPerSecond, lastRequestAt, refused, refusedBy]
+      properties:
+        host:
+          type: string
+        path:
+          type: string
+          description: "The path prefix that the release declares, never the path of a request"
+        url:
+          type: string
+        project:
+          type: string
+          description: "The project's slug"
+        application:
+          type: string
+        endpointId:
+          type: [string, "null"]
+          description: "The id that approve and refuse take, as in /deployments/api/endpoints. Null for a path that\
+            \ no release declares"
+        expected:
+          type: boolean
+          description: "Declared, deployed and not refused"
+        live:
+          type: [boolean, "null"]
+          description: "The application holds a session for the path. Null unless state is ok"
+        difference:
+          type: string
+          enum: [none, down, undeclared, unknown]
+          description: "down: expected and not live. undeclared: live and not expected. unknown: state is not ok"
+        liveSince:
+          type: [string, "null"]
+          format: date-time
+          description: "Since when it is live without a gap, by the last good answer"
+        differenceSince:
+          type: [string, "null"]
+          format: date-time
+          description: "When this service first saw the difference. Null without one, and until the next time the\
+            \ ingress is asked"
+        requests:
+          type: [integer, "null"]
+          format: int64
+          description: "Requests forwarded since edgeStartedAt. Null while the ingress has not named the path"
+        requestsPerSecond:
+          type: [number, "null"]
+          format: double
+          description: "Over the last 5 minutes. Null until one ingress process has answered twice in them"
+        lastRequestAt:
+          type: [string, "null"]
+          format: date-time
+        refused:
+          type: boolean
+          description: "The application does not have the path: a person refused it, or another reason that\
+            \ /deployments/api/endpoints names"
+        refusedBy:
+          type: [string, "null"]
+          description: "The person who refused it, null when no person did"
     RefusedEndpointFile:
       type: object
       description: "An application whose last release has an endpoints.yml that is invalid or could\
