@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -48,6 +49,7 @@ type wireEnvelope struct {
 	Name       string `json:"name"`
 	OccurredAt string `json:"occurredAt"`
 	Payload    string `json:"payload"`
+	Keep       string `json:"keep"`
 }
 
 type eventsStub struct {
@@ -400,6 +402,37 @@ func TestEveryDeploymentEventCarriesItsProject(t *testing.T) {
 		if !strings.Contains(strings.ToLower(env.Payload), `"projectid":"qits"`) {
 			t.Fatalf("%s lacks projectId: %s", env.Name, env.Payload)
 		}
+	}
+}
+
+// Every exported method, a new one too, publishes a name that has a retention, and keeps holds no
+// other name.
+func TestEveryEventDeclaresItsKeep(t *testing.T) {
+	a, stub := newAnnouncer(t, nil)
+	methods := reflect.ValueOf(a)
+	published := map[string]bool{}
+	for i := range methods.NumMethod() {
+		method := methods.Method(i)
+		stub.reset()
+		out := method.Call([]reflect.Value{reflect.ValueOf(context.Background()), reflect.Zero(method.Type().In(1))})
+		if err, _ := out[0].Interface().(error); err != nil {
+			t.Fatalf("%s: %v", methods.Type().Method(i).Name, err)
+		}
+		env := stub.only(t)
+		want := "30d"
+		if env.Name == "DeploymentActive" {
+			want = "forever"
+		}
+		if env.Keep != want {
+			t.Errorf("%s: keep = %q, want %q", env.Name, env.Keep, want)
+		}
+		published[env.Name] = true
+	}
+	if len(published) != len(keeps) {
+		t.Errorf("%d names published, %d in keeps", len(published), len(keeps))
+	}
+	if err := a.publish(context.Background(), "X", nil); err == nil {
+		t.Error("an event without a retention was published")
 	}
 }
 
