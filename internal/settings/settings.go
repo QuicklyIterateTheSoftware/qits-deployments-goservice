@@ -23,8 +23,9 @@ import (
 // PreviewDriver supplies live and staged environment maps for GET /settings/preview/{app}/{env}.
 type PreviewDriver interface {
 	LiveEnvironment(ctx context.Context, serviceName string) []string
-	// StagedEnvironment is what the next deployment of dep's version states, dep nil when there is none.
-	StagedEnvironment(ctx context.Context, app string, tier store.PdEnvironment, dep *store.PdDeployment) ([]string, error)
+	// StagedEnvironment is what the next deployment of dep's version states, dep nil when there is
+	// none, and the settings that version retires, which it is not handed.
+	StagedEnvironment(ctx context.Context, app string, tier store.PdEnvironment, dep *store.PdDeployment) (env, retired []string, err error)
 }
 
 // Service manages pd_setting rows and settings previews.
@@ -178,6 +179,24 @@ func (s *Service) Delete(ctx context.Context, app, env, key string) error {
 	return nil
 }
 
+// DeleteRetired deletes a setting that is no longer read (qits-5378), unless it was set again after
+// updatedAt, the time it had when that was decided. It reports whether it deleted one.
+func (s *Service) DeleteRetired(ctx context.Context, app, env, key string, updatedAt time.Time) (bool, error) {
+	n, err := store.New(s.Pool).DeleteSettingUnchanged(ctx, store.DeleteSettingUnchangedParams{
+		ApplicationName: app,
+		EnvironmentName: env,
+		SettingKey:      key,
+		UpdatedAt:       updatedAt,
+	})
+	if err != nil || n == 0 {
+		return false, err
+	}
+	if s.OnEgressSecret != nil {
+		s.OnEgressSecret(app, env, key)
+	}
+	return true, nil
+}
+
 // Preview implements GET /deployments/api/settings/preview/{application}/{environment}.
 func (s *Service) Preview(ctx context.Context, app, env, extras string) (PreviewDTO, error) {
 	if trimmed := strings.TrimSpace(extras); trimmed != "" && trimmed != "include" && trimmed != "exclude" {
@@ -232,8 +251,10 @@ func (s *Service) Preview(ctx context.Context, app, env, extras string) (Preview
 
 	next := map[string]string{}
 	running := map[string]string{}
+	var retired []string
 	if s.Driver != nil {
-		staged, err := s.Driver.StagedEnvironment(ctx, app, tier, dep)
+		var staged []string
+		staged, retired, err = s.Driver.StagedEnvironment(ctx, app, tier, dep)
 		if err != nil {
 			return PreviewDTO{}, err
 		}
@@ -242,9 +263,11 @@ func (s *Service) Preview(ctx context.Context, app, env, extras string) (Preview
 	}
 	secretKeys := map[string]bool{}
 	for _, r := range rows {
-		next[r.SettingKey] = r.Value
 		if r.Secret {
 			secretKeys[r.SettingKey] = true
+		}
+		if !slices.Contains(retired, r.SettingKey) {
+			next[r.SettingKey] = r.Value
 		}
 	}
 

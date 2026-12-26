@@ -29,6 +29,32 @@ func (q *Queries) DeleteSetting(ctx context.Context, arg DeleteSettingParams) (i
 	return result.RowsAffected(), nil
 }
 
+const deleteSettingUnchanged = `-- name: DeleteSettingUnchanged :execrows
+DELETE FROM pd_setting
+WHERE application_name = $1 AND environment_name = $2 AND setting_key = $3 AND updated_at = $4
+`
+
+type DeleteSettingUnchangedParams struct {
+	ApplicationName string
+	EnvironmentName string
+	SettingKey      string
+	UpdatedAt       time.Time
+}
+
+// One statement, so a value that is set at the same time is never the one that goes.
+func (q *Queries) DeleteSettingUnchanged(ctx context.Context, arg DeleteSettingUnchangedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteSettingUnchanged,
+		arg.ApplicationName,
+		arg.EnvironmentName,
+		arg.SettingKey,
+		arg.UpdatedAt,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const getLatestDecommissionAt = `-- name: GetLatestDecommissionAt :one
 SELECT decommissioned_at
 FROM pd_decommission

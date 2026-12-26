@@ -31,12 +31,12 @@ func (e *Engine) LiveEnvironment(ctx context.Context, serviceName string) []stri
 }
 
 // StagedEnvironment implements settings.PreviewDriver: the variables the next deployment of dep's
-// version states, without the settings. It changes nothing, so the certificate's serial and the
+// version states, without the settings, and the settings that version retires. It changes nothing, so the certificate's serial and the
 // public claim table, which only a deployment fetches, are not among them. dep is nil for an
 // application that was never deployed.
-func (e *Engine) StagedEnvironment(ctx context.Context, app string, tier store.PdEnvironment, dep *store.PdDeployment) ([]string, error) {
+func (e *Engine) StagedEnvironment(ctx context.Context, app string, tier store.PdEnvironment, dep *store.PdDeployment) (env, retired []string, err error) {
 	if e.Driver == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	var project domain.Project
 	s, commitSha, variant, repoID := spec.Defaults(), "", "", ""
@@ -47,21 +47,21 @@ func (e *Engine) StagedEnvironment(ctx context.Context, app string, tier store.P
 			project, err = e.projectOf(ctx, deref(release.ProjectID), app, tier.ID)
 		}
 		if err != nil {
-			return nil, domain.Conflict("what the next deployment of " + app + "@" + tagOfRow(*dep) + " states is unknown: " + err.Error())
+			return nil, nil, domain.Conflict("what the next deployment of " + app + "@" + tagOfRow(*dep) + " states is unknown: " + err.Error())
 		}
 		variant, repoID = deref(release.Variant), deref(release.RepoID)
 	}
 	next := e.specToDeploy(ctx, app, tier, project, s, variant, commitSha, repoID)
 	if dep != nil {
 		if err := e.handPublicEndpoints(ctx, &next, tier, project, tagOfRow(*dep)); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	if e.Resources != nil {
 		var err error
 		if next.Resources, err = e.Resources.PreviewBindings(ctx, app, tier.Name, s.Resources); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	return e.Driver.StagedEnvVars(next, e.Certs != nil && e.Certs.WillHold(ctx, s.TLS)), nil
+	return e.Driver.StagedEnvVars(next, e.Certs != nil && e.Certs.WillHold(ctx, s.TLS)), s.RetiredSettings, nil
 }

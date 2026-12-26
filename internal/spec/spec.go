@@ -204,6 +204,9 @@ type Spec struct {
 	ImageDefaults           map[string]string
 	ImageDefaultOrder       []string
 	InheritSettings         []string
+	// RetiredSettings are the settings this release no longer reads. It is not handed their stored
+	// values, which the deployer deletes once no version that may be put back reads them (qits-5378).
+	RetiredSettings         []string
 	Routes                  []string
 	UpstreamPort            int
 	Host                    string
@@ -596,6 +599,24 @@ func parseInternal(raw, source string, variantFile bool) (Spec, error) {
 				s.InheritSettings = append(s.InheritSettings, k)
 			}
 
+		case "retired-settings":
+			items, err := splitCSV(val, source, lineNo, key)
+			if err != nil {
+				return Spec{}, err
+			}
+			for _, k := range items {
+				if _, err := domain.RequireSettingKey(k); err != nil {
+					return Spec{}, fmt.Errorf("%s:%d: %w", source, lineNo, err)
+				}
+				if domain.KeptByDeployer(k) {
+					return Spec{}, fmt.Errorf("%s:%d: `%s` is owned by the deployer and cannot be in retired-settings", source, lineNo, k)
+				}
+				if slices.Contains(s.RetiredSettings, k) {
+					return Spec{}, fmt.Errorf("%s:%d: duplicate retired-settings key `%s`", source, lineNo, k)
+				}
+				s.RetiredSettings = append(s.RetiredSettings, k)
+			}
+
 		case "routes":
 			items, err := splitCSV(val, source, lineNo, key)
 			if err != nil {
@@ -724,6 +745,14 @@ func parseInternal(raw, source string, variantFile bool) (Spec, error) {
 	}
 
 	// Cross-key validation
+	for _, k := range s.RetiredSettings {
+		if _, stated := s.ImageDefaults[k]; stated {
+			return Spec{}, fmt.Errorf("%s: `%s` is in retired-settings and in image_defaults: a retired setting is one that is no longer used, so remove it from one of them", source, k)
+		}
+		if slices.Contains(s.InheritSettings, k) {
+			return Spec{}, fmt.Errorf("%s: `%s` is in retired-settings and in inherit_settings: a retired setting is one that is no longer used, so remove it from one of them", source, k)
+		}
+	}
 	if hasHealthPath && hasHealthCmd {
 		return Spec{}, fmt.Errorf("%s: health_path and health_cmd are mutually exclusive", source)
 	}

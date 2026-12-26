@@ -120,6 +120,11 @@ func (o *Observer) ObserveOnce(ctx context.Context) {
 				if err == nil && flipped && announce {
 					o.Engine.AnnounceAdopted(ctx, r, access, at)
 				}
+				if err == nil && flipped && r.EnvironmentID != nil {
+					if tier, err := q.GetEnvironmentByID(ctx, *r.EnvironmentID); err == nil {
+						o.Engine.deleteRetiredSettings(ctx, r.ID, r.ApplicationName, tier, nil)
+					}
+				}
 			}
 
 		case "ACTIVE":

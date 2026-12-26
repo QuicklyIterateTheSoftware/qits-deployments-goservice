@@ -21,6 +21,11 @@ RETURNING id, application_name, environment_name, setting_key, value, secret, up
 DELETE FROM pd_setting
 WHERE application_name = $1 AND environment_name = $2 AND setting_key = $3;
 
+-- name: DeleteSettingUnchanged :execrows
+-- One statement, so a value that is set at the same time is never the one that goes.
+DELETE FROM pd_setting
+WHERE application_name = $1 AND environment_name = $2 AND setting_key = $3 AND updated_at = $4;
+
 -- name: ListDatabaseClaims :many
 SELECT database_name, application_name, environment_name, resource_name, role_name, server
 FROM pd_resource

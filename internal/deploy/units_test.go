@@ -398,7 +398,7 @@ func TestLiveEnvironment(t *testing.T) {
 		t.Fatal("nothing live is nil")
 	}
 	h.e.Driver = nil
-	if staged, err := h.e.StagedEnvironment(h.ctx, "a", h.env, nil); h.e.LiveEnvironment(h.ctx, "dev-qits-x") != nil || staged != nil || err != nil {
+	if staged, _, err := h.e.StagedEnvironment(h.ctx, "a", h.env, nil); h.e.LiveEnvironment(h.ctx, "dev-qits-x") != nil || staged != nil || err != nil {
 		t.Fatal("no driver, no environment")
 	}
 }

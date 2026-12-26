@@ -297,28 +297,20 @@ func (e *Engine) Rollback(ctx context.Context, applicationID string, req *Rollba
 	if err != nil {
 		return RollbackResponse{}, err
 	}
-	// A retirement is a boundary: what was deployed at or before the newest decommission of this
-	// application in this tier had its image and pacts purged, so it is no rollback target.
-	var retiredAt time.Time
-	retired, rErr := store.New(e.Pool).GetLatestDecommissionAt(ctx, store.GetLatestDecommissionAtParams{
-		ApplicationName: appName, EnvironmentID: envID,
-	})
-	switch {
-	case rErr == nil:
-		retiredAt = retired
-	case !errors.Is(rErr, pgx.ErrNoRows):
-		return RollbackResponse{}, rErr
+	retiredAt, err := e.purgedUntil(ctx, appName, envID)
+	if err != nil {
+		return RollbackResponse{}, err
 	}
 	served := map[string]bool{}
 	purged := map[string]bool{}
 	for _, d := range deps {
-		if !retiredAt.IsZero() && !d.CreatedAt.After(retiredAt) {
+		if isPurged(d, retiredAt) {
 			if d.Version != nil && *d.Version != "" {
 				purged[*d.Version] = true
 			}
 			continue
 		}
-		if (d.Status == "ACTIVE" || d.Status == "DECOMMISSIONED") && !neverRan(d) && d.Version != nil && *d.Version != "" && *d.Version != fromVer {
+		if hasServed(d) && d.Version != nil && *d.Version != "" && *d.Version != fromVer {
 			served[*d.Version] = true
 		}
 	}
@@ -382,6 +374,29 @@ func (e *Engine) Rollback(ctx context.Context, applicationID string, req *Rollba
 		ToVersion:       targetVer,
 		DeploymentID:    active.ID,
 	}, nil
+}
+
+// purgedUntil is the newest decommission of an application in a tier, or zero. A retirement is a
+// boundary: what was deployed at or before it had its image and pacts purged, so it is no rollback
+// target.
+func (e *Engine) purgedUntil(ctx context.Context, appName string, envID *string) (time.Time, error) {
+	at, err := store.New(e.Pool).GetLatestDecommissionAt(ctx, store.GetLatestDecommissionAtParams{
+		ApplicationName: appName, EnvironmentID: envID,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return time.Time{}, nil
+	}
+	return at, err
+}
+
+func isPurged(d store.PdDeployment, until time.Time) bool {
+	return !until.IsZero() && !d.CreatedAt.After(until)
+}
+
+// hasServed reports whether a deployment serves or served its place, so that its version can be put
+// back while it is not purged.
+func hasServed(d store.PdDeployment) bool {
+	return (d.Status == "ACTIVE" || d.Status == "DECOMMISSIONED") && !neverRan(d)
 }
 
 // Retire implements POST /deployments/api/applications/{applicationId}/retire.

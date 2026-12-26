@@ -1317,6 +1317,7 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 		})
 	})
 	written()
+	recorded := err == nil
 	if err != nil {
 		e.log().Error("could not record a deployment as ACTIVE", "application", appName, "deployment", depID, "error", err)
 		if stopping(ctx) {
@@ -1349,6 +1350,9 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 	}
 	// ...and then the predecessor itself, every step after the frames.
 	e.retireAfterCutover(ctx, tier, appName, predecessor, serviceName, rename)
+	if recorded {
+		e.deleteRetiredSettings(ctx, depID, appName, tier, &s)
+	}
 	e.settleEndpoints(ctx)
 	settled = true
 	if e.Egress != nil {
@@ -1371,10 +1375,12 @@ func (e *Engine) specToDeploy(ctx context.Context, appName string, tier store.Pd
 			svcSpec.Access.ServedHosts = []string{publicingress.CertificateName(e.PlatformDomain)}
 		}
 	}
-	svcSpec.ExtraEnv, svcSpec.SecretEnvKeys = e.settingsFor(ctx, appName, tier.Name)
+	stored, secretKeys := e.settingsFor(ctx, appName, tier.Name)
 	for _, k := range []string{domain.EnvPublicEndpointTable, domain.EnvPublicEndpointHost, domain.EnvPublicEndpointPort} {
-		delete(svcSpec.ExtraEnv, k) // refused as settings, but one may be from before
+		delete(stored, k) // refused as settings, but one may be from before
 	}
+	svcSpec.ExtraEnv, svcSpec.WithheldEnv = withholdRetired(stored, s.RetiredSettings)
+	svcSpec.SecretEnvKeys = secretKeys
 	svcSpec.TrustAnchorsPEM, svcSpec.TrustAnchorsDigest = trustAnchors()
 	return svcSpec
 }
@@ -1418,7 +1424,8 @@ func (e *Engine) versionOfDeployment(ctx context.Context, id string) string {
 	return "deployment " + id
 }
 
-// settingsFor is a place's settings as environment variables, and the keys flagged secret.
+// settingsFor is a place's stored settings as environment variables, and the keys flagged secret. A
+// deployment is handed them without what its version retires (withholdRetired).
 func (e *Engine) settingsFor(ctx context.Context, appName, envName string) (env map[string]string, secretKeys []string) {
 	env = map[string]string{}
 	if e.Settings == nil {

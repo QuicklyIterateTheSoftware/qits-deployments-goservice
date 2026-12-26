@@ -82,6 +82,32 @@ first. They stay held and no longer start by themselves. Their issues are filed 
 starting them by hand works. What they wait for is kept: once this version or a newer one runs again, it is
 read again, and what was met meanwhile starts.
 
+## Retired settings
+
+When a release stops reading a setting, it says so in `.config/qits/deployments.yml`, and the stored value
+goes away by itself (qits-5378):
+
+```yaml
+retired-settings: SHOP_OLD_URL, SHOP_OLD_TOKEN
+```
+
+- A deployment of such a release starts without the stored values, and the settings preview lists them as
+  removed. The values stay stored, so a rollback to a version that reads them still gets them.
+- Once a deployment is ACTIVE, the values that no version needs any more are deleted: this version retires the
+  setting, so does the version that served before it, and so does every other version that served in the last
+  24 hours. So the first release that retires a setting deletes nothing. Leave the line in for the next ones.
+- A setting that was set again after the retirement began is kept, and so is one that the live release does not
+  name any more.
+- When the file of an earlier version cannot be read, nothing is deleted and the log has a warning. The next
+  deployment of the application tries again. None of this fails a deployment.
+- The log and the detail of the deployment name what was deleted, never a value.
+- A key is refused that the deployer owns, that is listed twice, or that `image_defaults` or `inherit_settings`
+  of the same file names too.
+- A variant is an application of its own with settings of its own. Its file, `deployments.<variant>.yml`,
+  retires those; the line of the main file does not reach them.
+- A deployer from before this refuses the whole file, as it does with every key it does not know. So after a
+  rollback of the deployer, releases that have the line cannot be deployed.
+
 ## Retired applications
 
 `qits deployments retire` stops an application; its repository stays and goes on releasing. A release

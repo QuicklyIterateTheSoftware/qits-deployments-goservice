@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -175,7 +176,7 @@ func (e *Engine) rollBackResolver(ctx context.Context, tier store.PdEnvironment,
 		how = " from swarm's copy of it, since its own configuration could not be read (" + plan.unreadable + ")"
 		conv = e.Driver.ResumeConverged(ctx, swarm.ServiceSpec{
 			ServiceName: failed.ServiceName, ApplicationName: app, DeploymentID: previous.ID,
-			Resources: failed.Resources, ExtraEnv: failed.ExtraEnv, SecretEnvKeys: failed.SecretEnvKeys,
+			Resources: failed.Resources, ExtraEnv: failed.ExtraEnv, WithheldEnv: failed.WithheldEnv, SecretEnvKeys: failed.SecretEnvKeys,
 		}, e.resumeTimeout(ctx, failed.ServiceName))
 	} else {
 		restored := e.restoredSpec(ctx, tier, failed, plan)
@@ -235,6 +236,11 @@ func tagOfRow(r store.PdDeployment) string {
 func (e *Engine) restoredSpec(ctx context.Context, tier store.PdEnvironment, failed swarm.ServiceSpec, plan resolverRestore) swarm.ServiceSpec {
 	previous := *plan.previous
 	restored := failed
+	// What the failed release retires may be read by the previous one, so that one's own file decides.
+	stored := map[string]string{}
+	maps.Copy(stored, failed.ExtraEnv)
+	maps.Copy(stored, failed.WithheldEnv)
+	restored.ExtraEnv, restored.WithheldEnv = stored, nil
 	imageName := imageNameOf(failed.ImageRef)
 	if s := plan.declared; s != nil {
 		restored = declaredSpec(failed.ApplicationName, failed.ServiceName, tier, *s)
@@ -242,7 +248,8 @@ func (e *Engine) restoredSpec(ctx context.Context, tier store.PdEnvironment, fai
 			imageName = failed.ApplicationName
 		}
 		restored.Variant = failed.Variant
-		restored.ExtraEnv, restored.SecretEnvKeys = failed.ExtraEnv, failed.SecretEnvKeys
+		restored.ExtraEnv, restored.WithheldEnv = withholdRetired(stored, s.RetiredSettings)
+		restored.SecretEnvKeys = failed.SecretEnvKeys
 		restored.TrustAnchorsPEM, restored.TrustAnchorsDigest = failed.TrustAnchorsPEM, failed.TrustAnchorsDigest
 		restored.PublicClaimTableJSON, restored.PublicClaimDigest = failed.PublicClaimTableJSON, failed.PublicClaimDigest
 		restored.Resources = failed.Resources

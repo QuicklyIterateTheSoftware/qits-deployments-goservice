@@ -43,7 +43,7 @@ func TestTheStagedEnvironmentStatesTheReleasesRepository(t *testing.T) {
 	h.spec("1.0.0", "")
 	row := h.seedDeployment(depSeed{app: "qits-x", status: "ACTIVE", version: "1.0.0", container: "dev-qits-x"})
 	h.seedRequest(reqSeed{app: "qits-x", version: "1.0.0", repo: "repo-qits-x", settled: true, depID: row.ID})
-	staged, err := h.e.StagedEnvironment(h.ctx, "qits-x", h.env, &row)
+	staged, _, err := h.e.StagedEnvironment(h.ctx, "qits-x", h.env, &row)
 	if err != nil {
 		t.Fatal(err)
 	}

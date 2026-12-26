@@ -141,6 +141,11 @@ UPDATE pd_deployment
 SET detail = $2
 WHERE id = $1;
 
+-- name: AppendDeploymentDetail :exec
+UPDATE pd_deployment
+SET detail = CASE WHEN COALESCE(detail, '') = '' THEN @line::text ELSE detail || E'\n' || @line::text END
+WHERE id = @id;
+
 -- name: InsertDeploymentRequest :one
 INSERT INTO pd_deployment_request (
     id, causation_id, application_name, version, environment_id,
