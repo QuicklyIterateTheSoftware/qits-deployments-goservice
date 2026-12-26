@@ -115,6 +115,89 @@
         "references": {
           "qits-call": {
             "app": "qits-idp-service",
+            "operationId": "replaceServiceClientProject"
+          },
+          "qits-trigger": {
+            "app": "qits-deployments-goservice",
+            "kind": "schedule",
+            "schedule": "deploy.Engine.settleStatements"
+          }
+        }
+      },
+      "description": "deploy.Engine.settleStatements: replaceServiceClientProject",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "a database service client",
+          "params": {
+            "authorization": "Basic dGVzdC1icm9hZDp0ZXN0LWJyb2FkLXNlY3JldA==",
+            "callerClientId": "test-broad",
+            "clientId": "contract-00000001"
+          }
+        }
+      ],
+      "request": {
+        "body": {
+          "content": {
+            "project": "contract"
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "generators": {
+          "header": {
+            "Authorization": {
+              "expression": "${authorization}",
+              "type": "ProviderState"
+            }
+          },
+          "path": {
+            "expression": "/idp/api/service-clients/${clientId}/service-project",
+            "type": "ProviderState"
+          }
+        },
+        "headers": {
+          "Authorization": [
+            "Basic dGVzdC1icm9hZDp0ZXN0LWJyb2FkLXNlY3JldA=="
+          ],
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "header": {
+            "Authorization": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "path": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "type"
+              }
+            ]
+          }
+        },
+        "method": "PUT",
+        "path": "/idp/api/service-clients/contract-00000001/service-project"
+      },
+      "response": {
+        "status": 200
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    },
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "qits-idp-service",
             "operationId": "replaceServiceClientPublicEndpoints"
           },
           "qits-trigger": {

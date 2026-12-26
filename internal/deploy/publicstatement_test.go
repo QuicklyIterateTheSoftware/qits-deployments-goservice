@@ -26,6 +26,9 @@ type statedIdp struct {
 	lists   int
 	old     bool // without the route
 	refuses int  // the status of every PUT, 0 for none
+	// projects is what each client names, named the client ids it was put for.
+	projects map[string]string
+	named    []string
 }
 
 func (f *statedIdp) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -36,6 +39,9 @@ func (f *statedIdp) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		out := map[string]any{"clientId": id, "source": "database"}
 		if g := f.clients[id]; !g.Empty() {
 			out["publicEndpoints"] = g
+		}
+		if p := f.projects[id]; p != "" {
+			out["serviceProject"] = p
 		}
 		return out
 	}
@@ -53,7 +59,7 @@ func (f *statedIdp) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			out = append(out, view(id))
 		}
 		jsonReply(http.StatusOK, out)(w, r)
-	case !known || sub == "public-endpoints" && f.old:
+	case !known || sub != "" && f.old:
 		http.NotFound(w, r)
 	case r.Method == http.MethodGet:
 		jsonReply(http.StatusOK, view(id))(w, r)
@@ -62,6 +68,14 @@ func (f *statedIdp) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	case r.Method == http.MethodPut && f.refuses != 0:
 		w.WriteHeader(f.refuses)
+	case r.Method == http.MethodPut && sub == "service-project":
+		var body struct{ Project string }
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Project == "" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		f.named, f.projects[id] = append(f.named, id), body.Project
+		jsonReply(http.StatusOK, view(id))(w, r)
 	case r.Method == http.MethodPut:
 		var g publicgrant.Grant
 		if err := json.NewDecoder(r.Body).Decode(&g); err != nil || g.Validate("wohlben.eu") != nil {
@@ -107,7 +121,7 @@ type statedHarness struct {
 }
 
 func newStatedHarness(t *testing.T) *statedHarness {
-	h := &statedHarness{harness: newIngressHarness(t), idp: &statedIdp{clients: map[string]publicgrant.Grant{}}, logs: &syncBuffer{}}
+	h := &statedHarness{harness: newIngressHarness(t), idp: &statedIdp{clients: map[string]publicgrant.Grant{}, projects: map[string]string{}}, logs: &syncBuffer{}}
 	srv := newPeerServer(t)
 	srv.handle(h.idp.ServeHTTP)
 	h.e.Resources.Idp = &peers.IdpServiceClient{BaseURL: srv.URL + "/idp/api/service-clients", ClientID: "qits-deployments", ClientSecret: "s",
@@ -391,4 +405,74 @@ func TestAPreviewStatesNothing(t *testing.T) {
 	if len(h.idp.puts) != puts {
 		t.Fatal("a preview wrote a statement")
 	}
+}
+
+// --- qits-5401 -----------------------------------------------------------------------------------
+
+func (h *statedHarness) wantsProject(app, want string) {
+	h.t.Helper()
+	h.idp.mu.Lock()
+	defer h.idp.mu.Unlock()
+	if got := h.idp.projects["dev-"+app]; got != want {
+		h.t.Fatalf("%s names the project %q, want %q", app, got, want)
+	}
+}
+
+func TestTheCredentialOfAServiceNamesItsProject(t *testing.T) {
+	h := newStatedHarness(t)
+	during := ""
+	h.docker.SetScript(func(args []string) (swarm.CmdResult, bool) {
+		if len(args) > 1 && args[0] == "service" && args[1] == "create" && argAfter(args, "--name") == "dev-one" {
+			h.idp.set(func(f *statedIdp) { during = f.projects["dev-one"] })
+		}
+		return swarm.CmdResult{}, false
+	})
+	h.one("1.0.0", "") // it publishes nothing
+	h.status("one", "ACTIVE")
+	h.wantsProject("one", "proj-1")
+	if during != "proj-1" {
+		t.Fatalf("the new process started with the project %q", during)
+	}
+
+	// Without a difference nothing is written, and what was lost is, without a deployment.
+	named := len(h.idp.named)
+	h.observes()
+	if len(h.idp.named) != named {
+		t.Fatalf("written again: %v", h.idp.named)
+	}
+	h.idp.set(func(f *statedIdp) {
+		f.clients["dev-stranger"] = publicgrant.Grant{}
+		delete(f.projects, "dev-one")
+	})
+	lists := h.idp.lists
+	h.observes()
+	h.wantsProject("one", "proj-1")
+	h.wantsProject("stranger", "") // no resource of the deployer
+	if h.idp.lists != lists+1 {
+		t.Fatalf("%d lists", h.idp.lists-lists)
+	}
+}
+
+func TestAProjectThatCannotBeStatedStopsNothing(t *testing.T) {
+	h := newStatedHarness(t)
+	h.idp.set(func(f *statedIdp) { f.refuses = http.StatusForbidden })
+	h.one("1.0.0", "")
+	h.status("one", "ACTIVE")
+	h.wantsProject("one", "")
+	h.idp.set(func(f *statedIdp) { f.refuses, f.old = 0, true })
+	h.one("1.0.1", "")
+	h.status("one", "ACTIVE")
+	h.idp.set(func(f *statedIdp) { f.old = false })
+	h.observes()
+	h.wantsProject("one", "proj-1")
+}
+
+// The project does not depend on the public endpoints, nor on their domain.
+func TestTheProjectIsStatedWithoutPublicEndpoints(t *testing.T) {
+	h := newStatedHarness(t)
+	h.one("1.0.0", "")
+	h.idp.set(func(f *statedIdp) { delete(f.projects, "dev-one") })
+	h.e.Endpoints = nil
+	h.e.settleStatements(h.ctx)
+	h.wantsProject("one", "proj-1")
 }

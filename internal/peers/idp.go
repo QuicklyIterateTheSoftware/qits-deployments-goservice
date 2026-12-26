@@ -209,7 +209,28 @@ func (c *IdpServiceClient) PutPublicEndpoints(ctx context.Context, clientID stri
 	if err != nil {
 		return err
 	}
-	status, _, err := c.doWithRetry(ctx, http.MethodPut, "/"+url.PathEscape(clientID)+"/public-endpoints", body)
+	return c.state(ctx, clientID, "public-endpoints", body, ErrNoPublicEndpoints)
+}
+
+// ErrNoServiceProject: qits-idp has the client, but not yet the route that takes its project.
+var ErrNoServiceProject = errors.New("qits-idp is too old to state the project of a service")
+
+// PutServiceProject calls PUT /idp/api/service-clients/{clientId}/service-project: from then on the
+// client's bearer names project, a slug, as the one its service belongs to (qits-5401).
+func (c *IdpServiceClient) PutServiceProject(ctx context.Context, clientID, project string) error {
+	if !validClientID.MatchString(clientID) {
+		return fmt.Errorf("invalid idp clientId %q", clientID)
+	}
+	body, err := json.Marshal(map[string]string{"project": project})
+	if err != nil {
+		return err
+	}
+	return c.state(ctx, clientID, "service-project", body, ErrNoServiceProject)
+}
+
+// state puts what is stated of a client; tooOld is the answer of an idp that has the client, not the route.
+func (c *IdpServiceClient) state(ctx context.Context, clientID, route string, body []byte, tooOld error) error {
+	status, _, err := c.doWithRetry(ctx, http.MethodPut, "/"+url.PathEscape(clientID)+"/"+route, body)
 	if err != nil {
 		return err
 	}
@@ -223,16 +244,22 @@ func (c *IdpServiceClient) PutPublicEndpoints(ctx context.Context, clientID stri
 			return err
 		}
 		if exists {
-			return ErrNoPublicEndpoints
+			return tooOld
 		}
 		return fmt.Errorf("qits-idp has no service client %s", clientID)
 	}
-	return fmt.Errorf("qits-idp public endpoints of service client %s answered %d", clientID, status)
+	return fmt.Errorf("qits-idp %s of service client %s answered %d", strings.ReplaceAll(route, "-", " "), clientID, status)
 }
 
-// PublicEndpoints calls GET /idp/api/service-clients: what each client's bearer states that it may
-// publish, by client id. One that states nothing, or whose idp cannot say, has an empty grant.
-func (c *IdpServiceClient) PublicEndpoints(ctx context.Context) (map[string]publicgrant.Grant, error) {
+// Statement is what a client's bearer states of its service. What it does not state, or what the idp
+// cannot say, is empty.
+type Statement struct {
+	PublicEndpoints publicgrant.Grant
+	Project         string
+}
+
+// Statements calls GET /idp/api/service-clients: what each client's bearer states, by client id.
+func (c *IdpServiceClient) Statements(ctx context.Context) (map[string]Statement, error) {
 	status, body, err := c.doWithRetry(ctx, http.MethodGet, "", nil)
 	if err != nil {
 		return nil, err
@@ -243,16 +270,18 @@ func (c *IdpServiceClient) PublicEndpoints(ctx context.Context) (map[string]publ
 	var views []struct {
 		ClientID        string             `json:"clientId"`
 		PublicEndpoints *publicgrant.Grant `json:"publicEndpoints"`
+		ServiceProject  string             `json:"serviceProject"`
 	}
 	if err := json.Unmarshal(body, &views); err != nil {
 		return nil, err
 	}
-	out := make(map[string]publicgrant.Grant, len(views))
+	out := make(map[string]Statement, len(views))
 	for _, v := range views {
-		out[v.ClientID] = publicgrant.Grant{}
+		s := Statement{Project: v.ServiceProject}
 		if v.PublicEndpoints != nil {
-			out[v.ClientID] = *v.PublicEndpoints
+			s.PublicEndpoints = *v.PublicEndpoints
 		}
+		out[v.ClientID] = s
 	}
 	return out, nil
 }

@@ -390,17 +390,39 @@ func TestIdpWithoutTheRouteIsToldFromAMissingClient(t *testing.T) {
 }
 
 func TestIdpListsWhatIsStated(t *testing.T) {
-	idp := newStub(t, reply(http.StatusOK, `[{"clientId":"a","source":"database"},{"clientId":"b","publicEndpoints":null},`+
+	idp := newStub(t, reply(http.StatusOK, `[{"clientId":"a","source":"database"},{"clientId":"b","publicEndpoints":null,"serviceProject":"nodes"},`+
 		`{"clientId":"c","publicEndpoints":{"host":"h","issuer":true,"paths":[{"path":"/join","access":"key","cookies":["s"]}],"later":1}}]`))
-	got, err := idpClient(idp.URL()).PublicEndpoints(context.Background())
-	if err != nil || len(got) != 3 || !got["a"].Empty() || !got["b"].Empty() ||
-		!got["c"].Equal(publicgrant.Grant{Host: "h", Issuer: true, Paths: []publicgrant.Path{{Path: "/join", Access: "key", Cookies: []string{"s"}}}}) {
+	got, err := idpClient(idp.URL()).Statements(context.Background())
+	if err != nil || len(got) != 3 || !got["a"].PublicEndpoints.Empty() || got["a"].Project != "" || !got["b"].PublicEndpoints.Empty() || got["b"].Project != "nodes" ||
+		!got["c"].PublicEndpoints.Equal(publicgrant.Grant{Host: "h", Issuer: true, Paths: []publicgrant.Path{{Path: "/join", Access: "key", Cookies: []string{"s"}}}}) {
 		t.Fatalf("%+v %v", got, err)
 	}
 	if req := idp.only(t); req.Method != http.MethodGet || req.RawPath != "/idp/api/service-clients" {
 		t.Fatalf("request = %+v", req)
 	}
 	idp = newStub(t, reply(http.StatusForbidden, ""))
-	_, err = idpClient(idp.URL()).PublicEndpoints(context.Background())
+	_, err = idpClient(idp.URL()).Statements(context.Background())
 	requireErrContains(t, err, "403")
+}
+
+// --- qits-5401 -----------------------------------------------------------------------------------
+
+func TestIdpPutsTheProjectOfAService(t *testing.T) {
+	ctx := context.Background()
+	idp := newStub(t, reply(http.StatusOK, `{}`))
+	if err := idpClient(idp.URL()).PutServiceProject(ctx, clientID, "nodes"); err != nil {
+		t.Fatal(err)
+	}
+	if req := idp.only(t); req.Method != http.MethodPut || req.RawPath != "/idp/api/service-clients/"+clientID+"/service-project" || req.Body != `{"project":"nodes"}` {
+		t.Fatalf("request = %+v", req)
+	}
+	idp = newStub(t, statuses([2]any{http.StatusNotFound, ""}, [2]any{http.StatusOK, `{"source":"database"}`}))
+	if err := idpClient(idp.URL()).PutServiceProject(ctx, clientID, "nodes"); !errors.Is(err, ErrNoServiceProject) {
+		t.Fatalf("an old idp: %v", err)
+	}
+	idp = newStub(t, reply(http.StatusForbidden, ""))
+	requireErrContains(t, idpClient(idp.URL()).PutServiceProject(ctx, clientID, "nodes"), "service project", "403", clientID)
+	if err := idpClient(idp.URL()).PutServiceProject(ctx, "No Client", "nodes"); err == nil {
+		t.Fatal("an invalid client id was sent")
+	}
 }

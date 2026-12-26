@@ -118,6 +118,13 @@ deploys the application again and ends the retirement. qits-release says which i
 the release request): while it does not answer or does not say, the release waits; if it does not know
 the request, the deployment is held for a person, as in "Manual deployment".
 
+## The project in a service's credential
+
+The deployer states at qits-idp which project each service belongs to (qits-5401), so the service's
+own bearer has the claim `service_project`, by which others may decide. It does so before a new
+process starts, and with each observation for every service that names another project or none. It
+stops no deployment: what could not be written is tried again.
+
 ## Public endpoints
 
 The paths and ports a release declares are public with its deployment, without another answer:

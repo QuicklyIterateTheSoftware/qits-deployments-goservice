@@ -69,6 +69,24 @@ func serviceClientsPact(t *testing.T) contracts.ConsumerPact {
 		contracts.GoldenRow{
 			Trigger:        settling,
 			State:          "a database service client",
+			OperationID:    "replaceServiceClientProject",
+			Client:         "internal/peers.IdpServiceClient.doWithRetry",
+			RequestHeaders: basic,
+			Call: func(ctx context.Context, base string, op contracts.Operation) error {
+				var body struct{ Project string }
+				if err := json.Unmarshal(op.Body, &body); err != nil {
+					return err
+				}
+				c, err := client(base, op)
+				if err != nil {
+					return err
+				}
+				return c.PutServiceProject(ctx, op.Params["clientId"], body.Project)
+			},
+		},
+		contracts.GoldenRow{
+			Trigger:        settling,
+			State:          "a database service client",
 			OperationID:    "listServiceClients",
 			Client:         "internal/peers.IdpServiceClient.doWithRetry",
 			RequestHeaders: basic,
@@ -78,7 +96,7 @@ func serviceClientsPact(t *testing.T) contracts.ConsumerPact {
 				if err != nil {
 					return err
 				}
-				got, err := c.PublicEndpoints(ctx)
+				got, err := c.Statements(ctx)
 				if _, ok := got[op.Params["clientId"]]; err == nil && !ok {
 					err = fmt.Errorf("the clients read %+v", got)
 				}

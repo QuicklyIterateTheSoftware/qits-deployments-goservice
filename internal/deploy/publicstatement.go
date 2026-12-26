@@ -3,6 +3,8 @@ package deploy
 // qits-5263: the deployer states at qits-idp, on the client of each service, what the service may
 // publish at the public ingress. The idp puts it into the service's bearer, and the CA into its
 // certificate, by which alone the ingress admits it.
+//
+// qits-5401: it also states the project that the service belongs to, by which other services decide.
 
 import (
 	"context"
@@ -12,6 +14,7 @@ import (
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/endpoints"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/projects"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/resources"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 	"qits.wohlben.eu/qits-integrations-golib/publicgrant"
@@ -36,17 +39,9 @@ func (e *Engine) statementOf(ctx context.Context, tier store.PdEnvironment, d en
 	if !tier.Designated || !e.states() {
 		return publicStatement{}, nil
 	}
-	rows, err := store.New(e.Pool).ListResourcesForAppAndEnv(ctx, store.ListResourcesForAppAndEnvParams{
-		ApplicationName: d.Application, EnvironmentName: &tier.Name,
-	})
-	if err != nil {
+	clientID, err := e.idpClientOf(ctx, tier, d.Application)
+	if err != nil || clientID == "" {
 		return publicStatement{}, err
-	}
-	i := slices.IndexFunc(rows, func(r store.PdResource) bool {
-		return r.ResourceType == resources.TypeIdpClient && deref(r.ClientID) != ""
-	})
-	if i < 0 {
-		return publicStatement{}, nil
 	}
 	running, next, known, err := e.Endpoints.Stating(ctx, d)
 	if err != nil || !known {
@@ -58,7 +53,39 @@ func (e *Engine) statementOf(ctx context.Context, tier store.PdEnvironment, d en
 			"application", d.Application, "version", d.Version, "error", err)
 		during = next
 	}
-	return publicStatement{clientID: *rows[i].ClientID, during: during, changes: !running.Equal(next)}, nil
+	return publicStatement{clientID: clientID, during: during, changes: !running.Equal(next)}, nil
+}
+
+// idpClientOf is the client id of an application's service at qits-idp, "" when it has none.
+func (e *Engine) idpClientOf(ctx context.Context, tier store.PdEnvironment, app string) (string, error) {
+	rows, err := store.New(e.Pool).ListResourcesForAppAndEnv(ctx, store.ListResourcesForAppAndEnvParams{
+		ApplicationName: app, EnvironmentName: &tier.Name,
+	})
+	if err != nil {
+		return "", err
+	}
+	i := slices.IndexFunc(rows, func(r store.PdResource) bool {
+		return r.ResourceType == resources.TypeIdpClient && deref(r.ClientID) != ""
+	})
+	if i < 0 {
+		return "", nil
+	}
+	return *rows[i].ClientID, nil
+}
+
+// stateProject has the credential of a new process name its project from its first token on. It stops
+// no deployment: a service that decides by the claim refuses without it, and settleStatements repairs it.
+func (e *Engine) stateProject(ctx context.Context, tier store.PdEnvironment, app, project string) {
+	if e.Resources == nil || e.Resources.Idp == nil || project == "" {
+		return
+	}
+	clientID, err := e.idpClientOf(ctx, tier, app)
+	if err == nil && clientID != "" {
+		err = e.Resources.Idp.PutServiceProject(ctx, clientID, project)
+	}
+	if err != nil {
+		e.log().Warn("the project of a service is not stated at qits-idp yet", "application", app, "project", project, "error", err)
+	}
 }
 
 // bothOf is what running and next state together. The certificate that the new process gets with it
@@ -94,27 +121,24 @@ func (e *Engine) state(ctx context.Context, app string, s publicStatement) error
 	return err
 }
 
-// settleStatements makes the client of every service state what its deployed release may publish. It
-// follows Endpoints.Reconcile, and also repairs what a failed deployment or a lost write has left.
+// settleStatements makes the client of every service state its project and what its deployed release may
+// publish. It follows Endpoints.Reconcile, and also repairs what a failed deployment or a lost write has
+// left.
 func (e *Engine) settleStatements(ctx context.Context) {
-	if !e.states() || stopping(ctx) {
+	if e.Resources == nil || e.Resources.Idp == nil || stopping(ctx) {
 		return
 	}
 	fault := ""
-	if err := e.stateDeployed(ctx); err != nil && !stopping(ctx) {
+	if err := e.stateAll(ctx); err != nil && !stopping(ctx) {
 		fault = err.Error()
 	}
 	if fault != "" && fault != e.statementFault { // else it is said already
-		e.log().Warn("what the services may publish is not all stated at qits-idp; it is tried again", "error", fault)
+		e.log().Warn("what the services belong to and may publish is not all stated at qits-idp; it is tried again", "error", fault)
 	}
 	e.statementFault = fault
 }
 
-func (e *Engine) stateDeployed(ctx context.Context) error {
-	deployed := e.Endpoints.Statements()
-	if deployed == nil {
-		return nil // Reconcile has said why
-	}
+func (e *Engine) stateAll(ctx context.Context) error {
 	q := store.New(e.Pool)
 	envs, err := q.ListEnvironments(ctx)
 	if err != nil {
@@ -124,7 +148,54 @@ func (e *Engine) stateDeployed(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	unsettled, err := q.ListInFlightDeployments(ctx)
+	stated, err := e.Resources.Idp.Statements(ctx)
+	if err != nil {
+		return err
+	}
+	projects := e.stateProjects(ctx, envs, clients, stated)
+	if !e.states() {
+		return projects
+	}
+	return errors.Join(projects, e.stateDeployed(ctx, envs, clients, stated))
+}
+
+// stateProjects states the project of every client's service, in every environment. One whose project is
+// not known keeps what it states.
+func (e *Engine) stateProjects(ctx context.Context, envs []store.PdEnvironment, clients []store.ListIdpClientClaimsRow, stated map[string]peers.Statement) error {
+	of, err := e.ProjectDirectory.OfPlaces(ctx)
+	if err != nil {
+		return err
+	}
+	var faults []error
+	for _, c := range clients {
+		i := slices.IndexFunc(envs, func(env store.PdEnvironment) bool { return env.Name == deref(c.EnvironmentName) })
+		if i < 0 {
+			continue
+		}
+		want := of[projects.Place{EnvironmentID: envs[i].ID, Application: c.ApplicationName}]
+		has, exists := stated[deref(c.ClientID)]
+		if want == "" || !exists || has.Project == want {
+			continue
+		}
+		err := e.Resources.Idp.PutServiceProject(ctx, *c.ClientID, want)
+		if errors.Is(err, peers.ErrNoServiceProject) {
+			return err // so it is for every other one
+		}
+		if err != nil {
+			faults = append(faults, fmt.Errorf("%s: %w", c.ApplicationName, err))
+			continue
+		}
+		e.log().Info("a service's credential names its project", "application", c.ApplicationName, "project", want)
+	}
+	return errors.Join(faults...)
+}
+
+func (e *Engine) stateDeployed(ctx context.Context, envs []store.PdEnvironment, clients []store.ListIdpClientClaimsRow, stated map[string]peers.Statement) error {
+	deployed := e.Endpoints.Statements()
+	if deployed == nil {
+		return nil // Reconcile has said why
+	}
+	unsettled, err := store.New(e.Pool).ListInFlightDeployments(ctx)
 	if err != nil {
 		return err
 	}
@@ -136,10 +207,6 @@ func (e *Engine) stateDeployed(ctx context.Context) error {
 			starting[endpoints.Place{EnvironmentID: deref(d.EnvironmentID), Application: d.ApplicationName}] = true
 		}
 	}
-	stated, err := e.Resources.Idp.PublicEndpoints(ctx)
-	if err != nil {
-		return err
-	}
 	var faults []error
 	for _, c := range clients {
 		i := slices.IndexFunc(envs, func(env store.PdEnvironment) bool { return env.Designated && env.Name == deref(c.EnvironmentName) })
@@ -148,7 +215,8 @@ func (e *Engine) stateDeployed(ctx context.Context) error {
 		}
 		at := endpoints.Place{EnvironmentID: envs[i].ID, Application: c.ApplicationName}
 		want, known := deployed.Of(at)
-		has, exists := stated[deref(c.ClientID)]
+		client, exists := stated[deref(c.ClientID)]
+		has := client.PublicEndpoints
 		if !known || !exists || starting[at] || has.Equal(want) || has.Empty() && want.Empty() {
 			continue
 		}

@@ -1215,6 +1215,7 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 			fail("FAILED", "[what the service may publish could not be stated at qits-idp: "+err.Error()+"; nothing was changed]")
 			return
 		}
+		e.stateProject(ctx, tier, appName, project.Slug)
 		// A failed one states the running release alone again. One that is left to the next process keeps
 		// what both may publish.
 		defer func() {
