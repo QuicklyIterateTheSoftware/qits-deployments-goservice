@@ -21,12 +21,20 @@ LIMIT 1;
 -- The project of each application in each environment, by id or slug as it was stored: the one its
 -- newest accepted request names, a refused or failed one left out.
 SELECT DISTINCT ON (r.application_name, r.environment_id)
-       r.application_name, r.environment_id, r.project_id
+       r.application_name, r.environment_id, r.project_id, r.repo_id, r.repo_name
 FROM pd_deployment_request r
 JOIN pd_deployment d ON d.id = r.deployment_id
 WHERE r.project_id IS NOT NULL
   AND d.status IN ('ACTIVE', 'SUPERSEDED', 'SCALED_TO_ZERO', 'DECOMMISSIONED', 'GONE')
 ORDER BY r.application_name, r.environment_id, r.seq DESC;
+
+-- name: ReleasedBy :one
+-- The repository and the project that the request of a deployment names.
+SELECT project_id, repo_id, repo_name
+FROM pd_deployment_request
+WHERE deployment_id = $1
+ORDER BY seq DESC
+LIMIT 1;
 
 -- name: ProjectOfApplication :one
 -- One row of ListApplicationProjects.

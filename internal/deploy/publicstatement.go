@@ -14,7 +14,6 @@ import (
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/endpoints"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/projects"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/resources"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 	"qits.wohlben.eu/qits-integrations-golib/publicgrant"
@@ -73,19 +72,64 @@ func (e *Engine) idpClientOf(ctx context.Context, tier store.PdEnvironment, app 
 	return *rows[i].ClientID, nil
 }
 
-// stateProject has the credential of a new process name its project from its first token on. It stops
-// no deployment: a service that decides by the claim refuses without it, and settleStatements repairs it.
-func (e *Engine) stateProject(ctx context.Context, tier store.PdEnvironment, app, project string) {
+// stateProject has the credential of a new process name its project from its first token on. What
+// cannot be stated stops no deployment, as a service that decides by the claim refuses without it, and
+// settleStatements repairs it. Only a credential that names another project does: the new process
+// would act as one of that.
+func (e *Engine) stateProject(ctx context.Context, tier store.PdEnvironment, app, depID, project string) error {
 	if e.Resources == nil || e.Resources.Idp == nil || project == "" {
-		return
+		return nil
 	}
 	clientID, err := e.idpClientOf(ctx, tier, app)
-	if err == nil && clientID != "" {
-		err = e.Resources.Idp.PutServiceProject(ctx, clientID, project)
+	if err == nil && clientID == "" {
+		return nil
 	}
-	if err != nil {
-		e.log().Warn("the project of a service is not stated at qits-idp yet", "application", app, "project", project, "error", err)
+	if err == nil {
+		var by store.ReleasedByRow
+		if by, err = store.New(e.Pool).ReleasedBy(ctx, &depID); err == nil {
+			var slug string
+			if slug, err = e.confirmedProject(ctx, map[string]map[string]string{}, by.ProjectID, by.RepoID, by.RepoName); err == nil {
+				if err = e.Resources.Idp.PutServiceProject(ctx, clientID, slug); err == nil {
+					return nil
+				}
+			}
+		}
 	}
+	if clientID != "" {
+		if stated, readErr := e.Resources.Idp.Statements(ctx); readErr == nil {
+			if has := stated[clientID].Project; has != "" && has != project {
+				return fmt.Errorf("the credential of the service names the project %s, and that it belongs to %s could not be stated at qits-idp: %w", has, project, err)
+			}
+		}
+	}
+	e.log().Warn("the project of a service is not stated at qits-idp yet", "application", app, "project", project, "error", err)
+	return nil
+}
+
+// confirmedProject is the slug of the project that a release names, when qits-projects knows it and the
+// git host has the repository in it. The release and the project events are not enough: every service
+// can send both, and so name another project than its own. read holds what the git host answered.
+func (e *Engine) confirmedProject(ctx context.Context, read map[string]map[string]string, project, repoID, repoName *string) (string, error) {
+	if e.GitHost == nil || deref(project) == "" || deref(repoID) == "" {
+		return "", errors.New("its release does not say which repository of which project it is of")
+	}
+	slug := e.ProjectSlugs.SlugOf(ctx, *project)
+	if slug == "" {
+		return "", fmt.Errorf("qits-projects does not say which project %s is", *project)
+	}
+	names, ok := read[slug]
+	if !ok {
+		var err error
+		if names, err = e.GitHost.RepositoryNames(ctx, slug); err != nil {
+			return "", fmt.Errorf("the repositories of %s could not be read: %w", slug, err)
+		}
+		read[slug] = names
+	}
+	name, in := names[*repoID]
+	if !in || deref(repoName) != "" && name != *repoName {
+		return "", fmt.Errorf("the git host has no repository %s named %q in the project %s", *repoID, deref(repoName), slug)
+	}
+	return slug, nil
 }
 
 // bothOf is what running and next state together. The certificate that the new process gets with it
@@ -160,24 +204,36 @@ func (e *Engine) stateAll(ctx context.Context) error {
 }
 
 // stateProjects states the project of every client's service, in every environment. One whose project is
-// not known keeps what it states.
+// not confirmed keeps what it states.
 func (e *Engine) stateProjects(ctx context.Context, envs []store.PdEnvironment, clients []store.ListIdpClientClaimsRow, stated map[string]peers.Statement) error {
-	of, err := e.ProjectDirectory.OfPlaces(ctx)
+	rows, err := store.New(e.Pool).ListApplicationProjects(ctx)
 	if err != nil {
 		return err
 	}
+	read := map[string]map[string]string{}
 	var faults []error
 	for _, c := range clients {
 		i := slices.IndexFunc(envs, func(env store.PdEnvironment) bool { return env.Name == deref(c.EnvironmentName) })
 		if i < 0 {
 			continue
 		}
-		want := of[projects.Place{EnvironmentID: envs[i].ID, Application: c.ApplicationName}]
+		r := slices.IndexFunc(rows, func(r store.ListApplicationProjectsRow) bool {
+			return r.ApplicationName == c.ApplicationName && deref(r.EnvironmentID) == envs[i].ID
+		})
 		has, exists := stated[deref(c.ClientID)]
-		if want == "" || !exists || has.Project == want {
+		if r < 0 || !exists {
 			continue
 		}
-		err := e.Resources.Idp.PutServiceProject(ctx, *c.ClientID, want)
+		if has.Project != "" {
+			// Nothing to do, or qits-projects does not say, and what is stated stays.
+			if slug := e.ProjectSlugs.SlugOf(ctx, deref(rows[r].ProjectID)); slug == "" || slug == has.Project {
+				continue
+			}
+		}
+		want, err := e.confirmedProject(ctx, read, rows[r].ProjectID, rows[r].RepoID, rows[r].RepoName)
+		if err == nil {
+			err = e.Resources.Idp.PutServiceProject(ctx, *c.ClientID, want)
+		}
 		if errors.Is(err, peers.ErrNoServiceProject) {
 			return err // so it is for every other one
 		}

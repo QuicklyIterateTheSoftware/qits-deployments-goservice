@@ -234,7 +234,15 @@ func NewEngine(e *Engine) *Engine {
 	}
 	// The one client is shared with what records a release's other files.
 	if e.GitHost != nil && e.GitHost.SlugOf == nil {
-		e.GitHost.SlugOf = e.ProjectDirectory.SlugOf
+		// qits-projects first: an event, which any service can publish, must not say where a file is read (qits-5401).
+		e.GitHost.SlugOf = func(ctx context.Context, named string) string {
+			if store.IsUUID(named) {
+				if slug := e.ProjectSlugs.SlugOf(ctx, named); slug != "" {
+					return slug
+				}
+			}
+			return e.ProjectDirectory.SlugOf(ctx, named)
+		}
 	}
 	if e.HostClaims != nil && e.HostClaims.Projects == nil {
 		e.HostClaims.Projects = e.ProjectDirectory
@@ -1215,7 +1223,6 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 			fail("FAILED", "[what the service may publish could not be stated at qits-idp: "+err.Error()+"; nothing was changed]")
 			return
 		}
-		e.stateProject(ctx, tier, appName, project.Slug)
 		// A failed one states the running release alone again. One that is left to the next process keeps
 		// what both may publish.
 		defer func() {
@@ -1223,6 +1230,10 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 				e.settleStatements(ctx)
 			}
 		}()
+		if err := e.stateProject(ctx, tier, appName, depID, project.Slug); err != nil {
+			fail("FAILED", "["+err.Error()+"; no service was changed]")
+			return
+		}
 		if svcSpec.PlacementNetwork != "" {
 			_ = e.Driver.EnsureNetwork(ctx, topology.NetworkInfo{Name: svcSpec.PlacementNetwork, EnvironmentID: tier.ID})
 		}
@@ -1379,6 +1390,9 @@ func (e *Engine) specToDeploy(ctx context.Context, appName string, tier store.Pd
 	stored, secretKeys := e.settingsFor(ctx, appName, tier.Name)
 	for _, k := range []string{domain.EnvPublicEndpointTable, domain.EnvPublicEndpointHost, domain.EnvPublicEndpointPort} {
 		delete(stored, k) // refused as settings, but one may be from before
+	}
+	for _, k := range domain.IdpRegistrarKeys {
+		delete(stored, k)
 	}
 	svcSpec.ExtraEnv, svcSpec.WithheldEnv = withholdRetired(stored, s.RetiredSettings)
 	svcSpec.SecretEnvKeys = secretKeys

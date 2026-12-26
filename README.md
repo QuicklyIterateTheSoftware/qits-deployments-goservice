@@ -123,7 +123,13 @@ the request, the deployment is held for a person, as in "Manual deployment".
 The deployer states at qits-idp which project each service belongs to (qits-5401), so the service's
 own bearer has the claim `service_project`, by which others may decide. It does so before a new
 process starts, and with each observation for every service that names another project or none. It
-stops no deployment: what could not be written is tried again.
+stops no deployment: what could not be written is tried again. Only a credential that still names
+another project does, as the new process would act as one of that.
+
+The project that a release or an event names is not believed: every service can send both. It is stated
+only when qits-projects knows the project and the git host has the repository in it. For the same reason
+the settings of qits-idp that say who may state it, or manage service clients, are refused as settings
+here, and a stored one is ignored.
 
 ## Public endpoints
 

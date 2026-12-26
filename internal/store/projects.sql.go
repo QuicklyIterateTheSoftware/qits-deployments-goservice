@@ -35,7 +35,7 @@ func (q *Queries) FindProject(ctx context.Context, named string) (PdProject, err
 
 const listApplicationProjects = `-- name: ListApplicationProjects :many
 SELECT DISTINCT ON (r.application_name, r.environment_id)
-       r.application_name, r.environment_id, r.project_id
+       r.application_name, r.environment_id, r.project_id, r.repo_id, r.repo_name
 FROM pd_deployment_request r
 JOIN pd_deployment d ON d.id = r.deployment_id
 WHERE r.project_id IS NOT NULL
@@ -47,6 +47,8 @@ type ListApplicationProjectsRow struct {
 	ApplicationName string
 	EnvironmentID   *string
 	ProjectID       *string
+	RepoID          *string
+	RepoName        *string
 }
 
 // The project of each application in each environment, by id or slug as it was stored: the one its
@@ -60,7 +62,13 @@ func (q *Queries) ListApplicationProjects(ctx context.Context) ([]ListApplicatio
 	var items []ListApplicationProjectsRow
 	for rows.Next() {
 		var i ListApplicationProjectsRow
-		if err := rows.Scan(&i.ApplicationName, &i.EnvironmentID, &i.ProjectID); err != nil {
+		if err := rows.Scan(
+			&i.ApplicationName,
+			&i.EnvironmentID,
+			&i.ProjectID,
+			&i.RepoID,
+			&i.RepoName,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -126,6 +134,28 @@ func (q *Queries) ProjectOfApplication(ctx context.Context, arg ProjectOfApplica
 	var project_id *string
 	err := row.Scan(&project_id)
 	return project_id, err
+}
+
+const releasedBy = `-- name: ReleasedBy :one
+SELECT project_id, repo_id, repo_name
+FROM pd_deployment_request
+WHERE deployment_id = $1
+ORDER BY seq DESC
+LIMIT 1
+`
+
+type ReleasedByRow struct {
+	ProjectID *string
+	RepoID    *string
+	RepoName  *string
+}
+
+// The repository and the project that the request of a deployment names.
+func (q *Queries) ReleasedBy(ctx context.Context, deploymentID *string) (ReleasedByRow, error) {
+	row := q.db.QueryRow(ctx, releasedBy, deploymentID)
+	var i ReleasedByRow
+	err := row.Scan(&i.ProjectID, &i.RepoID, &i.RepoName)
+	return i, err
 }
 
 const upsertProject = `-- name: UpsertProject :execrows

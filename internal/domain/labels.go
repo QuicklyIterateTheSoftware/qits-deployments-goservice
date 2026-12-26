@@ -66,6 +66,15 @@ const (
 	EnvPublicEndpointPort  = "QITS_PUBLIC_ENDPOINT_PORT"
 )
 
+// IdpRegistrarKeys are the settings of qits-idp that name who may write what the credential of a service
+// states, and who may manage service clients. Everybody with qits:system may write a setting, so as one
+// each would let any service name itself (qits-5401).
+var IdpRegistrarKeys = []string{
+	"QITS_IDP_SERVICE_PROJECT_REGISTRARS",
+	"QITS_IDP_PUBLIC_ENDPOINT_REGISTRARS",
+	"QITS_IDP_SERVICE_CLIENT_MANAGERS",
+}
+
 // LabelledService is a running swarm service and its labels read from Docker.
 type LabelledService struct {
 	Service string

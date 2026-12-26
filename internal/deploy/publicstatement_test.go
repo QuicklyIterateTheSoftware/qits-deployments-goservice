@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
 	"qits.wohlben.eu/qits-integrations-golib/publicgrant"
@@ -113,11 +114,15 @@ func (f *statedIdp) set(change func(*statedIdp)) {
 	change(f)
 }
 
+// project1ID is the id of proj-1 at qits-projects.
+const project1ID = "0190a1b2-0000-7000-8000-000000000001"
+
 type statedHarness struct {
 	*harness
 	idp    *statedIdp
 	logs   *syncBuffer
-	during []string // what dev-one stated each time its service was created or updated
+	repos  map[string]map[string]string // the git host's repositories, name by id, of each project
+	during []string                     // what dev-one stated each time its service was created or updated
 }
 
 func newStatedHarness(t *testing.T) *statedHarness {
@@ -127,6 +132,32 @@ func newStatedHarness(t *testing.T) *statedHarness {
 	h.e.Resources.Idp = &peers.IdpServiceClient{BaseURL: srv.URL + "/idp/api/service-clients", ClientID: "qits-deployments", ClientSecret: "s",
 		Attempts: 1, Pause: time.Millisecond, Log: discardLog}
 	h.e.Log = slog.New(slog.NewTextHandler(h.logs, nil))
+	h.repos = map[string]map[string]string{"proj-1": {"repo-one": "one-service", "repo-two": "two-service"}, "qits": {"repo-core": "core-service"}}
+	files := h.git.Config.Handler
+	h.git.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		slug, ok := strings.CutPrefix(strings.TrimSuffix(r.URL.Path, "/repositories"), "/githost/api/projects/")
+		if !ok {
+			files.ServeHTTP(w, r)
+			return
+		}
+		list := []map[string]string{}
+		for id, name := range h.repos[slug] {
+			list = append(list, map[string]string{"id": id, "name": name})
+		}
+		jsonReply(http.StatusOK, map[string]any{"repositories": list})(w, r)
+	})
+	// qits-projects knows both by their slugs, and proj-1 by its id too.
+	h.projects.handle(func(w http.ResponseWriter, r *http.Request) {
+		slug := strings.TrimPrefix(r.URL.Path, "/projects/api/projects/")
+		if slug == project1ID {
+			slug = "proj-1"
+		}
+		if h.repos[slug] == nil {
+			jsonReply(http.StatusNotFound, map[string]string{"message": "no such project"})(w, r)
+			return
+		}
+		jsonReply(http.StatusOK, map[string]any{"project": map[string]string{"slug": slug}})(w, r)
+	})
 	h.docker.SetScript(func(args []string) (swarm.CmdResult, bool) {
 		if len(args) > 1 && args[0] == "service" && (args[1] == "create" && argAfter(args, "--name") == "dev-one" || args[1] == "update" && args[len(args)-1] == "dev-one") {
 			h.during = append(h.during, h.idp.of("dev-one"))
@@ -475,4 +506,65 @@ func TestTheProjectIsStatedWithoutPublicEndpoints(t *testing.T) {
 	h.e.Endpoints = nil
 	h.e.settleStatements(h.ctx)
 	h.wantsProject("one", "proj-1")
+}
+
+// Every service can announce a release and publish a project event. Neither makes it one of another project.
+func TestAServiceCannotNameAnotherProjectThanItsOwn(t *testing.T) {
+	t.Run("in its release", func(t *testing.T) {
+		h := newStatedHarness(t)
+		h.ships("one", "1.0.0", "qits", idpOnly, "")
+		h.status("one", "ACTIVE")
+		h.observes()
+		h.wantsProject("one", "")
+		if !strings.Contains(h.logs.String(), "the git host has no repository repo-one") {
+			t.Fatalf("not said: %s", h.logs.String())
+		}
+	})
+	t.Run("under the id of a repository of the other one", func(t *testing.T) {
+		h := newStatedHarness(t)
+		h.spec("1.0.0", "routes: /one\n"+idpOnly)
+		h.announce(rel{app: "one", version: "1.0.0", project: "qits", repo: "repo-core", repoName: "one-service"})
+		h.observes()
+		h.wantsProject("one", "")
+	})
+	t.Run("in a project event", func(t *testing.T) {
+		h := newStatedHarness(t)
+		h.seedProject(project1ID, "qits", false) // as a forged event says
+		h.ships("one", "1.0.0", project1ID, idpOnly, "")
+		h.observes()
+		h.wantsProject("one", "proj-1")
+	})
+}
+
+// A process never starts with the credential of another project.
+func TestACredentialOfAnotherProjectStopsTheDeployment(t *testing.T) {
+	h := newStatedHarness(t)
+	h.one("1.0.0", "")
+	h.idp.set(func(f *statedIdp) { f.projects["dev-one"], f.refuses = "nodes", http.StatusForbidden })
+	h.one("1.0.1", "")
+	h.status("one", "FAILED")
+	if d := h.deployments("one")[0]; !strings.Contains(deref(d.Detail), "names the project nodes") {
+		t.Fatalf("detail %s", deref(d.Detail))
+	}
+	h.idp.set(func(f *statedIdp) { f.refuses = 0 })
+	h.observes()
+	h.wantsProject("one", "proj-1")
+}
+
+func TestNoSettingSaysWhoMayStateAProject(t *testing.T) {
+	h := newStatedHarness(t)
+	for i, key := range domain.IdpRegistrarKeys {
+		if _, err := domain.RequireWritableSettingKey(key); err == nil {
+			t.Errorf("%s can be a setting", key)
+		}
+		if _, err := h.pool.Exec(h.ctx, `INSERT INTO pd_setting (id, application_name, environment_name, setting_key, value, secret, updated_at) VALUES ($1,'one','dev',$2,'dev-one',false,now())`, fmt.Sprint(i), key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.one("1.0.0", "")
+	for _, key := range domain.IdpRegistrarKeys {
+		if got := h.handed("dev-one", key); got != "" {
+			t.Errorf("a stored %s is handed to the service: %s", key, got)
+		}
+	}
 }
