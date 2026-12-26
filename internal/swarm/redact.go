@@ -99,6 +99,7 @@ func (d *Driver) redactor(ctx context.Context, s ServiceSpec) func(string) strin
 		}
 	}
 	named(s.ExtraEnv)
+	named(s.WithheldEnv)
 	if live, ok := d.InspectEnv(ctx, s.ServiceName); ok {
 		named(live)
 	}

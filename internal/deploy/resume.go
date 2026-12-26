@@ -314,7 +314,8 @@ func (e *Engine) repositoryOf(ctx context.Context, depID string) string {
 	return deref(req.RepoID)
 }
 
-// rowSpec is what the tables know of a row's service: its place, its settings and its claims.
+// rowSpec is what the tables know of a row's service: its place, its settings and its claims. The
+// settings are all that are stored, also what its version retires, which only its file says.
 func (e *Engine) rowSpec(ctx context.Context, r store.PdDeployment) adoptedRow {
 	a := adoptedRow{row: r}
 	q := store.New(e.Pool)
@@ -407,6 +408,7 @@ func (e *Engine) settleAdopted(ctx context.Context, a adoptedRow, conv swarm.Con
 			return
 		}
 		e.AnnounceAdopted(ctx, r, access, now)
+		e.deleteRetiredSettings(ctx, r.ID, r.ApplicationName, a.tier, nil)
 		// Accepted (qits-4310): Certs.AfterDeploy does not run here. Whether the replaced service
 		// held its own certificate was known only to the process that applied the update, so an
 		// adoption that leaves tls: own leaves the own set behind. It costs renewals and grants
@@ -441,7 +443,8 @@ func (e *Engine) restoreResolverOf(ctx context.Context, a adoptedRow) string {
 		failed = declaredSpec(a.row.ApplicationName, a.spec.ServiceName, a.tier, declared)
 		failed.DeploymentID, failed.CommitSha, failed.ImageRef = a.spec.DeploymentID, a.spec.CommitSha, a.spec.ImageRef
 		failed.RepositoryID = a.spec.RepositoryID
-		failed.ExtraEnv, failed.SecretEnvKeys, failed.Resources = a.spec.ExtraEnv, a.spec.SecretEnvKeys, a.spec.Resources
+		failed.ExtraEnv, failed.WithheldEnv = withholdRetired(a.spec.ExtraEnv, declared.RetiredSettings)
+		failed.SecretEnvKeys, failed.Resources = a.spec.SecretEnvKeys, a.spec.Resources
 		failed.TrustAnchorsPEM, failed.TrustAnchorsDigest = a.spec.TrustAnchorsPEM, a.spec.TrustAnchorsDigest
 		if e.Certs != nil && declared.TLS != "" {
 			project, err := e.projectOfRow(ctx, a.row)

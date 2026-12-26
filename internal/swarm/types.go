@@ -141,9 +141,12 @@ type ServiceSpec struct {
 	// ResourcesComplete states that Resources are every resource the deployment declares, so a
 	// live QITS_RESOURCE_* key no binding states is a leftover an update removes (qits-5000). A
 	// restore, whose bindings are read back and may be partial, leaves it false and keeps them.
-	ResourcesComplete    bool
-	ExtraEnv             map[string]string // from settings + inherited settings
-	SecretEnvKeys        []string          // the ExtraEnv keys whose setting is flagged secret
+	ResourcesComplete bool
+	ExtraEnv          map[string]string // from settings + inherited settings
+	// WithheldEnv are the stored settings the release retires. The service is not handed them; they are
+	// known here so that they are redacted, and so that a restored version that reads them gets them.
+	WithheldEnv          map[string]string
+	SecretEnvKeys        []string // the ExtraEnv and WithheldEnv keys whose setting is flagged secret
 	PublicClaimTableJSON string
 	PublicClaimDigest    string
 	// PublicEndpointHost is where the service registers its https endpoints, "" when it has none.

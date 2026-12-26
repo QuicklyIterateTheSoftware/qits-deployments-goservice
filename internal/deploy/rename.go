@@ -264,6 +264,7 @@ func (e *Engine) predecessorSpec(ctx context.Context, tier store.PdEnvironment, 
 			bindings = append(bindings, b)
 		}
 	}
+	// Every stored setting: s, the successor's file, does not say what the predecessor reads.
 	extraEnv := map[string]string{}
 	var secretKeys []string
 	if rows, err := store.New(e.Pool).ListSettings(ctx, store.ListSettingsParams{Column1: pred, Column2: tier.Name}); err == nil {

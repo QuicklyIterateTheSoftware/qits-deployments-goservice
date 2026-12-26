@@ -585,6 +585,20 @@ func TestTheOwnersVariantMountsTheLetsencryptVolumeReadWriteAndInheritsTwoSettin
 	}
 }
 
+func TestRetiredSettingsAreReadInAMainAndInAVariantFile(t *testing.T) {
+	const yaml = "retired-settings: OLD_KEY, SHOP_TOKEN\n"
+	want := []string{"OLD_KEY", "SHOP_TOKEN"}
+	deepEq(t, mustParse(t, yaml+"image_defaults: OTHER=x\n").RetiredSettings, want)
+	s, err := ParseVariant(yaml+"inherit_settings: OTHER\n", variantSource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deepEq(t, s.RetiredSettings, want)
+	if len(mustParse(t, "").RetiredSettings) != 0 {
+		t.Error("a file without retired-settings retires nothing")
+	}
+}
+
 func checkVariantMessage(t *testing.T, s Spec, mainApp string, want ...string) {
 	t.Helper()
 	err := CheckVariant(s, "private", mainApp, variantSource)

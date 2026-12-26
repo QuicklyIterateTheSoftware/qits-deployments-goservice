@@ -246,6 +246,8 @@ type fakePreview struct {
 	live   map[string][]string // by service name
 	err    error
 	calls  []string
+	// retired are the settings that the version of every place retires.
+	retired []string
 }
 
 func (f *fakePreview) LiveEnvironment(_ context.Context, serviceName string) []string {
@@ -253,13 +255,13 @@ func (f *fakePreview) LiveEnvironment(_ context.Context, serviceName string) []s
 	return f.live[serviceName]
 }
 
-func (f *fakePreview) StagedEnvironment(_ context.Context, app string, tier store.PdEnvironment, dep *store.PdDeployment) ([]string, error) {
+func (f *fakePreview) StagedEnvironment(_ context.Context, app string, tier store.PdEnvironment, dep *store.PdDeployment) (env, retired []string, err error) {
 	call := "staged:" + app + ":" + tier.Name
 	if dep != nil {
 		call += ":" + domain.ImageTag(dep.Version, dep.CommitSha)
 	}
 	f.calls = append(f.calls, call)
-	return f.staged[app], f.err
+	return f.staged[app], f.retired, f.err
 }
 
 // registerPlace creates the environment and the service, as PUT /environments and
@@ -546,6 +548,52 @@ func TestAKeyThatLooksSecretIsMaskedEvenWithoutASetting(t *testing.T) {
 		!reflect.DeepEqual(got.Added, []PreviewEntryDTO{{Key: "API_TOKEN", Secret: true}, {Key: "QITS_PLATFORM_DEPLOYMENTS_REGISTRY_AUTH", Secret: true}}) ||
 		!reflect.DeepEqual(got.Removed, []PreviewEntryDTO{{Key: "OLD_CREDENTIAL_FILE", Secret: true}}) {
 		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestASettingTheVersionRetiresIsRemovedAndNotStated(t *testing.T) {
+	pool := openPool(t)
+	registerPlace(t, pool, "set-retired", "set-retired-app")
+	s := &Service{Pool: pool, Driver: &fakePreview{
+		live:    map[string][]string{"set-retired-set-retired-app": {"OLD=running", "SEALED=" + secretValue}},
+		retired: []string{"OLD", "SEALED", "NOT_RUNNING"},
+	}}
+	put(t, s, "set-retired-app", "set-retired", "OLD", "stored", false)
+	put(t, s, "set-retired-app", "set-retired", "SEALED", secretValue, true)
+	put(t, s, "set-retired-app", "set-retired", "NOT_RUNNING", "x", false)
+	got, err := s.Preview(context.Background(), "set-retired-app", "set-retired", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Text != "- OLD=running\n- SEALED=********\n0 unchanged." {
+		t.Fatalf("text = %q", got.Text)
+	}
+	if len(got.Removed) != 2 || !got.Removed[1].Secret || got.Removed[1].Value != nil {
+		t.Fatalf("removed = %+v", got.Removed)
+	}
+}
+
+func TestARetiredSettingIsDeletedOnlyWhileItIsTheOneThatWasLookedAt(t *testing.T) {
+	pool := openPool(t)
+	var told []string
+	s := &Service{Pool: pool, OnEgressSecret: func(app, env, key string) { told = append(told, app+" "+env+" "+key) }}
+	ctx := context.Background()
+	put(t, s, "set-gone-app", "set-gone", "K", "v", false)
+	looked, err := store.New(pool).GetSetting(ctx, store.GetSettingParams{ApplicationName: "set-gone-app", EnvironmentName: "set-gone", SettingKey: "K"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, s, "set-gone-app", "set-gone", "K", "v", false) // the same value, set again meanwhile
+	told = nil
+	if ok, err := s.DeleteRetired(ctx, "set-gone-app", "set-gone", "K", looked.UpdatedAt); ok || err != nil || told != nil {
+		t.Fatalf("deleted %v %v, told %v", ok, err, told)
+	}
+	now, err := store.New(pool).GetSetting(ctx, store.GetSettingParams{ApplicationName: "set-gone-app", EnvironmentName: "set-gone", SettingKey: "K"})
+	if err != nil {
+		t.Fatal("the value set again is kept")
+	}
+	if ok, err := s.DeleteRetired(ctx, "set-gone-app", "set-gone", "K", now.UpdatedAt); !ok || err != nil || !reflect.DeepEqual(told, []string{"set-gone-app set-gone K"}) {
+		t.Fatalf("deleted %v %v, told %v", ok, err, told)
 	}
 }
 

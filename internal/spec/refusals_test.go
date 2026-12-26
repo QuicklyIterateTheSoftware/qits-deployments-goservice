@@ -342,6 +342,27 @@ func TestCapabilityVariantSysctlRefusals(t *testing.T) {
 	})
 }
 
+func TestRetiredSettingsRefusals(t *testing.T) {
+	cases := []refusal{
+		r("retired-settings:\n", "retired-settings cannot be empty"),
+		r("retired-settings: A,\n", "blank entry in retired-settings"),
+		r("retired-settings: lower\n", "not an environment variable name"),
+		r("retired-settings: A=x\n", "not an environment variable name"),
+		r("retired-settings: A, B, A\n", "duplicate retired-settings key `A`"),
+		r("retired-settings: QITS_TRUST_ANCHORS\n", "owned by the deployer and cannot be in retired-settings"),
+		r("retired-settings: QITS_RESOURCE_DB_URL\n", "owned by the deployer"),
+		r("retired-settings: A\nretired-settings: B\n", "duplicate key"),
+		r("retired_settings: A\n", "unknown key `retired_settings`"),
+		r("retired-settings: A, B\nimage_defaults: B=x\n", "`B` is in retired-settings and in image_defaults"),
+		r("image_defaults: B=x\nretired-settings: B\n", "`B` is in retired-settings and in image_defaults"),
+	}
+	checkRefusals(t, cases)
+	_, err := ParseVariant("inherit_settings: A, B\nretired-settings: B\n", variantSource)
+	if err == nil || !strings.HasPrefix(err.Error(), variantSource) || !strings.Contains(err.Error(), "`B` is in retired-settings and in inherit_settings") {
+		t.Errorf("ParseVariant = %v", err)
+	}
+}
+
 func TestImageDefaultsAndInheritSettingsRefusals(t *testing.T) {
 	cases := []refusal{
 		r("image_defaults: A\n", "invalid image_defaults entry `A`"),

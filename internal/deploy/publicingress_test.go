@@ -502,7 +502,7 @@ func TestThePreviewStatesThePublicEndpoints(t *testing.T) {
 	h.runsIngress("1.0.1")
 	for app, want := range map[string]bool{"one": true, ingressApp: false} {
 		var row store.PdDeployment = h.deployments(app)[0]
-		staged, err := h.e.StagedEnvironment(h.ctx, app, h.env, &row)
+		staged, _, err := h.e.StagedEnvironment(h.ctx, app, h.env, &row)
 		if got := strings.Join(staged, "\n"); err != nil || strings.Contains(got, domain.EnvPublicEndpointHost+"=proj-1.public.wohlben.eu") != want || strings.Contains(got, domain.EnvPublicEndpointTable) {
 			t.Fatalf("%s: %v %v", app, staged, err)
 		}

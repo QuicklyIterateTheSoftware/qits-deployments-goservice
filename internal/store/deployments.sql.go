@@ -10,6 +10,22 @@ import (
 	"time"
 )
 
+const appendDeploymentDetail = `-- name: AppendDeploymentDetail :exec
+UPDATE pd_deployment
+SET detail = CASE WHEN COALESCE(detail, '') = '' THEN $1::text ELSE detail || E'\n' || $1::text END
+WHERE id = $2
+`
+
+type AppendDeploymentDetailParams struct {
+	Line string
+	ID   string
+}
+
+func (q *Queries) AppendDeploymentDetail(ctx context.Context, arg AppendDeploymentDetailParams) error {
+	_, err := q.db.Exec(ctx, appendDeploymentDetail, arg.Line, arg.ID)
+	return err
+}
+
 const approveDeploymentRequestRow = `-- name: ApproveDeploymentRequestRow :exec
 UPDATE pd_deployment_request
 SET quality_gate = 'MET',
