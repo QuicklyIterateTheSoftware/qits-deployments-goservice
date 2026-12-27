@@ -16,9 +16,17 @@ const (
 	crashLookback = 3 * crashWindow
 )
 
+// crashesSaid are the deployments, by id, that a line was logged for already: that they crashed, and that
+// docker did not say whether they did.
+type crashesSaid struct{ crashed, unanswered map[string]bool }
+
+func newCrashesSaid() crashesSaid {
+	return crashesSaid{crashed: map[string]bool{}, unanswered: map[string]bool{}}
+}
+
 // watchCrashes runs beside the worker, which it must not hold up.
 func (e *Engine) watchCrashes(ctx context.Context) {
-	reported := map[string]bool{}
+	said := newCrashesSaid()
 	t := time.NewTicker(e.CrashCheckEvery)
 	defer t.Stop()
 	for {
@@ -26,7 +34,7 @@ func (e *Engine) watchCrashes(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			e.reportCrashes(ctx, reported)
+			e.reportCrashes(ctx, said)
 		}
 	}
 }
@@ -34,7 +42,7 @@ func (e *Engine) watchCrashes(ctx context.Context) {
 // reportCrashes logs, once for each deployment, that it crashed soon after it became ACTIVE, and notes it
 // on its row. The row keeps a restart from saying it again. The log is an error with the application in its
 // text, so that each application has an issue of its own.
-func (e *Engine) reportCrashes(ctx context.Context, reported map[string]bool) {
+func (e *Engine) reportCrashes(ctx context.Context, said crashesSaid) {
 	if e.Driver == nil {
 		return
 	}
@@ -48,10 +56,15 @@ func (e *Engine) reportCrashes(ctx context.Context, reported map[string]bool) {
 		return
 	}
 	for _, r := range rows {
-		if reported[r.ID] {
+		if said.crashed[r.ID] {
 			continue
 		}
-		crashes, _ := e.Driver.Crashes(ctx, deref(r.ContainerName), r.ID, r.CreatedAt, *r.FinishedAt)
+		crashes, answered := e.Driver.Crashes(ctx, deref(r.ContainerName), r.ID, r.CreatedAt, *r.FinishedAt)
+		if !answered && !said.unanswered[r.ID] && !stopping(ctx) {
+			said.unanswered[r.ID] = true
+			e.log().Warn("docker did not say whether a new version crashed; it is asked again, and this is logged once",
+				"application", r.ApplicationName, "version", deref(r.Version), "service", deref(r.ContainerName), "deployment", r.ID)
+		}
 		if len(crashes) == 0 || crashes[0].At.After(r.FinishedAt.Add(crashWindow)) {
 			continue
 		}
@@ -60,7 +73,7 @@ func (e *Engine) reportCrashes(ctx context.Context, reported map[string]bool) {
 		if first.ExitCode != nil {
 			exit = fmt.Sprint(*first.ExitCode)
 		}
-		reported[r.ID] = true
+		said.crashed[r.ID] = true
 		note := fmt.Sprintf("[crashed at %s, after it became ACTIVE: exit code %s, %s. Docker started it again; it was not rolled back]",
 			first.At.UTC().Format(time.RFC3339), exit, first.Reason)
 		if err := q.NoteCrashOfDeployment(ctx, store.NoteCrashOfDeploymentParams{ID: r.ID, Note: note}); err != nil {
