@@ -1388,7 +1388,7 @@ func (e *Engine) specToDeploy(ctx context.Context, appName string, tier store.Pd
 	if e.Certs != nil && s.TLS != spec.TLSNone {
 		svcSpec.Access.ServedHosts = e.Certs.ServedHosts(project, tier.Name, browserHostOf(appName, s))
 		if s.PublicIngress {
-			svcSpec.Access.ServedHosts = []string{publicingress.CertificateName(e.PlatformDomain)}
+			svcSpec.Access.ServedHosts = publicingress.CertificateNames(e.PlatformDomain)
 		}
 	}
 	stored, secretKeys := e.settingsFor(ctx, appName, tier.Name)

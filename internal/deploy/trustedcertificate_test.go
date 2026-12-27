@@ -116,6 +116,33 @@ func TestOnlyATrustedCertificateIsRolledOutOverATrustedOne(t *testing.T) {
 	h.ingressHolds("B2", "")
 }
 
+// The second name of the certificate changes the set, so qits-certificates first answers with a temporary
+// pair. An ingress from before it goes on with its one name until the new certificate is issued.
+func TestTheSecondNameWaitsForItsTrustedCertificate(t *testing.T) {
+	h := newIngressHarness(t)
+	h.e.Certs.QueueRedeploy = h.e.QueueRedeployLive
+	h.certificate("A1", false)
+	h.runsIngress("1.0.0")
+	h.docker.Service(ingressService).Labels[domain.LabelServedHosts] = "*.public.wohlben.eu"
+	h.docker.ResetCalls()
+
+	h.certificate("F0", true)
+	if _, err := h.e.Redeploy(h.ctx, h.appID(ingressApp)); err != nil {
+		t.Fatal(err)
+	}
+	h.drain()
+	if d := h.deployments(ingressApp)[0]; d.Status != "QUEUED" || len(h.applied(ingressService)) != 0 {
+		t.Fatalf("%s %s", d.Status, deref(d.Detail))
+	}
+	h.certificate("B2", false)
+	h.e.RetryRedeploys(h.ctx)
+	h.ingressIsActive()
+	h.ingressHolds("B2", "")
+	if got := h.docker.Service(ingressService).Labels[domain.LabelServedHosts]; got != "*.public.wohlben.eu,public.qits.wohlben.eu" {
+		t.Fatal(got)
+	}
+}
+
 func TestTheFirstIngressMayStartWithATemporaryCertificate(t *testing.T) {
 	h := newIngressHarness(t)
 	h.certificate("F0", true)

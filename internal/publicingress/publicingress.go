@@ -40,6 +40,17 @@ func Host(project, platformDomain string) string {
 // CertificateName covers every Host.
 func CertificateName(platformDomain string) string { return Host("*", platformDomain) }
 
+// OldHost is the host of qits-public, which the ingress serves as an alias of qits.public.<domain>
+// (qits-5347). qits-4989 removes it.
+func OldHost(platformDomain string) string { return Project + ".qits." + platformDomain }
+
+// CertificateNames are the names of the ingress's own certificate, which are also its served hosts.
+// CertificateName stays the first: the health check of a service with TLS asks at the first name, and
+// for a wildcard it asks on the plain port alone (swarm.buildHealthCmd).
+func CertificateNames(platformDomain string) []string {
+	return []string{CertificateName(platformDomain), OldHost(platformDomain)}
+}
+
 // How long a change of the trust anchors waits for a further one before the ingress is deployed again,
 // and at most. Each deployment is dark for seconds.
 const (

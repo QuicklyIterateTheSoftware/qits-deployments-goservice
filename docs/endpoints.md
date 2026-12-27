@@ -85,7 +85,8 @@ It is on no private network. Which paths a service may publish it learns from th
 
 | Variable | Content |
 |---|---|
-| `QITS_TLS_CERT_FILE`, `QITS_TLS_KEY_FILE` | its own certificate for `*.public.<domain>`, never the shared one. The hosts it serves are those that this covers |
+| `QITS_TLS_CERT_FILE`, `QITS_TLS_KEY_FILE` | its own certificate for `*.public.<domain>` and `public.qits.<domain>`, never the shared one. The hosts it serves are those that this covers |
+| `QITS_SERVED_HOSTS` | the same two names, in this order |
 | `QITS_TRUST_ANCHORS` | as for every service |
 
 - A service that declares an https endpoint is handed `QITS_PUBLIC_ENDPOINT_HOST`
@@ -104,6 +105,9 @@ It is on no private network. Which paths a service may publish it learns from th
 - While the endpoints cannot be read, no service is deployed with a guess.
 - When `qits-certificates` does not know the project `public` yet or cannot answer, the ingress's
   deployment stays QUEUED and asks again for ten minutes.
+- **The second name is the old host** `public.qits.<domain>` of qits-public (qits-5347): the ingress serves it
+  as an alias of `qits.public.<domain>`. No service is told it. qits-4989 removes it. The first
+  deployment of the ingress after this orders the certificate with both names, and waits for it (below).
 - **A temporary certificate never replaces a trusted one** (qits-5347). Until Let's Encrypt has issued,
   `qits-certificates` answers with a temporary one of the platform's own CA. Nobody outside trusts it, and
   no service can register its paths. Only the first deployment, with no ingress running, may start with it.

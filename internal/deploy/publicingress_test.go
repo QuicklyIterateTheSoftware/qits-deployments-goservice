@@ -98,8 +98,11 @@ func TestTheIngressIsHandedItsCertificateAndTheAnchorsAndNoTable(t *testing.T) {
 		t.Fatalf("%s", argv)
 	}
 	calls := h.certSrv.recorded()
-	if len(calls) != 1 || calls[0].Method != "PUT" || !strings.HasSuffix(calls[0].Path, "/own-certificates/public-ingress") || calls[0].Body != `{"names":["*.public.wohlben.eu"]}` {
+	if len(calls) != 1 || calls[0].Method != "PUT" || !strings.HasSuffix(calls[0].Path, "/own-certificates/public-ingress") || calls[0].Body != `{"names":["*.public.wohlben.eu","public.qits.wohlben.eu"]}` {
 		t.Fatalf("%+v", calls)
+	}
+	if got := h.serves(ingressApp); got != "*.public.wohlben.eu,public.qits.wohlben.eu" {
+		t.Fatalf("%s", got)
 	}
 }
 
@@ -500,6 +503,10 @@ func TestThePreviewStatesThePublicEndpoints(t *testing.T) {
 	h := newIngressHarness(t)
 	h.ships("one", "1.0.0", "proj-1", "", joinPath)
 	h.runsIngress("1.0.1")
+	ingress := h.deployments(ingressApp)[0]
+	if staged, _, err := h.e.StagedEnvironment(h.ctx, ingressApp, h.env, &ingress); err != nil || !strings.Contains(strings.Join(staged, "\n"), domain.EnvServedHosts+"=*.public.wohlben.eu,public.qits.wohlben.eu") {
+		t.Fatalf("%v %v", staged, err)
+	}
 	for app, want := range map[string]bool{"one": true, ingressApp: false} {
 		var row store.PdDeployment = h.deployments(app)[0]
 		staged, _, err := h.e.StagedEnvironment(h.ctx, app, h.env, &row)
