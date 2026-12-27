@@ -332,11 +332,12 @@ func (h *Handlers) ListDeploymentRequests(ctx context.Context, call apigen.ListD
 	return patiently(ctx, h, apigen.OpListDeploymentRequests, func() (apigen.ListDeploymentRequestsAnswer, error) {
 		// Any case of true, and nothing else, as before.
 		variants := strings.EqualFold(queryOf(ctx).Get("includeVariants"), "true")
+		held := strings.EqualFold(queryOf(ctx).Get("held"), "true")
 		id, err := h.environmentID(ctx, strings.TrimSpace(call.EnvironmentID()))
 		if err != nil {
 			return apigen.ListDeploymentRequestsAnswer{}, err
 		}
-		res, err := h.Deploy.ListRequests(ctx, id, call.ApplicationName(), call.ProjectID(), call.RepoID(), call.Version(), variants)
+		res, err := h.Deploy.ListRequests(ctx, id, call.ApplicationName(), call.ProjectID(), call.RepoID(), call.Version(), variants, held)
 		if err != nil {
 			return refuse(err, refusals[apigen.ListDeploymentRequestsAnswer]{400: apigen.ListDeploymentRequests400, 404: apigen.ListDeploymentRequests404, 409: apigen.ListDeploymentRequests409})
 		}

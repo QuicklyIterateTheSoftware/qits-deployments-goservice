@@ -314,6 +314,29 @@ func TestWhatWaitsForAToggleIsShownAndClaimedUntilItIsTakenBack(t *testing.T) {
 	}
 }
 
+func TestEveryHeldDeploymentIsListedWithWhatItWaitsFor(t *testing.T) {
+	w := newWaiting(t)
+	w.mux, _ = w.h.RouteSet()
+	w.turns("new-ui", true)
+	waits, approved := w.held("qits-web", "2026.1201.120000", "qits-web-rr-9"), w.held("qits-ci", "2026.1201.120000", "qits-ci-rr-3")
+	w.ask("PUT", waits+"/auto-resolve", `{"toggle":"new-ui","value":false}`, 200)
+	w.ask("POST", approved+"/approve", "", 200)
+	const list = "/deployments/api/deployment-requests"
+	for query, want := range map[string]int{"held=true": 1, "held=TRUE": 1, "held=true&projectId=qits": 1, "held=true&projectId=other": 0, "held=true&environmentId=dev": 1,
+		"environmentId=dev": 2, "held=false&environmentId=dev": 2, "held=maybe&environmentId=dev": 2} {
+		rec := call(t, w.mux, "GET", list+"?"+query, nil, nil)
+		body := rec.Body.String()
+		if rec.Code != 200 || strings.Count(body, `"applicationName"`) != want || want > 0 && !strings.Contains(body, `"toggle":"new-ui","value":false,"state":"WAITING"`) {
+			t.Errorf("%s: %d %s, want %d requests", query, rec.Code, body, want)
+		}
+	}
+	for _, query := range []string{"", "held=false", "held=maybe", "applicationName=qits-web"} {
+		if rec := call(t, w.mux, "GET", list+"?"+query, nil, nil); rec.Code != 400 || !strings.Contains(message(t, rec), "held=true") {
+			t.Errorf("%q: %d %s, want a refusal that names held", query, rec.Code, rec.Body)
+		}
+	}
+}
+
 func TestWhatTheAutoResolveDoorsRefuse(t *testing.T) {
 	w := newWaiting(t)
 	w.mux, _ = w.h.RouteSet()

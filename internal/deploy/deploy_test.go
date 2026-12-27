@@ -78,7 +78,7 @@ func TestHeldRequestApproveAndDeclineFlow(t *testing.T) {
 	}
 
 	// List by environmentId.
-	list, err := eng.ListRequests(ctx, envID, "", "", "", "", false)
+	list, err := eng.ListRequests(ctx, envID, "", "", "", "", false, false)
 	if err != nil || len(list) != 1 || list[0].ID != reqID {
 		t.Fatalf("ListRequests unexpected: %+v, err=%v", list, err)
 	}

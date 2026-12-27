@@ -3,6 +3,9 @@ package deploy
 // Ported from PdDeployHoldTest, PdDeployDeclineTest and PdDeploymentRequestApiTest.
 
 import (
+	"bytes"
+	"cmp"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -326,7 +329,7 @@ func TestListRequests(t *testing.T) {
 	h.announce(rel{app: "qits-other", version: "1.0.0", repo: "repo-2"})
 
 	t.Run("the requests of one tier come back newest first", func(t *testing.T) {
-		all, err := h.e.ListRequests(h.ctx, h.env.ID, "", "", "", "", false)
+		all, err := h.e.ListRequests(h.ctx, h.env.ID, "", "", "", "", false, false)
 		if err != nil || len(all) != 3 {
 			t.Fatalf("%v %+v", err, all)
 		}
@@ -348,26 +351,26 @@ func TestListRequests(t *testing.T) {
 		}
 	})
 	t.Run("an unknown environment is 404 and nothing asked is 400", func(t *testing.T) {
-		if _, err := h.e.ListRequests(h.ctx, "platform", "", "", "", "", false); statusOf(t, err) != http.StatusNotFound {
+		if _, err := h.e.ListRequests(h.ctx, "platform", "", "", "", "", false, false); statusOf(t, err) != http.StatusNotFound {
 			t.Fatal()
 		}
-		if _, err := h.e.ListRequests(h.ctx, "", "", "", "", "", false); statusOf(t, err) != http.StatusBadRequest {
+		if _, err := h.e.ListRequests(h.ctx, "", "", "", "", "", false, false); statusOf(t, err) != http.StatusBadRequest {
 			t.Fatal()
 		}
-		_, err := h.e.ListRequests(h.ctx, "", "", "", "repo-1", "", false)
+		_, err := h.e.ListRequests(h.ctx, "", "", "", "repo-1", "", false, false)
 		if statusOf(t, err) != http.StatusBadRequest {
 			t.Fatal()
 		}
 		mustContain(t, err.Error(), "asked together")
 	})
 	t.Run("a release is found by the repository and version it was cut from", func(t *testing.T) {
-		got, err := h.e.ListRequests(h.ctx, "", "", "", "repo-1", "1.0.0", true)
+		got, err := h.e.ListRequests(h.ctx, "", "", "", "repo-1", "1.0.0", true, false)
 		if err != nil || len(got) != 1 || got[0].ApplicationName != "qits-demo" {
 			t.Fatalf("%v %+v", err, got)
 		}
 	})
 	t.Run("a project listing carries its requests", func(t *testing.T) {
-		got, err := h.e.ListRequests(h.ctx, "", "", "proj-1", "", "", false)
+		got, err := h.e.ListRequests(h.ctx, "", "", "proj-1", "", "", false, false)
 		if err != nil || len(got) != 2 {
 			t.Fatalf("%v %+v", err, got)
 		}
@@ -378,6 +381,87 @@ func TestListRequests(t *testing.T) {
 		if err != nil || got.Deployment == nil || got.Deployment.ID != deref(r.DeploymentID) || got.Deployment.ApplicationName != "qits-other" {
 			t.Fatalf("%v %+v", err, got)
 		}
+	})
+}
+
+func TestTheHeldRequestsOfEveryProjectAreListed(t *testing.T) {
+	h := newHarness(t)
+	prod := h.seedEnv("prod", false)
+	seed := func(s reqSeed) string { s.version = cmp.Or(s.version, "1.0.0"); return h.seedRequest(s).ID }
+	names := map[string]string{
+		seed(reqSeed{app: "qits-one", repo: "repo-1", project: "proj-1", gate: "UNMET", hold: true}):                       "one",
+		seed(reqSeed{app: "qits-two", repo: "repo-2", project: "proj-2", gate: "UNMET", hold: true, env: &prod.ID}):        "two",
+		seed(reqSeed{app: "qits-two-blue", variant: "blue", repo: "repo-2", project: "proj-2", gate: "UNMET", hold: true}): "variant",
+		seed(reqSeed{app: "qits-old", repo: "repo-3", project: "proj-1", gate: "UNMET", hold: true}):                       "superseded",
+		seed(reqSeed{app: "qits-old", version: "1.0.1", repo: "repo-3", project: "proj-1"}):                                "its successor",
+		seed(reqSeed{app: "qits-met", repo: "repo-4", project: "proj-1", gate: "MET", hold: true}):                         "met",
+		seed(reqSeed{app: "qits-settled", repo: "repo-5", project: "proj-1", gate: "UNMET", hold: true, settled: true}):    "settled",
+		seed(reqSeed{app: "qits-waits", repo: "repo-6", project: "proj-1", gate: "UNMET"}):                                 "not held",
+	}
+	for app, answer := range map[string]func(id string) error{
+		"approved": func(id string) error { _, err := h.e.ApproveRequest(h.ctx, id, "alice"); return err },
+		"declined": func(id string) error { _, err := h.e.DeclineRequest(h.ctx, id, "", "bob"); return err },
+	} {
+		h.spec("1.0.0", "routes: /x\n")
+		id := seed(reqSeed{app: "qits-" + app, repo: "repo-" + app, project: "proj-1", gate: "UNMET", hold: true})
+		if err := answer(id); err != nil {
+			t.Fatal(err)
+		}
+		names[id] = app
+	}
+	h.drain()
+	list := func(env, app, project, repo, version string, variants bool) string {
+		t.Helper()
+		got, err := h.e.ListRequests(h.ctx, env, app, project, repo, version, variants, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, r := range got {
+			out = append(out, names[r.ID])
+		}
+		return strings.Join(out, ", ")
+	}
+	for _, c := range []struct {
+		name, env, app, project, repo, version string
+		variants                               bool
+		want                                   string
+	}{
+		{name: "alone, newest first", want: "variant, two, one"},
+		{name: "an application", app: "qits-two", want: "two"},
+		{name: "an environment", env: h.env.ID, want: "variant, one"},
+		{name: "an application in an environment", env: h.env.ID, app: "qits-one", want: "one"},
+		{name: "a project", project: "proj-1", want: "one"},
+		{name: "a release", repo: "repo-2", version: "1.0.0", want: "two"},
+		{name: "a release with its variants", repo: "repo-2", version: "1.0.0", variants: true, want: "variant, two"},
+		{name: "a superseded release", repo: "repo-3", version: "1.0.0", want: ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := list(c.env, c.app, c.project, c.repo, c.version, c.variants); got != c.want {
+				t.Errorf("%q, want %q", got, c.want)
+			}
+		})
+	}
+	t.Run("half a release is refused", func(t *testing.T) {
+		if _, err := h.e.ListRequests(h.ctx, "", "", "", "repo-1", "", false, true); statusOf(t, err) != http.StatusBadRequest {
+			t.Error(err)
+		}
+	})
+	t.Run("a release known only from its announcement supersedes too", func(t *testing.T) {
+		if claimed, err := h.e.Tips.Claim(h.ctx, "qits-one", "1.0.1"); err != nil || !claimed {
+			t.Fatal(claimed, err)
+		}
+		if got := list("", "", "", "", "", false); got != "variant, two" {
+			t.Error(got)
+		}
+	})
+	t.Run("one whose newest release cannot be read stays listed", func(t *testing.T) {
+		var log bytes.Buffer
+		h.e.Tips, h.e.Log = &ReleaseTips{Pool: closedPool(t)}, slog.New(slog.NewTextHandler(&log, nil))
+		if got := list("", "", "", "", "", false); got != "superseded, variant, two, one" {
+			t.Error(got)
+		}
+		mustContain(t, log.String(), "application=qits-old")
 	})
 }
 
@@ -392,7 +476,7 @@ func TestAProjectListingCarriesEveryPendingRequestAndCapsTheSettledOnesAtTen(t *
 	// A request whose deployment is still in flight counts as pending although its gate settled.
 	dep := h.seedDeployment(depSeed{app: "qits-flight", status: "QUEUED", version: "1"})
 	h.seedRequest(reqSeed{app: "qits-flight", version: "1", repo: "r", project: "proj-9", settled: true, depID: dep.ID})
-	got, err := h.e.ListRequests(h.ctx, "", "", "proj-9", "", "", false)
+	got, err := h.e.ListRequests(h.ctx, "", "", "proj-9", "", "", false, false)
 	if err != nil {
 		t.Fatal(err)
 	}

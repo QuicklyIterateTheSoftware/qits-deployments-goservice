@@ -187,10 +187,10 @@ func TestDatabaseErrorsSurface(t *testing.T) {
 	if err := h.e.AnnounceDurably(h.ctx, ReleaseInput{EventID: "e", ApplicationName: "qits-x", Version: "1"}); err == nil {
 		t.Fatal("an obligation that cannot be recorded is an error")
 	}
-	if _, err := h.e.ListRequests(h.ctx, "e", "", "", "", "", false); err == nil {
+	if _, err := h.e.ListRequests(h.ctx, "e", "", "", "", "", false, false); err == nil {
 		t.Fatal()
 	}
-	if _, err := h.e.ListRequests(h.ctx, "", "", "p", "", "", false); err == nil {
+	if _, err := h.e.ListRequests(h.ctx, "", "", "p", "", "", false, false); err == nil {
 		t.Fatal()
 	}
 	if _, err := h.e.GetRequest(h.ctx, "x"); err == nil {

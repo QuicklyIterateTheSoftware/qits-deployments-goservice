@@ -1434,6 +1434,71 @@ func (q *Queries) ListDistinctVersionsForApplication(ctx context.Context, applic
 	return items, nil
 }
 
+const listHeldDeploymentRequests = `-- name: ListHeldDeploymentRequests :many
+SELECT id, causation_id, application_name, version, environment_id,
+       package_name, repo_id, project_id, quality_gate, gate_detail,
+       deployment_id, created_at, gate_settled_at, seq, priority, variant,
+       deploy_hold, release_request_qualified_id, approved_by, approved_at,
+       declined_by, declined_at, declared_variants, hold_issue,
+       hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id, owed_id, commit_sha
+FROM pd_deployment_request
+WHERE deploy_hold AND gate_settled_at IS NULL AND quality_gate <> 'MET'
+  AND ($1::text = '' OR application_name = $1)
+ORDER BY seq DESC
+`
+
+func (q *Queries) ListHeldDeploymentRequests(ctx context.Context, applicationName string) ([]PdDeploymentRequest, error) {
+	rows, err := q.db.Query(ctx, listHeldDeploymentRequests, applicationName)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []PdDeploymentRequest
+	for rows.Next() {
+		var i PdDeploymentRequest
+		if err := rows.Scan(
+			&i.ID,
+			&i.CausationID,
+			&i.ApplicationName,
+			&i.Version,
+			&i.EnvironmentID,
+			&i.PackageName,
+			&i.RepoID,
+			&i.ProjectID,
+			&i.QualityGate,
+			&i.GateDetail,
+			&i.DeploymentID,
+			&i.CreatedAt,
+			&i.GateSettledAt,
+			&i.Seq,
+			&i.Priority,
+			&i.Variant,
+			&i.DeployHold,
+			&i.ReleaseRequestQualifiedID,
+			&i.ApprovedBy,
+			&i.ApprovedAt,
+			&i.DeclinedBy,
+			&i.DeclinedAt,
+			&i.DeclaredVariants,
+			&i.HoldIssue,
+			&i.HoldIssueResolvedAt,
+			&i.RepoName,
+			&i.RefusalAnnouncedAt,
+			&i.WaitingEndpoints,
+			&i.ReplacesDeploymentID,
+			&i.OwedID,
+			&i.CommitSha,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listHeldRequestsNeedingIssue = `-- name: ListHeldRequestsNeedingIssue :many
 SELECT id, causation_id, application_name, version, environment_id,
        package_name, repo_id, project_id, quality_gate, gate_detail,

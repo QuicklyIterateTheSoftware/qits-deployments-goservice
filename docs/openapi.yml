@@ -704,8 +704,8 @@ paths:
         - qits:agent
   /deployments/api/deployment-requests:
     get:
-      summary: "Deployment requests, newest-first — by environment, by project, or\
-        \ by (repository, version)"
+      summary: "Deployment requests, newest-first — by environment, by project,\
+        \ by (repository, version), or every held one"
       operationId: listDeploymentRequests
       parameters:
       - name: applicationName
@@ -717,6 +717,15 @@ paths:
         in: query
         schema:
           type: string
+      - name: held
+        description: "true lists only the requests that wait for their manual deployment now: held, neither\
+          \ started nor declined, and no newer release of the application took their place. Alone it is\
+          \ enough: it lists those of every project and environment, variants included. With applicationName\
+          \ alone it lists those of that application. With the other filters it leaves the held ones of\
+          \ their list. Default false."
+        in: query
+        schema:
+          type: boolean
       - description: "With the repoId/version pair: also list the release's VARIANTS'\
           \ requests (qits-2296), newest-first beside the main application's. Default\
           \ false — the main application's rows alone. Ignored by the other filters."
@@ -748,7 +757,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ListDeploymentRequestsResponse"
         "400":
-          description: "No filter, or half of the repoId/version pair"
+          description: "No filter (held=true is one, held=false is not), or half of the repoId/version pair"
           content:
             application/json:
               schema:

@@ -33,7 +33,7 @@ func (h *harness) serveProjects(pairs ...string) {
 
 func (h *harness) requestsOfProject(project string) []DeploymentRequestDTO {
 	h.t.Helper()
-	rows, err := h.e.ListRequests(h.ctx, "", "", project, "", "", false)
+	rows, err := h.e.ListRequests(h.ctx, "", "", project, "", "", false, false)
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -309,11 +309,11 @@ func TestARequestNamesItsRepositoryAndProjectAsTheyAreNow(t *testing.T) {
 			t.Errorf("%s by id: %q, %v", app, shown(one.DeploymentRequest), err)
 		}
 	}
-	rows, err := h.e.ListRequests(h.ctx, "", "", "", "new", "1", false)
+	rows, err := h.e.ListRequests(h.ctx, "", "", "", "new", "1", false, false)
 	if err != nil || len(rows) != 2 || shown(rows[0]) != "new alpha " {
 		t.Errorf("by the new name: %+v, %v", rows, err)
 	}
-	if rows, err = h.e.ListRequests(h.ctx, "", "", "", "old", "1", false); err != nil || len(rows) != 0 {
+	if rows, err = h.e.ListRequests(h.ctx, "", "", "", "old", "1", false, false); err != nil || len(rows) != 0 {
 		t.Errorf("the old name is free for another repository: %+v, %v", rows, err)
 	}
 }
