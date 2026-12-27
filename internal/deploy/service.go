@@ -1155,6 +1155,9 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 	}
 	if e.Certs != nil && s.TLS != spec.TLSNone {
 		certBind, serial, err := e.Certs.ForDeploy(ctx, appName, serviceName, s.TLS, svcSpec.Access.ServedHosts)
+		if err == nil && s.PublicIngress {
+			err = e.Certs.KeepTrusted(ctx, tier.ID, appName, serviceName, certBind)
+		}
 		if err != nil && s.PublicIngress && e.waitForCertificate(ctx, row, tier, err) {
 			return
 		}
@@ -1164,6 +1167,7 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 		}
 		if certBind != nil {
 			resBindings = append(resBindings, *certBind)
+			svcSpec.CertificateTemporary = s.PublicIngress && certBind.Temporary
 		}
 		svcSpec.CertificateSerial = serial
 	}

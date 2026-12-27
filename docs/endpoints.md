@@ -62,6 +62,8 @@ The published ports of a running service follow its deployed release (qits-5069)
   update that changes no port states none, so docker leaves them as they are.
 - docker removes a published port by its container port and mode. Where a release drops one of two
   published ports of the same container port, the service is created again.
+- **In host mode a container port can have one host port.** docker binds the last one alone and still
+  reports both as published, so the list would call a closed port open (qits-5347).
 - The list has every port that docker reports as published, whatever is declared, and says of each
   whether it is `open`. One that no deployed release publishes is `undeclared`.
 
@@ -70,8 +72,11 @@ The published ports of a running service follow its deployed release (qits-5069)
 One service serves the paths, each project's on `https://<project>.public.<domain>:8443`: the
 application `public-ingress` of the repository `public-ingress-goservice` in the project `public`. Its
 deployments.yml states `public_ingress: true`, which is refused for every other service. It also needs
-`exposure: isolated`, `tls: own`, `publishes: 8443:8443` and `publish_mode: host`, and no `host`,
-`public_name`, `renamed_from` or `certificate_reload: memory`. Its health is asked on container port
+`exposure: isolated`, `tls: own` and `publish_mode: host`, and no `host`,
+`public_name`, `renamed_from` or `certificate_reload: memory`. It publishes `8443:8443`, or
+`443:8444, 8443:8443` in any order, and nothing else. So 443 has a container port of its own:
+`443:8443` beside `8443:8443` would leave one of them closed ([above](#an-open-port)). Services are told
+8443 in both cases, and the deployer asks the ingress there. Its health is asked on container port
 8080 alone, at `health_path` (`/q/health/ready` has to be stated, the default carries the
 application's name).
 
@@ -99,6 +104,17 @@ It is on no private network. Which paths a service may publish it learns from th
 - While the endpoints cannot be read, no service is deployed with a guess.
 - When `qits-certificates` does not know the project `public` yet or cannot answer, the ingress's
   deployment stays QUEUED and asks again for ten minutes.
+- **A temporary certificate never replaces a trusted one** (qits-5347). Until Let's Encrypt has issued,
+  `qits-certificates` answers with a temporary one of the platform's own CA. Nobody outside trusts it, and
+  no service can register its paths. Only the first deployment, with no ingress running, may start with it.
+  - While the running ingress has a trusted one, every deployment of it waits as above: a release, a
+    redeploy, a rollback, new trust anchors. After ten minutes it is FAILED with the reason. The running
+    ingress goes on unchanged, for as long as no trusted certificate comes. So during an outage of Let's
+    Encrypt no release of the ingress goes out if its certificate has to be issued anew.
+  - Once the trusted one is issued, the running version is deployed again with it. A newer release that
+    failed meanwhile is not: deploy it again.
+  - The label `qits.platform.deployments.certificate-temporary` marks an ingress that runs with a temporary
+    one. Without it, an ingress that has a certificate counts as trusted.
 - The deployer is the name source of the hosts: `GET /deployments/api/public-names`
   ([name-sources.md](name-sources.md)). The wrapper of the project `public` has to list it.
 - **The hosts point to the public name of the node that the ingress runs on**,
@@ -116,6 +132,14 @@ It is on no private network. Which paths a service may publish it learns from th
 - Browsers count the cookies of all hosts of a domain together. So the names in `public.yml` and those
   of the public paths may be 31 together. A path whose cookies are above that is not public, and a
   release that adds a name above it to its `public.yml` is refused.
+
+### Moving a port to another service, and back
+
+No port moves by itself: its holder is deployed without it first, then the other service with it. The way
+back is a rollback of each in the reverse order, with the same check of the ports. A `stop-first`
+application is away during its rollback, so it needs `acceptDowntime: true`
+(`POST /deployments/api/applications/{applicationId}/rollback`), which the reason in the event then says.
+The deployer itself is never rolled back.
 
 ## What a service's credential states
 

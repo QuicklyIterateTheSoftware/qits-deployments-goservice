@@ -424,14 +424,14 @@ paths:
   /deployments/api/applications/{applicationId}/rollback:
     post:
       summary: "Roll one application in one tier back to an earlier version that served\
-        \ there — no build, start-first only"
+        \ there — no build, stop-first only with acceptDowntime"
       operationId: rollbackApplication
       x-qits-action:
         version: 1
         command: deployments rollback
-        summary: "Put one application in one environment back on an earlier version that already served there. No build: the deployer queues a deployment of that version, and the serving one stays until the new one passes its health check, so a rollback that fails changes nothing. Only that application moves, never the rest of its release. It prints the versions it moves between and the deployment it replaces."
+        summary: "Put one application in one environment back on an earlier version that already served there. No build: the deployer queues a deployment of that version, and the serving one stays until the new one passes its health check, so a rollback that fails changes nothing. An application that updates stop-first is stopped first and is away in between: it needs acceptDowntime. Only that application moves, never the rest of its release. It prints the versions it moves between and the deployment it replaces."
         notes:
-        - "HTTP 400: not an application's name, or no --environment, no version or reason, or a reason over 500 characters. HTTP 404: no such application in that environment, or nothing was ever deployed for it. HTTP 409: the version never served there or is the one serving now, it updates stop-first or declares no deployment at that version, it is the deployer itself, a deployment of it is still in flight, or nothing of it is ACTIVE. HTTP 502: the git host could not be read. Each is exit 1, and nothing was queued."
+        - "HTTP 400: not an application's name, or no --environment, no version or reason, or a reason over 500 characters. HTTP 404: no such application in that environment, or nothing was ever deployed for it. HTTP 409: the version never served there or is the one serving now, it updates stop-first there and acceptDowntime is not true, it declares no deployment at that version, it is the deployer itself, a deployment of it is still in flight, or nothing of it is ACTIVE. HTTP 502: the git host could not be read. Each is exit 1, and nothing was queued."
         examples:
         - "qits deployments rollback --application qits-ci --environment dev --version 2026.1120.90000 --reason \"the newer version answers 500\""
         args:
@@ -439,6 +439,7 @@ paths:
           environment: { completes: deployments environments }
           body.version: {}
           body.reason: {}
+          body.acceptDowntime: {}
         output:
           columns:
           - applicationName
@@ -485,7 +486,7 @@ paths:
         "409":
           description: "A deployment of it is in flight, nothing\
             \ of it is ACTIVE, the version never served here or is serving now, it\
-            \ is stop-first or undeclared at that version, no request is on record\
+            \ is stop-first at that version without acceptDowntime, or undeclared there, no request is on record\
             \ for it, or it is this deployer itself"
           content:
             application/json:
@@ -3683,6 +3684,10 @@ components:
         reason:
           description: "Why, in at most 500 characters. The deployer writes it to its audit log and its rollback event."
           type: string
+        acceptDowntime:
+          description: "Allows the rollback of an application that is stop-first at that version: it is stopped before its successor starts, and does not answer in between. Without it such a rollback is refused with a 409. It never allows a rollback of the deployer itself."
+          type: boolean
+          default: false
     RollbackResponse:
       type: object
       required: [applicationName, environmentName, fromVersion, toVersion, deploymentId]

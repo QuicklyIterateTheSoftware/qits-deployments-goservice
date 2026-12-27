@@ -1,6 +1,7 @@
 package deploy
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -272,6 +273,11 @@ func (e *Engine) Rollback(ctx context.Context, applicationID string, req *Rollba
 	if err != nil {
 		return RollbackResponse{}, err
 	}
+	// Whatever the request accepts: a deployer that is stopped for an older version that does not start
+	// can put nothing back.
+	if e.isDeployer(ctx, appName, envID) {
+		return RollbackResponse{}, domain.Conflict(fmt.Sprintf("%s is this deployer: a rollback would stop the process that has to carry it out, and acceptDowntime does not allow it; release a fixed version instead", appName))
+	}
 	targetVer := strings.TrimSpace(req.Version)
 	if targetVer == "" {
 		return RollbackResponse{}, domain.BadRequest("version is required: the earlier version to put back")
@@ -321,7 +327,7 @@ func (e *Engine) Rollback(ctx context.Context, applicationID string, req *Rollba
 		return RollbackResponse{}, domain.Conflict(fmt.Sprintf("%s has never served %s in %s (serving %s)", appName, targetVer, tier.Name, fromVer))
 	}
 
-	// Verify target spec is start-first.
+	// A stop-first target is dark between the two, so the caller has to accept that.
 	if e.GitHost != nil {
 		path := ".config/qits/deployments.yml"
 		blob, bErr := e.GitHost.ReadBlob(ctx, peers.RepositoryRef{
@@ -338,7 +344,15 @@ func (e *Engine) Rollback(ctx context.Context, applicationID string, req *Rollba
 			return RollbackResponse{}, domain.BadGateway(fmt.Sprintf("could not read %s of %s at %s to check its update order: %v", path, appName, targetVer, pErr))
 		}
 		if parsed.UpdateOrder == spec.UpdateOrderStopFirst {
-			return RollbackResponse{}, domain.Conflict(fmt.Sprintf("%s is stop-first at %s: a rollback would stop it before its successor starts; roll it back by a person", appName, targetVer))
+			if req.AcceptDowntime == nil || !*req.AcceptDowntime {
+				return RollbackResponse{}, domain.Conflict(fmt.Sprintf("%s is stop-first at %s: a rollback would stop it before its successor starts; acceptDowntime: true in the request allows it", appName, targetVer))
+			}
+			// Docker is asked here: isDeployer says no for a name it does not know while docker is silent.
+			service := cmp.Or(strings.TrimSpace(deref(active.ContainerName)), domain.WireAlias(tier.Name, appName))
+			if err := e.refuseOwnService(ctx, service, fmt.Sprintf("%s is this deployer's own service (%s): a rollback would stop the process that has to carry it out", appName, service)); err != nil {
+				return RollbackResponse{}, err
+			}
+			reason += " (downtime accepted)"
 		}
 	}
 

@@ -1191,6 +1191,10 @@ type RollbackRequest struct {
 	// Why, in at most 500 characters. The deployer writes it to its audit log and its rollback
 	// event.
 	Reason string `json:"reason"`
+	// Allows the rollback of an application that is stop-first at that version: it is stopped
+	// before its successor starts, and does not answer in between. Without it such a rollback is
+	// refused with a 409. It never allows a rollback of the deployer itself.
+	AcceptDowntime *bool `json:"acceptDowntime,omitempty"`
 }
 
 // RollbackResponse is the document's schema.
@@ -1708,8 +1712,9 @@ func RollbackApplication404(body Message) RollbackApplicationAnswer {
 }
 
 // RollbackApplication409 answers 409. A deployment of it is in flight, nothing of it is
-// ACTIVE, the version never served here or is serving now, it is stop-first or undeclared at
-// that version, no request is on record for it, or it is this deployer itself
+// ACTIVE, the version never served here or is serving now, it is stop-first at that version
+// without acceptDowntime, or undeclared there, no request is on record for it, or it is this
+// deployer itself
 func RollbackApplication409(body Message) RollbackApplicationAnswer {
 	return RollbackApplicationAnswer{apicall.JSON(409, body)}
 }
@@ -3451,7 +3456,7 @@ type PdApplicationControllerEndpoints interface {
 	RetireApplication(ctx context.Context, call RetireApplicationCall) (RetireApplicationAnswer, error)
 	// RollbackApplication answers POST /deployments/api/applications/{applicationId}/rollback.
 	// Roll one application in one tier back to an earlier version that served there — no build,
-	// start-first only
+	// stop-first only with acceptDowntime
 	RollbackApplication(ctx context.Context, call RollbackApplicationCall) (RollbackApplicationAnswer, error)
 	// ScaleApplication answers POST /deployments/api/applications/{applicationId}/scale.
 	// Scale an application's workload — 0 stops it, 1 runs it
