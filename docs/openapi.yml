@@ -1788,6 +1788,7 @@ paths:
         command: deployments public-edge show
         summary: "Show what the public ingress really serves: each public path, whether it is live, its traffic, and where that differs from what is declared."
         notes:
+        - "ON DEMAND: the service opens the path only while somebody needs it, such as a join while an invitation is open. It is no difference that such a path is not live."
         - "DIFFERENCE: down is a path that is declared, deployed and not refused, but its service holds no session with the ingress. undeclared is a path that is live although it is not expected. none is no difference."
         - "unknown, with LIVE empty: the ingress could not be asked just now. The figures are those of its last good answer. -o json says why in state (unreachable, unsupported, absent) and the time of that answer in askedAt."
         - "A path that stays down or undeclared opens a ticket, which closes by itself once it is over."
@@ -1802,6 +1803,7 @@ paths:
           - url
           - application
           - expected
+          - onDemand
           - live
           - difference
           - differenceSince
@@ -2651,7 +2653,7 @@ components:
           format: date-time
     PublicEdgePath:
       type: object
-      required: [host, path, url, project, application, endpointId, expected, live, difference, liveSince,
+      required: [host, path, url, project, application, endpointId, expected, onDemand, live, difference, liveSince,
         differenceSince, requests, requestsPerSecond, lastRequestAt, refused]
       properties:
         host:
@@ -2673,13 +2675,17 @@ components:
         expected:
           type: boolean
           description: "Declared, deployed and not refused"
+        onDemand:
+          type: boolean
+          description: "The release declares `on_demand: true`: the application opens the path only while\
+            \ somebody needs it. Not live is then no difference, and the path is just closed"
         live:
           type: [boolean, "null"]
           description: "The application holds a session for the path. Null unless state is ok"
         difference:
           type: string
           enum: [none, down, undeclared, unknown]
-          description: "down: expected and not live. undeclared: live and not expected. unknown: state is not ok"
+          description: "down: expected, not live and not onDemand. undeclared: live and not expected. unknown: state is not ok"
         liveSince:
           type: [string, "null"]
           format: date-time

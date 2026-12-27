@@ -135,6 +135,7 @@ type PdEndpoint struct {
 	Access          string
 	Issuer          bool
 	Contested       bool
+	OnDemand        bool
 }
 
 type PdEndpointDecision struct {

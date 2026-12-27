@@ -46,6 +46,10 @@ type Endpoint struct {
 	// Issuer: the file says `issuer: true`, the same on each path of a file. Kept on each so that the
 	// stored list stays one that an older deployer reads.
 	Issuer bool `json:"issuer,omitempty"`
+	// OnDemand of a path: the application opens it only while somebody needs it, so it is no fault that
+	// the public ingress does not have it live (qits-5479). It changes nothing of what is allowed, and is
+	// not part of what makes the endpoint. A port has none.
+	OnDemand bool `json:"onDemand,omitempty"`
 }
 
 // AccessOf is the access as the table writes it, open or key.
@@ -68,10 +72,11 @@ type file struct {
 }
 
 type entry struct {
-	HTTPS   *string   `yaml:"https"`
-	Port    *string   `yaml:"port"`
-	Cookies *[]string `yaml:"cookies"`
-	Access  *string   `yaml:"access"`
+	HTTPS    *string   `yaml:"https"`
+	Port     *string   `yaml:"port"`
+	Cookies  *[]string `yaml:"cookies"`
+	Access   *string   `yaml:"access"`
+	OnDemand *bool     `yaml:"on_demand"`
 }
 
 var portForm = regexp.MustCompile(`^([1-9][0-9]{0,4})/(tcp|udp)$`)
@@ -114,6 +119,9 @@ func Parse(raw, source string) ([]Endpoint, error) {
 			if e.Access != nil {
 				return fail("`access` on the port %s: only an https endpoint has an access", *e.Port)
 			}
+			if e.OnDemand != nil {
+				return fail("`on_demand` on the port %s: only an https endpoint opens on demand", *e.Port)
+			}
 			m := portForm.FindStringSubmatch(*e.Port)
 			if m == nil {
 				return fail("invalid port `%s`: it is <published port>/tcp or <published port>/udp", *e.Port)
@@ -131,7 +139,8 @@ func Parse(raw, source string) ([]Endpoint, error) {
 		if len(*e.HTTPS) > maxPath {
 			return fail("the path of endpoint %d is longer than %d characters", i+1, maxPath)
 		}
-		ep := Endpoint{Kind: apigen.DeclaredEndpointKindHttps.String(), Target: *e.HTTPS, Issuer: f.Issuer != nil && *f.Issuer}
+		ep := Endpoint{Kind: apigen.DeclaredEndpointKindHttps.String(), Target: *e.HTTPS, Issuer: f.Issuer != nil && *f.Issuer,
+			OnDemand: e.OnDemand != nil && *e.OnDemand}
 		if e.Access != nil {
 			if !publicclaims.ValidAccess(*e.Access) {
 				return fail("the access of %s is open or key, not %q", *e.HTTPS, *e.Access)

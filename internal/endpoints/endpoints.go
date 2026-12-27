@@ -388,7 +388,7 @@ func (s *Service) reconcile(ctx context.Context) (*Statements, error) {
 			r, ok := known[id]
 			wanted[id] = true
 			if ok && r.Deployed && deref(r.Refused) == why && deref(r.ContainerPort) == int32(c.ContainerPort) &&
-				r.Access == c.AccessOf() && r.Issuer == c.Issuer && r.Contested == c.contested {
+				r.Access == c.AccessOf() && r.Issuer == c.Issuer && r.Contested == c.contested && r.OnDemand == c.OnDemand {
 				continue
 			}
 			if !ok {
@@ -494,7 +494,7 @@ func first(a, b bool) int {
 func claimOf(r store.ListEndpointsRow) claim {
 	return claim{
 		Endpoint: Endpoint{Kind: r.Kind, Target: r.Target, Cookies: r.Cookies, Refused: deref(r.Refused), ContainerPort: int(deref(r.ContainerPort)),
-			Access: accessOfRow(r.Access), Issuer: r.Issuer},
+			Access: accessOfRow(r.Access), Issuer: r.Issuer, OnDemand: r.OnDemand},
 		environmentID: r.EnvironmentID, environment: r.EnvironmentName, project: r.ProjectSlug, application: r.ApplicationName,
 		contested: r.Contested && r.Refused != nil,
 	}
@@ -532,7 +532,7 @@ func (c claim) params(id string, deployed bool, refused string, since time.Time)
 	p := store.UpsertEndpointParams{
 		ID: id, EnvironmentID: c.environmentID, ProjectSlug: c.project, ApplicationName: c.application,
 		Kind: c.Kind, Target: c.Target, Cookies: c.Cookies, Deployed: deployed, DeclaredAt: since,
-		Access: c.AccessOf(), Issuer: c.Issuer, Contested: c.contested,
+		Access: c.AccessOf(), Issuer: c.Issuer, Contested: c.contested, OnDemand: c.OnDemand,
 	}
 	if p.Cookies == nil {
 		p.Cookies = []string{}

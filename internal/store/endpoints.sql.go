@@ -123,7 +123,7 @@ func (q *Queries) ListEndpointPlaces(ctx context.Context) ([]ListEndpointPlacesR
 
 const listEndpoints = `-- name: ListEndpoints :many
 SELECT p.id, p.environment_id, e.name AS environment_name, p.project_slug, p.application_name, p.kind,
-       p.target, p.cookies, p.container_port, p.deployed, p.refused, p.declared_at, p.access, p.issuer, p.contested,
+       p.target, p.cookies, p.container_port, p.deployed, p.refused, p.declared_at, p.access, p.issuer, p.contested, p.on_demand,
        EXISTS (
            SELECT 1
            FROM (SELECT status, finished_at FROM pd_deployment n
@@ -151,6 +151,7 @@ type ListEndpointsRow struct {
 	Access          string
 	Issuer          bool
 	Contested       bool
+	OnDemand        bool
 	Retired         bool
 }
 
@@ -180,6 +181,7 @@ func (q *Queries) ListEndpoints(ctx context.Context) ([]ListEndpointsRow, error)
 			&i.Access,
 			&i.Issuer,
 			&i.Contested,
+			&i.OnDemand,
 			&i.Retired,
 		); err != nil {
 			return nil, err
@@ -253,11 +255,12 @@ func (q *Queries) LockEndpoints(ctx context.Context) error {
 }
 
 const upsertEndpoint = `-- name: UpsertEndpoint :exec
-INSERT INTO pd_endpoint (id, environment_id, project_slug, application_name, kind, target, cookies, deployed, refused, declared_at, container_port, access, issuer, contested)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+INSERT INTO pd_endpoint (id, environment_id, project_slug, application_name, kind, target, cookies, deployed, refused, declared_at, container_port, access, issuer, contested, on_demand)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
 ON CONFLICT (id) DO UPDATE
     SET deployed = excluded.deployed, refused = excluded.refused, container_port = excluded.container_port,
-        access = excluded.access, issuer = excluded.issuer, contested = excluded.contested
+        access = excluded.access, issuer = excluded.issuer, contested = excluded.contested,
+        on_demand = excluded.on_demand
 `
 
 type UpsertEndpointParams struct {
@@ -275,6 +278,7 @@ type UpsertEndpointParams struct {
 	Access          string
 	Issuer          bool
 	Contested       bool
+	OnDemand        bool
 }
 
 func (q *Queries) UpsertEndpoint(ctx context.Context, arg UpsertEndpointParams) error {
@@ -293,6 +297,7 @@ func (q *Queries) UpsertEndpoint(ctx context.Context, arg UpsertEndpointParams) 
 		arg.Access,
 		arg.Issuer,
 		arg.Contested,
+		arg.OnDemand,
 	)
 	return err
 }

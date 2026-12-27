@@ -49,6 +49,9 @@ func TestParseRefusesTheWholeFile(t *testing.T) {
 		head + "  - port: 1/udp\n  - port: 1/udp\n":       "duplicate port",
 		head + "  - port: 1/udp\n    cookies: [a]\n":      "only an https endpoint has cookies",
 		head + "  - port: 1/udp\n    access: key\n":       "only an https endpoint has an access",
+		head + "  - port: 1/udp\n    on_demand: true\n":   "only an https endpoint opens on demand",
+		head + "  - https: /a\n    on_demand: maybe\n":    "cannot unmarshal",
+		"version: 1\non_demand: true\nendpoints: []\n":    "field on_demand not found",
 		head + "  - https: /a\n    access: closed\n":      "the access of /a is open or key, not \"closed\"",
 		head + "  - https: /a\n    access: \"\"\n":        "the access of /a is open or key, not \"\"",
 		head + "  - https: /a\n    access: [key]\n":       "cannot unmarshal",
@@ -104,5 +107,21 @@ func TestParseTheAccessAndTheIssuer(t *testing.T) {
 		if err != nil || !reflect.DeepEqual(got, []Endpoint{{Kind: https, Target: "/a"}}) {
 			t.Fatalf("%q: %+v, %v", issuer, got, err)
 		}
+	}
+}
+
+// qits-5479, qits-5395: each path says for itself whether it opens on demand.
+func TestParseOnDemand(t *testing.T) {
+	https := apigen.DeclaredEndpointKindHttps.String()
+	got, err := Parse("version: 1\nendpoints:\n  - https: /join\n    on_demand: true\n  - https: /join/sh\n    access: key\n    on_demand: true\n"+
+		"  - https: /a\n    on_demand: false\n  - https: /b\n", "f")
+	want := []Endpoint{
+		{Kind: https, Target: "/join", OnDemand: true},
+		{Kind: https, Target: "/join/sh", Access: "key", OnDemand: true},
+		{Kind: https, Target: "/a"},
+		{Kind: https, Target: "/b"},
+	}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("%+v, %v", got, err)
 	}
 }

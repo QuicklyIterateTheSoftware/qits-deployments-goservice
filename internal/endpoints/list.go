@@ -46,6 +46,8 @@ type Shown struct {
 	State apigen.DeclaredEndpointState `json:"state"`
 	// Refused is why the application does not have it, null when it does, once deployed.
 	Refused *string `json:"refused"`
+	// OnDemand: the application opens the path only while somebody needs it.
+	OnDemand bool `json:"onDemand"`
 	// Note is what else to know: that a parent path serves this one.
 	Note *string `json:"note"`
 	// DeclaredAt is null for what is open or still served and declared no more.
@@ -217,7 +219,7 @@ func shownOf(r store.ListEndpointsRow) Shown {
 	e := Shown{
 		ID: r.ID, EnvironmentName: r.EnvironmentName, ProjectSlug: r.ProjectSlug, ApplicationName: r.ApplicationName,
 		Kind: r.Kind, Target: r.Target, Cookies: r.Cookies, Deployed: r.Deployed,
-		State: apigen.DeclaredEndpointStateAllowed, Refused: r.Refused, DeclaredAt: &declaredAt,
+		State: apigen.DeclaredEndpointStateAllowed, Refused: r.Refused, OnDemand: r.OnDemand, DeclaredAt: &declaredAt,
 	}
 	if r.ContainerPort != nil {
 		port := int(*r.ContainerPort)

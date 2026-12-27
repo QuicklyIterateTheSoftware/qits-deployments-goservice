@@ -241,3 +241,23 @@ func TestAnOlderDeployerWritesPathsBesideTheContestedOnes(t *testing.T) {
 		t.Fatalf("%+v %v", rows, err)
 	}
 }
+
+// V0022: the deployer before it goes on writing paths, which then are not on demand.
+func TestAnOlderDeployerWritesPathsThatAreNotOnDemand(t *testing.T) {
+	ctx := context.Background()
+	pool, dsn := migratedBefore(t, "V0022")
+	insert := func(id, target string) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `INSERT INTO pd_endpoint (id, environment_id, project_slug, application_name, kind, target, cookies, deployed, declared_at, access, issuer, contested)
+		      VALUES ($1, 'dev', 'p', 'one', 'https', $2, '{}', true, now(), 'key', true, false)`, id, target); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insert("before", "/a")
+	pool = migrate(t, migrations.FS, dsn)
+	insert("after", "/b")
+	rows, err := New(pool).ListEndpoints(ctx)
+	if err != nil || len(rows) != 2 || rows[0].OnDemand || rows[1].OnDemand {
+		t.Fatalf("%+v %v", rows, err)
+	}
+}
