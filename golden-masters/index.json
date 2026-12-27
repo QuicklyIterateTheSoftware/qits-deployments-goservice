@@ -1135,6 +1135,32 @@
       ]
     },
     {
+      "name": "a public ingress with a path that opens on demand",
+      "slug": "a-public-ingress-with-a-path-that-opens-on-demand",
+      "params": {},
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "getPublicEdge",
+          "method": "GET",
+          "path": "/deployments/api/public-edge",
+          "status": 200,
+          "file": "a-public-ingress-with-a-path-that-opens-on-demand/getPublicEdge.json",
+          "frozen": {
+            "ids": [
+              "$.paths[0].endpointId"
+            ],
+            "instants": [
+              "$.askedAt",
+              "$.edgeStartedAt"
+            ],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
       "name": "a release with a variant asked for by its repository name",
       "slug": "a-release-with-a-variant-asked-for-by-its-repository-name",
       "params": {

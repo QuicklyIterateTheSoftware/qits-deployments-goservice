@@ -397,9 +397,12 @@ func (r row) url() string {
 
 func (r row) expected() bool { return r.declared != nil && r.declared.IsServed() }
 
+// onDemand: its service opens the path only while somebody needs it, so it may be live or not.
+func (r row) onDemand() bool { return r.declared != nil && r.declared.OnDemand }
+
 func (r row) difference() apigen.PublicEdgePathDifference {
 	switch live := r.edge != nil && r.edge.Live; {
-	case r.expected() && !live:
+	case r.expected() && !live && !r.onDemand():
 		return apigen.PublicEdgePathDifferenceDown
 	case live && !r.expected():
 		return apigen.PublicEdgePathDifferenceUndeclared
@@ -506,7 +509,7 @@ func (s *Service) shown(r row, asked bool) apigen.PublicEdgePath {
 	}
 	return apigen.PublicEdgePath{
 		Host: r.host, Path: r.path, URL: r.url(), Project: project, Application: r.application, EndpointID: id,
-		Expected: r.expected(), Live: live, Difference: difference, LiveSince: liveSince, DifferenceSince: differenceSince,
+		Expected: r.expected(), OnDemand: r.onDemand(), Live: live, Difference: difference, LiveSince: liveSince, DifferenceSince: differenceSince,
 		Requests: requests, RequestsPerSecond: s.rate(r.key), LastRequestAt: lastRequestAt, Refused: refused,
 	}
 }

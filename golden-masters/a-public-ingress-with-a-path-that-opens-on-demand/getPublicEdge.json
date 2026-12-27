@@ -1,0 +1,27 @@
+{
+  "state": "ok",
+  "askedAt": "2026-01-01T00:00:00Z",
+  "edgeStartedAt": "2026-01-01T00:00:00Z",
+  "port": 8443,
+  "paths": [
+    {
+      "host": "contract.public.wohlben.eu",
+      "path": "/connect",
+      "url": "https://contract.public.wohlben.eu:8443/connect",
+      "project": "contract",
+      "application": "contract-app",
+      "endpointId": "00000000-0000-4000-8000-000000000001",
+      "expected": true,
+      "onDemand": true,
+      "live": false,
+      "difference": "none",
+      "liveSince": null,
+      "differenceSince": null,
+      "requests": null,
+      "requestsPerSecond": null,
+      "lastRequestAt": null,
+      "refused": false
+    }
+  ],
+  "conflicts": []
+}

@@ -15,6 +15,7 @@ endpoints:
     access: open        # optional, open when absent
   - https: /join/sh
     access: key         # only a request with a valid download key
+    on_demand: true     # optional, false when absent: open only while the service needs it
   - port: 27812/udp     # must match a `publishes:` entry of deployments.yml
 ```
 
@@ -23,6 +24,11 @@ endpoints:
   request that carries a valid download key. A path that no endpoint covers needs a key too. Paths of
   one service may lie within each other with another access each, `/join` open and `/join/sh` key: the
   ingress takes the longest path that a request lies within. A port has no `access`.
+- `on_demand: true` says that the service itself opens and closes the path: it holds a session with the
+  ingress only while somebody needs it, such as a join while an invitation is open (qits-5479, qits-5395).
+  That such a path is not live is no fault ([below](#what-the-ingress-really-serves)). It allows nothing
+  that the path without it does not. **A deployer older than this refuses the whole file for it**, so the
+  deployer that knows it has to be live before a release that uses it. A port has no `on_demand`.
 - `issuer: true` lets the service hand the ingress its download-key lines: the ingress takes them only
   from a service whose certificate states it for that host.
 - `port` is the published port with its protocol, `tcp` or `udp`. A port has one spelling, here and in
@@ -49,8 +55,8 @@ endpoints:
   room. What is public already keeps its place; then the one declared first comes first, then the order
   of the names.
 - An endpoint is the same one across versions. Another path, port, project or set of cookies is
-  another endpoint. What no deployed release declares is never opened. Another `access` or `issuer` is
-  the same endpoint: a release that changes only them keeps its id.
+  another endpoint. What no deployed release declares is never opened. Another `access`, `issuer`
+  or `on_demand` is the same endpoint: a release that changes only them keeps its id.
 - A new path or port, one that goes from `key` to `open`, and `issuer: true` are reviewed on the release
   request. Nothing else is asked, and nothing but a release or a retirement closes one again.
 
@@ -192,7 +198,8 @@ name in that certificate.
 declared:
 
 - `down`: declared, deployed and not refused, but not live. So is a path of an application that was scaled
-  to zero.
+  to zero. A path with `on_demand: true` is never `down`, live or not (`onDemand` in the answer): only its
+  service knows when it should be open, so nobody else notices that it does not open.
 - `undeclared`: live, but not expected. In `qits deployments endpoints list` such a path is `stillServed`, also
   when nobody declares it any more. That is unknown (null) while the ingress cannot be asked.
 - `unknown`: the ingress could not be asked just now. `state` says why: `unreachable`, `unsupported` (it is

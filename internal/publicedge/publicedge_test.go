@@ -442,3 +442,40 @@ func TestAConflictIsCountedAndSaidOnce(t *testing.T) {
 	b.polls(time.Minute)
 	wants(0, 2, 2)
 }
+
+// qits-5479, qits-5395: only its service knows when such a path should be open.
+func TestAPathThatOpensOnDemandIsNeverDown(t *testing.T) {
+	b := newBench(t)
+	door := declares("/join")
+	door.OnDemand = true
+	b.declared = []endpoints.Shown{door, declares("/up")}
+	b.paths = []pathStatus{serves("/up", true)} // the ingress has never heard of /join
+	wants := func(live bool) {
+		t.Helper()
+		b.polls(time.Hour)
+		b.alarmed(0, 0, 0)
+		p := b.path("/join")
+		if !p.OnDemand || !p.Expected || *p.Live != live || p.Difference != apigen.PublicEdgePathDifferenceNone || p.DifferenceSince != nil {
+			t.Fatalf("%+v", p)
+		}
+	}
+	wants(false)
+	b.paths = append(b.paths, serves("/join", true))
+	wants(true)
+	b.paths[1].Live = false
+	wants(false)
+	if b.path("/up").OnDemand {
+		t.Error("/up is not on demand")
+	}
+
+	// Not declared any more, or refused, it must not be live: on_demand grants nothing.
+	why := "/join does not fit"
+	b.declared[0].Refused, b.paths[1].Live = &why, true
+	b.polls(11 * time.Minute)
+	b.alarmed(0, 1, 1)
+	b.fails = errors.New("no route")
+	b.polls(time.Minute)
+	if p := b.path("/join"); p.Live != nil || p.Difference != apigen.PublicEdgePathDifferenceUnknown {
+		t.Errorf("%+v", p)
+	}
+}

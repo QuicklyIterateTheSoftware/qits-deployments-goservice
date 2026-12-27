@@ -193,6 +193,35 @@ func TestAVersionIsNotPartOfAnEndpoint(t *testing.T) {
 	}
 }
 
+// qits-5479: a release that changes only `on_demand` keeps the endpoint, also when its file cannot be read
+// afterwards, and a rollback brings the old one back.
+func TestOnDemandFollowsTheDeployedRelease(t *testing.T) {
+	h := newHarness(t)
+	h.ships("one", "1.0.0", "proj-1", "", joinPath)
+	id := h.listed().Endpoints[0].ID
+	wants := func(onDemand bool) {
+		t.Helper()
+		h.wantHas("one /join")
+		if list := h.listed().Endpoints; len(list) != 1 || list[0].ID != id || list[0].OnDemand != onDemand {
+			t.Fatalf("%+v, want %s on demand %v", list, id, onDemand)
+		}
+	}
+	wants(false)
+	h.ships("one", "1.0.1", "proj-1", "", joinPath+"    on_demand: true\n")
+	h.wantActive("one", "")
+	wants(true)
+	h.spec("1.0.2", "routes: /one\n")
+	h.git.answer("1.0.2", endpointsPath, 503, "")
+	h.announce(rel{app: "one", version: "1.0.2", project: "proj-1"})
+	wants(true)
+	if _, err := h.e.Rollback(h.ctx, h.env.ID+":one", &RollbackRequest{Version: "1.0.0", Reason: "test"}, "somebody"); err != nil {
+		t.Fatal(err)
+	}
+	h.drain()
+	h.e.Endpoints.Reconcile(h.ctx)
+	wants(false)
+}
+
 func TestAFailedReleaseTakesNothingAndLosesNothing(t *testing.T) {
 	h := newHarness(t)
 	h.ships("one", "1.0.0", "proj-1", "", joinPath)

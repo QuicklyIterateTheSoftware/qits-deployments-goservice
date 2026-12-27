@@ -218,8 +218,8 @@ type PublicEdgeConflict struct {
 	Since    time.Time `json:"since"`
 }
 
-// PublicEdgePathDifference: down: expected and not live. undeclared: live and not expected.
-// unknown: state is not ok
+// PublicEdgePathDifference: down: expected, not live and not onDemand. undeclared: live and
+// not expected. unknown: state is not ok
 type PublicEdgePathDifference struct{ isPublicEdgePathDifference string }
 
 // The values of PublicEdgePathDifference. There are no others: the zero PublicEdgePathDifference is no value, and is not written.
@@ -278,9 +278,13 @@ type PublicEdgePath struct {
 	EndpointID *string `json:"endpointId"`
 	// Declared, deployed and not refused
 	Expected bool `json:"expected"`
+	// The release declares `on_demand: true`: the application opens the path only while somebody
+	// needs it. Not live is then no difference, and the path is just closed
+	OnDemand bool `json:"onDemand"`
 	// The application holds a session for the path. Null unless state is ok
 	Live *bool `json:"live"`
-	// down: expected and not live. undeclared: live and not expected. unknown: state is not ok
+	// down: expected, not live and not onDemand. undeclared: live and not expected. unknown:
+	// state is not ok
 	Difference PublicEdgePathDifference `json:"difference"`
 	// Since when it is live without a gap, by the last good answer
 	LiveSince *time.Time `json:"liveSince"`

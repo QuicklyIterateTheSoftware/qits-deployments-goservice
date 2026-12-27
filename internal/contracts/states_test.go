@@ -307,6 +307,7 @@ func allStateNames() map[string]bool {
 		"the egress grants of one application":                                   true,
 		"an application with declared endpoints":                                 true,
 		"a public ingress with a path that is down":                              true,
+		"a public ingress with a path that opens on demand":                      true,
 		"an environment asked for by its name":                                   true,
 		"the deployments of an environment asked for by its name":                true,
 		"an application to roll back asked for by its name":                      true,
@@ -940,6 +941,20 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 		})
 		b.edge.Poll(ctx)
 		clock = clock.Add(30 * time.Second)
+		b.edge.Poll(ctx)
+		return map[string]string{}, false
+
+	case "a public ingress with a path that opens on demand": // which is closed
+		envID := seedEnv("dev", true)
+		if err := q.UpsertEndpoint(ctx, store.UpsertEndpointParams{ID: ids.New().String(), EnvironmentID: envID, ProjectSlug: "contract", ApplicationName: "contract-app",
+			Kind: "https", Target: "/connect", Cookies: []string{}, Deployed: true, DeclaredAt: now, Access: "key", Issuer: true, OnDemand: true}); err != nil {
+			t.Fatal(err)
+		}
+		b.edge.SetClock(func() time.Time { return now })
+		b.edge.Running = func(context.Context) (string, bool, error) { return "contract.public.wohlben.eu", true, nil }
+		b.edge.SetAsk(func(context.Context, string) ([]byte, error) {
+			return fmt.Appendf(nil, `{"startedAt":%q,"paths":[],"conflicts":[]}`, now.Format(time.RFC3339)), nil
+		})
 		b.edge.Poll(ctx)
 		return map[string]string{}, false
 
