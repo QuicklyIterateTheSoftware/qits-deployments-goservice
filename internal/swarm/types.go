@@ -153,6 +153,9 @@ type ServiceSpec struct {
 	PublicClaimDigest    string
 	// PublicEndpointHost is where the service registers its https endpoints, "" when it has none.
 	PublicEndpointHost string
+	// PublicEndpointPort is the port there. It is part of SpecHash, so a service takes another one with its
+	// next deployment, also with an unchanged image. Nothing deploys a service because of it.
+	PublicEndpointPort int
 	TrustAnchorsPEM    string
 	TrustAnchorsDigest string
 	CertificateSerial  string

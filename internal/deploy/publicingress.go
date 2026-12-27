@@ -69,8 +69,31 @@ func (e *Engine) handPublicEndpoints(ctx context.Context, svc *swarm.ServiceSpec
 	}
 	if has {
 		svc.PublicEndpointHost = publicingress.Host(project.Slug, e.PlatformDomain)
+		svc.PublicEndpointPort = e.publicEndpointPort(ctx, tier)
 	}
 	return nil
+}
+
+// publicEndpointPort is the port of the public hosts that a service is handed: 443 while the deployed
+// release of the ingress publishes it, else 8443 (qits-5347). So it follows a rollback of the ingress.
+// 8443 is open in both cases, so it is also the answer when the release cannot be read: no deployment
+// fails for that.
+func (e *Engine) publicEndpointPort(ctx context.Context, tier store.PdEnvironment) int {
+	ingress, err := e.lastActive(ctx, spec.PublicIngressApplication, tier.ID, "")
+	if err == nil && ingress == nil {
+		return spec.PublicIngressPort
+	}
+	has := false
+	if err == nil {
+		has, err = e.Endpoints.Publishes(ctx, ingress.ApplicationName, tagOfRow(*ingress), spec.PublicHTTPSPort)
+	}
+	if err != nil {
+		e.log().Warn("whether the public ingress publishes 443 is not known; the service is handed 8443, which is always open", "error", err)
+	}
+	if has {
+		return spec.PublicHTTPSPort
+	}
+	return spec.PublicIngressPort
 }
 
 // settleEndpoints brings the endpoints up to date with what is deployed, and what the services state

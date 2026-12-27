@@ -141,3 +141,16 @@ func (s *Service) HasPath(ctx context.Context, environmentID, application, versi
 		return r.EnvironmentID == environmentID && r.ApplicationName == application && r.Kind == apigen.DeclaredEndpointKindHttps.String() && r.Deployed
 	}), err
 }
+
+// Publishes reports whether the release publishes the TCP port. A release that nothing is stored of is an
+// error: that is not the same as none.
+func (s *Service) Publishes(ctx context.Context, application, version string, port int) (bool, error) {
+	decl, err := store.New(s.Pool).GetEndpointDeclaration(ctx, store.GetEndpointDeclarationParams{ApplicationName: application, Version: version})
+	if err != nil {
+		return false, fmt.Errorf("the ports of %s@%s: %w", application, version, err)
+	}
+	eps, err := decode(decl.Endpoints)
+	return slices.ContainsFunc(eps, func(e Endpoint) bool {
+		return e.Kind == apigen.DeclaredEndpointKindPort.String() && e.Target == fmt.Sprintf("%d/tcp", port) && e.Refused == ""
+	}), err
+}
