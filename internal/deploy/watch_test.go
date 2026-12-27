@@ -4,6 +4,7 @@ package deploy
 
 import (
 	"context"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -418,5 +419,33 @@ func TestAServiceThatChangesItsProjectKeepsTheNewOneWhileItStarts(t *testing.T) 
 		if got := h.e.keepsHost(h.ctx, "one", h.env.ID, id, "one", domain.Project{Slug: project}); got != want {
 			t.Errorf("as a service of %s it keeps its host: %v", project, got)
 		}
+	}
+}
+
+// The observation's tick tries a held redeploy of 1.0.0 while 2.0.0 is healthy and being watched.
+func TestAHeldRedeployNeverUndoesAReleaseThatIsStillWatched(t *testing.T) {
+	h := newHarness(t)
+	h.running("", "qits-x")
+	h.git.answer("1.0.0", specPath, http.StatusServiceUnavailable, "")
+	res, err := h.e.Redeploy(h.ctx, h.appID("qits-x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { h.e.retryMu.Lock(); defer h.e.retryMu.Unlock(); return len(h.e.heldRedeploys) == 1 })
+	h.sends("qits-x", "2.0.0", plain)
+	h.begins("qits-x", 1)
+	h.spec("1.0.0", plain) // the git host answers again
+	time.Sleep(100 * time.Millisecond)
+	h.e.Enqueue(func(ctx context.Context) { h.e.RetryRedeploys(ctx) })
+	time.Sleep(200 * time.Millisecond)
+	h.docker.End("dev-qits-x", "completed", "")
+	h.becomes("qits-x", "2.0.0 ACTIVE")
+	waitFor(t, func() bool { h.e.retryMu.Lock(); defer h.e.retryMu.Unlock(); return len(h.e.heldRedeploys) == 0 })
+	time.Sleep(200 * time.Millisecond)
+	if row := h.deployment(res.DeploymentID); row.Status != "SUPERSEDED" {
+		t.Fatalf("the held redeploy of 1.0.0 is %s", row.Status)
+	}
+	if n := h.updates("qits-x"); n != 1 {
+		t.Fatalf("applied %d times", n)
 	}
 }

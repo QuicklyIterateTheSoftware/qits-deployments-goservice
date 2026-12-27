@@ -942,6 +942,8 @@ func (e *Engine) RetryRedeploys(ctx context.Context) {
 		if ctx.Err() != nil || time.Since(started) > redeployRetryBudget {
 			return
 		}
+		// A newer version that is still being watched has replaced nothing yet: its verdict comes first.
+		e.settlePlace(job.tier.ID, job.appName)
 		// One resumed after a restart may have been the first of its place, and replaces nothing.
 		replaced := store.PdDeployment{Status: "ACTIVE"}
 		if job.replaces != "" {
