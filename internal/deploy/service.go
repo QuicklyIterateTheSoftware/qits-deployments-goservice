@@ -611,6 +611,22 @@ func (e *Engine) processRelease(ctx context.Context, in ReleaseInput) {
 			commitSha = blob.CommitSha
 		} else {
 			parsed = spec.Defaults()
+			if in.Door == DoorManual {
+				// It deploys without the file, but not when the file cannot be found because the tag is gone.
+				sha, err := e.GitHost.Commit(ctx, in.Repo, tagRef(in.Version))
+				switch {
+				case err != nil && mayAnswerLater(err):
+					e.waitForMainFile(ctx, in, waited, tiers, err.Error())
+					return
+				case err != nil:
+					e.refuseRelease(ctx, in, waited, in.ApplicationName, tiers, "[deployment spec unreadable: "+err.Error()+"]", true)
+					return
+				case sha == "":
+					e.refuseRelease(ctx, in, waited, in.ApplicationName, tiers, "[not deployed: the git host has no tag "+in.Version+" of the repository, so the settings of this release are not known. It deletes the tags of older releases. Release the application again]", true)
+					return
+				}
+				commitSha = sha
+			}
 		}
 	} else {
 		parsed = spec.Defaults()

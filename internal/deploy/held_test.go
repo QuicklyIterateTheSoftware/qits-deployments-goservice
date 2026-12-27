@@ -4,6 +4,7 @@ package deploy
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -290,4 +291,32 @@ func TestAnApprovedReleaseWhoseTagIsGoneSurvivesARestart(t *testing.T) {
 	h.e.SweepInFlight(h.ctx)
 	h.drain()
 	h.wantRealSettings()
+}
+
+// An older version that somebody asks for by hand is not deployed with the defaults either.
+func TestAReleaseByHandWhoseTagIsGoneIsRefused(t *testing.T) {
+	h := newHarness(t)
+	h.git.lose("refs/tags/1.0.0")
+	h.announce(rel{app: "qits-old", version: "1.0.0"})
+	r := h.requests("qits-old")[0]
+	if r.QualityGate != "UNMET" || r.GateSettledAt == nil || len(h.deployments("qits-old")) != 0 {
+		t.Fatalf("request %+v", r)
+	}
+	mustContain(t, deref(r.GateDetail), "the git host has no tag 1.0.0 of the repository")
+	if got := h.events.names(); !slices.Equal(got, []string{"DeploymentFailed"}) {
+		t.Fatalf("events %v", got)
+	}
+
+	// While the git host does not say whether the tag is there, the release waits.
+	h.git.treeFails = http.StatusBadGateway
+	h.announce(rel{app: "qits-new", version: "2.0.0"})
+	if len(h.holdsOf("qits-new")) != 1 {
+		t.Fatal("it waits")
+	}
+	h.git.treeFails = 0
+	h.e.RetrySpecReads(h.ctx)
+	h.drain()
+	if d := h.deployments("qits-new")[0]; d.Status != "ACTIVE" {
+		t.Fatalf("row %+v", d)
+	}
 }
