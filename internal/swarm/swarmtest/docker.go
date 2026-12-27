@@ -103,6 +103,9 @@ type Docker struct {
 	// Outcome is the UpdateStatus an update to image ends in; nil completes every update.
 	// "updating" and "" never reach a verdict.
 	Outcome func(image string) (state, message string)
+	// Healthy says of an image whose update ends as "updating" that its new tasks are healthy: docker
+	// watches them. Nil is no.
+	Healthy func(image string) bool
 	updates int // stamps StartedAt, one second apart
 	// Script, when it returns true, answers a call before the defaults do.
 	Script func(args []string) (swarm.CmdResult, bool)
@@ -438,6 +441,10 @@ func (f *Docker) settle(svc *Service, state string) {
 	switch state {
 	case "":
 		svc.StartedAt = ""
+	case "updating":
+		if f.Healthy != nil && f.Healthy(svc.Image) {
+			svc.TaskDep = svc.DeploymentID
+		}
 	case "completed":
 		svc.TaskDep = svc.DeploymentID
 	case "rollback_completed":
@@ -448,6 +455,18 @@ func (f *Docker) settle(svc *Service, state string) {
 		f.Revert(svc)
 		svc.UpdateState = state
 	}
+}
+
+// End gives the verdict on the update of a service that is still "updating": "completed" or
+// "rollback_completed".
+func (f *Docker) End(service, state, message string) {
+	f.Mu.Lock()
+	defer f.Mu.Unlock()
+	svc := f.Services[service]
+	if state == "rollback_completed" {
+		f.Revert(svc)
+	}
+	svc.UpdateState, svc.UpdateMsg, svc.TaskDep = state, message, svc.DeploymentID
 }
 
 // Revert is swarm putting the previous spec back.

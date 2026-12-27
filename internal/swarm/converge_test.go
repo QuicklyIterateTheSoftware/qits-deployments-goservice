@@ -115,6 +115,34 @@ func TestSwarmsOwnRollbackIsWaitedForPastTheDeadlineOnce(t *testing.T) {
 	}
 }
 
+func TestAnUpdateIsHealthyBeforeSwarmHasItsVerdict(t *testing.T) {
+	mine, both := "running|dep-id\n", "running|dep-id\nrunning|the-predecessor\n"
+	run := func(tasks []scriptResult, statuses ...string) (told, reads int, got ConvergeResult) {
+		r := updating("1", "completed|"+earlier+"|", statuses...).on(taskIDQuery, ok("t")).on(taskInspect, tasks...).on("service ps", ok("Running 2 hours ago"))
+		d := newTestDriver(t, r)
+		if _, err := d.Apply(context.Background(), baseSpec()); err != nil {
+			t.Fatal(err)
+		}
+		got = d.AwaitWatched(context.Background(), baseSpec(), time.Second, func() { told++; reads = r.count(statusQuery) })
+		return told, reads, got
+	}
+	old, updatingNow, done := "completed|"+earlier+"|", "updating|"+later+"|", "completed|"+later+"|"
+	// Apply reads the status once. The status of the update before and a predecessor that runs beside say nothing.
+	if told, reads, got := run([]scriptResult{ok("running|the-predecessor"), ok("starting|dep-id"), ok(both), ok(mine)},
+		old, updatingNow, updatingNow, updatingNow, updatingNow, updatingNow, done); told != 1 || reads != 5 || got.Status != ConvergeHealthy {
+		t.Fatalf("told %d times, after %d reads, %+v", told, reads, got)
+	}
+	if told, _, got := run([]scriptResult{ok(mine)}, updatingNow, "rollback_started|"+later+"|", "rollback_completed|"+later+"|x"); told != 1 || got.Status != ConvergeRolledBack {
+		t.Fatalf("told %d times, %+v", told, got)
+	}
+	if told, _, got := run([]scriptResult{ok("starting|dep-id")}, updatingNow, "rollback_completed|"+later+"|x"); told != 0 || got.Status != ConvergeRolledBack {
+		t.Fatalf("told %d times, %+v", told, got)
+	}
+	if told, _, got := run([]scriptResult{ok(mine)}, done); told != 0 || got.Status != ConvergeHealthy {
+		t.Fatalf("told %d times, %+v", told, got)
+	}
+}
+
 func TestEveryReplicaAddsTimeToAnUpdate(t *testing.T) {
 	d := newTestDriver(t, newScript())
 	if got := d.RollingTime(1); got != 0 {

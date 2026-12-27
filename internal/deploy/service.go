@@ -220,6 +220,11 @@ type Engine struct {
 
 	// alignment is touched by the worker alone.
 	alignment resolverAlignment
+
+	// watches are the deployments that docker still watches (watch.go). The worker alone touches it.
+	watches []*watch
+	// ended has every deployment that docker gave its verdict on, for the worker to settle.
+	ended chan *watch
 }
 
 // NewEngine wires defaults and internal sub-components.
@@ -227,6 +232,7 @@ func NewEngine(e *Engine) *Engine {
 	e.instanceID = ids.New().String()
 	e.workCh = make(chan func(context.Context), 256)
 	e.workerDone = make(chan struct{})
+	e.ended = make(chan *watch, maxWatched+1) // the watched ones and the one that starts, so that no sender waits
 	e.specRetries = map[string]*specRetry{}
 	e.heldRedeploys = map[string]redeployJob{}
 	e.tagless = map[string]bool{}
@@ -290,9 +296,12 @@ func (e *Engine) Run(ctx context.Context) {
 	go func() {
 		defer close(e.workerDone)
 		for {
+			e.settleEnded() // before the queue, which can be long
 			select {
 			case <-ctx.Done():
 				return
+			case w := <-e.ended:
+				e.settleWatch(w)
 			case fn := <-e.workCh:
 				// Both can be ready at once, and a stopped process begins nothing.
 				if stopping(ctx) {
@@ -928,10 +937,12 @@ func causedBy(ctx context.Context, cause *string) context.Context {
 	return httpx.WithCausation(ctx, deref(cause))
 }
 
-// executeDeployment deploys one row. projectNamed is the project its release names, by id or slug. It
+// executeDeployment deploys one row. While docker watches the new version it returns, and the row is
+// settled later on the worker (watch.go). projectNamed is the project its release names, by id or slug. It
 // reports whether the deployment began, now or before; else the tables did not answer, nothing was
 // changed, and the row is still QUEUED.
 func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, tier store.PdEnvironment, projectNamed, repoID string, s spec.Spec, version, commitSha, variant string) (began bool) {
+	e.makeWay(ctx, appName, tier, projectNamed, version, s)
 	q := store.New(e.Pool)
 	row, err := q.GetDeploymentByID(ctx, depID)
 	if err != nil {
@@ -1240,6 +1251,8 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 	// live predecessor always applies. So does one that may publish something else: only a new process
 	// gets a certificate that says so at once (qits-5263).
 	keptDetail, settled := "", false
+	var watching *watch
+	var failed func(swarm.ConvergeResult)
 	if e.Driver != nil && (rename == nil || !rename.live) && !statement.changes {
 		if previous, kept := e.Driver.KeepRunning(ctx, svcSpec); kept {
 			keptDetail = "[image unchanged since " + e.versionOfDeployment(ctx, previous) + "; task kept]"
@@ -1258,9 +1271,9 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 			return
 		}
 		// A failed one states the running release alone again. One that is left to the next process keeps
-		// what both may publish.
+		// what both may publish, and so does one that docker still watches.
 		defer func() {
-			if !settled && statement.clientID != "" {
+			if watching == nil && !settled && statement.clientID != "" {
 				e.settleStatements(ctx)
 			}
 		}()
@@ -1316,8 +1329,7 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 			e.awaitReplacement(ctx, row)
 			return
 		}
-		conv := e.Driver.AwaitConverged(ctx, svcSpec, timeout)
-		if conv.Status != swarm.ConvergeHealthy {
+		failed = func(conv swarm.ConvergeResult) {
 			if stopping(ctx) {
 				settle("FAILED", "", conv) // leaves the row to the next process
 				return
@@ -1336,73 +1348,94 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 				restored = e.rollBackResolver(ctx, tier, svcSpec, restore, version)
 			}
 			settle("FAILED", restored, conv)
+		}
+		beside := rename == nil && e.neededFor(appName, tier, project, s) == "" && e.keepsHost(ctx, appName, tier.ID, depID, host, project)
+		var conv swarm.ConvergeResult
+		if conv, watching = e.converge(ctx, svcSpec, timeout, beside); watching == nil && conv.Status != swarm.ConvergeHealthy {
+			failed(conv)
 			return
 		}
 	}
 
 	// 6. Cutover to ACTIVE!
-	fin := time.Now().UTC()
-	wctx, written := outlivingStop(ctx)
-	err = domain.InTx(wctx, e.Pool, func(tx pgx.Tx) error {
-		tq := store.New(tx)
-		if err := tq.DecommissionActiveDeploymentsForPlace(wctx, store.DecommissionActiveDeploymentsForPlaceParams{
-			ApplicationName: appName,
-			EnvironmentID:   &tier.ID,
-			FinishedAt:      &fin,
-			ID:              depID,
-		}); err != nil {
-			return err
-		}
-		if err := tq.RecordDeploymentAccess(wctx, store.RecordDeploymentAccessParams{
-			DeploymentID: depID, Exposure: string(s.Exposure), PublicName: s.PublicName, Replaces: strPtrOrNil(s.RenamedFrom),
-		}); err != nil {
-			return err
-		}
-		return tq.UpdateDeploymentStatus(wctx, store.UpdateDeploymentStatusParams{
-			ID: depID, Status: "ACTIVE", Detail: strPtrOrNil(joinLines(keptDetail, endpointsReport)), FinishedAt: &fin,
-		})
-	})
-	written()
-	recorded := err == nil
-	if err != nil {
-		e.log().Error("could not record a deployment as ACTIVE", "application", appName, "deployment", depID, "error", err)
-		if stopping(ctx) {
-			return // the next process adopts the row and announces it
-		}
-	}
-	if e.Announcer != nil {
-		envName := tier.Name
-		envID := tier.ID
-		if s.RenamedFrom != "" {
-			_ = e.Announcer.DeploymentActive(evCtx, domain.DeploymentActiveEvent{
-				ApplicationName: s.RenamedFrom,
-				DeploymentID:    depID,
-				Endpoints:       []domain.DeploymentEndpointEvent{},
-				EnvironmentID:   &envID,
-				EnvironmentName: &envName,
-				Exposure:        string(s.Exposure),
-				FinishedAt:      fin,
-				Navigation:      []domain.NavigationEntryEvent{},
+	cutOver := func() {
+		fin := time.Now().UTC()
+		wctx, written := outlivingStop(ctx)
+		err := domain.InTx(wctx, e.Pool, func(tx pgx.Tx) error {
+			tq := store.New(tx)
+			if err := tq.DecommissionActiveDeploymentsForPlace(wctx, store.DecommissionActiveDeploymentsForPlaceParams{
+				ApplicationName: appName,
+				EnvironmentID:   &tier.ID,
+				FinishedAt:      &fin,
+				ID:              depID,
+			}); err != nil {
+				return err
+			}
+			if err := tq.RecordDeploymentAccess(wctx, store.RecordDeploymentAccessParams{
+				DeploymentID: depID, Exposure: string(s.Exposure), PublicName: s.PublicName, Replaces: strPtrOrNil(s.RenamedFrom),
+			}); err != nil {
+				return err
+			}
+			return tq.UpdateDeploymentStatus(wctx, store.UpdateDeploymentStatusParams{
+				ID: depID, Status: "ACTIVE", Detail: strPtrOrNil(joinLines(keptDetail, endpointsReport)), FinishedAt: &fin,
 			})
+		})
+		written()
+		recorded := err == nil
+		if err != nil {
+			e.log().Error("could not record a deployment as ACTIVE", "application", appName, "deployment", depID, "error", err)
+			if stopping(ctx) {
+				return // the next process adopts the row and announces it
+			}
 		}
-		e.announceActive(evCtx, depID, appName, tier, s, version, commitSha, variant, serviceName, row.RunID, fin)
+		if e.Announcer != nil {
+			envName := tier.Name
+			envID := tier.ID
+			if s.RenamedFrom != "" {
+				_ = e.Announcer.DeploymentActive(evCtx, domain.DeploymentActiveEvent{
+					ApplicationName: s.RenamedFrom,
+					DeploymentID:    depID,
+					Endpoints:       []domain.DeploymentEndpointEvent{},
+					EnvironmentID:   &envID,
+					EnvironmentName: &envName,
+					Exposure:        string(s.Exposure),
+					FinishedAt:      fin,
+					Navigation:      []domain.NavigationEntryEvent{},
+				})
+			}
+			e.announceActive(evCtx, depID, appName, tier, s, version, commitSha, variant, serviceName, row.RunID, fin)
+		}
+		if e.Certs != nil && s.TLS != spec.TLSOwn {
+			e.Certs.AfterDeploy(ctx, appName, serviceName, replacesOwn)
+		}
+		// Only now, once live: a rollback to the previous version must still find its client.
+		if e.Resources != nil && !declaresIdpClient(resolved) {
+			e.retireUndeclaredIdpClient(ctx, appName, tier.Name)
+		}
+		// ...and then the predecessor itself, every step after the frames.
+		e.retireAfterCutover(ctx, tier, appName, predecessor, serviceName, rename)
+		if recorded {
+			e.deleteRetiredSettings(ctx, depID, appName, tier, &s)
+		}
+		e.settleEndpoints(ctx)
+		settled = true
+		if e.Egress != nil {
+			e.Egress.Reconcile(ctx)
+		}
 	}
-	if e.Certs != nil && s.TLS != spec.TLSOwn {
-		e.Certs.AfterDeploy(ctx, appName, serviceName, replacesOwn)
+	if watching == nil {
+		cutOver()
+		return true
 	}
-	// Only now, once live: a rollback to the previous version must still find its client.
-	if e.Resources != nil && !declaresIdpClient(resolved) {
-		e.retireUndeclaredIdpClient(ctx, appName, tier.Name)
-	}
-	// ...and then the predecessor itself, every step after the frames.
-	e.retireAfterCutover(ctx, tier, appName, predecessor, serviceName, rename)
-	if recorded {
-		e.deleteRetiredSettings(ctx, depID, appName, tier, &s)
-	}
-	e.settleEndpoints(ctx)
-	settled = true
-	if e.Egress != nil {
-		e.Egress.Reconcile(ctx)
+	watching.settle = func(conv swarm.ConvergeResult) {
+		if conv.Status == swarm.ConvergeHealthy {
+			cutOver()
+			return
+		}
+		failed(conv)
+		if statement.clientID != "" {
+			e.settleStatements(ctx)
+		}
 	}
 	return true
 }

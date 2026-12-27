@@ -41,10 +41,10 @@ func (h *harness) activeSince(id string, at time.Time) {
 func TestACrashSoonAfterADeploymentIsReportedOnce(t *testing.T) {
 	h, row, svc, logs := crashed(t, 2*time.Minute)
 	svc.Ended = append(svc.Ended, swarmtest.Task{Deployment: row.ID, Node: "n1", State: "failed", Err: "task: non-zero exit (3)", ExitCode: 3, At: time.Now().UTC().Add(-10 * time.Second)})
-	reported := map[string]bool{}
-	h.e.reportCrashes(h.ctx, reported)
-	h.e.reportCrashes(h.ctx, reported)
-	h.e.reportCrashes(h.ctx, map[string]bool{}) // a process that was started since
+	said := newCrashesSaid()
+	h.e.reportCrashes(h.ctx, said)
+	h.e.reportCrashes(h.ctx, said)
+	h.e.reportCrashes(h.ctx, newCrashesSaid()) // a process that was started since
 
 	if n := strings.Count(logs.String(), "level=ERROR"); n != 1 {
 		t.Fatalf("%d errors: %s", n, logs)
@@ -62,7 +62,7 @@ func TestACrashSoonAfterADeploymentIsReportedOnce(t *testing.T) {
 
 func TestACrashIsReportedAfterTheDeployerWasAway(t *testing.T) {
 	h, _, _, logs := crashed(t, 12*time.Minute)
-	h.e.reportCrashes(h.ctx, map[string]bool{})
+	h.e.reportCrashes(h.ctx, newCrashesSaid())
 	mustContain(t, logs.String(), "level=ERROR")
 }
 
@@ -72,7 +72,7 @@ func TestACrashBetweenTheEndOfTheWatchAndTheRowIsReported(t *testing.T) {
 	active := *h.deployment(row.ID).FinishedAt
 	svc.UpdateState, svc.StartedAt, svc.CompletedAt = "completed", active.Add(-50*time.Second).Format(time.RFC3339Nano), active.Add(-3*time.Second)
 	svc.Ended[0].At = active.Add(-2 * time.Second)
-	h.e.reportCrashes(h.ctx, map[string]bool{})
+	h.e.reportCrashes(h.ctx, newCrashesSaid())
 	mustContain(t, logs.String(), "level=ERROR")
 }
 
@@ -100,7 +100,7 @@ func TestWhatIsNoCrashOfADeploymentIsNotReported(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			h, row, svc, logs := crashed(t, 8*time.Minute)
 			change(h, svc, *h.deployment(row.ID).FinishedAt)
-			h.e.reportCrashes(h.ctx, map[string]bool{})
+			h.e.reportCrashes(h.ctx, newCrashesSaid())
 			if logs.Len() > 0 || deref(h.deployment(row.ID).Detail) != "[endpoints]" {
 				t.Fatalf("%s %q", logs, deref(h.deployment(row.ID).Detail))
 			}
@@ -110,18 +110,24 @@ func TestWhatIsNoCrashOfADeploymentIsNotReported(t *testing.T) {
 
 func TestACrashIsReportedLaterWhileDockerDoesNotAnswer(t *testing.T) {
 	h, _, _, logs := crashed(t, 2*time.Minute)
-	reported := map[string]bool{}
+	said := newCrashesSaid()
 	for _, refused := range []string{"service inspect", "service ps", "inspect --type", "node inspect"} {
 		h.docker.SetScript(func(args []string) (swarm.CmdResult, bool) {
 			return failRes("the daemon does not answer"), strings.HasPrefix(strings.Join(args, " "), refused)
 		})
-		h.e.reportCrashes(h.ctx, reported)
-		if logs.Len() > 0 {
+		logs.Reset()
+		said = newCrashesSaid()
+		for range 3 {
+			h.e.reportCrashes(h.ctx, said)
+		}
+		if strings.Count(logs.String(), "level=WARN") != 1 || strings.Contains(logs.String(), "level=ERROR") {
 			t.Fatalf("%s: %s", refused, logs)
 		}
+		mustContain(t, logs.String(), "docker did not say whether a new version crashed")
+		mustContain(t, logs.String(), "application=qits-a")
 	}
 	h.docker.SetScript(nil)
-	h.e.reportCrashes(h.ctx, reported)
+	h.e.reportCrashes(h.ctx, said)
 	mustContain(t, logs.String(), "level=ERROR")
 }
 

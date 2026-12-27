@@ -552,14 +552,18 @@ func (h *harness) seedEnv(name string, designated bool) store.PdEnvironment {
 	return env
 }
 
-// drain runs every queued worker operation, including those queued meanwhile.
+// drain runs every queued worker operation, including those queued meanwhile, and settles what docker
+// still watches.
 func (h *harness) drain() {
 	for {
 		select {
 		case fn := <-h.e.workCh:
 			fn(h.ctx)
 		default:
-			return
+			if len(h.e.watches) == 0 {
+				return
+			}
+			h.e.settleWatch(<-h.e.ended)
 		}
 	}
 }

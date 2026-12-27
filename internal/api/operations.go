@@ -615,7 +615,7 @@ func (h *Handlers) AlignResolvers(ctx context.Context, _ apigen.AlignResolversCa
 		return apigen.AlignResolvers502(apigen.Message{Message: "One of the services may be this deployer's own, so none is aligned: " + err.Error() + "; try again"}), nil
 	}
 	if h.Deploy != nil {
-		h.Deploy.Enqueue(func(wctx context.Context) {
+		h.Deploy.EnqueueAlone(func(wctx context.Context) {
 			h.Driver.AlignResolvers(wctx)
 		})
 	}

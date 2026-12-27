@@ -112,7 +112,9 @@ func (d *Driver) Crashes(ctx context.Context, service, deploymentID string, crea
 }
 
 // nodeLeft reports whether a task that ended at at may have ended with its node: the node is gone, down or
-// drained, or it changed its state about then or later.
+// drained, or it changed its state about then or later. Swarm writes a node, and so its UpdatedAt, when the
+// node registers, goes down, or changes its description, role, labels or availability, and when another
+// manager leads; a heartbeat writes nothing (swarmkit, manager/dispatcher).
 func (d *Driver) nodeLeft(ctx context.Context, node string, at time.Time) (left, answered bool) {
 	if node == "" {
 		return false, true
