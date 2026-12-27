@@ -2284,7 +2284,8 @@ func (e *Engine) waitForMainFile(ctx context.Context, in ReleaseInput, waited *s
 }
 
 // refuseRelease records a release that is not deployed at all as a refused request in each tier, or as
-// one without a tier when there is none.
+// one without a tier when there is none, and logs it once. announce is false where that is no fault: the
+// repository deploys nothing.
 func (e *Engine) refuseRelease(ctx context.Context, in ReleaseInput, waited *specRetry, appName string, tiers []store.PdEnvironment, reason string, announce bool) {
 	if stopping(ctx) {
 		return // what refused it may be this process's own end; the next one asks again
@@ -2296,7 +2297,8 @@ func (e *Engine) refuseRelease(ctx context.Context, in ReleaseInput, waited *spe
 		tiers = []store.PdEnvironment{{}}
 	}
 	project := strPtrOrNil(e.ProjectDirectory.StoredForm(ctx, in.Repo.ProjectID))
-	for _, tier := range in.state.left("", tiers) {
+	left := in.state.left("", tiers)
+	for _, tier := range left {
 		now := time.Now().UTC()
 		p := place{"", tier.ID}
 		o := in.state.opened(p)
@@ -2333,6 +2335,14 @@ func (e *Engine) refuseRelease(ctx context.Context, in ReleaseInput, waited *spe
 				Status: "DECLARATION_REFUSED", Version: in.Version,
 			})
 		}
+	}
+	if len(left) > 0 {
+		// Only now, so that a refusal that is stored at a later try is said once.
+		level := slog.LevelWarn
+		if !announce {
+			level = slog.LevelInfo // it deploys nothing, at every release: nobody has to act
+		}
+		e.log().Log(ctx, level, "refusing a release", "application", appName, "version", in.Version, "detail", reason)
 	}
 	if waited == nil {
 		return

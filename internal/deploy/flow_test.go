@@ -851,6 +851,58 @@ func TestAReleaseOffTheBusThatDeclaresNoSpecIsRefused(t *testing.T) {
 	}
 }
 
+// Whoever waits for a refused release reads why in the log too, once (qits-5531). A repository that
+// deploys nothing is refused at every release, which is no warning.
+func TestARefusedReleaseIsLoggedOnceWithItsReason(t *testing.T) {
+	refusals := func(logs *bytes.Buffer) []string {
+		var out []string
+		for _, l := range strings.Split(logs.String(), "\n") {
+			if strings.Contains(l, "refusing a release") {
+				out = append(out, l)
+			}
+		}
+		return out
+	}
+	for name, tc := range map[string]struct {
+		refuse func(h *harness)
+		wants  []string
+	}{
+		"its file cannot be understood": {func(h *harness) {
+			h.spec("1.0.0", "replicas: many\n")
+			h.announce(rel{app: "qits-demo", version: "1.0.0"})
+		}, []string{"level=WARN", "deployment spec unreadable"}},
+		"its tag is gone": {func(h *harness) {
+			h.git.lose("refs/tags/1.0.0")
+			h.announce(rel{app: "qits-demo", version: "1.0.0"})
+		}, []string{"level=WARN", "the git host has no tag 1.0.0"}},
+		"its request is stored at the second try": {func(h *harness) {
+			h.spec("1.0.0", "replicas: many\n")
+			repair := h.breaks("pd_deployment_request", "INSERT", "true", "53300")
+			h.takeRelease("qits-demo", "1.0.0")
+			h.drain()
+			repair()
+			h.e.RetrySpecReads(h.ctx)
+		}, []string{"level=WARN", "deployment spec unreadable"}},
+		"it deploys nothing": {func(h *harness) {
+			h.takeRelease("qits-demo", "1.0.0")
+			h.drain()
+		}, []string{"level=INFO", "repository declares no .config/qits/deployments.yml"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			logs := h.logs()
+			tc.refuse(h)
+			got := refusals(logs)
+			if len(got) != 1 || len(h.requests("qits-demo")) != 1 {
+				t.Fatalf("logged %q, requests %+v", got, h.requests("qits-demo"))
+			}
+			for _, want := range append(tc.wants, "application=qits-demo", "version=1.0.0") {
+				mustContain(t, got[0], want)
+			}
+		})
+	}
+}
+
 func TestNoDesignatedTierQueuesNothing(t *testing.T) {
 	h := newHarness(t)
 	if _, err := h.pool.Exec(h.ctx, "UPDATE pd_environment SET designated = false"); err != nil {

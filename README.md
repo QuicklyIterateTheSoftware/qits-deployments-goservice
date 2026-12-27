@@ -42,6 +42,9 @@ record, so a restart of this service loses none. That holds for a release off th
   it is deployed once, also across a restart. The same key for another release is a 400.
 - A 503 says that it could not be stored and nothing was started.
 - It is dropped only when a newer version was announced or deployed after it.
+- A version that is refused gets no deployment, only a request: `UNMET`, settled, with the reason as
+  `gateDetail`. The log has the reason too, as a warning. A repository without a `deployments.yml` is refused
+  at every release off the bus, so that is no warning (qits-5531).
 
 ## Manual deployment
 
