@@ -198,7 +198,7 @@ func (e *Engine) deployAgain(ctx context.Context, r store.PdDeployment) {
 		e.supersede(ctx, r, "[superseded: the later deployment "+active.ID+" ("+tagOfRow(*active)+") is live]")
 		return
 	}
-	job := redeployJob{depID: r.ID, appName: r.ApplicationName, version: deref(r.Version), tier: tier, causationID: r.CausationID, firstAt: time.Now().UTC()}
+	job := redeployJob{depID: r.ID, appName: r.ApplicationName, version: deref(r.Version), commit: deref(r.CommitSha), tier: tier, causationID: r.CausationID, firstAt: time.Now().UTC()}
 	if active != nil {
 		job.replaces = active.ID
 	}

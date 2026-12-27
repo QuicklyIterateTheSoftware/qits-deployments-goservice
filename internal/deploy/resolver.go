@@ -115,13 +115,12 @@ func specPathOf(variant string) string {
 	return ".config/qits/deployments.yml"
 }
 
-// releasedSpec is the deployments.yml, main or variant, that the release behind req declares at
-// version, and its commit. found is false when the release has none.
-func (e *Engine) releasedSpec(ctx context.Context, req store.PdDeploymentRequest, version string) (s spec.Spec, commitSha string, found bool, err error) {
-	return e.releasedSpecAt(ctx, req, version, tagRef(version))
-}
+// errNoMainFile is that a variant's release does not say which image the variant runs.
+var errNoMainFile = errors.New("its release has no " + specPathOf("") + ", which names the image of its variants")
 
-// releasedSpecAt is releasedSpec, read at rev, which is the tag of version or its commit.
+// releasedSpecAt is the deployments.yml, main or variant, that the release behind req declares at
+// version, and its commit. It is read at rev, which is the tag of version or its commit. found is false
+// when the release has none, and also when there is no rev any more: GitHost.Commit tells the two apart.
 func (e *Engine) releasedSpecAt(ctx context.Context, req store.PdDeploymentRequest, version, rev string) (s spec.Spec, commitSha string, found bool, err error) {
 	repo := peers.RepositoryRef{RepoID: deref(req.RepoID), ProjectID: deref(req.ProjectID), RepoName: deref(req.RepoName)}
 	read := func(variant string) (spec.Spec, string, bool, error) {
@@ -146,7 +145,7 @@ func (e *Engine) releasedSpecAt(ctx context.Context, req store.PdDeploymentReque
 		return spec.Spec{}, "", false, err
 	}
 	if !declared {
-		return spec.Spec{}, "", false, errors.New("its release has no " + specPathOf("") + ", which names the image of its variants")
+		return spec.Spec{}, "", false, errNoMainFile
 	}
 	released := deref(req.RepoName)
 	if pkg := PackageAppName(deref(req.PackageName)); pkg != "" {

@@ -558,7 +558,7 @@ func TestTheCookiesOfTheOldAndTheNewHostsAreCountedTogether(t *testing.T) {
 	h := newIngressHarness(t)
 	h.e.Endpoints.OldHostCookies, h.e.PublicClaims.NewHostCookies = h.e.PublicClaims.CookieCount, h.e.Endpoints.ServedCookies
 	old := func(app, version, cookies string) {
-		h.git.file(version, ".config/qits/public.yml", "version: 1\nclaims:\n  - prefix: /"+app+"\n    cookies: ["+cookies+"]\n", "")
+		h.git.file(version, ".config/qits/public.yml", "version: 1\nclaims:\n  - prefix: /"+app+"\n    cookies: ["+cookies+"]\n", "sha-"+version)
 		h.ships(app, version, "qits", "", "")
 	}
 	for _, app := range []string{"a", "b", "c", "d", "e", "f", "g"} { // 28 of 31
@@ -622,7 +622,7 @@ func TestAnEndpointWithAnotherAccessIsTheSameOne(t *testing.T) {
 	h := newIngressHarness(t)
 	ships := func(version, file string) {
 		h.spec(version, "routes: /nodes-control\n")
-		h.git.file(version, endpointsPath, file, "")
+		h.git.file(version, endpointsPath, file, "sha-"+version)
 		h.announce(rel{app: "nodes-control", version: version, project: "proj-1"})
 	}
 	h.hasOldHostCookies(30)

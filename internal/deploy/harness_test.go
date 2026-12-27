@@ -137,17 +137,20 @@ type blobAnswer struct {
 	sha    string
 }
 
-// fakeGitHost serves /git/<address>/blob/<rev>/<path> from a table keyed by rev|path.
+// fakeGitHost serves /git/<address>/blob/<rev>/<path> from a table keyed by rev|path, and the root of
+// /git/<address>/tree/<rev>. Every rev is there, unless it is gone.
 type fakeGitHost struct {
 	*httptest.Server
 	mu        sync.Mutex
 	blobs     map[string]blobAnswer
 	addresses []string
 	hits      map[string]int
+	gone      map[string]bool
+	treeFails int // the status of every tree read, 0 for a git host that answers
 }
 
 func newFakeGitHost(t *testing.T) *fakeGitHost {
-	g := &fakeGitHost{blobs: map[string]blobAnswer{}, hits: map[string]int{}}
+	g := &fakeGitHost{blobs: map[string]blobAnswer{}, hits: map[string]int{}, gone: map[string]bool{}}
 	g.Server = httptest.NewServer(http.HandlerFunc(g.serve))
 	t.Cleanup(g.Close)
 	return g
@@ -158,6 +161,11 @@ func (g *fakeGitHost) serve(w http.ResponseWriter, r *http.Request) {
 	rest, ok := strings.CutPrefix(esc, "/git/")
 	if !ok {
 		http.NotFound(w, r)
+		return
+	}
+	if _, encRev, ok := strings.Cut(rest, "/tree/"); ok {
+		rev, _ := url.PathUnescape(encRev)
+		g.tree(w, rev)
 		return
 	}
 	addr, tail, ok := strings.Cut(rest, "/blob/")
@@ -173,6 +181,7 @@ func (g *fakeGitHost) serve(w http.ResponseWriter, r *http.Request) {
 	g.addresses = append(g.addresses, addrDec)
 	g.hits[key]++
 	ans, found := g.blobs[key]
+	found = found && !g.gone[rev]
 	g.mu.Unlock()
 	if !found {
 		http.NotFound(w, r)
@@ -183,6 +192,34 @@ func (g *fakeGitHost) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(ans.status)
 	_, _ = io.WriteString(w, ans.body)
+}
+
+func (g *fakeGitHost) tree(w http.ResponseWriter, rev string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.hits[rev+"|"]++
+	switch {
+	case g.treeFails != 0:
+		w.WriteHeader(g.treeFails)
+	case g.gone[rev]:
+		w.WriteHeader(http.StatusNotFound)
+	default:
+		sha := rev
+		if version, ok := strings.CutPrefix(rev, "refs/tags/"); ok {
+			sha = "sha-" + version
+		}
+		w.Header().Set("Git-Commit-Sha", sha)
+		_, _ = io.WriteString(w, `{"entries":[]}`)
+	}
+}
+
+// lose deletes revs: "refs/tags/<version>" as the git host's clean-up does, or a commit.
+func (g *fakeGitHost) lose(revs ...string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, rev := range revs {
+		g.gone[rev] = true
+	}
 }
 
 // file serves content as path at refs/tags/<version> and at the commit sha.

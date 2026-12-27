@@ -101,6 +101,7 @@ type PdDeploymentRequest struct {
 	WaitingEndpoints          []string
 	ReplacesDeploymentID      *string
 	OwedID                    *string
+	CommitSha                 *string
 }
 
 type PdEgressDeclaration struct {

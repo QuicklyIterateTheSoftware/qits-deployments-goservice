@@ -862,7 +862,7 @@ paths:
         - "Manual deployment: agents, the desk or people choose when a held release deploys, to coordinate it with other work. It is not a review; that happens on the release request."
         - "It prints the request's gate (MET once approved, with who approved it and when) and the deployment it queued."
         - "A request is held when its release request held its deploy: `qits release-request hold-deploy`."
-        - "HTTP 404: no deployment request of that id. HTTP 409: the request is not held, its gate already settled, or its version is no longer the application's newest release (approving it would be a rollback). Each is exit 1, and nothing was queued."
+        - "HTTP 404: no deployment request of that id. HTTP 409: the request is not held, its gate already settled, its version is no longer the application's newest release (approving it would be a rollback), or the settings of the release cannot be found any more: the git host deletes the tags of older releases. Then release the application again. HTTP 502: the git host did not answer, so try again. Each is exit 1, nothing was queued, and the request stays as it was."
         examples:
         - "qits deployments requests approve --request 6f1c2d3e-4a5b-6c7d-8e9f-0a1b2c3d4e5f"
         args:
@@ -900,9 +900,10 @@ paths:
               schema:
                 $ref: "#/components/schemas/Message"
         "409":
-          description: "The request is not held, its gate already settled, or its\
+          description: "The request is not held, its gate already settled, its\
             \ version is no longer the application's newest release (approving it\
-            \ would be a rollback)"
+            \ would be a rollback), or the settings of the release cannot be found\
+            \ any more. It stays held"
           content:
             application/json:
               schema:

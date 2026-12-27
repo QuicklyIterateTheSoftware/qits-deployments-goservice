@@ -22,7 +22,7 @@ func (h *harness) ships(app, version, project, deployment, entries string) {
 	if entries == "" {
 		h.git.forget(version, endpointsPath)
 	} else {
-		h.git.file(version, endpointsPath, "version: 1\nendpoints:\n"+entries, "")
+		h.git.file(version, endpointsPath, "version: 1\nendpoints:\n"+entries, "sha-"+version)
 	}
 	h.announce(rel{app: app, version: version, project: project})
 }
@@ -211,7 +211,7 @@ func TestOnDemandFollowsTheDeployedRelease(t *testing.T) {
 	h.wantActive("one", "")
 	wants(true)
 	h.spec("1.0.2", "routes: /one\n")
-	h.git.answer("1.0.2", endpointsPath, 503, "")
+	h.git.atCommit("sha-1.0.2", endpointsPath, 503, "")
 	h.announce(rel{app: "one", version: "1.0.2", project: "proj-1"})
 	wants(true)
 	if _, err := h.e.Rollback(h.ctx, h.env.ID+":one", &RollbackRequest{Version: "1.0.0", Reason: "test"}, "somebody"); err != nil {
@@ -237,11 +237,11 @@ func TestAFileThatCannotBeReadKeepsWhatIsKnownAndIsReadAgain(t *testing.T) {
 	h := newHarness(t)
 	h.ships("one", "1.0.0", "proj-1", "", joinPath)
 	h.spec("1.0.1", "routes: /one\n")
-	h.git.answer("1.0.1", endpointsPath, 503, "")
+	h.git.atCommit("sha-1.0.1", endpointsPath, 503, "")
 	h.announce(rel{app: "one", version: "1.0.1", project: "proj-1"})
 	h.wantActive("one", "could not be read")
 	h.wantHas("one /join")
-	h.git.file("1.0.1", endpointsPath, "version: 1\nendpoints:\n  - https: /new\n", "")
+	h.git.file("1.0.1", endpointsPath, "version: 1\nendpoints:\n  - https: /new\n", "sha-1.0.1")
 	h.e.Endpoints.Reconcile(h.ctx)
 	h.wantHas("one /new")
 	if files := h.listed().Refused; len(files) != 0 {
@@ -269,7 +269,7 @@ func TestARenamedServiceKeepsItsEndpoints(t *testing.T) {
 	h.ships("one", "1.0.0", "proj-1", "", joinPath)
 	h.ships("two", "1.0.1", "proj-1", "", joinPath)
 	h.spec("1.0.2", "application: successor\nrenamed_from: one\nroutes: /one\n")
-	h.git.file("1.0.2", endpointsPath, "version: 1\nendpoints:\n"+joinPath, "")
+	h.git.file("1.0.2", endpointsPath, "version: 1\nendpoints:\n"+joinPath, "sha-1.0.2")
 	h.announce(rel{app: "one", version: "1.0.2", project: "proj-1"})
 	h.wantActive("successor", "")
 	h.wantHas("successor /join")
@@ -337,7 +337,7 @@ func TestTheFileChangesNothingOfTheDeployedService(t *testing.T) {
 func TestTheTableHandedToQitsPublicIsUnchanged(t *testing.T) {
 	h := newHarness(t)
 	h.certificates()
-	h.git.file("1.0.0", ".config/qits/public.yml", "version: 1\nclaims:\n  - prefix: /shop\n    cookies: [cart]\n", "")
+	h.git.file("1.0.0", ".config/qits/public.yml", "version: 1\nclaims:\n  - prefix: /shop\n    cookies: [cart]\n", "sha-1.0.0")
 	h.ships("shop", "1.0.0", "qits", "", "")
 	table := func() string {
 		tbl, err := h.e.PublicClaims.Current(h.ctx)
@@ -385,7 +385,7 @@ func TestTheTableHandedToQitsPublicIsUnchanged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.git.file("1.0.6", ".config/qits/public.yml", "version: 1\nclaims:\n  - prefix: /shop\n    cookies: [cart]\n", "")
+	h.git.file("1.0.6", ".config/qits/public.yml", "version: 1\nclaims:\n  - prefix: /shop\n    cookies: [cart]\n", "sha-1.0.6")
 	h.ships("shop", "1.0.6", "qits", "", joinPath)
 	both, err := h.e.PublicClaims.Current(h.ctx)
 	if err != nil || len(both.Claims) != 1 || publicclaims.Digest(both) != publicclaims.Digest(tbl) {

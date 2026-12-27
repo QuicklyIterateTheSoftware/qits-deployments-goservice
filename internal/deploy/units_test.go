@@ -285,7 +285,7 @@ func TestEngineRunSweepsAtStartupAndOnEveryTicker(t *testing.T) {
 	held := h.seedDeployment(depSeed{app: "qits-b", status: "SPEC_UNREADABLE", version: "1"})
 	vanished := h.seedDeployment(depSeed{app: "qits-c", status: "ACTIVE", version: "1", container: "dev-qits-c"})
 	ev := h.seedOrphan(owedSeed{app: "qits-d", version: "1"})
-	h.seedRequest(reqSeed{app: "qits-e", version: "1", repo: "r", project: "p", gate: "UNMET", hold: true})
+	waiting := h.seedRequest(reqSeed{app: "qits-e", version: "1", repo: "r", project: "p", gate: "UNMET", hold: true})
 
 	ctx, cancel := context.WithCancel(h.ctx)
 	defer cancel()
@@ -300,7 +300,7 @@ func TestEngineRunSweepsAtStartupAndOnEveryTicker(t *testing.T) {
 		desk.mu.Lock()
 		opened := len(desk.opened)
 		desk.mu.Unlock()
-		return a.Status == "FAILED" && b.Status == "FAILED" && c.Status == "GONE" && settled != nil && opened == 1
+		return a.Status == "FAILED" && b.Status == "FAILED" && c.Status == "GONE" && settled != nil && opened == 1 && h.commitOf(waiting.ID) == "sha-1"
 	})
 	// Rendezvous with the worker before cancelling, so no operation is mid-flight on the pool.
 	done := make(chan struct{})
