@@ -142,6 +142,23 @@ func (s *Service) HasPath(ctx context.Context, environmentID, application, versi
 	}), err
 }
 
+// HasAny reports whether the application has an endpoint now, or the release declares one, a port too and
+// refused or not.
+func (s *Service) HasAny(ctx context.Context, environmentID, application, version string) (bool, error) {
+	q := store.New(s.Pool)
+	decl, err := q.GetEndpointDeclaration(ctx, store.GetEndpointDeclarationParams{ApplicationName: application, Version: version})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return false, err
+	}
+	if eps, err := decode(decl.Endpoints); err != nil || len(eps) > 0 {
+		return true, err
+	}
+	rows, err := q.ListEndpoints(ctx)
+	return slices.ContainsFunc(rows, func(r store.ListEndpointsRow) bool {
+		return r.EnvironmentID == environmentID && r.ApplicationName == application
+	}), err
+}
+
 // Publishes reports whether the release publishes the TCP port. A release that nothing is stored of is an
 // error: that is not the same as none.
 func (s *Service) Publishes(ctx context.Context, application, version string, port int) (bool, error) {

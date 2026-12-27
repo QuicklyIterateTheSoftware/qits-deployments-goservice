@@ -65,6 +65,7 @@ func (h *harness) work() *process {
 		for p.ctx.Err() == nil && len(e.workCh) > 0 {
 			(<-e.workCh)(p.ctx)
 		}
+		e.settleWatches(func(*watch) bool { return true })
 	}()
 	return p
 }

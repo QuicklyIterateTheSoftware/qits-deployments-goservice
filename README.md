@@ -105,6 +105,27 @@ code and Docker's reason. The error becomes an issue (`qits observe issues list`
 same in its detail. Going back is up to a person: `qits deployments rollback`. A task that ended because the
 service was restarted, scaled or deployed again, or because its node went away, is not a crash.
 
+## Many deployments in a row
+
+One deployment starts at a time, in the order they were queued. The next one starts as soon as the new version
+of the last one is healthy, while Docker still watches that one for its 30 seconds (qits-5570). Until Docker
+has its verdict the watched one is `STARTING`; then it is `ACTIVE`, which is when `DeploymentActive` is sent, or
+`ROLLED_BACK`. So up to three deployments are `STARTING` at once: two watched ones and the one that starts.
+One that waits for another is still `QUEUED`.
+
+The next one waits for the verdict on the last one when that one
+
+- is needed by others while they start: it is the public ingress or the resolver, publishes a port, is the
+  database server, or serves the host of the registry, qits-idp, the git host, qits-projects or
+  qits-certificates;
+- takes, changes or gives up a host, is renamed, or is deployed for the first time;
+- is the same application;
+- has public endpoints or ports, and the next one has some too.
+
+This service, the resolver, the service with the public name, and what others need and is `stop-first` start
+only when nothing is watched. So does an alignment of the resolver. When this service restarts in the middle,
+the new process settles what was watched before it deploys anything.
+
 ## Retired settings
 
 When a release stops reading a setting, it says so in `.config/qits/deployments.yml`, and the stored value

@@ -109,6 +109,7 @@ func (e *Engine) Scale(ctx context.Context, applicationID string, replicas *int,
 	n := *replicas
 	depID := newest.ID
 	e.Enqueue(func(wctx context.Context) {
+		e.settlePlace(deref(envID), appName)
 		if e.Driver != nil {
 			if err := e.Driver.Scale(wctx, svcName, n); err != nil {
 				e.log().Warn("scale failed", "service", svcName, "replicas", n, "error", err)
@@ -167,6 +168,7 @@ func (e *Engine) Restart(ctx context.Context, applicationID, actor string) (Oper
 	}
 	depID := newest.ID
 	e.Enqueue(func(wctx context.Context) {
+		e.settlePlace(deref(envID), appName)
 		if e.Driver != nil {
 			if err := e.Driver.Restart(wctx, svcName); err != nil {
 				e.log().Warn("restart failed", "service", svcName, "error", err)
@@ -470,6 +472,7 @@ func (e *Engine) Retire(ctx context.Context, applicationID, actor string) (Retir
 	prevStatus := newest.Status
 	depID := newest.ID
 	e.Enqueue(func(wctx context.Context) {
+		e.settlePlace(tier.ID, appName)
 		e.executeRetire(wctx, appName, tier, svcName, depID, actor, access)
 	})
 	return RetireResponse{

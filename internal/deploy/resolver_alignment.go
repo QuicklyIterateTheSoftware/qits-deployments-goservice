@@ -47,9 +47,10 @@ type resolverAlignment struct {
 }
 
 // AlignBehindResolver moves at most one private service from an old address of the resolver to its
-// current one, and waits for it. It runs on the worker, so no deployment is under way.
+// current one, and waits for it. It runs on the worker, and not while docker watches a deployment, so none
+// is under way.
 func (e *Engine) AlignBehindResolver(ctx context.Context) {
-	if e.Driver == nil {
+	if e.Driver == nil || len(e.watches) > 0 {
 		return
 	}
 	a := &e.alignment

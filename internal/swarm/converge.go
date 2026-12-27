@@ -101,6 +101,12 @@ func (d *Driver) forgetIssued(service string) {
 // failed, or out of time. A failure's detail names that image's failed tasks and leaves out the
 // secrets s handed the service.
 func (d *Driver) AwaitConverged(ctx context.Context, s ServiceSpec, timeout time.Duration) ConvergeResult {
+	return d.AwaitWatched(ctx, s, timeout, nil)
+}
+
+// AwaitWatched is AwaitConverged that also calls healthy, once, when all tasks of the update are healthy
+// and swarm goes on watching them for Cfg.UpdateMonitor. It is not called when the verdict comes first.
+func (d *Driver) AwaitWatched(ctx context.Context, s ServiceSpec, timeout time.Duration, healthy func()) ConvergeResult {
 	if timeout <= 0 {
 		timeout = d.Cfg.HealthTimeout
 	}
@@ -114,7 +120,7 @@ func (d *Driver) AwaitConverged(ctx context.Context, s ServiceSpec, timeout time
 	if !issued.noPredecessor {
 		timeout += d.RollingTime(s.Replicas)
 	}
-	return d.await(ctx, s, timeout, issued.noPredecessor, issued.covers)
+	return d.await(ctx, s, timeout, issued.noPredecessor, issued.covers, healthy)
 }
 
 // RollingTime is what an update needs beyond the timeout of a single task: swarm replaces one task
@@ -139,10 +145,10 @@ func (d *Driver) ResumeConverged(ctx context.Context, s ServiceSpec, timeout tim
 			return ok && info.DeploymentID != s.DeploymentID
 		}
 		return true
-	})
+	}, nil)
 }
 
-func (d *Driver) await(ctx context.Context, s ServiceSpec, timeout time.Duration, noPredecessor bool, covers func(updateStatus) bool) ConvergeResult {
+func (d *Driver) await(ctx context.Context, s ServiceSpec, timeout time.Duration, noPredecessor bool, covers func(updateStatus) bool, healthy func()) ConvergeResult {
 	name := s.ServiceName
 	deadline := time.Now().Add(timeout)
 	ticker := time.NewTicker(convergePollInterval)
@@ -181,6 +187,9 @@ func (d *Driver) await(ctx context.Context, s ServiceSpec, timeout time.Duration
 				return d.failure(ctx, s, ConvergeFailed, st.Message, false)
 			case st.State == "rollback_started":
 				rollingBack = true
+			case st.State == "updating" && healthy != nil && d.ServesDeployment(ctx, s):
+				healthy()
+				healthy = nil
 			}
 		} else if p := d.Observe(ctx, name); p.Gone != "" {
 			gone := "service disappeared: " + d.redactor(ctx, s)(p.Gone)

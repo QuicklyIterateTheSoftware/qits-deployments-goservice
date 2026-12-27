@@ -55,6 +55,9 @@ func (o *Observer) ObserveOnce(ctx context.Context) {
 			continue
 		}
 		seen[r.ID] = true
+		if o.Engine.watched(deref(r.EnvironmentID), r.ApplicationName) {
+			continue // docker decides whether this older version comes back
+		}
 		cname := *r.ContainerName
 		observed := o.Engine.Driver.Observe(ctx, cname)
 		if observed.Unanswered {

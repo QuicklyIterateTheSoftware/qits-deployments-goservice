@@ -196,16 +196,29 @@ func (e *Engine) stateAll(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	projects := e.stateProjects(ctx, envs, clients, stated)
+	unsettled, err := q.ListInFlightDeployments(ctx)
+	if err != nil {
+		return err
+	}
+	// STARTING lasts from before the statement of both releases until the deployment is settled, also
+	// across a restart of this service. One that is QUEUED has stated nothing yet.
+	starting := map[endpoints.Place]bool{}
+	for _, d := range unsettled {
+		if d.Status == "STARTING" {
+			starting[endpoints.Place{EnvironmentID: deref(d.EnvironmentID), Application: d.ApplicationName}] = true
+		}
+	}
+	projects := e.stateProjects(ctx, envs, clients, stated, starting)
 	if !e.states() {
 		return projects
 	}
-	return errors.Join(projects, e.stateDeployed(ctx, envs, clients, stated))
+	return errors.Join(projects, e.stateDeployed(ctx, envs, clients, stated, starting))
 }
 
 // stateProjects states the project of every client's service, in every environment. One whose project is
-// not confirmed keeps what it states.
-func (e *Engine) stateProjects(ctx context.Context, envs []store.PdEnvironment, clients []store.ListIdpClientClaimsRow, stated map[string]peers.Statement) error {
+// not confirmed keeps what it states, and so does one that is being deployed: its new process runs with
+// what stateProject stated for it, and the table still has the project of the release before.
+func (e *Engine) stateProjects(ctx context.Context, envs []store.PdEnvironment, clients []store.ListIdpClientClaimsRow, stated map[string]peers.Statement, starting map[endpoints.Place]bool) error {
 	rows, err := store.New(e.Pool).ListApplicationProjects(ctx)
 	if err != nil {
 		return err
@@ -221,7 +234,7 @@ func (e *Engine) stateProjects(ctx context.Context, envs []store.PdEnvironment, 
 			return r.ApplicationName == c.ApplicationName && deref(r.EnvironmentID) == envs[i].ID
 		})
 		has, exists := stated[deref(c.ClientID)]
-		if r < 0 || !exists {
+		if r < 0 || !exists || starting[endpoints.Place{EnvironmentID: envs[i].ID, Application: c.ApplicationName}] {
 			continue
 		}
 		if has.Project != "" {
@@ -246,22 +259,10 @@ func (e *Engine) stateProjects(ctx context.Context, envs []store.PdEnvironment, 
 	return errors.Join(faults...)
 }
 
-func (e *Engine) stateDeployed(ctx context.Context, envs []store.PdEnvironment, clients []store.ListIdpClientClaimsRow, stated map[string]peers.Statement) error {
+func (e *Engine) stateDeployed(ctx context.Context, envs []store.PdEnvironment, clients []store.ListIdpClientClaimsRow, stated map[string]peers.Statement, starting map[endpoints.Place]bool) error {
 	deployed := e.Endpoints.Statements()
 	if deployed == nil {
 		return nil // Reconcile has said why
-	}
-	unsettled, err := store.New(e.Pool).ListInFlightDeployments(ctx)
-	if err != nil {
-		return err
-	}
-	// STARTING lasts from before the statement of both releases until the deployment is settled, also
-	// across a restart of this service. One that is QUEUED has stated nothing yet.
-	starting := map[endpoints.Place]bool{}
-	for _, d := range unsettled {
-		if d.Status == "STARTING" {
-			starting[endpoints.Place{EnvironmentID: deref(d.EnvironmentID), Application: d.ApplicationName}] = true
-		}
 	}
 	var faults []error
 	for _, c := range clients {
