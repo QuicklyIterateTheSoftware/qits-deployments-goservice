@@ -205,7 +205,7 @@ func githostPact(t *testing.T) contracts.ConsumerPact {
 	blob := func(trigger contracts.Trigger, state, operation string, ref func(contracts.Operation) peers.RepositoryRef, found bool) contracts.GoldenRow {
 		row := contracts.GoldenRow{
 			Trigger: trigger, State: state, OperationID: operation, Variant: state,
-			Client: "internal/peers.GitHostClient.readBlob",
+			Client: "internal/peers.GitHostClient.readNamed",
 			Call: func(ctx context.Context, base string, op contracts.Operation) error {
 				b, err := client(base).ReadBlob(ctx, ref(op), op.Params["rev"], op.Params["path"])
 				if err == nil && (b.Found != found || found && b.CommitSha == "") {

@@ -212,6 +212,10 @@ type Engine struct {
 	// statementFault is what settleStatements could not do the last time. The worker alone touches it.
 	statementFault string
 
+	// tagless are the held requests whose tag was gone when their commit was asked for. The worker
+	// alone touches it.
+	tagless map[string]bool
+
 	// alignment is touched by the worker alone.
 	alignment resolverAlignment
 }
@@ -223,6 +227,7 @@ func NewEngine(e *Engine) *Engine {
 	e.workerDone = make(chan struct{})
 	e.specRetries = map[string]*specRetry{}
 	e.heldRedeploys = map[string]redeployJob{}
+	e.tagless = map[string]bool{}
 	if e.ImageRepository == "" {
 		e.ImageRepository = "qits"
 	}
@@ -334,6 +339,7 @@ func (e *Engine) Run(ctx context.Context) {
 							defer e.obsPending.Store(false)
 							e.RetrySpecReads(wctx)
 							e.RetryRedeploys(wctx)
+							e.noteHeldCommits(wctx)
 							e.Observer.ObserveOnce(wctx)
 							e.RetryRetirements(wctx)
 							if e.Egress != nil {
@@ -605,6 +611,22 @@ func (e *Engine) processRelease(ctx context.Context, in ReleaseInput) {
 			commitSha = blob.CommitSha
 		} else {
 			parsed = spec.Defaults()
+			if in.Door == DoorManual {
+				// It deploys without the file, but not when the file cannot be found because the tag is gone.
+				sha, err := e.GitHost.Commit(ctx, in.Repo, tagRef(in.Version))
+				switch {
+				case err != nil && mayAnswerLater(err):
+					e.waitForMainFile(ctx, in, waited, tiers, err.Error())
+					return
+				case err != nil:
+					e.refuseRelease(ctx, in, waited, in.ApplicationName, tiers, "[deployment spec unreadable: "+err.Error()+"]", true)
+					return
+				case sha == "":
+					e.refuseRelease(ctx, in, waited, in.ApplicationName, tiers, "[not deployed: the git host has no tag "+in.Version+" of the repository, so the settings of this release are not known. It deletes the tags of older releases. Release the application again]", true)
+					return
+				}
+				commitSha = sha
+			}
 		}
 	} else {
 		parsed = spec.Defaults()
@@ -681,7 +703,7 @@ func (e *Engine) deployMain(ctx context.Context, in ReleaseInput, waited *specRe
 	}
 
 	// Only now: the release is known to be of the application's own repository.
-	e.recordEndpoints(ctx, in.Repo, appName, in.Version, "", parsed)
+	e.recordEndpoints(ctx, in.Repo, appName, in.Version, commitSha, "", parsed)
 
 	// Register in service catalog and link to entry tiers.
 	if e.Topology != nil {
@@ -704,10 +726,11 @@ func (e *Engine) deployMain(ctx context.Context, in ReleaseInput, waited *specRe
 
 const requestNotStored = "its deployment request could not be stored"
 
-// recordEndpoints reads the endpoints.yml of a release beside its deployments.yml, which is s.
-func (e *Engine) recordEndpoints(ctx context.Context, repo peers.RepositoryRef, appName, version, variant string, s spec.Spec) {
+// recordEndpoints reads the endpoints.yml of a release beside its deployments.yml, which is s, at the
+// release's commit where that is known.
+func (e *Engine) recordEndpoints(ctx context.Context, repo peers.RepositoryRef, appName, version, commitSha, variant string, s spec.Spec) {
 	if e.Endpoints != nil {
-		e.Endpoints.Record(ctx, endpoints.Release{Repo: repo, Application: appName, Version: version, Variant: variant, Publishes: s.Publishes})
+		e.Endpoints.Record(ctx, endpoints.Release{Repo: repo, Application: appName, Version: version, Commit: commitSha, Variant: variant, Publishes: s.Publishes})
 	}
 }
 
@@ -861,6 +884,7 @@ func (e *Engine) queueForTier(ctx context.Context, in ReleaseInput, appName stri
 			ReleaseRequestQualifiedID: in.ReleaseRequestQualifiedID,
 			DeclaredVariants:          declVariants,
 			RepoName:                  strPtrOrNil(in.Repo.RepoName),
+			CommitSha:                 strPtrOrNil(commitSha),
 		})
 		return err
 	})
@@ -2013,16 +2037,9 @@ func (e *Engine) start(ctx context.Context, id string, by starter) (run func(), 
 		return nil, refusedForNow, err
 	}
 
-	parsed := spec.Defaults()
-	commitSha := ""
-	if e.GitHost != nil {
-		s, sha, found, err := e.releasedSpec(ctx, r, r.Version)
-		if err != nil {
-			return nil, refusedForNow, domain.BadGateway(fmt.Sprintf("could not read the spec of %s@%s to deploy it: %v", r.ApplicationName, r.Version, err))
-		}
-		if found {
-			parsed, commitSha = s, sha
-		}
+	parsed, commitSha, why, err := e.heldSpec(ctx, r)
+	if err != nil {
+		return nil, why, err
 	}
 	// The repository binding again (qits-3259): it may have moved while the
 	// request was held. The volume rules were checked when it was released.
@@ -2102,7 +2119,7 @@ func (e *Engine) start(ctx context.Context, id string, by starter) (run func(), 
 	}
 	return func() {
 		e.Enqueue(func(wctx context.Context) {
-			e.recordEndpoints(wctx, peers.RepositoryRef{RepoID: deref(r.RepoID), ProjectID: deref(r.ProjectID), RepoName: deref(r.RepoName)}, r.ApplicationName, r.Version, deref(r.Variant), parsed)
+			e.recordEndpoints(wctx, peers.RepositoryRef{RepoID: deref(r.RepoID), ProjectID: deref(r.ProjectID), RepoName: deref(r.RepoName)}, r.ApplicationName, r.Version, commitSha, deref(r.Variant), parsed)
 			e.executeDeployment(wctx, depID, r.ApplicationName, tier, deref(r.ProjectID), deref(r.RepoID), parsed, r.Version, commitSha, deref(r.Variant))
 		})
 		e.HoldIssues.Nudge()

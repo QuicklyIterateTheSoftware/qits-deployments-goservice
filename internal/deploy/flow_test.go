@@ -833,8 +833,8 @@ func TestUnreadableSpecs(t *testing.T) {
 		if len(d) != 1 || d[0].Status != "ACTIVE" {
 			t.Fatalf("rows %+v", d)
 		}
-		if deref(d[0].CommitSha) != "" {
-			t.Fatal("no commit is known without a spec")
+		if deref(d[0].CommitSha) != "sha-1.0.0" {
+			t.Fatal("the commit of the tag is known without a spec")
 		}
 	})
 }

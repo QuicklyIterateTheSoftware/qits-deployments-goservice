@@ -64,6 +64,7 @@ func (s *Service) log() *slog.Logger { return cmp.Or(s.Log, slog.Default()) }
 type Release struct {
 	Repo                          peers.RepositoryRef
 	Application, Version, Variant string
+	Commit                        string // the release's commit, or "" to read at its tag
 	Publishes                     []spec.PublishSpec
 
 	askedSince time.Time // the first read the git host did not answer
@@ -92,7 +93,9 @@ func (s *Service) Record(ctx context.Context, r Release) {
 		row.Refused = &why
 		s.log().Warn("the endpoints of a release are not known", "application", r.Application, "version", r.Version, "reason", why)
 	}
-	blob, err := s.GitHost.ReadBlob(ctx, r.Repo, "refs/tags/"+r.Version, PathOf(r.Variant))
+	// At the commit where it is known: the git host deletes the tag of a release that is held for long,
+	// and a file that is missing for that reason would take the endpoints away (qits-5523).
+	blob, err := s.GitHost.ReadBlob(ctx, r.Repo, cmp.Or(r.Commit, "refs/tags/"+r.Version), PathOf(r.Variant))
 	var be *peers.BlobError
 	switch {
 	case err != nil && errors.As(err, &be) && be.Retryable:

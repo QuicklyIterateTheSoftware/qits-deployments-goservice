@@ -81,7 +81,7 @@ func TestAFileThatSaysNothingClosesNothing(t *testing.T) {
 
 	h.spec("1.0.2", "routes: /one\n"+opens)
 	for _, status := range []int{503, 403} {
-		h.git.answer("1.0.2", endpointsPath, status, "")
+		h.git.atCommit("sha-1.0.2", endpointsPath, status, "")
 		h.announce(rel{app: "one", version: "1.0.2", project: "proj-1"})
 		h.wantActive("one", "could not be read")
 		kept("a file that cannot be read")

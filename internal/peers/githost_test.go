@@ -411,3 +411,26 @@ func TestGitHostClientUsesTheConfiguredHTTPClient(t *testing.T) {
 		t.Fatal("a default client is built")
 	}
 }
+
+func TestCommitIsWhatARevNames(t *testing.T) {
+	ref, ctx := RepositoryRef{RepoID: uuidID, ProjectID: "qits", RepoName: "gw"}, context.Background()
+	host := blobHost(t)
+	got, err := gitHost(host.URL()).Commit(ctx, ref, tagRev)
+	if err != nil || got != sha {
+		t.Fatalf("got %q %v", got, err)
+	}
+	if path := host.only(t).RawPath; path != "/git/qits/gw/tree/refs%2Ftags%2F"+version {
+		t.Fatalf("path = %s", path)
+	}
+
+	if got, err := gitHost(newStub(t, reply(http.StatusNotFound, "")).URL()).Commit(ctx, ref, tagRev); err != nil || got != "" {
+		t.Fatalf("a tag that is gone: %q %v", got, err)
+	}
+	// Neither says that the tag is gone.
+	for _, answer := range []http.HandlerFunc{reply(http.StatusBadGateway, ""), reply(http.StatusOK, "{}")} {
+		_, err := gitHost(newStub(t, answer).URL()).Commit(ctx, ref, tagRev)
+		if be := asBlobError(t, err); !be.Retryable || !strings.Contains(be.Message, tagRev) {
+			t.Fatalf("%+v", be)
+		}
+	}
+}

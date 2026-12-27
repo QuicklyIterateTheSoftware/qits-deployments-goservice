@@ -845,6 +845,7 @@ type redeployJob struct {
 	reqRow                  store.PdDeploymentRequest
 	causationID             *string
 	replaces                string // the deployment that was ACTIVE when it was asked for
+	commit                  string // the commit to deploy where the row has it, or "" for that of the tag
 
 	firstAt, triedAt time.Time // set once its row is held QUEUED for an unreadable spec
 }
@@ -854,7 +855,7 @@ func (e *Engine) redeployOne(ctx context.Context, job redeployJob) {
 	commitSha := ""
 	unreadable, retryable := "", false
 	if e.GitHost != nil {
-		s, sha, found, err := e.releasedSpec(ctx, job.reqRow, job.version)
+		s, sha, found, err := e.releasedSpecAt(ctx, job.reqRow, job.version, cmp.Or(job.commit, tagRef(job.version)))
 		var be *peers.BlobError
 		switch {
 		case err != nil:
@@ -912,7 +913,7 @@ func (e *Engine) redeployOne(ctx context.Context, job redeployJob) {
 		return
 	}
 	req := job.reqRow
-	e.recordEndpoints(ctx, peers.RepositoryRef{RepoID: deref(req.RepoID), ProjectID: deref(req.ProjectID), RepoName: deref(req.RepoName)}, job.appName, job.version, deref(req.Variant), parsed)
+	e.recordEndpoints(ctx, peers.RepositoryRef{RepoID: deref(req.RepoID), ProjectID: deref(req.ProjectID), RepoName: deref(req.RepoName)}, job.appName, job.version, commitSha, deref(req.Variant), parsed)
 	e.executeDeployment(ctx, job.depID, job.appName, job.tier, deref(job.reqRow.ProjectID), deref(job.reqRow.RepoID), parsed, job.version, commitSha, deref(job.reqRow.Variant))
 }
 

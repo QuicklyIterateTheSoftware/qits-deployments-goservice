@@ -153,7 +153,7 @@ INSERT INTO pd_deployment_request (
     deployment_id, created_at, gate_settled_at, priority, variant,
     deploy_hold, release_request_qualified_id, approved_by, approved_at,
     declined_by, declined_at, declared_variants, hold_issue,
-    hold_issue_resolved_at, repo_name, refusal_announced_at, owed_id
+    hold_issue_resolved_at, repo_name, refusal_announced_at, owed_id, commit_sha
 )
 VALUES (
     $1, $2, $3, $4, $5,
@@ -161,14 +161,14 @@ VALUES (
     $11, $12, $13, $14, $15,
     $16, $17, $18, $19,
     $20, $21, $22, $23,
-    $24, $25, $26, $27
+    $24, $25, $26, $27, $28
 )
 RETURNING id, causation_id, application_name, version, environment_id,
           package_name, repo_id, project_id, quality_gate, gate_detail,
           deployment_id, created_at, gate_settled_at, seq, priority, variant,
           deploy_hold, release_request_qualified_id, approved_by, approved_at,
           declined_by, declined_at, declared_variants, hold_issue,
-          hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id, owed_id;
+          hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id, owed_id, commit_sha;
 
 -- name: GetDeploymentRequestByID :one
 SELECT id, causation_id, application_name, version, environment_id,
@@ -176,7 +176,7 @@ SELECT id, causation_id, application_name, version, environment_id,
        deployment_id, created_at, gate_settled_at, seq, priority, variant,
        deploy_hold, release_request_qualified_id, approved_by, approved_at,
        declined_by, declined_at, declared_variants, hold_issue,
-       hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id, owed_id
+       hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id, owed_id, commit_sha
 FROM pd_deployment_request
 WHERE id = $1;
 
@@ -186,7 +186,7 @@ SELECT id, causation_id, application_name, version, environment_id,
        deployment_id, created_at, gate_settled_at, seq, priority, variant,
        deploy_hold, release_request_qualified_id, approved_by, approved_at,
        declined_by, declined_at, declared_variants, hold_issue,
-       hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id, owed_id
+       hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id, owed_id, commit_sha
 FROM pd_deployment_request
 WHERE id = $1
 FOR UPDATE;
@@ -197,7 +197,7 @@ SELECT id, causation_id, application_name, version, environment_id,
        deployment_id, created_at, gate_settled_at, seq, priority, variant,
        deploy_hold, release_request_qualified_id, approved_by, approved_at,
        declined_by, declined_at, declared_variants, hold_issue,
-       hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id, owed_id
+       hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id, owed_id, commit_sha
 FROM pd_deployment_request
 WHERE environment_id = $1
   AND ($2::text = '' OR application_name = $2)
@@ -209,7 +209,7 @@ SELECT id, causation_id, application_name, version, environment_id,
        deployment_id, created_at, gate_settled_at, seq, priority, variant,
        deploy_hold, release_request_qualified_id, approved_by, approved_at,
        declined_by, declined_at, declared_variants, hold_issue,
-       hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id, owed_id
+       hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id, owed_id, commit_sha
 FROM pd_deployment_request
 WHERE project_id = ANY($1::text[])
 ORDER BY seq DESC;
@@ -220,7 +220,7 @@ SELECT id, causation_id, application_name, version, environment_id,
        deployment_id, created_at, gate_settled_at, seq, priority, variant,
        deploy_hold, release_request_qualified_id, approved_by, approved_at,
        declined_by, declined_at, declared_variants, hold_issue,
-       hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id, owed_id
+       hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id, owed_id, commit_sha
 FROM pd_deployment_request
 WHERE repo_id = $1 AND version = $2
   AND ($3::bool OR variant IS NULL)
@@ -232,7 +232,7 @@ SELECT id, causation_id, application_name, version, environment_id,
        deployment_id, created_at, gate_settled_at, seq, priority, variant,
        deploy_hold, release_request_qualified_id, approved_by, approved_at,
        declined_by, declined_at, declared_variants, hold_issue,
-       hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id, owed_id
+       hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id, owed_id, commit_sha
 FROM pd_deployment_request
 WHERE repo_id = ANY($1::text[]) AND version = $2
   AND ($3::bool OR variant IS NULL)
@@ -244,7 +244,7 @@ SELECT id, causation_id, application_name, version, environment_id,
        deployment_id, created_at, gate_settled_at, seq, priority, variant,
        deploy_hold, release_request_qualified_id, approved_by, approved_at,
        declined_by, declined_at, declared_variants, hold_issue,
-       hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id, owed_id
+       hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id, owed_id, commit_sha
 FROM pd_deployment_request
 WHERE release_request_qualified_id = $1
 ORDER BY seq ASC
@@ -271,7 +271,7 @@ SELECT id, causation_id, application_name, version, environment_id,
        deployment_id, created_at, gate_settled_at, seq, priority, variant,
        deploy_hold, release_request_qualified_id, approved_by, approved_at,
        declined_by, declined_at, declared_variants, hold_issue,
-       hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id, owed_id
+       hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id, owed_id, commit_sha
 FROM pd_deployment_request
 WHERE deployment_id = $1
 LIMIT 1;
@@ -282,7 +282,7 @@ SELECT id, causation_id, application_name, version, environment_id,
        deployment_id, created_at, gate_settled_at, seq, priority, variant,
        deploy_hold, release_request_qualified_id, approved_by, approved_at,
        declined_by, declined_at, declared_variants, hold_issue,
-       hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id, owed_id
+       hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id, owed_id, commit_sha
 FROM pd_deployment_request
 WHERE application_name = $1 AND version = $2
 ORDER BY seq DESC
@@ -353,12 +353,23 @@ SELECT id, causation_id, application_name, version, environment_id,
        deployment_id, created_at, gate_settled_at, seq, priority, variant,
        deploy_hold, release_request_qualified_id, approved_by, approved_at,
        declined_by, declined_at, declared_variants, hold_issue,
-       hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id, owed_id
+       hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id, owed_id, commit_sha
 FROM pd_deployment_request
 WHERE deploy_hold AND gate_settled_at IS NULL AND quality_gate <> 'MET' AND hold_issue IS NULL
   -- one that starts by itself needs nobody
   AND NOT EXISTS (SELECT 1 FROM pd_auto_resolve a WHERE a.request_id = pd_deployment_request.id AND a.state = 'WAITING')
 ORDER BY seq ASC;
+
+-- name: ListHeldRequestsWithoutCommit :many
+SELECT id, application_name, version, repo_id, project_id, repo_name
+FROM pd_deployment_request
+WHERE deploy_hold AND gate_settled_at IS NULL AND quality_gate <> 'MET' AND commit_sha IS NULL AND repo_id <> ''
+ORDER BY seq ASC;
+
+-- name: SetDeploymentRequestCommit :exec
+UPDATE pd_deployment_request
+SET commit_sha = @commit_sha::text
+WHERE id = @id AND commit_sha IS NULL;
 
 -- name: ListOpenHoldIssues :many
 SELECT id, causation_id, application_name, version, environment_id,
@@ -366,7 +377,7 @@ SELECT id, causation_id, application_name, version, environment_id,
        deployment_id, created_at, gate_settled_at, seq, priority, variant,
        deploy_hold, release_request_qualified_id, approved_by, approved_at,
        declined_by, declined_at, declared_variants, hold_issue,
-       hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id, owed_id
+       hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id, owed_id, commit_sha
 FROM pd_deployment_request
 WHERE hold_issue IS NOT NULL AND hold_issue_resolved_at IS NULL
 ORDER BY seq ASC;

@@ -75,22 +75,37 @@ func (c *GitHostClient) bearer(ctx context.Context) (string, error) {
 // with NO 404 fallback between them (qits-883). A repository that has another name by now is read
 // under that one: a file is only known to be missing once the name is known to be right.
 func (c *GitHostClient) ReadBlob(ctx context.Context, ref RepositoryRef, rev, path string) (BlobResult, error) {
-	blob, err := c.readBlob(ctx, ref, rev, path)
+	return c.read(ctx, ref, "blob", rev, path)
+}
+
+// Commit is the commit that rev names, or "" when the repository has no such tag, branch or commit.
+// ReadBlob answers that in the same way as a commit without the file (qits-5523).
+func (c *GitHostClient) Commit(ctx context.Context, ref RepositoryRef, rev string) (string, error) {
+	tree, err := c.read(ctx, ref, "tree", rev, "")
+	if err == nil && tree.Found && tree.CommitSha == "" {
+		return "", &BlobError{Message: "githost did not name the commit of " + rev, Retryable: true}
+	}
+	return tree.CommitSha, err
+}
+
+// read reads a path at rev, as a blob or a tree, under the name the repository has now.
+func (c *GitHostClient) read(ctx context.Context, ref RepositoryRef, kind, rev, path string) (BlobResult, error) {
+	blob, err := c.readNamed(ctx, ref, kind, rev, path)
 	if err != nil || blob.Found || c.NameOf == nil || ref.RepoID == "" || ref.ProjectID == "" || ref.RepoName == "" {
 		return blob, err
 	}
 	name, err := c.NameOf(ctx, ref)
 	if err != nil {
-		return BlobResult{}, &BlobError{Message: fmt.Sprintf("githost has no %s of %s, and whether that repository was renamed is not known: %v", path, ref.RepoName, err), Retryable: true}
+		return BlobResult{}, &BlobError{Message: fmt.Sprintf("githost has no %s of %s, and whether that repository was renamed is not known: %v", cmp.Or(path, rev), ref.RepoName, err), Retryable: true}
 	}
 	if name == "" || name == ref.RepoName {
 		return blob, nil
 	}
 	ref.RepoName = name
-	return c.readBlob(ctx, ref, rev, path)
+	return c.readNamed(ctx, ref, kind, rev, path)
 }
 
-func (c *GitHostClient) readBlob(ctx context.Context, ref RepositoryRef, rev, path string) (BlobResult, error) {
+func (c *GitHostClient) readNamed(ctx context.Context, ref RepositoryRef, kind, rev, path string) (BlobResult, error) {
 	if strings.TrimSpace(c.BaseURL) == "" {
 		return BlobResult{}, &BlobError{Message: "githost URL is not configured", Retryable: true}
 	}
@@ -111,7 +126,11 @@ func (c *GitHostClient) readBlob(ctx context.Context, ref RepositoryRef, rev, pa
 	encodedRev := strings.ReplaceAll(url.PathEscape(rev), "/", "%2F")
 	// Path keeps its slashes (e.g. .config/qits/deployments.yml).
 	cleanPath := strings.TrimPrefix(path, "/")
-	targetURL := strings.TrimRight(c.BaseURL, "/") + "/git/" + address + "/blob/" + encodedRev + "/" + cleanPath
+	targetURL := strings.TrimRight(c.BaseURL, "/") + "/git/" + address + "/" + kind + "/" + encodedRev
+	if cleanPath != "" {
+		targetURL += "/" + cleanPath
+	}
+	what := cmp.Or(path, rev)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	if err != nil {
@@ -145,12 +164,12 @@ func (c *GitHostClient) readBlob(ctx context.Context, ref RepositoryRef, rev, pa
 	case http.StatusNotFound:
 		return BlobResult{Found: false}, nil
 	case http.StatusUnauthorized, http.StatusForbidden, http.StatusRequestTimeout, http.StatusTooManyRequests:
-		return BlobResult{}, &BlobError{Message: fmt.Sprintf("githost answered %d for %s", resp.StatusCode, path), Retryable: true}
+		return BlobResult{}, &BlobError{Message: fmt.Sprintf("githost answered %d for %s", resp.StatusCode, what), Retryable: true}
 	default:
 		if resp.StatusCode >= 500 {
-			return BlobResult{}, &BlobError{Message: fmt.Sprintf("githost answered %d for %s", resp.StatusCode, path), Retryable: true}
+			return BlobResult{}, &BlobError{Message: fmt.Sprintf("githost answered %d for %s", resp.StatusCode, what), Retryable: true}
 		}
-		return BlobResult{}, &BlobError{Message: fmt.Sprintf("githost answered %d for %s: %s", resp.StatusCode, path, strings.TrimSpace(string(body))), Retryable: false}
+		return BlobResult{}, &BlobError{Message: fmt.Sprintf("githost answered %d for %s: %s", resp.StatusCode, what, strings.TrimSpace(string(body))), Retryable: false}
 	}
 }
 

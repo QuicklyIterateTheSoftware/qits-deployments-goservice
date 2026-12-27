@@ -50,6 +50,13 @@ people then choose when the release deploys, to coordinate it with other work:
 `qits deployments requests approve`, or `decline`. It is not a review; that happens on the release
 request.
 
+The git host deletes the tag of a release that is older than a day and not among the newest few, never its
+commit. So a request keeps the commit of its release (`pd_deployment_request.commit_sha`), and a held one is
+deployed from there with its own settings (qits-5523). When neither the tag nor the commit can be found, the
+approval is refused with a 409 and the request stays held: release the application again. A 502 says that the
+git host did not answer. The door for announcements refuses a version without a tag too. A release that has a
+tag, but never had a `deployments.yml`, deploys with the defaults there.
+
 ### Starting by itself
 
 A held deployment can wait for one thing and then start by itself (qits-5209):
