@@ -57,6 +57,9 @@ approval is refused with a 409 and the request stays held: release the applicati
 git host did not answer. The door for announcements refuses a version without a tag too. A release that has a
 tag, but never had a `deployments.yml`, deploys with the defaults there.
 
+`GET /deployments/api/deployment-requests?held=true` lists what is held now, over all projects. A release that a
+newer one took the place of is not in it (qits-5515).
+
 ### Starting by itself
 
 A held deployment can wait for one thing and then start by itself (qits-5209):

@@ -368,7 +368,7 @@ func TestADeclinedReleaseIsNotAskedForInTheOtherEnvironment(t *testing.T) {
 		repair := h.breaks("pd_deployment_request", "INSERT", "NEW.environment_id = '"+h.env.ID+"'", "53100")
 		ev, hold := ids.New().String(), true
 		h.busRelease(ev, bus.SoftwareReleasePayload{RepoID: "repo-x", Version: "1.0.0", PackageName: "qits/qits-x", DeployHold: &hold, ReleaseRequestQualifiedID: sp("qits-rr-1")})
-		held, err := h.e.ListRequests(h.ctx, prod.ID, "qits-x", "", "", "", false)
+		held, err := h.e.ListRequests(h.ctx, prod.ID, "qits-x", "", "", "", false, false)
 		if err != nil || len(held) != 1 {
 			t.Fatalf("%+v %v", held, err)
 		}

@@ -138,6 +138,12 @@ func seedCriterionState(t testing.TB, b *stateBackend, state string) (map[string
 		return seed(nil), true
 	case "a held deployment request that waits for a release request":
 		return seed(&forRequest, "READY"), true
+	case "a held deployment request asked for with every held one":
+		seed(&forRequest, "READY")
+		return map[string]string{}, true
+	case "no deployment is held for manual deployment": // the only one was held, and started
+		seed(&forRequest, "FINALIZED")
+		return map[string]string{}, true
 	case "a held deployment request that waits for a release request of another project":
 		b.owners.requests[foreignRequest] = []string{"READY"}
 		return seed(&deploy.AutoResolveCriterion{ReleaseRequest: foreignRequest}), true

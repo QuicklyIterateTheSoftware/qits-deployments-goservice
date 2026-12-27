@@ -328,6 +328,8 @@ func allStateNames() map[string]bool {
 		"a held deployment request whose own release request is asked for":       true,
 		"a held deployment request that another one waits for":                   true,
 		"a held deployment request and a release request nobody knows":           true,
+		"a held deployment request asked for with every held one":                true,
+		"no deployment is held for manual deployment":                            true,
 		"a toggle a held deployment waits for":                                   true,
 		"no held deployment waits for a toggle":                                  true,
 

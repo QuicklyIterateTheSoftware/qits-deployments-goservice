@@ -1994,6 +1994,15 @@ func (c ListDeploymentRequestsCall) HasEnvironmentID() bool {
 	return c.isListDeploymentRequestsCall.Given("query", "environmentId")
 }
 
+// Held is the query parameter held. true lists only the requests that wait for their manual
+// deployment now: held, neither started nor declined, and no newer release of the application
+// took their place. Alone it is enough: it lists those of every project and environment,
+// variants included. With applicationName alone it lists those of that application. With the
+// other filters it leaves the held ones of their list. Default false.
+func (c ListDeploymentRequestsCall) Held() (*bool, error) {
+	return apicall.Optional(c.isListDeploymentRequestsCall, "query", "held", apicall.Bool)
+}
+
 // IncludeVariants is the query parameter includeVariants. With the repoId/version pair: also
 // list the release's VARIANTS' requests (qits-2296), newest-first beside the main
 // application's. Default false — the main application's rows alone. Ignored by the other
@@ -2048,7 +2057,8 @@ func ListDeploymentRequests200(body ListDeploymentRequestsResponse) ListDeployme
 	return ListDeploymentRequestsAnswer{apicall.JSON(200, body)}
 }
 
-// ListDeploymentRequests400 answers 400. No filter, or half of the repoId/version pair
+// ListDeploymentRequests400 answers 400. No filter (held=true is one, held=false is not), or
+// half of the repoId/version pair
 func ListDeploymentRequests400(body Message) ListDeploymentRequestsAnswer {
 	return ListDeploymentRequestsAnswer{apicall.JSON(400, body)}
 }
@@ -3567,8 +3577,8 @@ func RegisterPdToggleClaimController(mux apicall.Mux, h PdToggleClaimControllerE
 // PdDeploymentRequestControllerEndpoints are the operations of the tag Pd Deployment Request Controller.
 type PdDeploymentRequestControllerEndpoints interface {
 	// ListDeploymentRequests answers GET /deployments/api/deployment-requests.
-	// Deployment requests, newest-first — by environment, by project, or by (repository,
-	// version)
+	// Deployment requests, newest-first — by environment, by project, by (repository, version),
+	// or every held one
 	ListDeploymentRequests(ctx context.Context, call ListDeploymentRequestsCall) (ListDeploymentRequestsAnswer, error)
 	// GetDeploymentRequest answers GET /deployments/api/deployment-requests/{id}.
 	// One deployment request, with the deployment it produced

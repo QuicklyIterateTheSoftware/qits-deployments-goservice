@@ -1738,8 +1738,9 @@ func (e *Engine) AnnounceAdopted(ctx context.Context, row store.PdDeployment, ac
 
 // --- Deployment Request REST Operations ---
 
-// ListRequests implements GET /deployments/api/deployment-requests.
-func (e *Engine) ListRequests(ctx context.Context, envID, appName, projectID, repoID, version string, includeVariants bool) ([]DeploymentRequestDTO, error) {
+// ListRequests implements GET /deployments/api/deployment-requests. held leaves the requests that wait for
+// their manual deployment, and is a filter of its own: alone it asks for those of every project.
+func (e *Engine) ListRequests(ctx context.Context, envID, appName, projectID, repoID, version string, includeVariants, held bool) ([]DeploymentRequestDTO, error) {
 	q := store.New(e.Pool)
 	envID = strings.TrimSpace(envID)
 	appName = strings.TrimSpace(appName)
@@ -1799,11 +1800,16 @@ func (e *Engine) ListRequests(ctx context.Context, envID, appName, projectID, re
 		if err == nil && len(rows) == 0 && !store.IsUUID(repoID) {
 			rows, err = requestsOfRelease(ctx, q, "", repoID, version, includeVariants)
 		}
+	case held:
+		rows, err = q.ListHeldDeploymentRequests(ctx, appName)
 	default:
-		return nil, domain.BadRequest("one of environmentId, projectId or the repoId/version pair is required")
+		return nil, domain.BadRequest("one of environmentId, projectId, the repoId/version pair or held=true is required")
 	}
 	if err != nil {
 		return nil, err
+	}
+	if held {
+		rows = slices.DeleteFunc(rows, func(r store.PdDeploymentRequest) bool { return !e.isHeld(ctx, r) })
 	}
 
 	depIDs := make([]string, 0, len(rows))
@@ -1853,6 +1859,21 @@ func (e *Engine) ListRequests(ctx context.Context, envID, appName, projectID, re
 		out = append(out, dto)
 	}
 	return out, nil
+}
+
+// isHeld says whether a request waits for its manual deployment: it is held, neither started nor declined
+// nor settled, and no newer release of the application took its place. When that last one cannot be read
+// it counts as held: a hold that nobody sees is worse than one that is shown too long.
+func (e *Engine) isHeld(ctx context.Context, r store.PdDeploymentRequest) bool {
+	if !r.DeployHold || r.GateSettledAt != nil || r.QualityGate == "MET" {
+		return false
+	}
+	isTip, err := e.Tips.IsTip(ctx, r.ApplicationName, r.Version)
+	if err != nil {
+		e.log().Warn("could not read whether a held deployment is superseded; it is listed", "request", r.ID, "application", r.ApplicationName, "version", r.Version, "error", err)
+		return true
+	}
+	return isTip
 }
 
 // requestsOfRelease are the requests of a version of the repository that is named so now, in the project

@@ -315,6 +315,35 @@
       ]
     },
     {
+      "name": "a held deployment request asked for with every held one",
+      "slug": "a-held-deployment-request-asked-for-with-every-held-one",
+      "params": {},
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "listDeploymentRequests",
+          "method": "GET",
+          "path": "/deployments/api/deployment-requests",
+          "query": {
+            "held": "true"
+          },
+          "status": 200,
+          "file": "a-held-deployment-request-asked-for-with-every-held-one/listDeploymentRequests.json",
+          "frozen": {
+            "ids": [
+              "$.deploymentRequests[*].id"
+            ],
+            "instants": [
+              "$.deploymentRequests[*].createdAt",
+              "$.deploymentRequests[*].autoResolve.setAt"
+            ],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
       "name": "a held deployment request that another one waits for",
       "slug": "a-held-deployment-request-that-another-one-waits-for",
       "params": {
@@ -2592,6 +2621,30 @@
           },
           "status": 404,
           "file": "no-application-of-that-name/decommissionApplication.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "no deployment is held for manual deployment",
+      "slug": "no-deployment-is-held-for-manual-deployment",
+      "params": {},
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "listDeploymentRequests",
+          "method": "GET",
+          "path": "/deployments/api/deployment-requests",
+          "query": {
+            "held": "true"
+          },
+          "status": 200,
+          "file": "no-deployment-is-held-for-manual-deployment/listDeploymentRequests.json",
           "frozen": {
             "ids": [],
             "instants": [],

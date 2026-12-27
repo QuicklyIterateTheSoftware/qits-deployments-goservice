@@ -656,7 +656,7 @@ func (h *harness) deployment(id string) store.PdDeployment {
 
 func (h *harness) requests(app string) []DeploymentRequestDTO {
 	h.t.Helper()
-	all, err := h.e.ListRequests(h.ctx, h.env.ID, app, "", "", "", false)
+	all, err := h.e.ListRequests(h.ctx, h.env.ID, app, "", "", "", false, false)
 	if err != nil {
 		h.t.Fatal(err)
 	}

@@ -214,6 +214,18 @@ FROM pd_deployment_request
 WHERE project_id = ANY($1::text[])
 ORDER BY seq DESC;
 
+-- name: ListHeldDeploymentRequests :many
+SELECT id, causation_id, application_name, version, environment_id,
+       package_name, repo_id, project_id, quality_gate, gate_detail,
+       deployment_id, created_at, gate_settled_at, seq, priority, variant,
+       deploy_hold, release_request_qualified_id, approved_by, approved_at,
+       declined_by, declined_at, declared_variants, hold_issue,
+       hold_issue_resolved_at, repo_name, refusal_announced_at, waiting_endpoints, replaces_deployment_id, owed_id, commit_sha
+FROM pd_deployment_request
+WHERE deploy_hold AND gate_settled_at IS NULL AND quality_gate <> 'MET'
+  AND (@application_name::text = '' OR application_name = @application_name)
+ORDER BY seq DESC;
+
 -- name: ListDeploymentRequestsByRepoVersion :many
 SELECT id, causation_id, application_name, version, environment_id,
        package_name, repo_id, project_id, quality_gate, gate_detail,
