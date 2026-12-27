@@ -185,11 +185,26 @@ func (g *fakeGitHost) serve(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.WriteString(w, ans.body)
 }
 
-// spec serves content as path at refs/tags/<version>.
+// file serves content as path at refs/tags/<version> and at the commit sha.
 func (g *fakeGitHost) file(version, path, content, sha string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.blobs["refs/tags/"+version+"|"+path] = blobAnswer{status: 200, body: content, sha: sha}
+	g.blobs[sha+"|"+path] = blobAnswer{status: 200, body: content, sha: sha}
+}
+
+// atCommit answers for path at a commit. Status 404 is that it has no such file.
+func (g *fakeGitHost) atCommit(sha, path string, status int, body string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.blobs[sha+"|"+path] = blobAnswer{status: status, body: body, sha: sha}
+}
+
+// commitHits counts the reads of path at a commit.
+func (g *fakeGitHost) commitHits(sha, path string) int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.hits[sha+"|"+path]
 }
 
 func (g *fakeGitHost) answer(version, path string, status int, body string) {

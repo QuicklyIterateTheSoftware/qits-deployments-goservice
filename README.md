@@ -96,9 +96,11 @@ retired-settings: SHOP_OLD_URL, SHOP_OLD_TOKEN
 - Once a deployment is ACTIVE, the values that no version needs any more are deleted: this version retires the
   setting, so does the version that served before it, and so does every other version that served in the last
   24 hours. So the first release that retires a setting deletes nothing. Leave the line in for the next ones.
-- A setting that was set again after the retirement began is kept, and so is one that the live release does not
-  name any more.
-- When the file of an earlier version cannot be read, nothing is deleted and the log has a warning. The next
+- A setting that was set again after the retirement began is kept: the version that was live when it was set
+  already retires it. The log names it at every deployment; delete it by hand if nobody needs it. One that the
+  live release does not name any more is kept too.
+- The file of an earlier version is read at the commit it was deployed from, since the git host deletes the
+  tag of a release after a day. When it cannot be read, nothing is deleted and the log has a warning. The next
   deployment of the application tries again. None of this fails a deployment.
 - The log and the detail of the deployment name what was deleted, never a value.
 - A key is refused that the deployer owns, that is listed twice, or that `image_defaults` or `inherit_settings`

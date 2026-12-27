@@ -75,6 +75,11 @@ func (e *Engine) planResolverRestore(ctx context.Context, tier store.PdEnvironme
 // declaredBy is the deployments.yml of the release a row deployed, read at its tag, with that
 // release's request and commit.
 func (e *Engine) declaredBy(ctx context.Context, row store.PdDeployment) (s spec.Spec, req store.PdDeploymentRequest, commitSha string, err error) {
+	return e.declaredAt(ctx, row, tagRef(deref(row.Version)))
+}
+
+// declaredAt is declaredBy, read at rev: the release's tag, or the commit the tag named.
+func (e *Engine) declaredAt(ctx context.Context, row store.PdDeployment, rev string) (s spec.Spec, req store.PdDeploymentRequest, commitSha string, err error) {
 	if e.GitHost == nil {
 		return s, req, "", errors.New("no git host is configured")
 	}
@@ -94,12 +99,14 @@ func (e *Engine) declaredBy(ctx context.Context, row store.PdDeployment) (s spec
 	if err != nil {
 		return s, req, "", err
 	}
-	s, commitSha, found, err := e.releasedSpec(ctx, req, *row.Version)
+	s, commitSha, found, err := e.releasedSpecAt(ctx, req, *row.Version, rev)
 	if err == nil && !found {
 		err = errors.New("its release has no " + specPathOf(deref(req.Variant)))
 	}
 	return s, req, commitSha, err
 }
+
+func tagRef(version string) string { return "refs/tags/" + version }
 
 func specPathOf(variant string) string {
 	if variant != "" {
@@ -111,13 +118,18 @@ func specPathOf(variant string) string {
 // releasedSpec is the deployments.yml, main or variant, that the release behind req declares at
 // version, and its commit. found is false when the release has none.
 func (e *Engine) releasedSpec(ctx context.Context, req store.PdDeploymentRequest, version string) (s spec.Spec, commitSha string, found bool, err error) {
+	return e.releasedSpecAt(ctx, req, version, tagRef(version))
+}
+
+// releasedSpecAt is releasedSpec, read at rev, which is the tag of version or its commit.
+func (e *Engine) releasedSpecAt(ctx context.Context, req store.PdDeploymentRequest, version, rev string) (s spec.Spec, commitSha string, found bool, err error) {
 	repo := peers.RepositoryRef{RepoID: deref(req.RepoID), ProjectID: deref(req.ProjectID), RepoName: deref(req.RepoName)}
 	read := func(variant string) (spec.Spec, string, bool, error) {
 		path, parse := specPathOf(variant), spec.Parse
 		if variant != "" {
 			parse = spec.ParseVariant
 		}
-		blob, err := e.GitHost.ReadBlob(ctx, repo, "refs/tags/"+version, path)
+		blob, err := e.GitHost.ReadBlob(ctx, repo, rev, path)
 		if err != nil || !blob.Found {
 			return spec.Spec{}, "", false, err
 		}

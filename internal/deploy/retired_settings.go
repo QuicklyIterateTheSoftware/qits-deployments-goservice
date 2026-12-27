@@ -82,8 +82,8 @@ func (e *Engine) deleteRetiredSettings(ctx context.Context, depID, appName strin
 
 // unreadSettings are the stored settings of a place that can be deleted: the ACTIVE deployment depID
 // retires them, and so does the version that served before it and every other one that served in the
-// last retiredSettingKeepsFor. One that was set after its retirement began is not among them, since
-// somebody wants it. An error says that this is not known.
+// last retiredSettingKeepsFor. One that may have been set after its retirement began is not among them,
+// since somebody wants it. An error says that this is not known.
 func (e *Engine) unreadSettings(ctx context.Context, depID, appName string, tier store.PdEnvironment, s *spec.Spec, now time.Time) ([]store.PdSetting, error) {
 	q := store.New(e.Pool)
 	stored, err := q.ListSettings(ctx, store.ListSettingsParams{Column1: appName, Column2: tier.Name})
@@ -121,7 +121,9 @@ func (e *Engine) unreadSettings(ctx context.Context, depID, appName string, tier
 		if retired, ok := read[version]; ok {
 			return retired, nil
 		}
-		declared, _, _, err := e.declaredBy(ctx, d)
+		// At the commit it was deployed from: the git host deletes the tag of a release after a day, also
+		// while its version still serves or can be put back, and never a commit.
+		declared, _, _, err := e.declaredAt(ctx, d, cmp.Or(deref(d.CommitSha), tagRef(version)))
 		if err != nil {
 			return nil, errors.New("the deployments.yml of " + cmp.Or(version, "deployment "+d.ID) + ": " + err.Error())
 		}
@@ -140,7 +142,10 @@ func (e *Engine) unreadSettings(ctx context.Context, depID, appName string, tier
 	if err != nil {
 		return nil, err
 	}
-	served := slices.DeleteFunc(deps, func(d store.PdDeployment) bool { return isPurged(d, purged) || !hasServed(d) })
+	// Every deployment that had a service, also one that vanished or that came before a decommission.
+	ran := slices.DeleteFunc(deps, func(d store.PdDeployment) bool {
+		return !hasServed(d) && d.Status != "GONE" && d.Status != "SCALED_TO_ZERO"
+	})
 	// finished_at is when a deployment became ACTIVE: what replaces it leaves that as it is. An
 	// observation that recovers it and a retirement write a later time, which only keeps more here.
 	activeFrom := func(d store.PdDeployment) time.Time {
@@ -149,10 +154,13 @@ func (e *Engine) unreadSettings(ctx context.Context, depID, appName string, tier
 		}
 		return *d.FinishedAt
 	}
-	slices.SortStableFunc(served, func(a, b store.PdDeployment) int { return activeFrom(b).Compare(activeFrom(a)) })
+	slices.SortStableFunc(ran, func(a, b store.PdDeployment) int { return activeFrom(b).Compare(activeFrom(a)) })
 
 	until, others := now, 0
-	for _, d := range served {
+	for _, d := range ran {
+		if isPurged(d, purged) || !hasServed(d) {
+			continue // cannot be put back
+		}
 		// No row says when it stopped serving: that is when the one after it became ACTIVE.
 		recent := !until.Before(now.Add(-retiredSettingKeepsFor))
 		until = activeFrom(d)
@@ -174,33 +182,31 @@ func (e *Engine) unreadSettings(ctx context.Context, depID, appName string, tier
 
 	var unread []store.PdSetting
 	for _, row := range stored {
-		again, err := setWhileRetired(served, row, retiredBy)
+		again, err := maySetWhileRetired(ran, row, retiredBy)
 		if err != nil {
 			return nil, err
 		}
-		if !again {
-			unread = append(unread, row)
+		if again {
+			e.log().Info("a retired setting is kept, since it was set after its retirement began or may have been",
+				"application", appName, "environment", tier.Name, "key", row.SettingKey)
+			continue
 		}
+		unread = append(unread, row)
 	}
 	return unread, nil
 }
 
-// setWhileRetired reports whether a setting was set after the versions that retire it, without a
-// break until now, began to be deployed. served is newest first. It compares with created_at, which
+// maySetWhileRetired reports whether a setting may have been set after its retirement began. ran is
+// newest first. The newest deployment there was when the setting was set tells: if its version retires
+// the setting, somebody wants the value although it is retired. It compares with created_at, which
 // nothing overwrites and which is never later than the moment a deployment became ACTIVE: finished_at
-// may be later, and a value set in between would then be deleted.
-func setWhileRetired(served []store.PdDeployment, row store.PdSetting, retiredBy func(store.PdDeployment) ([]string, error)) (bool, error) {
-	for _, d := range served {
-		retired, err := retiredBy(d)
-		if err != nil {
-			return false, err
-		}
-		if !slices.Contains(retired, row.SettingKey) {
-			return false, nil
-		}
-		if !d.CreatedAt.After(row.UpdatedAt) {
-			return true, nil
-		}
+// may be later, and a value set in between would then be deleted. A setting that is older than every
+// deployment on record is judged by the oldest one, since what ran before that is not known.
+func maySetWhileRetired(ran []store.PdDeployment, row store.PdSetting, retiredBy func(store.PdDeployment) ([]string, error)) (bool, error) {
+	i := slices.IndexFunc(ran, func(d store.PdDeployment) bool { return !d.CreatedAt.After(row.UpdatedAt) })
+	if i < 0 {
+		i = len(ran) - 1
 	}
-	return false, nil
+	retired, err := retiredBy(ran[i])
+	return slices.Contains(retired, row.SettingKey), err
 }
