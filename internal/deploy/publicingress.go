@@ -83,8 +83,9 @@ func (e *Engine) settleEndpoints(ctx context.Context) {
 }
 
 // waitForCertificate leaves the ingress's deployment QUEUED when qits-certificates may give it its
-// certificate soon: it learns of a new project a little later than the ingress is released, and it
-// may not be able to answer now. False once the refusal is final.
+// certificate soon: it learns of a new project a little later than the ingress is released, it may not
+// be able to answer now, or it has only a temporary one while a trusted one runs (certs.KeepTrusted).
+// False once the refusal is final.
 func (e *Engine) waitForCertificate(ctx context.Context, row store.PdDeployment, tier store.PdEnvironment, why error) bool {
 	return certs.MayComeLater(why) && e.waitLater(ctx, row, tier, "[waiting for the certificate of the public ingress; it is asked for again: "+why.Error()+"]")
 }

@@ -29,6 +29,10 @@ const (
 	LabelServedHosts       = LabelPrefix + "served-hosts"
 )
 
+// LabelCertificateTemporary is "true" on a public ingress that runs with a temporary certificate. An
+// ingress without it that has a serial counts as trusted, as does one from before this label.
+const LabelCertificateTemporary = LabelPrefix + "certificate-temporary"
+
 // The labels that let a release which changes nothing keep the running task (qits-4730).
 const (
 	// LabelSpecHash is the fingerprint of what the last Apply asked swarm to run, the deployment

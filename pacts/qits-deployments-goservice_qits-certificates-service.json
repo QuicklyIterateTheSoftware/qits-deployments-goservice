@@ -216,7 +216,8 @@
           ],
           "serial": "d62b29e2c36936029d1da2921bb6e5",
           "set": "wildcard",
-          "staging": false
+          "staging": false,
+          "temporary": false
         },
         "contentType": "application/json",
         "encoded": false
@@ -309,6 +310,14 @@
             ]
           },
           "$.staging": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "type"
+              }
+            ]
+          },
+          "$.temporary": {
             "combine": "AND",
             "matchers": [
               {

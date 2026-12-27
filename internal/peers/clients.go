@@ -155,6 +155,9 @@ type PublicCert struct {
 	Names  []string
 	Chain  string
 	Key    string
+	// Temporary is a pair of the platform's own CA, served until Let's Encrypt has issued one. Nobody
+	// outside the platform trusts it.
+	Temporary bool
 }
 
 // CertificatesClient fetches wildcard and per-app own certificates from qits-certificates.
@@ -280,6 +283,7 @@ func decodePublicCert(r io.Reader) (PublicCert, error) {
 		Chain       string   `json:"chain"`
 		Certificate string   `json:"certificate"`
 		Key         string   `json:"key"`
+		Temporary   bool     `json:"temporary"`
 	}
 	if err := json.NewDecoder(r).Decode(&payload); err != nil {
 		return PublicCert{}, err
@@ -302,6 +306,8 @@ func decodePublicCert(r io.Reader) (PublicCert, error) {
 		Names:  payload.Names,
 		Chain:  chain,
 		Key:    payload.Key,
+
+		Temporary: payload.Temporary,
 	}, nil
 }
 

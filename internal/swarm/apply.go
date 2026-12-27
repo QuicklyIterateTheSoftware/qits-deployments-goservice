@@ -851,12 +851,17 @@ func serviceOnlyLabels(s ServiceSpec) (add []string, rm []string) {
 	case s.Access.PublicIngress:
 		add = append(add, domain.LabelPublicIngress+"=true")
 		rm = append(rm, domain.LabelPublicEndpoints) // of a deployer from before qits-5263
+		if s.CertificateTemporary {
+			add = append(add, domain.LabelCertificateTemporary+"=true")
+		} else {
+			rm = append(rm, domain.LabelCertificateTemporary)
+		}
 		if s.TrustAnchorsDigest != "" {
 			add = append(add, domain.LabelTrustAnchors+"="+s.TrustAnchorsDigest)
 			rm = slices.DeleteFunc(rm, func(l string) bool { return l == domain.LabelTrustAnchors })
 		}
 	case s.ApplicationName == spec.PublicIngressApplication:
-		rm = append(rm, domain.LabelPublicIngress, domain.LabelPublicEndpoints)
+		rm = append(rm, domain.LabelPublicIngress, domain.LabelPublicEndpoints, domain.LabelCertificateTemporary)
 	}
 	if s.Access.TakesHostFrom != "" {
 		add = append(add, domain.LabelTakesHostFrom+"="+s.Access.TakesHostFrom)

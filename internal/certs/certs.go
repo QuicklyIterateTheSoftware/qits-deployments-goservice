@@ -130,12 +130,45 @@ func (m *Manager) ForDeploy(ctx context.Context, appName, serviceName string, tl
 // MayComeLater reports whether an own certificate that ForDeploy did not get may be given soon.
 // qits-certificates answers 400 for a project it has not heard of yet.
 func MayComeLater(err error) bool {
+	if errors.Is(err, errKeepsTrusted) {
+		return true
+	}
 	var answer *peers.OwnCertificateError
 	if errors.As(err, &answer) {
 		return answer.Status == http.StatusBadRequest || answer.Status >= 500
 	}
 	var unreached *url.Error
 	return errors.As(err, &unreached)
+}
+
+var errKeepsTrusted = errors.New("the running service keeps its certificate")
+
+// KeepTrusted is why offered must not be deployed as the certificate of the public ingress app, or
+// nil: it is temporary, and the ingress runs with one that is not known to be. Nobody outside trusts a
+// temporary one, and no service could register its paths. While docker does not list the services, what
+// the ingress runs with is not known either. The first deployment may start with a temporary one.
+func (m *Manager) KeepTrusted(ctx context.Context, envID, app, service string, offered *swarm.ResourceBinding) error {
+	if offered == nil || !offered.Temporary {
+		return nil
+	}
+	const only = "[certificate unavailable: qits-certificates has only a temporary certificate for %s until Let's Encrypt has issued one, and nobody outside the platform trusts it; "
+	live, listed := m.liveServices(ctx)
+	if !listed {
+		return fmt.Errorf(only+"the live services could not be listed, so whether a trusted one would be replaced is not known; %w, nothing was changed]", app, errKeepsTrusted)
+	}
+	for _, s := range live {
+		own := s.Service == service || s.Label(domain.LabelEnvironment) == envID && s.Label(domain.LabelAppName) == app
+		if own && runsTrusted(s) && !sameSerial(s.Label(domain.LabelCertificateSerial), offered.Values["SERIAL"]) {
+			return fmt.Errorf(only+"%w, which is trusted, and nothing was changed]", app, errKeepsTrusted)
+		}
+	}
+	return nil
+}
+
+// runsTrusted reports whether s holds a certificate that is not known to be temporary. Only the public
+// ingress is marked when it is.
+func runsTrusted(s domain.LabelledService) bool {
+	return strings.TrimSpace(s.Label(domain.LabelCertificateSerial)) != "" && s.Label(domain.LabelCertificateTemporary) != "true"
 }
 
 // WillHold reports whether a deployment with tlsMode is given a certificate, without asking for one:
@@ -220,6 +253,7 @@ type CertificateIssuedPayload struct {
 	AddedNames     []string `json:"addedNames"`
 	RemovedNames   []string `json:"removedNames"`
 	Staging        bool     `json:"staging"`
+	Temporary      bool     `json:"temporary"`
 	Set            string   `json:"set"`
 }
 
@@ -249,7 +283,7 @@ func (m *Manager) OnIssued(ctx context.Context, ev CertificateIssuedPayload) {
 	previous := slices.DeleteFunc(slices.Clone(ev.Names), func(n string) bool { return slices.Contains(ev.AddedNames, n) })
 	previous = append(previous, ev.RemovedNames...)
 	m.rolloutTargets(ctx, set, ev.Serial, func(t rolloutTarget) string {
-		if sameSerial(ev.Serial, t.serial) {
+		if sameSerial(ev.Serial, t.serial) || ev.Temporary && t.keepsTrusted {
 			return ""
 		}
 		if t.pinned {
@@ -317,6 +351,8 @@ type rolloutTarget struct {
 	serial string   // the certificate it holds, "" for none
 	hosts  []string // the names it serves
 	pinned bool     // it has a tls label: only a new task sees a new certificate
+	// keepsTrusted is the public ingress with a trusted certificate: no temporary one replaces it.
+	keepsTrusted bool
 }
 
 // certRollout is one certificate to be rolled out to the services of set that why names a reason for.
@@ -493,7 +529,8 @@ func (m *Manager) targets(ctx context.Context) ([]rolloutTarget, error) {
 		out = append(out, rolloutTarget{
 			key: envID + "|" + app, app: app, envID: envID, env: envName, set: set,
 			serial: svc.Label(domain.LabelCertificateSerial), pinned: pinned,
-			hosts: strings.Split(svc.Label(domain.LabelServedHosts), ","),
+			hosts:        strings.Split(svc.Label(domain.LabelServedHosts), ","),
+			keepsTrusted: svc.Label(domain.LabelPublicIngress) == "true" && runsTrusted(svc),
 		})
 	}
 	return out, nil
@@ -532,5 +569,7 @@ func certBinding(c peers.PublicCert) swarm.ResourceBinding {
 		Values:  map[string]string{"SERIAL": c.Serial},
 		CertPEM: c.Chain,
 		CertKey: c.Key,
+
+		Temporary: c.Temporary,
 	}
 }

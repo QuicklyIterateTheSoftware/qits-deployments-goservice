@@ -60,7 +60,7 @@ func certificateEventsPact(t *testing.T) contracts.ConsumerPact {
 		},
 		contracts.GoldenEvent{
 			Event: tlscert.EventIssued, Scenario: "a-public-certificate-is-renewed", Listener: bus.ConsumerCertificateRollout,
-			Consumes: []string{"kind", "serial", "previousSerial", "names", "addedNames", "removedNames", "staging", "set"},
+			Consumes: []string{"kind", "serial", "previousSerial", "names", "addedNames", "removedNames", "staging", "temporary", "set"},
 			Exact:    []string{"kind"},
 			Handle:   handleSubscriber(t, bus.ConsumerCertificateRollout, tlscert.EventIssued, nil),
 		},

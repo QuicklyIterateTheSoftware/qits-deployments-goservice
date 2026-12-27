@@ -72,6 +72,8 @@ type ResourceBinding struct {
 	// Certificate PEM & Key go into Docker Swarm secrets rather than env vars.
 	CertPEM string
 	CertKey string
+	// Temporary is a certificate of the platform's own CA, which nobody outside trusts.
+	Temporary bool
 }
 
 // RouteLabels holds service-only routing/navigation labels written to Swarm.
@@ -154,6 +156,9 @@ type ServiceSpec struct {
 	TrustAnchorsPEM    string
 	TrustAnchorsDigest string
 	CertificateSerial  string
+	// CertificateTemporary marks the public ingress as running with a temporary certificate, which a
+	// further temporary one may replace. No other service is marked.
+	CertificateTemporary bool
 	// Undoes is the failed release this spec restores a service from. An update keeps a memory
 	// limit or a mount nobody states any more, so what only the failed release declared is removed.
 	Undoes *ServiceSpec

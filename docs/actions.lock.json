@@ -185,6 +185,12 @@
       "args": [
         {
           "names": [
+            "--accept-downtime"
+          ],
+          "type": "boolean"
+        },
+        {
+          "names": [
             "--application"
           ],
           "type": "string",

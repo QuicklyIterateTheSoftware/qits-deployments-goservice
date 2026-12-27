@@ -851,10 +851,19 @@ const (
 	PublicIngressPort        = 8443
 )
 
+// publicIngressPorts are the two sets of ports that the ingress may publish, sorted. 443 has a
+// container port of its own: in host mode docker binds one host port per container port, the last one,
+// and goes on reporting the other as published.
+var publicIngressPorts = []string{"8443:8443/tcp", "443:8444/tcp 8443:8443/tcp"}
+
 // checkPublicIngressShape refuses a public ingress that would share a network or a key with the
 // platform, or be somewhere else than services are told.
 func checkPublicIngressShape(s Spec, variantFile bool, source string) error {
-	port := strconv.Itoa(PublicIngressPort)
+	var published []string
+	for _, p := range s.Publishes {
+		published = append(published, fmt.Sprintf("%s:%d/%s", p.Published, p.Target, p.Protocol))
+	}
+	slices.Sort(published)
 	switch {
 	case variantFile:
 		return fmt.Errorf("%s: public_ingress is not valid in a variant file", source)
@@ -864,9 +873,9 @@ func checkPublicIngressShape(s Spec, variantFile bool, source string) error {
 		return fmt.Errorf("%s: public_ingress requires tls: own, without certificate_reload: memory: it never gets the shared certificate, and it cannot fetch one", source)
 	case s.PublicName || s.Host != "" || s.RenamedFrom != "":
 		return fmt.Errorf("%s: public_ingress forbids public_name, host and renamed_from", source)
-	case len(s.Publishes) != 1 || s.Publishes[0].Published != port || s.Publishes[0].Target != PublicIngressPort ||
-		s.Publishes[0].Protocol != "tcp" || s.PublishMode != PublishModeHost:
-		return fmt.Errorf("%s: public_ingress requires publishes: %s:%s and publish_mode: host", source, port, port)
+	case !slices.Contains(publicIngressPorts, strings.Join(published, " ")) || s.PublishMode != PublishModeHost:
+		return fmt.Errorf("%s: public_ingress requires publish_mode: host and publishes: 8443:8443, or 443:8444, 8443:8443. "+
+			"443:8443 beside 8443:8443 would leave one of them closed: docker binds one host port per container port in host mode", source)
 	}
 	return nil
 }
