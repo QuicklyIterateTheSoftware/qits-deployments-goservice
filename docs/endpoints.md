@@ -199,7 +199,7 @@ declared:
 
 - `down`: declared, deployed and not refused, but not live. So is a path of an application that was scaled
   to zero. A path with `on_demand: true` is never `down`, live or not (`onDemand` in the answer): only its
-  service knows when it should be open, so nobody else notices that it does not open.
+  service knows when it should be open, so nobody else notices that it does not open, or that it stays open.
 - `undeclared`: live, but not expected. In `qits deployments endpoints list` such a path is `stillServed`, also
   when nobody declares it any more. That is unknown (null) while the ingress cannot be asked.
 - `unknown`: the ingress could not be asked just now. `state` says why: `unreachable`, `unsupported` (it is
