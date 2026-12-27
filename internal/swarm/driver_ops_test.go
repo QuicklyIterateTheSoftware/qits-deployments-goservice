@@ -58,7 +58,7 @@ func TestNewDriverFillsEveryUnsetKnobWithTheShippedDefault(t *testing.T) {
 	if c.Binary != "docker" || c.FlatNetwork != "qits-net" || c.PrivateNetwork != "qits-private" ||
 		c.PrivateNetworkSubnet != "10.231.0.0/20" || !slices.Equal(c.ResolverApplications, []string{"qits-dns"}) ||
 		c.ResolvConfPath != "/etc/resolv.conf" || c.HealthInterval != def.HealthInterval ||
-		c.HealthRetries != 3 || c.HealthStartPeriod != 60*time.Second || c.UpdateMonitor != 60*time.Second ||
+		c.HealthRetries != 3 || c.HealthStartPeriod != 60*time.Second || c.UpdateMonitor != 30*time.Second ||
 		c.HealthTimeout != 180*time.Second {
 		t.Fatalf("defaults not applied: %+v", c)
 	}

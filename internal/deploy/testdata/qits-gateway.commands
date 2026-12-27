@@ -60,7 +60,7 @@ stop-first
 --rollback-order
 stop-first
 --update-monitor
-60s
+30s
 --update-failure-action
 rollback
 --stop-grace-period
@@ -170,7 +170,7 @@ stop-first
 --rollback-order
 stop-first
 --update-monitor
-60s
+30s
 --update-failure-action
 rollback
 --stop-grace-period
@@ -279,7 +279,7 @@ stop-first
 --rollback-order
 stop-first
 --update-monitor
-60s
+30s
 --update-failure-action
 rollback
 --stop-grace-period

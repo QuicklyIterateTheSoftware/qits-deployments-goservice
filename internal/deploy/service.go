@@ -184,7 +184,9 @@ type Engine struct {
 	HoldSweepEvery  time.Duration
 	// DropSweepEvery is how often the retired-database sweep runs; zero runs it only at boot.
 	DropSweepEvery time.Duration
-	Log            *slog.Logger
+	// CrashCheckEvery is how often the new deployments are asked for a crash (crash.go); zero never asks.
+	CrashCheckEvery time.Duration
+	Log             *slog.Logger
 
 	Tips       *ReleaseTips
 	Observer   *Observer
@@ -400,6 +402,10 @@ func (e *Engine) Run(ctx context.Context) {
 				}
 			}
 		}()
+	}
+
+	if e.CrashCheckEvery > 0 {
+		go e.watchCrashes(ctx)
 	}
 
 	// Hold issues sweep ticker + nudge loop.

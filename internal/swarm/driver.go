@@ -85,9 +85,12 @@ func DefaultConfig() Config {
 		HealthInterval:       3 * time.Second,
 		HealthRetries:        3,
 		HealthStartPeriod:    60 * time.Second,
-		UpdateMonitor:        60 * time.Second,
-		HealthTimeout:        180 * time.Second,
-		Credentials:          CredentialFile{Dir: DefaultCredentialDir},
+		// Docker counts it from when the new task is healthy; one that never gets
+		// there is rolled back by its health check, whatever is set here. The next
+		// deployment waits for it, so it is short (qits-5570).
+		UpdateMonitor: 30 * time.Second,
+		HealthTimeout: 180 * time.Second,
+		Credentials:   CredentialFile{Dir: DefaultCredentialDir},
 	}
 }
 

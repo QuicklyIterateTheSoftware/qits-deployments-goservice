@@ -248,7 +248,7 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 		Projects: projectsClient, Release: releaseClient, Toggles: toggleValues, PlatformDomain: cfg.Domain,
 		ImageRepository: cfg.ImageRepository, PullRetryDelays: cfg.PullRetryDelays, ObserveEvery: cfg.ObserveInterval,
 		OwedSweepEvery: cfg.OwedSweepInterval, HoldSweepEvery: cfg.HoldSweepInterval,
-		DropSweepEvery: cfg.DatabaseDropSweepInterval, Log: log,
+		DropSweepEvery: cfg.DatabaseDropSweepInterval, CrashCheckEvery: 20 * time.Second, Log: log,
 	})
 	readsSvc.Projects = engine.ProjectDirectory
 	repositoryNames := &repositorynames.Service{Pool: pool, GitHost: githostClient, Log: telemetry.Logger("repository-names")}

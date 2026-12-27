@@ -1408,6 +1408,64 @@ func (q *Queries) ListDeploymentsForPlaceDesc(ctx context.Context, arg ListDeplo
 	return items, nil
 }
 
+const listDeploymentsToWatchForCrashes = `-- name: ListDeploymentsToWatchForCrashes :many
+SELECT id, application_name, environment_id, commit_sha, run_id, status,
+       container_name, detail, created_at, finished_at, seq, causation_id,
+       routes, upstream_port, navigation_label, navigation_position,
+       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id
+FROM pd_deployment
+WHERE status = 'ACTIVE'
+  AND container_name <> ''
+  AND finished_at > $1
+  AND coalesce(detail, '') NOT LIKE '%[crashed at %'
+ORDER BY seq ASC
+`
+
+// Not those whose crash is noted already.
+func (q *Queries) ListDeploymentsToWatchForCrashes(ctx context.Context, finishedAt *time.Time) ([]PdDeployment, error) {
+	rows, err := q.db.Query(ctx, listDeploymentsToWatchForCrashes, finishedAt)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []PdDeployment
+	for rows.Next() {
+		var i PdDeployment
+		if err := rows.Scan(
+			&i.ID,
+			&i.ApplicationName,
+			&i.EnvironmentID,
+			&i.CommitSha,
+			&i.RunID,
+			&i.Status,
+			&i.ContainerName,
+			&i.Detail,
+			&i.CreatedAt,
+			&i.FinishedAt,
+			&i.Seq,
+			&i.CausationID,
+			&i.Routes,
+			&i.UpstreamPort,
+			&i.NavigationLabel,
+			&i.NavigationPosition,
+			&i.BrowserHost,
+			&i.NavigationEntries,
+			&i.ApiDocs,
+			&i.Version,
+			&i.Interrupted,
+			&i.RetiredSettings,
+			&i.OwedID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listDistinctVersionsForApplication = `-- name: ListDistinctVersionsForApplication :many
 SELECT DISTINCT version
 FROM pd_deployment_request
@@ -2225,6 +2283,23 @@ func (q *Queries) ListVersionsSinceAsk(ctx context.Context, arg ListVersionsSinc
 		return nil, err
 	}
 	return items, nil
+}
+
+const noteCrashOfDeployment = `-- name: NoteCrashOfDeployment :exec
+UPDATE pd_deployment
+SET detail = concat_ws(E'\n', nullif(detail, ''), $1::text)
+WHERE id = $2
+  AND status = 'ACTIVE'
+`
+
+type NoteCrashOfDeploymentParams struct {
+	Note string
+	ID   string
+}
+
+func (q *Queries) NoteCrashOfDeployment(ctx context.Context, arg NoteCrashOfDeploymentParams) error {
+	_, err := q.db.Exec(ctx, noteCrashOfDeployment, arg.Note, arg.ID)
+	return err
 }
 
 const replaceRepositoryName = `-- name: ReplaceRepositoryName :one

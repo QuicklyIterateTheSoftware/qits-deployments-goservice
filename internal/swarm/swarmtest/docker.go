@@ -37,6 +37,23 @@ type Service struct {
 	Aliases   []string // network aliases the create declared
 	Mounts    []string // <source>|<target>, as set by a test: a create does not fill it
 	Ports     []string // published ports, <published>:<target>/<protocol>/<mode>, sorted
+	UpdatedAt time.Time
+	// CompletedAt is UpdateStatus.CompletedAt. It is told, with StartedAt, only when it is set.
+	CompletedAt time.Time
+	Ended       []Task // tasks that run no more
+}
+
+// Task is a task that ended.
+type Task struct {
+	Deployment, Node, State, Err string
+	At                           time.Time
+	ExitCode                     int
+}
+
+// Node is a node of the swarm.
+type Node struct {
+	State, Availability string
+	UpdatedAt           time.Time
 }
 
 // port is a --publish, --publish-add or --publish-rm as docker's CLI reads it: ingress unless
@@ -81,6 +98,7 @@ type Docker struct {
 	Calls    [][]string
 	Services map[string]*Service
 	Digests  map[string]string // image ref -> RepoDigest line
+	Nodes    map[string]Node   // by id
 	Self     string            // this deployer's own service name; "" is a docker that does not say
 	// Outcome is the UpdateStatus an update to image ends in; nil completes every update.
 	// "updating" and "" never reach a verdict.
@@ -130,6 +148,9 @@ func (f *Docker) Answer(args []string) swarm.CmdResult {
 		return okRes
 	case "inspect":
 		if ArgAfter(args, "--type") == "task" {
+			if strings.Contains(ArgAfter(args, "--format"), "json .Status") {
+				return Out(f.endedTasks(args))
+			}
 			svc, ok := f.Services[strings.TrimPrefix(last, "task-")]
 			if !ok {
 				return Fail("no such task: " + last)
@@ -157,6 +178,12 @@ func (f *Docker) Answer(args []string) swarm.CmdResult {
 			return Out(d + "\n")
 		}
 		return Fail("no such image")
+	case "node":
+		n, ok := f.Nodes[last]
+		if !ok {
+			return Fail("Error: No such node: " + last)
+		}
+		return Out(n.State + "|" + n.Availability + "|" + asJSON(n.UpdatedAt))
 	case "network":
 		return Out(last + "\n")
 	case "ps":
@@ -274,6 +301,13 @@ func (f *Docker) Answer(args []string) swarm.CmdResult {
 		if !ok {
 			return Fail("no such service: " + args[2])
 		}
+		if ArgAfter(args, "--format") == "{{.ID}}" && ArgAfter(args, "--filter") == "" {
+			var ids []string
+			for i := range svc.Ended {
+				ids = append(ids, "ended-"+strconv.Itoa(i)+"-"+args[2])
+			}
+			return Out(strings.Join(ids, "\n"))
+		}
 		if ArgAfter(args, "--format") == "{{.ID}}" {
 			if svc.Tasks == "" {
 				return okRes
@@ -327,6 +361,12 @@ func (f *Docker) Answer(args []string) swarm.CmdResult {
 			return Fail("Error: no such service: " + last)
 		}
 		switch {
+		case strings.HasPrefix(format, "{{json .UpdatedAt}}"): // Crashes
+			status := "null"
+			if started, err := time.Parse(time.RFC3339Nano, svc.StartedAt); err == nil && !svc.CompletedAt.IsZero() {
+				status = asJSON(map[string]any{"State": svc.UpdateState, "StartedAt": started, "CompletedAt": svc.CompletedAt})
+			}
+			return Out(asJSON(svc.UpdatedAt) + "|" + status)
 		case format == "{{.ID}}":
 			return Out("id-" + last)
 		case strings.Contains(format, domain.LabelSpecHash): // KeepRunning
@@ -357,6 +397,29 @@ func (f *Docker) Answer(args []string) swarm.CmdResult {
 		return okRes
 	}
 	return okRes
+}
+
+func asJSON(v any) string {
+	raw, _ := json.Marshal(v)
+	return string(raw)
+}
+
+// endedTasks is <node>|<deployment>|<status> of the tasks that args name.
+func (f *Docker) endedTasks(args []string) string {
+	var out strings.Builder
+	for _, arg := range args {
+		rest, ok := strings.CutPrefix(arg, "ended-")
+		if !ok {
+			continue
+		}
+		index, service, _ := strings.Cut(rest, "-")
+		i, _ := strconv.Atoi(index)
+		t := f.Services[service].Ended[i]
+		out.WriteString(t.Node + "|" + t.Deployment + "|" + asJSON(map[string]any{
+			"Timestamp": t.At, "State": t.State, "Err": t.Err, "ContainerStatus": map[string]int{"ExitCode": t.ExitCode},
+		}) + "\n")
+	}
+	return out.String()
 }
 
 // Stamp is the next StartedAt, as docker prints it. The caller holds Mu.

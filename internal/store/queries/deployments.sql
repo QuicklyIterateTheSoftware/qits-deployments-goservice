@@ -108,6 +108,25 @@ SET status = $2,
     interrupted = $5
 WHERE id = $1;
 
+-- name: ListDeploymentsToWatchForCrashes :many
+-- Not those whose crash is noted already.
+SELECT id, application_name, environment_id, commit_sha, run_id, status,
+       container_name, detail, created_at, finished_at, seq, causation_id,
+       routes, upstream_port, navigation_label, navigation_position,
+       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id
+FROM pd_deployment
+WHERE status = 'ACTIVE'
+  AND container_name <> ''
+  AND finished_at > $1
+  AND coalesce(detail, '') NOT LIKE '%[crashed at %'
+ORDER BY seq ASC;
+
+-- name: NoteCrashOfDeployment :exec
+UPDATE pd_deployment
+SET detail = concat_ws(E'\n', nullif(detail, ''), sqlc.arg(note)::text)
+WHERE id = sqlc.arg(id)
+  AND status = 'ACTIVE';
+
 -- name: UpdateDeploymentContainerName :exec
 UPDATE pd_deployment
 SET container_name = $2

@@ -95,6 +95,16 @@ first. They stay held and no longer start by themselves. Their issues are filed 
 starting them by hand works. What they wait for is kept: once this version or a newer one runs again, it is
 read again, and what was met meanwhile starts.
 
+## Bad versions
+
+Docker rolls a new version back by itself when it does not become healthy, or when it ends within 30 seconds
+after it did (60 for qits-dns). A version that crashes later is started again by Docker and stays
+(qits-5570). When that happens in the first 5 minutes after the deployment became ACTIVE, this service logs
+one error, `<application> crashed soon after its deployment and was not rolled back`, with the version, the exit
+code and Docker's reason. The error becomes an issue (`qits observe issues list`), and the deployment has the
+same in its detail. Going back is up to a person: `qits deployments rollback`. A task that ended because the
+service was restarted, scaled or deployed again, or because its node went away, is not a crash.
+
 ## Retired settings
 
 When a release stops reading a setting, it says so in `.config/qits/deployments.yml`, and the stored value

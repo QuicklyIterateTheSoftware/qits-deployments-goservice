@@ -105,7 +105,7 @@ func TestAFreshServiceDeclaresItsWholeMembershipTheHealthGateAndTheUpdatePolicy(
 		"--health-cmd", "curl -fsS http://localhost:8080/q/health/ready || exit 1",
 		"--health-interval", "3s", "--health-retries", "3", "--health-start-period", "60s",
 		"--update-order", "start-first", "--update-parallelism", "1", "--rollback-order", "start-first",
-		"--update-monitor", "60s", "--update-failure-action", "rollback", "--stop-grace-period", "30s",
+		"--update-monitor", "30s", "--update-failure-action", "rollback", "--stop-grace-period", "30s",
 		"--env", "QITS_ENVIRONMENT=dev", "--env", "QITS_APPLICATION=qits-gateway",
 		"--env", "OTEL_RESOURCE_ATTRIBUTES=" + otel, "--env", "QUARKUS_OTEL_RESOURCE_ATTRIBUTES=" + otel,
 		"--env", "OTEL_SERVICE_NAME=qits-gateway", "--env", "QUARKUS_OTEL_SERVICE_NAME=qits-gateway",
@@ -682,8 +682,8 @@ func TestThePrivateEdgeIsMonitoredForAtLeastItsStartPeriod(t *testing.T) {
 		t.Fatalf("a monitor longer than the start period is kept: %q", got)
 	}
 	o := baseSpec()
-	d.Cfg.UpdateMonitor = 60 * time.Second
-	if got := valuesOf(d.healthAndUpdateArgs(o, false), "--update-monitor"); !slices.Equal(got, []string{"60s"}) {
+	d.Cfg.UpdateMonitor = DefaultConfig().UpdateMonitor
+	if got := valuesOf(d.healthAndUpdateArgs(o, false), "--update-monitor"); !slices.Equal(got, []string{"30s"}) {
 		t.Fatalf("an ordinary service keeps the monitor: %q", got)
 	}
 }
