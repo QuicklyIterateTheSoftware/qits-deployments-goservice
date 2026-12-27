@@ -5,6 +5,8 @@ package deploy
 import (
 	"context"
 	"errors"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -160,6 +162,104 @@ func TestAServiceIsToldWhereItRegisters(t *testing.T) {
 	mustContain(t, strings.Join(all[len(all)-1], " "), "--env-rm "+domain.EnvPublicEndpointHost)
 	h.ships("two", "1.0.3", "proj-1", opens, portEntry) // a port is registered nowhere
 	where("two", "", "")
+}
+
+// qits-5347: 443 is handed out only while the deployed ingress publishes it.
+func TestAServiceIsHandedThePortThatTheIngressPublishes(t *testing.T) {
+	h := newIngressHarness(t)
+	both := strings.Replace(ingressFile, "8443:8443", "443:8444, 8443:8443", 1)
+	ingress := func(version, file, status string) {
+		t.Helper()
+		h.spec(version, file)
+		h.announce(rel{app: ingressApp, version: version, project: "public", repoName: "public-ingress-goservice"})
+		if d := h.deployments(ingressApp)[0]; d.Status != status {
+			t.Fatalf("%s %s", d.Status, deref(d.Detail))
+		}
+	}
+	running := func() string {
+		return h.docker.Service("dev-one").Labels[domain.LabelDeployment]
+	}
+	n := 0
+	// ships releases the same content again, and wants the port and whether the task was kept.
+	ships := func(port string, kept bool) {
+		t.Helper()
+		n++
+		version := "3.0." + strconv.Itoa(n)
+		h.docker.Digests["registry.qits.wohlben.eu/qits/one:"+version] = "registry.qits.wohlben.eu/qits/one@sha256:feed"
+		h.ships("one", version, "proj-1", "", joinPath)
+		d := h.deployments("one")[0]
+		if d.Status != "ACTIVE" || strings.Contains(deref(d.Detail), "task kept") != kept {
+			t.Fatalf("%s %q, want kept %v", d.Status, deref(d.Detail), kept)
+		}
+		env := h.docker.Service("dev-one").Env
+		if !slices.Contains(env, domain.EnvPublicEndpointPort+"="+port) || !slices.Contains(env, domain.EnvPublicEndpointHost+"=proj-1.public.wohlben.eu") {
+			t.Fatalf("it runs with %v, want %s", env, port)
+		}
+		staged, _, err := h.e.StagedEnvironment(h.ctx, "one", h.env, &d)
+		if err != nil || !strings.Contains(strings.Join(staged, "\n")+"\n", domain.EnvPublicEndpointPort+"="+port+"\n") {
+			t.Fatalf("the preview: %v %v", staged, err)
+		}
+	}
+	untouched := func(do func()) {
+		t.Helper()
+		was, applied := running(), len(h.applied("dev-one"))
+		do()
+		at := time.Now()
+		h.ticks(&at, 10*time.Minute)
+		if running() != was || len(h.applied("dev-one")) != applied {
+			t.Fatal("the other port deployed the service")
+		}
+	}
+
+	ships("8443", false) // no ingress yet
+	ingress("1.0.0", ingressFile, "ACTIVE")
+	ships("8443", true)
+
+	untouched(func() { ingress("1.0.1", both, "ACTIVE") })
+	ships("443", false)
+	ships("443", true)
+
+	untouched(func() { h.rollsBack(ingressApp, "1.0.0") })
+	h.ingressIsActive()
+	ships("8443", false)
+
+	// A release that did not come up is not what runs.
+	h.docker.Mu.Lock()
+	h.docker.Outcome = func(string) (string, string) { return "rollback_completed", "task failed" }
+	h.docker.Mu.Unlock()
+	h.spec("1.0.2", both)
+	h.announce(rel{app: ingressApp, version: "1.0.2", project: "public", repoName: "public-ingress-goservice"})
+	if d := h.deployments(ingressApp)[0]; d.Status == "ACTIVE" {
+		t.Fatal("it is active")
+	}
+	h.docker.Mu.Lock()
+	h.docker.Outcome = nil
+	h.docker.Mu.Unlock()
+	ships("8443", true)
+}
+
+func TestAnIngressThatCannotBeReadHandsOut8443(t *testing.T) {
+	h := newIngressHarness(t)
+	h.spec("1.0.0", strings.Replace(ingressFile, "8443:8443", "443:8444, 8443:8443", 1))
+	h.announce(rel{app: ingressApp, version: "1.0.0", project: "public", repoName: "public-ingress-goservice"})
+	h.ingressIsActive()
+	for i, breaks := range []string{
+		`UPDATE pd_endpoint_declaration SET endpoints = '{}' WHERE application_name = 'public-ingress'`,
+		`DELETE FROM pd_endpoint_declaration WHERE application_name = 'public-ingress'`,
+	} {
+		h.ships("one", "2."+strconv.Itoa(i)+".0", "proj-1", "", joinPath)
+		if got := h.handed("dev-one", domain.EnvPublicEndpointPort); i == 0 && got != "443" {
+			t.Fatalf("handed %q", got)
+		}
+		if _, err := h.pool.Exec(h.ctx, breaks); err != nil {
+			t.Fatal(err)
+		}
+		h.ships("one", "2."+strconv.Itoa(i)+".1", "proj-1", "", joinPath)
+		h.wantActive("one", "")
+		if got := h.handed("dev-one", domain.EnvPublicEndpointPort); got != "8443" {
+			t.Fatalf("%s: handed %q", breaks, got)
+		}
+	}
 }
 
 func TestASettingHandsTheIngressNoTable(t *testing.T) {

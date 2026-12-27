@@ -199,7 +199,8 @@ type PublicEdge struct {
 	AskedAt *time.Time `json:"askedAt"`
 	// When the ingress that gave that answer started. It counts requests from then
 	EdgeStartedAt *time.Time `json:"edgeStartedAt"`
-	// The public port of every host
+	// The port in each url, where the ingress is asked. It is always open. The ingress may
+	// publish 443 too, and then services are handed that one
 	Port int32 `json:"port"`
 	// Sorted by host, path and application
 	Paths []PublicEdgePath `json:"paths"`

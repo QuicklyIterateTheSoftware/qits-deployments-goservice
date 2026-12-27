@@ -917,7 +917,7 @@ func (d *Driver) deployerEnvVars(s ServiceSpec, hasCert bool) []string {
 	}
 	if s.PublicEndpointHost != "" {
 		out = append(out, domain.EnvPublicEndpointHost+"="+s.PublicEndpointHost,
-			domain.EnvPublicEndpointPort+"="+strconv.Itoa(spec.PublicIngressPort))
+			domain.EnvPublicEndpointPort+"="+strconv.Itoa(s.PublicEndpointPort))
 	}
 	envAttr := s.EnvironmentName
 	if envAttr == "" {

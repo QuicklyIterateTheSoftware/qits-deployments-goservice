@@ -844,11 +844,13 @@ func CheckTLS(s Spec, application, certificatesApp, source string) error {
 	return fmt.Errorf("%s: tls: own cannot be declared by the certificates service itself (%s): it must stay on tls: wildcard, which it serves itself before any certificate exists", source, application)
 }
 
-// The one service that may be the public ingress, and its port (qits-5006).
+// The one service that may be the public ingress, and its ports (qits-5006). PublicIngressPort is open in
+// every release of it, PublicHTTPSPort only where the release publishes it (qits-5347).
 const (
 	PublicIngressApplication = "public-ingress"
 	publicIngressRepository  = "public/public-ingress-goservice"
 	PublicIngressPort        = 8443
+	PublicHTTPSPort          = 443
 )
 
 // publicIngressPorts are the two sets of ports that the ingress may publish, sorted. 443 has a

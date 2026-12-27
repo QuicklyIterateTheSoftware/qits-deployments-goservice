@@ -2621,7 +2621,8 @@ components:
         port:
           type: integer
           format: int32
-          description: "The public port of every host"
+          description: "The port in each url, where the ingress is asked. It is always open. The ingress may\
+            \ publish 443 too, and then services are handed that one"
         paths:
           type: array
           description: "Sorted by host, path and application"

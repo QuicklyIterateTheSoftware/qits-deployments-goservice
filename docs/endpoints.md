@@ -69,14 +69,15 @@ The published ports of a running service follow its deployed release (qits-5069)
 
 ## The public ingress
 
-One service serves the paths, each project's on `https://<project>.public.<domain>:8443`: the
+One service serves the paths, each project's on `https://<project>.public.<domain>:8443`, and without
+a port where it publishes 443 too: the
 application `public-ingress` of the repository `public-ingress-goservice` in the project `public`. Its
 deployments.yml states `public_ingress: true`, which is refused for every other service. It also needs
 `exposure: isolated`, `tls: own` and `publish_mode: host`, and no `host`,
 `public_name`, `renamed_from` or `certificate_reload: memory`. It publishes `8443:8443`, or
 `443:8444, 8443:8443` in any order, and nothing else. So 443 has a container port of its own:
-`443:8443` beside `8443:8443` would leave one of them closed ([above](#an-open-port)). Services are told
-8443 in both cases, and the deployer asks the ingress there. Its health is asked on container port
+`443:8443` beside `8443:8443` would leave one of them closed ([above](#an-open-port)). The deployer
+asks the ingress on 8443 in both cases, and `public-edge` shows that address. Its health is asked on container port
 8080 alone, at `health_path` (`/q/health/ready` has to be stated, the default carries the
 application's name).
 
@@ -90,8 +91,16 @@ It is on no private network. Which paths a service may publish it learns from th
 | `QITS_TRUST_ANCHORS` | as for every service |
 
 - A service that declares an https endpoint is handed `QITS_PUBLIC_ENDPOINT_HOST`
-  (`<project>.public.<domain>`) and `QITS_PUBLIC_ENDPOINT_PORT` (`8443`), refused or not. It registers
-  its paths there. Neither can be a setting.
+  (`<project>.public.<domain>`) and `QITS_PUBLIC_ENDPOINT_PORT` (`443` or `8443`), refused or not. It
+  registers its paths there and makes its public links from them. Neither can be a setting.
+- **The port is 443 only while the ACTIVE release of the ingress publishes it**, else 8443 (qits-5347). The
+  deployer reads that from what it stored of this release. If it cannot, it logs a WARN and hands out 8443,
+  which is open in both cases.
+  - A service takes another port with its next deployment, which then starts a new process also for an
+    unchanged image. Nothing is deployed because the port changed.
+  - **After a rollback of the ingress to 8443 alone**, services that were handed 443 cannot register there
+    until they are deployed again. `qits deployments settings preview` shows both ports, the one that runs
+    and the next one.
 - **What deploys the ingress**: its own releases, a new certificate of its own and new trust anchors. It is
   dark for seconds then. Changed trust anchors wait until nothing has changed for a minute, five minutes
   at most. A public path that is new, changed or gone deploys only the service that declares it.
