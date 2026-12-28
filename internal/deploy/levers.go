@@ -616,7 +616,7 @@ func (e *Engine) markDatabases(ctx context.Context, appName, envName string, kee
 	var lines []string
 	dropped, held := false, false
 	for _, p := range planned {
-		d := apigen.RetiredDatabase{Name: p.Database, DropAfter: p.DropAfter}
+		d := apigen.RetiredDatabase{Name: p.Database, DropAfter: p.DropAfter, KeptBecause: nil}
 		if p.DropAfter != nil {
 			dropped = true
 			lines = append(lines, fmt.Sprintf("The database %s is deleted for good after %s, with its role.", p.Database, p.DropAfter.Format(time.RFC3339)))
