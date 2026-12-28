@@ -2307,6 +2307,7 @@ paths:
       security:
       - SecurityScheme:
         - qits:admin
+        - qits:admin-agent
         - qits:system
     delete:
       summary: Remove one setting
@@ -2367,6 +2368,7 @@ paths:
       security:
       - SecurityScheme:
         - qits:admin
+        - qits:admin-agent
         - qits:system
   /deployments/api/names:
     get:

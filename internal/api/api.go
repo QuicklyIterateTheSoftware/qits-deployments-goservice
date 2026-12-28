@@ -5,6 +5,7 @@ package api
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -40,7 +41,7 @@ var (
 	RolesOpsAgent   = []string{"qits:admin", "qits:admin-agent", "qits:desk-admin", "qits:desk", "qits:agent"}
 	RolesOpsAgentSy = []string{"qits:admin", "qits:admin-agent", "qits:desk-admin", "qits:desk", "qits:agent", "qits:system"}
 	RolesSettingsRd = []string{"qits:admin", "qits:admin-agent", "qits:desk-admin", "qits:system", "qits:agent"}
-	RolesSettingsWr = []string{"qits:admin", "qits:system"}
+	RolesSettingsWr = []string{"qits:admin", "qits:admin-agent", "qits:system"}
 	RolesClaims     = []string{"qits:system", "qits:agent"}
 	RolesTables     = []string{"qits:system", "qits:admin", "qits:agent"}
 )
@@ -308,6 +309,41 @@ func actorFrom(ctx context.Context) *string {
 	}
 	sub := claims.Subject
 	return &sub
+}
+
+// settingActor names who writes a setting: agent:<its id> for an admin agent, as qits-idp names it
+// (qits-5558), or agent:<its subject> when its token states no id. Else the subject.
+func settingActor(ctx context.Context) *string {
+	who, claims := actorFrom(ctx), auth.ClaimsFrom(ctx)
+	if who == nil || claims.ContextKind != "workspace-admin" || !claims.HasRole("qits:admin-agent") {
+		return who
+	}
+	name := *who
+	if parts := strings.Split(claims.Raw, "."); len(parts) == 3 {
+		var said struct {
+			AgentID string `json:"agent_id"`
+		}
+		payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+		if err == nil && json.Unmarshal(payload, &said) == nil && strings.TrimSpace(said.AgentID) != "" {
+			name = strings.TrimSpace(said.AgentID)
+		}
+	}
+	name = "agent:" + name
+	return &name
+}
+
+// logSetting says who changed which setting, never its value. The row of a deleted setting is gone,
+// so this line is all that names who deleted it.
+func (h *Handlers) logSetting(ctx context.Context, what, application, environment, key string) {
+	log := h.Log
+	if log == nil {
+		log = slog.Default()
+	}
+	by := "an operator"
+	if who := settingActor(ctx); who != nil {
+		by = *who
+	}
+	log.Info("a setting was "+what, "application", application, "environment", environment, "key", key, "by", by)
 }
 
 func actorStr(ctx context.Context) string {

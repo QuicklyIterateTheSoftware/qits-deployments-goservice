@@ -355,6 +355,7 @@ func TestAnAdminAgentAndTheDeskOperateTheLeversAndAPlainAgentCannot(t *testing.T
 
 // --- DeskAdminParityTest -------------------------------------------------------------------------
 
+// Writing settings is the exception: TestWhoWritesSettings.
 func TestEveryRoleGroupAdmittingTheAdminAgentAdmitsTheDeskAdmin(t *testing.T) {
 	groups := map[string][]string{
 		"RolesSystemOnly": RolesSystemOnly, "RolesOps": RolesOps, "RolesOpsSy": RolesOpsSy, "RolesOpsAgent": RolesOpsAgent,
@@ -362,6 +363,9 @@ func TestEveryRoleGroupAdmittingTheAdminAgentAdmitsTheDeskAdmin(t *testing.T) {
 		"RolesClaims": RolesClaims, "RolesTables": RolesTables,
 	}
 	for name, roles := range groups {
+		if name == "RolesSettingsWr" {
+			continue // an admin agent equals a human admin, and the desk does not (qits-5558)
+		}
 		if slices.Contains(roles, "qits:admin-agent") != slices.Contains(roles, "qits:desk-admin") {
 			t.Errorf("%s = %v: qits:admin-agent and qits:desk-admin must be admitted together", name, roles)
 		}
@@ -369,6 +373,9 @@ func TestEveryRoleGroupAdmittingTheAdminAgentAdmitsTheDeskAdmin(t *testing.T) {
 	// And over the live doors: whatever the admin-agent gets, the desk-admin gets.
 	hh := newHarness(t, migratedPool(t), nil, false)
 	for _, r := range routes() {
+		if slices.Equal(r.roles, RolesSettingsWr) {
+			continue
+		}
 		statusFor := func(role string) int {
 			req := asRole(newReq(r), role)
 			rec := httptestRecorder()

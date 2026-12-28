@@ -152,10 +152,11 @@ func (h *Handlers) PutSetting(ctx context.Context, call apigen.PutSettingCall) (
 	if err != nil {
 		return refuse(unreadable(err, "settings.PutSettingRequest"), refused)
 	}
-	dto, err := h.Settings.Put(ctx, call.Application(), call.Environment(), call.Key(), &req, actorFrom(ctx))
+	dto, err := h.Settings.Put(ctx, call.Application(), call.Environment(), call.Key(), &req, settingActor(ctx))
 	if err != nil {
 		return refuse(err, refused)
 	}
+	h.logSetting(ctx, "set", call.Application(), call.Environment(), call.Key())
 	return apigen.PutSetting200(dto), nil
 }
 
@@ -163,6 +164,7 @@ func (h *Handlers) DeleteSetting(ctx context.Context, call apigen.DeleteSettingC
 	if err := h.Settings.Delete(ctx, call.Application(), call.Environment(), call.Key()); err != nil {
 		return refuse(err, refusals[apigen.DeleteSettingAnswer]{400: apigen.DeleteSetting400, 404: apigen.DeleteSetting404})
 	}
+	h.logSetting(ctx, "deleted", call.Application(), call.Environment(), call.Key())
 	return apigen.DeleteSetting204(), nil
 }
 
