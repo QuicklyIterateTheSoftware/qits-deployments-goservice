@@ -685,7 +685,14 @@ type PdApplicationDto struct {
 	AvailableOnEnv  bool    `json:"availableOnEnv"`
 	Branch          *string `json:"branch"`
 	HealthPath      *string `json:"healthPath"`
-	CreatedAt       Instant `json:"createdAt"`
+	// The oldest version this application may be rolled back to in this environment, from the
+	// highest version that has served there since its last decommission. Null when none is
+	// declared
+	RollbackFloor *string `json:"rollbackFloor"`
+	// Why the application cannot be rolled back below rollbackFloor. Null when rollbackFloor is
+	// null
+	RollbackFloorReason *string `json:"rollbackFloorReason"`
+	CreatedAt           Instant `json:"createdAt"`
 }
 
 // PdAutoResolveDto: What a held deployment waits for before it starts by itself. Either
@@ -1717,9 +1724,10 @@ func RollbackApplication404(body Message) RollbackApplicationAnswer {
 }
 
 // RollbackApplication409 answers 409. A deployment of it is in flight, nothing of it is
-// ACTIVE, the version never served here or is serving now, it is stop-first at that version
-// without acceptDowntime, or undeclared there, no request is on record for it, or it is this
-// deployer itself
+// ACTIVE, the version never served here or is serving now, the version is below the
+// application's declared rollback floor, it is stop-first at that version without
+// acceptDowntime, or undeclared there, no request is on record for it, or it is this deployer
+// itself
 func RollbackApplication409(body Message) RollbackApplicationAnswer {
 	return RollbackApplicationAnswer{apicall.JSON(409, body)}
 }

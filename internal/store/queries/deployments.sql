@@ -5,24 +5,28 @@ INSERT INTO pd_deployment (
     id, application_name, environment_id, commit_sha, run_id, status,
     container_name, detail, created_at, finished_at, causation_id,
     routes, upstream_port, navigation_label, navigation_position,
-    browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id
+    browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id,
+    rollback_floor, rollback_floor_reason
 )
 VALUES (
     $1, $2, $3, $4, $5, $6,
     $7, $8, $9, $10, $11,
     $12, $13, $14, $15,
-    $16, $17, $18, $19, $20, $21, $22
+    $16, $17, $18, $19, $20, $21, $22,
+    $23, $24
 )
 RETURNING id, application_name, environment_id, commit_sha, run_id, status,
           container_name, detail, created_at, finished_at, seq, causation_id,
           routes, upstream_port, navigation_label, navigation_position,
-          browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id;
+          browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id,
+          rollback_floor, rollback_floor_reason;
 
 -- name: GetDeploymentByID :one
 SELECT id, application_name, environment_id, commit_sha, run_id, status,
        container_name, detail, created_at, finished_at, seq, causation_id,
        routes, upstream_port, navigation_label, navigation_position,
-       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id
+       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id,
+       rollback_floor, rollback_floor_reason
 FROM pd_deployment
 WHERE id = $1;
 
@@ -30,7 +34,8 @@ WHERE id = $1;
 SELECT id, application_name, environment_id, commit_sha, run_id, status,
        container_name, detail, created_at, finished_at, seq, causation_id,
        routes, upstream_port, navigation_label, navigation_position,
-       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id
+       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id,
+       rollback_floor, rollback_floor_reason
 FROM pd_deployment
 WHERE application_name = $1
   AND environment_id IS NOT DISTINCT FROM sqlc.narg('environment_id')::varchar
@@ -40,7 +45,8 @@ ORDER BY seq DESC;
 SELECT id, application_name, environment_id, commit_sha, run_id, status,
        container_name, detail, created_at, finished_at, seq, causation_id,
        routes, upstream_port, navigation_label, navigation_position,
-       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id
+       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id,
+       rollback_floor, rollback_floor_reason
 FROM pd_deployment
 WHERE status IN ('QUEUED', 'STARTING')
 ORDER BY seq ASC;
@@ -49,7 +55,8 @@ ORDER BY seq ASC;
 SELECT id, application_name, environment_id, commit_sha, run_id, status,
        container_name, detail, created_at, finished_at, seq, causation_id,
        routes, upstream_port, navigation_label, navigation_position,
-       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id
+       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id,
+       rollback_floor, rollback_floor_reason
 FROM pd_deployment
 WHERE status = 'SPEC_UNREADABLE'
 ORDER BY seq ASC;
@@ -58,7 +65,8 @@ ORDER BY seq ASC;
 SELECT id, application_name, environment_id, commit_sha, run_id, status,
        container_name, detail, created_at, finished_at, seq, causation_id,
        routes, upstream_port, navigation_label, navigation_position,
-       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id
+       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id,
+       rollback_floor, rollback_floor_reason
 FROM pd_deployment
 WHERE status = 'ACTIVE'
 ORDER BY seq DESC;
@@ -67,7 +75,8 @@ ORDER BY seq DESC;
 SELECT id, application_name, environment_id, commit_sha, run_id, status,
        container_name, detail, created_at, finished_at, seq, causation_id,
        routes, upstream_port, navigation_label, navigation_position,
-       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id
+       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id,
+       rollback_floor, rollback_floor_reason
 FROM pd_deployment
 WHERE status IN ('ACTIVE', 'QUEUED', 'STARTING')
 ORDER BY seq ASC;
@@ -76,7 +85,8 @@ ORDER BY seq ASC;
 SELECT id, application_name, environment_id, commit_sha, run_id, status,
        container_name, detail, created_at, finished_at, seq, causation_id,
        routes, upstream_port, navigation_label, navigation_position,
-       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id
+       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id,
+       rollback_floor, rollback_floor_reason
 FROM pd_deployment
 WHERE id IN (
     SELECT DISTINCT ON (application_name, environment_id) id
@@ -95,7 +105,8 @@ ORDER BY application_name, environment_id, seq DESC;
 SELECT id, application_name, environment_id, commit_sha, run_id, status,
        container_name, detail, created_at, finished_at, seq, causation_id,
        routes, upstream_port, navigation_label, navigation_position,
-       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id
+       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id,
+       rollback_floor, rollback_floor_reason
 FROM pd_deployment
 WHERE application_name = $1
 ORDER BY seq DESC;
@@ -113,7 +124,8 @@ WHERE id = $1;
 SELECT id, application_name, environment_id, commit_sha, run_id, status,
        container_name, detail, created_at, finished_at, seq, causation_id,
        routes, upstream_port, navigation_label, navigation_position,
-       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id
+       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id,
+       rollback_floor, rollback_floor_reason
 FROM pd_deployment
 WHERE status = 'ACTIVE'
   AND container_name <> ''
@@ -138,7 +150,9 @@ SET commit_sha = $2,
     routes = $3,
     upstream_port = $4,
     browser_host = $5,
-    api_docs = $6
+    api_docs = $6,
+    rollback_floor = $7,
+    rollback_floor_reason = $8
 WHERE id = $1;
 
 -- name: UpdateDeploymentRetiredSettings :exec

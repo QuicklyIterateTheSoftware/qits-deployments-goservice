@@ -1,0 +1,16 @@
+{
+  "applications": [
+    {
+      "repositoryName": "contract-app",
+      "projectSlug": "contract-project",
+      "name": "contract-app",
+      "environmentName": "dev",
+      "availableOnEnv": true,
+      "branch": null,
+      "healthPath": "/q/health/ready",
+      "rollbackFloor": "2026.1.2",
+      "rollbackFloorReason": "V0045 dropped the old project ids",
+      "createdAt": "2026-01-01T00:00:00Z"
+    }
+  ]
+}

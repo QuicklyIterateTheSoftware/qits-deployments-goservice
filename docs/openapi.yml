@@ -15,6 +15,7 @@ paths:
         summary: "List every application the deployer deploys, one row per environment it is in: its name, the environment's name, the repository it was last deployed from, the branch an environment build follows, and when it was first deployed there."
         notes:
         - "The commands take the name of the application with the name of its environment."
+        - "The table shows rollbackFloor when declared; -o json also includes rollbackFloorReason."
         examples:
         - "qits deployments applications"
         - "qits deployments applications -o json"
@@ -24,6 +25,7 @@ paths:
           - name
           - environmentName
           - repositoryName
+          - rollbackFloor
           - branch
           - createdAt
       responses:
@@ -431,7 +433,7 @@ paths:
         command: deployments rollback
         summary: "Put one application in one environment back on an earlier version that already served there. No build: the deployer queues a deployment of that version, and the serving one stays until the new one passes its health check, so a rollback that fails changes nothing. An application that updates stop-first is stopped first and is away in between: it needs acceptDowntime. Only that application moves, never the rest of its release. It prints the versions it moves between and the deployment it replaces."
         notes:
-        - "HTTP 400: not an application's name, or no --environment, no version or reason, or a reason over 500 characters. HTTP 404: no such application in that environment, or nothing was ever deployed for it. HTTP 409: the version never served there or is the one serving now, it updates stop-first there and acceptDowntime is not true, it declares no deployment at that version, it is the deployer itself, a deployment of it is still in flight, or nothing of it is ACTIVE. HTTP 502: the git host could not be read. Each is exit 1, and nothing was queued."
+        - "HTTP 400: not an application's name, or no --environment, no version or reason, or a reason over 500 characters. HTTP 404: no such application in that environment, or nothing was ever deployed for it. HTTP 409: the version never served there or is the one serving now, the version is below the application's declared rollback floor (the message names the floor and its reason), it updates stop-first there and acceptDowntime is not true, it declares no deployment at that version, it is the deployer itself, a deployment of it is still in flight, or nothing of it is ACTIVE. HTTP 502: the git host could not be read. Each is exit 1, and nothing was queued."
         examples:
         - "qits deployments rollback --application qits-ci --environment dev --version 2026.1120.90000 --reason \"the newer version answers 500\""
         args:
@@ -485,7 +487,8 @@ paths:
                 $ref: "#/components/schemas/Message"
         "409":
           description: "A deployment of it is in flight, nothing\
-            \ of it is ACTIVE, the version never served here or is serving now, it\
+            \ of it is ACTIVE, the version never served here or is serving now, the\
+            \ version is below the application's declared rollback floor, it\
             \ is stop-first at that version without acceptDowntime, or undeclared there, no request is on record\
             \ for it, or it is this deployer itself"
           content:
@@ -3102,7 +3105,7 @@ components:
     PdApplicationDto:
       type: object
       required: [repositoryName, projectSlug, name, environmentName, availableOnEnv, branch,
-        healthPath, createdAt]
+        healthPath, rollbackFloor, rollbackFloorReason, createdAt]
       properties:
         repositoryName:
           type: [string, "null"]
@@ -3124,6 +3127,15 @@ components:
           type: [string, "null"]
         healthPath:
           type: [string, "null"]
+        rollbackFloor:
+          type: [string, "null"]
+          description: "The oldest version this application may be rolled back to in this environment,\
+            \ from the highest version that has served there since its last decommission. Null when\
+            \ none is declared"
+        rollbackFloorReason:
+          type: [string, "null"]
+          description: "Why the application cannot be rolled back below rollbackFloor. Null when\
+            \ rollbackFloor is null"
         createdAt:
           $ref: "#/components/schemas/Instant"
     PdAutoResolveDto:

@@ -879,10 +879,12 @@ func (e *Engine) queueForTier(ctx context.Context, in ReleaseInput, appName stri
 				Routes:            strPtrOrNil(routesStr),
 				UpstreamPort:      &port,
 				BrowserHost:       strPtrOrNil(browserHostOf(appName, s)),
-				NavigationEntries: navStr,
-				ApiDocs:           strPtrOrNil(s.ApiDocs),
-				Version:           &in.Version,
-				Interrupted:       false,
+				NavigationEntries:   navStr,
+				ApiDocs:             strPtrOrNil(s.ApiDocs),
+				Version:             &in.Version,
+				Interrupted:         false,
+				RollbackFloor:       strPtrOrNil(s.RollbackFloor),
+				RollbackFloorReason: strPtrOrNil(s.RollbackFloorReason),
 			}); err != nil {
 				return err
 			}
@@ -2212,9 +2214,11 @@ func (e *Engine) start(ctx context.Context, id string, by starter) (run func(), 
 			OwedID:          locked.OwedID,
 			Routes:          strPtrOrNil(strings.Join(parsed.Routes, ",")),
 			UpstreamPort:    &port,
-			BrowserHost:     strPtrOrNil(browserHostOf(locked.ApplicationName, parsed)),
-			ApiDocs:         strPtrOrNil(parsed.ApiDocs),
-			Version:         &locked.Version,
+			BrowserHost:         strPtrOrNil(browserHostOf(locked.ApplicationName, parsed)),
+			ApiDocs:             strPtrOrNil(parsed.ApiDocs),
+			Version:             &locked.Version,
+			RollbackFloor:       strPtrOrNil(parsed.RollbackFloor),
+			RollbackFloorReason: strPtrOrNil(parsed.RollbackFloorReason),
 		})
 		if err != nil {
 			return err

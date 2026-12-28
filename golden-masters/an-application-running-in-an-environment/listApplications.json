@@ -8,6 +8,8 @@
       "availableOnEnv": false,
       "branch": null,
       "healthPath": "/contract-app-00000001/q/health/ready",
+      "rollbackFloor": null,
+      "rollbackFloorReason": null,
       "createdAt": "2026-01-01T00:00:00Z"
     }
   ]

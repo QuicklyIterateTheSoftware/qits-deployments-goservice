@@ -269,6 +269,7 @@ func allStateNames() map[string]bool {
 		"an application deployed in an environment":                              true,
 		"an application running in an environment":                               true,
 		"an application serving with a rollback version":                         true,
+		"an application with a rollback floor":                                   true,
 		"an application whose only deployment failed":                            true,
 		"an application that was never deployed":                                 true,
 		"an application decommissioned with its artifacts purged":                true,
@@ -611,6 +612,27 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 		return map[string]string{
 			"applicationId": envID + ":contract-app", "applicationName": "contract-app",
 			"environmentId": envID, "version": "2026.1.1",
+		}, false
+
+	case "an application with a rollback floor":
+		envID := seedEnv("dev", true)
+		oldID := ids.New().String()
+		cname := "dev-contract-app"
+		_, _ = q.InsertDeployment(ctx, store.InsertDeploymentParams{
+			ID: oldID, ApplicationName: "contract-app", EnvironmentID: &envID, Status: "DECOMMISSIONED",
+			ContainerName: &cname, CreatedAt: now.Add(-time.Hour), FinishedAt: &now, Version: str("2026.1.1"),
+		})
+		depID, _ := seedActiveApp(envID, "dev", "contract-app", "contract-repo-id", "contract-app", "2026.1.3")
+		if _, err := b.pool.Exec(ctx,
+			"UPDATE pd_deployment SET rollback_floor = $2, rollback_floor_reason = $3 WHERE id = $1",
+			depID, "2026.1.2", "V0045 dropped the old project ids",
+		); err != nil {
+			t.Fatal(err)
+		}
+		b.blobs[".config/qits/deployments.yml"] = "routes: /contract-app\nupdate_order: start-first\n"
+		return map[string]string{
+			"applicationId": envID + ":contract-app", "applicationName": "contract-app",
+			"environmentId": envID, "environmentName": "dev", "version": "2026.1.1",
 		}, false
 
 	case "an application whose only deployment failed":

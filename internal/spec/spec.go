@@ -76,7 +76,8 @@ var (
 	memoryPattern      = regexp.MustCompile(`^([1-9][0-9]{0,15})([bkmgBKMG]?)$`)
 	ipv4Pattern        = regexp.MustCompile(`^\d{1,3}(\.\d{1,3}){3}$`)
 	// One whole number per unit, units descending and each at most once.
-	stopGracePattern   = regexp.MustCompile(`^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?(?:(\d+)ms)?$`)
+	stopGracePattern     = regexp.MustCompile(`^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?(?:(\d+)ms)?$`)
+	rollbackFloorPattern = regexp.MustCompile(`^[0-9]{1,18}(?:\.[0-9]{1,18})+$`)
 
 	allowedSharedVolumes = map[string]bool{
 		"qits_shared_dot_claude":       true,
@@ -220,6 +221,8 @@ type Spec struct {
 	DNSResolver             bool
 	CertificateReload       CertificateReload
 	TakesHostFrom           string
+	RollbackFloor           string
+	RollbackFloorReason     string
 }
 
 // Defaults returns the undeclared default spec.
@@ -739,6 +742,19 @@ func parseInternal(raw, source string, variantFile bool) (Spec, error) {
 			}
 			s.TakesHostFrom = v
 
+		case "rollback_floor":
+			if len(val) == 0 || len(val) > 64 || !rollbackFloorPattern.MatchString(val) {
+				return Spec{}, fmt.Errorf("%s:%d: invalid rollback_floor `%s`: must be dot-separated numeric segments of 1..18 digits and at most 64 characters", source, lineNo, val)
+			}
+			s.RollbackFloor = val
+
+		case "rollback_floor_reason":
+			trimmedReason := strings.TrimSpace(val)
+			if trimmedReason == "" || len(trimmedReason) > 500 || hasControlChar(val) {
+				return Spec{}, fmt.Errorf("%s:%d: invalid rollback_floor_reason: must be non-empty, at most 500 characters, and contain no control characters", source, lineNo)
+			}
+			s.RollbackFloorReason = trimmedReason
+
 		default:
 			return Spec{}, fmt.Errorf("%s:%d: unknown key `%s`", source, lineNo, key)
 		}
@@ -814,6 +830,12 @@ func parseInternal(raw, source string, variantFile bool) (Spec, error) {
 			!(s.Host == "idp" && s.TakesHostFrom == "qits-idp" && s.Application == "qits-idp-goservice") {
 			return Spec{}, fmt.Errorf("%s: idp host sharing is restricted to qits-idp -> qits-idp-goservice", source)
 		}
+	}
+	if s.RollbackFloor != "" && s.RollbackFloorReason == "" {
+		return Spec{}, fmt.Errorf("%s: rollback_floor requires rollback_floor_reason", source)
+	}
+	if s.RollbackFloorReason != "" && s.RollbackFloor == "" {
+		return Spec{}, fmt.Errorf("%s: rollback_floor_reason requires rollback_floor", source)
 	}
 
 	if !variantFile {
