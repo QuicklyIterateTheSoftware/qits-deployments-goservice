@@ -22,3 +22,7 @@ memory: 256m
 binds: /var/run/docker.sock:/var/run/docker.sock
 
 resources: postgresql:db:qits_deployments, postgresql:eventstream:qits_deployments_go_eventstream, idp:client
+
+# Deployer also hard-refuses self-rollback via isDeployer.
+rollback_floor: 2026.1228.165913
+rollback_floor_reason: this deployer cannot roll itself back (also never below qits-5653 / qits-5391); release a fixed version instead
