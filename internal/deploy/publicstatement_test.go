@@ -568,3 +568,65 @@ func TestNoSettingSaysWhoMayStateAProject(t *testing.T) {
 		}
 	}
 }
+
+func TestAStatementOutageWaitsAndRespectsScaleToZero(t *testing.T) {
+	h := newStatedHarness(t)
+	h.one("1.0.0", "  - https: /join\n")
+	h.status("one", "ACTIVE")
+	h.docker.ResetCalls()
+	h.events.reset()
+
+	// 503 waits without touching the service or recording container_name.
+	h.idp.set(func(f *statedIdp) { f.refuses = http.StatusServiceUnavailable })
+	h.one("1.0.1", "  - https: /join\n  - https: /new\n")
+	h.status("one", "QUEUED")
+	if h.deployments("one")[0].ContainerName != nil {
+		t.Fatalf("waiting deployment recorded container_name %q", deref(h.deployments("one")[0].ContainerName))
+	}
+	h.e.RetryRedeploys(h.ctx)
+	h.drain()
+	if len(h.docker.CallsLike("service", "update")) != 0 {
+		t.Fatal("service was updated while waiting on qits-idp")
+	}
+
+	// Once qits-idp answers, the waiting release deploys and states its paths.
+	h.idp.set(func(f *statedIdp) { f.refuses = 0 })
+	h.e.RetryRedeploys(h.ctx)
+	h.drain()
+	h.status("one", "ACTIVE")
+	h.wants("one", "/join open; /new open")
+	if h.updates("one") != 1 {
+		t.Fatalf("expected 1 service update, got %d", h.updates("one"))
+	}
+	h.wantEvents("DeploymentFailed", 0)
+
+	// 403 is a refusal, not an outage: fail immediately.
+	h.idp.set(func(f *statedIdp) { f.refuses = http.StatusForbidden })
+	h.one("1.0.2", "  - https: /join\n  - https: /new2\n")
+	h.status("one", "FAILED")
+	if h.deployments("one")[0].ContainerName != nil {
+		t.Fatalf("refused deployment recorded container_name %q", deref(h.deployments("one")[0].ContainerName))
+	}
+
+	// Scaling to 0 while a release waits at qits-idp keeps the service SCALED_TO_ZERO and supersedes the release.
+	h.idp.set(func(f *statedIdp) { f.refuses = http.StatusServiceUnavailable })
+	h.one("1.0.3", "  - https: /join\n  - https: /new3\n")
+	h.status("one", "QUEUED")
+	if h.deployments("one")[0].ContainerName != nil {
+		t.Fatalf("waiting deployment recorded container_name %q", deref(h.deployments("one")[0].ContainerName))
+	}
+	if _, err := h.e.Scale(h.ctx, h.appID("one"), ip(0), "me"); err != nil {
+		t.Fatal(err)
+	}
+	h.drain()
+	h.docker.ResetCalls()
+	h.idp.set(func(f *statedIdp) { f.refuses = 0 })
+	h.e.RetryRedeploys(h.ctx)
+	h.drain()
+	if got := h.rowsIn(h.env, "one"); !slices.Equal(got[:3], []string{"1.0.3 SUPERSEDED", "1.0.2 FAILED", "1.0.1 SCALED_TO_ZERO"}) {
+		t.Fatalf("rows %v", got)
+	}
+	if len(h.docker.CallsLike("service", "update")) != 0 {
+		t.Fatal("service was updated after scaling to 0")
+	}
+}

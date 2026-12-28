@@ -53,25 +53,31 @@ func (e *Engine) recordFailure(ctx context.Context, f failedDeployment) {
 			"application", f.row.ApplicationName, "deployment", f.row.ID, "seen", firstLineOf(f.event))
 		return
 	}
-	wctx, done := outlivingStop(ctx)
-	defer done()
 	fin := time.Now().UTC()
-	if err := store.New(e.Pool).UpdateDeploymentStatus(wctx, store.UpdateDeploymentStatusParams{
-		ID: f.row.ID, Status: f.status, Detail: &f.detail, FinishedAt: &fin, Interrupted: f.interrupted,
-	}); err != nil {
-		e.log().Error("could not record a failed deployment", "application", f.row.ApplicationName, "deployment", f.row.ID, "error", err)
-		if stopping(ctx) {
-			return
+	try := func(tctx context.Context) bool {
+		if stopping(tctx) {
+			return true
 		}
+		wctx, done := outlivingStop(tctx)
+		defer done()
+		if err := store.New(e.Pool).UpdateDeploymentStatus(wctx, store.UpdateDeploymentStatusParams{
+			ID: f.row.ID, Status: f.status, Detail: &f.detail, FinishedAt: &fin, Interrupted: f.interrupted,
+		}); err != nil {
+			e.log().Error("could not record a failed deployment", "application", f.row.ApplicationName, "deployment", f.row.ID, "error", err)
+			return stopping(tctx)
+		}
+		if e.Announcer != nil {
+			_ = e.Announcer.DeploymentFailed(causedBy(tctx, f.row.CausationID), domain.DeploymentFailedEvent{
+				ApplicationName: f.row.ApplicationName, CommitSha: f.row.CommitSha, DeploymentID: &f.row.ID, Detail: &f.event,
+				EnvironmentID: f.row.EnvironmentID, EnvironmentName: strPtrOrNil(f.tierName), FinishedAt: fin, RunID: f.row.RunID,
+				Status: f.status, Variant: strPtrOrNil(f.variant), Version: deref(f.row.Version),
+			})
+		}
+		return true
 	}
-	if e.Announcer == nil {
-		return
+	if !try(ctx) {
+		e.deferSettlement(f.row.ID, try)
 	}
-	_ = e.Announcer.DeploymentFailed(causedBy(ctx, f.row.CausationID), domain.DeploymentFailedEvent{
-		ApplicationName: f.row.ApplicationName, CommitSha: f.row.CommitSha, DeploymentID: &f.row.ID, Detail: &f.event,
-		EnvironmentID: f.row.EnvironmentID, EnvironmentName: strPtrOrNil(f.tierName), FinishedAt: fin, RunID: f.row.RunID,
-		Status: f.status, Variant: strPtrOrNil(f.variant), Version: deref(f.row.Version),
-	})
 }
 
 // awaitReplacement holds the worker after the deployer's own update was handed to swarm: swarm is

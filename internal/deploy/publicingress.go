@@ -137,19 +137,33 @@ func (e *Engine) waitLater(ctx context.Context, row store.PdDeployment, tier sto
 		return false
 	}
 	req, err := e.requestOfRow(ctx, row)
-	if err != nil {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return false
 	}
+	reqMissing := err != nil
 	live, err := e.lastActive(ctx, row.ApplicationName, tier.ID, row.ID)
-	if err != nil {
+	replacesUnknown := err != nil
+	if stopping(ctx) {
 		return false
 	}
+	var needsQueue bool
+	var waitDetail string
 	if err := store.New(e.Pool).UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{ID: row.ID, Status: "QUEUED", Detail: &detail}); err != nil {
-		return false
+		if stopping(ctx) {
+			return false
+		}
+		e.log().Warn("could not store that a deployment waits; it is tried again", "application", row.ApplicationName, "version", deref(row.Version), "deployment", row.ID, "error", err)
+		needsQueue = true
+		waitDetail = detail
+	}
+	commit := deref(row.CommitSha)
+	if !reqMissing && commit == "" && deref(req.DeploymentID) == row.ID {
+		commit = deref(req.CommitSha)
 	}
 	job := redeployJob{
-		depID: row.ID, appName: row.ApplicationName, version: deref(row.Version), tier: tier, reqRow: req,
-		causationID: row.CausationID, firstAt: since,
+		depID: row.ID, appName: row.ApplicationName, version: deref(row.Version), commit: commit,
+		tier: tier, reqRow: req, causationID: row.CausationID, firstAt: since,
+		replacesUnknown: replacesUnknown, needsQueue: needsQueue, waitDetail: waitDetail,
 	}
 	if live != nil {
 		job.replaces = live.ID

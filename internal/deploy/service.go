@@ -206,6 +206,9 @@ type Engine struct {
 	unanswered sync.Map
 	// heldRedeploys are the redeploys whose spec could not be read yet, by deployment id.
 	heldRedeploys map[string]redeployJob
+	// pendingSettlements are terminal deployment status updates that failed against postgres and are
+	// retried at the start of RetryRedeploys until committed, keyed by deployment id.
+	pendingSettlements map[string]func(context.Context) bool
 
 	// owedRetirements are the rename retirements a failed step left, keyed by tier and
 	// predecessor; RetryRetirements finishes them on the observation's cadence.
@@ -240,6 +243,7 @@ func NewEngine(e *Engine) *Engine {
 	e.ended = make(chan *watch, maxWatched+1) // the watched ones and the one that starts, so that no sender waits
 	e.specRetries = map[string]*specRetry{}
 	e.heldRedeploys = map[string]redeployJob{}
+	e.pendingSettlements = map[string]func(context.Context) bool{}
 	e.tagless = map[string]bool{}
 	e.undecided = map[string]string{}
 	if e.ImageRepository == "" {
@@ -1257,15 +1261,12 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 	// service still carries beyond these is a leftover the update removes (qits-5000).
 	svcSpec.ResourcesComplete = e.Resources != nil || len(s.Resources) == 0
 
-	_ = q.UpdateDeploymentContainerName(ctx, store.UpdateDeploymentContainerNameParams{
-		ID: depID, ContainerName: &serviceName,
-	})
-
 	// A release that would change nothing but its deployment id and commit keeps the running task
 	// (qits-4730): the same image by digest and the same spec otherwise. A rename that takes over a
 	// live predecessor always applies. So does one that may publish something else: only a new process
 	// gets a certificate that says so at once (qits-5263).
 	keptDetail, settled := "", false
+	containerNameRecorded := false
 	var watching *watch
 	var failed func(swarm.ConvergeResult)
 	if e.Driver != nil && (rename == nil || !rename.live) && !statement.changes {
@@ -1299,6 +1300,9 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 			fail("FAILED", "["+err.Error()+"; no service was changed]")
 			return
 		}
+		containerNameRecorded = q.UpdateDeploymentContainerName(ctx, store.UpdateDeploymentContainerNameParams{
+			ID: depID, ContainerName: &serviceName,
+		}) == nil
 		if svcSpec.PlacementNetwork != "" {
 			_ = e.Driver.EnsureNetwork(ctx, topology.NetworkInfo{Name: svcSpec.PlacementNetwork, EnvironmentID: tier.ID})
 		}
@@ -1373,72 +1377,89 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 			failed(conv)
 			return
 		}
+	} else {
+		containerNameRecorded = q.UpdateDeploymentContainerName(ctx, store.UpdateDeploymentContainerNameParams{
+			ID: depID, ContainerName: &serviceName,
+		}) == nil
 	}
 
 	// 6. Cutover to ACTIVE!
 	cutOver := func() {
 		fin := time.Now().UTC()
-		wctx, written := outlivingStop(ctx)
-		err := domain.InTx(wctx, e.Pool, func(tx pgx.Tx) error {
-			tq := store.New(tx)
-			if err := tq.DecommissionActiveDeploymentsForPlace(wctx, store.DecommissionActiveDeploymentsForPlaceParams{
-				ApplicationName: appName,
-				EnvironmentID:   &tier.ID,
-				FinishedAt:      &fin,
-				ID:              depID,
-			}); err != nil {
-				return err
+		try := func(tctx context.Context) bool {
+			if stopping(tctx) {
+				return true
 			}
-			if err := tq.RecordDeploymentAccess(wctx, store.RecordDeploymentAccessParams{
-				DeploymentID: depID, Exposure: string(s.Exposure), PublicName: s.PublicName, Replaces: strPtrOrNil(s.RenamedFrom),
-			}); err != nil {
-				return err
-			}
-			return tq.UpdateDeploymentStatus(wctx, store.UpdateDeploymentStatusParams{
-				ID: depID, Status: "ACTIVE", Detail: strPtrOrNil(joinLines(keptDetail, endpointsReport)), FinishedAt: &fin,
-			})
-		})
-		written()
-		recorded := err == nil
-		if err != nil {
-			e.log().Error("could not record a deployment as ACTIVE", "application", appName, "deployment", depID, "error", err)
-			if stopping(ctx) {
-				return // the next process adopts the row and announces it
-			}
-		}
-		if e.Announcer != nil {
-			envName := tier.Name
-			envID := tier.ID
-			if s.RenamedFrom != "" {
-				_ = e.Announcer.DeploymentActive(evCtx, domain.DeploymentActiveEvent{
-					ApplicationName: s.RenamedFrom,
-					DeploymentID:    depID,
-					Endpoints:       []domain.DeploymentEndpointEvent{},
-					EnvironmentID:   &envID,
-					EnvironmentName: &envName,
-					Exposure:        string(s.Exposure),
-					FinishedAt:      fin,
-					Navigation:      []domain.NavigationEntryEvent{},
+			wctx, written := outlivingStop(tctx)
+			err := domain.InTx(wctx, e.Pool, func(tx pgx.Tx) error {
+				tq := store.New(tx)
+				if !containerNameRecorded {
+					if err := tq.UpdateDeploymentContainerName(wctx, store.UpdateDeploymentContainerNameParams{
+						ID: depID, ContainerName: &serviceName,
+					}); err != nil {
+						return err
+					}
+				}
+				if err := tq.DecommissionActiveDeploymentsForPlace(wctx, store.DecommissionActiveDeploymentsForPlaceParams{
+					ApplicationName: appName,
+					EnvironmentID:   &tier.ID,
+					FinishedAt:      &fin,
+					ID:              depID,
+				}); err != nil {
+					return err
+				}
+				if err := tq.RecordDeploymentAccess(wctx, store.RecordDeploymentAccessParams{
+					DeploymentID: depID, Exposure: string(s.Exposure), PublicName: s.PublicName, Replaces: strPtrOrNil(s.RenamedFrom),
+				}); err != nil {
+					return err
+				}
+				return tq.UpdateDeploymentStatus(wctx, store.UpdateDeploymentStatusParams{
+					ID: depID, Status: "ACTIVE", Detail: strPtrOrNil(joinLines(keptDetail, endpointsReport)), FinishedAt: &fin,
 				})
+			})
+			written()
+			if err != nil {
+				e.log().Error("could not record a deployment as ACTIVE", "application", appName, "deployment", depID, "error", err)
+				return stopping(tctx) // if stopping, the next process adopts the row and announces it
 			}
-			e.announceActive(evCtx, depID, appName, tier, s, version, commitSha, variant, serviceName, row.RunID, fin)
+			containerNameRecorded = true
+			tEvCtx := causedBy(tctx, row.CausationID)
+			if e.Announcer != nil {
+				envName := tier.Name
+				envID := tier.ID
+				if s.RenamedFrom != "" {
+					_ = e.Announcer.DeploymentActive(tEvCtx, domain.DeploymentActiveEvent{
+						ApplicationName: s.RenamedFrom,
+						DeploymentID:    depID,
+						Endpoints:       []domain.DeploymentEndpointEvent{},
+						EnvironmentID:   &envID,
+						EnvironmentName: &envName,
+						Exposure:        string(s.Exposure),
+						FinishedAt:      fin,
+						Navigation:      []domain.NavigationEntryEvent{},
+					})
+				}
+				e.announceActive(tEvCtx, depID, appName, tier, s, version, commitSha, variant, serviceName, row.RunID, fin)
+			}
+			if e.Certs != nil && s.TLS != spec.TLSOwn {
+				e.Certs.AfterDeploy(tctx, appName, serviceName, replacesOwn)
+			}
+			// Only now, once live: a rollback to the previous version must still find its client.
+			if e.Resources != nil && !declaresIdpClient(resolved) {
+				e.retireUndeclaredIdpClient(tctx, appName, tier.Name)
+			}
+			// ...and then the predecessor itself, every step after the frames.
+			e.retireAfterCutover(tctx, tier, appName, predecessor, serviceName, rename)
+			e.deleteRetiredSettings(tctx, depID, appName, tier, &s)
+			e.settleEndpoints(tctx)
+			settled = true
+			if e.Egress != nil {
+				e.Egress.Reconcile(tctx)
+			}
+			return true
 		}
-		if e.Certs != nil && s.TLS != spec.TLSOwn {
-			e.Certs.AfterDeploy(ctx, appName, serviceName, replacesOwn)
-		}
-		// Only now, once live: a rollback to the previous version must still find its client.
-		if e.Resources != nil && !declaresIdpClient(resolved) {
-			e.retireUndeclaredIdpClient(ctx, appName, tier.Name)
-		}
-		// ...and then the predecessor itself, every step after the frames.
-		e.retireAfterCutover(ctx, tier, appName, predecessor, serviceName, rename)
-		if recorded {
-			e.deleteRetiredSettings(ctx, depID, appName, tier, &s)
-		}
-		e.settleEndpoints(ctx)
-		settled = true
-		if e.Egress != nil {
-			e.Egress.Reconcile(ctx)
+		if !try(ctx) {
+			e.deferSettlement(depID, try)
 		}
 	}
 	if watching == nil {
@@ -2195,10 +2216,18 @@ func (e *Engine) start(ctx context.Context, id string, by starter) (run func(), 
 			Version:         r.Version,
 		})
 	}
+	req := r
+	req.DeploymentID = &depID
 	return func() {
 		e.Enqueue(func(wctx context.Context) {
-			e.recordEndpoints(wctx, peers.RepositoryRef{RepoID: deref(r.RepoID), ProjectID: deref(r.ProjectID), RepoName: deref(r.RepoName)}, r.ApplicationName, r.Version, commitSha, deref(r.Variant), parsed)
-			e.executeDeployment(wctx, depID, r.ApplicationName, tier, deref(r.ProjectID), deref(r.RepoID), parsed, r.Version, commitSha, deref(r.Variant))
+			e.recordEndpoints(wctx, peers.RepositoryRef{RepoID: deref(req.RepoID), ProjectID: deref(req.ProjectID), RepoName: deref(req.RepoName)}, req.ApplicationName, req.Version, commitSha, deref(req.Variant), parsed)
+			if !e.executeDeployment(wctx, depID, req.ApplicationName, tier, deref(req.ProjectID), deref(req.RepoID), parsed, req.Version, commitSha, deref(req.Variant)) && !stopping(wctx) {
+				e.holdRedeploy(redeployJob{
+					depID: depID, appName: req.ApplicationName, version: req.Version,
+					commit: commitSha, tier: tier, reqRow: req,
+					causationID: req.CausationID, firstAt: now, replacesUnknown: true,
+				})
+			}
 		})
 		e.HoldIssues.Nudge()
 	}, 0, nil

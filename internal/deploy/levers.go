@@ -851,6 +851,9 @@ type redeployJob struct {
 	commit                  string // the commit to deploy where the row has it, or "" for that of the tag
 
 	firstAt, triedAt time.Time // set once its row is held QUEUED for an unreadable spec
+	replacesUnknown  bool      // lastActive could not be read when held; resolve in RetryRedeploys
+	needsQueue       bool      // row could not be set back to QUEUED when held; write in RetryRedeploys
+	waitDetail       string    // detail to write with QUEUED when needsQueue is true
 }
 
 func (e *Engine) redeployOne(ctx context.Context, job redeployJob) {
@@ -858,11 +861,21 @@ func (e *Engine) redeployOne(ctx context.Context, job redeployJob) {
 	commitSha := ""
 	unreadable, retryable := "", false
 	if e.GitHost != nil {
-		s, sha, found, err := e.releasedSpecAt(ctx, job.reqRow, job.version, cmp.Or(job.commit, tagRef(job.version)))
-		var be *peers.BlobError
+		rev := cmp.Or(job.commit, tagRef(job.version))
+		s, sha, found, err := e.releasedSpecAt(ctx, job.reqRow, job.version, rev)
 		switch {
 		case err != nil:
-			unreadable, retryable = err.Error(), errors.As(err, &be) && be.Retryable
+			unreadable, retryable = err.Error(), mayAnswerLater(err)
+		case !found && job.reqRow.OwedID != nil && deref(job.reqRow.Variant) == "":
+			sha, err = e.GitHost.Commit(ctx, repositoryOfRequest(job.reqRow), rev)
+			switch {
+			case err != nil:
+				unreadable, retryable = err.Error(), mayAnswerLater(err)
+			case sha == "":
+				unreadable = "the release has no " + specPathOf(deref(job.reqRow.Variant))
+			default:
+				parsed, commitSha = spec.Defaults(), sha
+			}
 		case !found:
 			unreadable = "the release has no " + specPathOf(deref(job.reqRow.Variant))
 		default:
@@ -893,7 +906,7 @@ func (e *Engine) redeployOne(ctx context.Context, job redeployJob) {
 	}
 	if err != nil {
 		e.log().Error("failed recording a redeploy", "application", job.appName, "error", err)
-		if held {
+		if held && !stopping(ctx) {
 			e.holdRedeploy(job) // its row is there, so it is tried again rather than left QUEUED
 		}
 		return
@@ -917,7 +930,12 @@ func (e *Engine) redeployOne(ctx context.Context, job redeployJob) {
 	}
 	req := job.reqRow
 	e.recordEndpoints(ctx, peers.RepositoryRef{RepoID: deref(req.RepoID), ProjectID: deref(req.ProjectID), RepoName: deref(req.RepoName)}, job.appName, job.version, commitSha, deref(req.Variant), parsed)
-	e.executeDeployment(ctx, job.depID, job.appName, job.tier, deref(job.reqRow.ProjectID), deref(job.reqRow.RepoID), parsed, job.version, commitSha, deref(job.reqRow.Variant))
+	if !e.executeDeployment(ctx, job.depID, job.appName, job.tier, deref(job.reqRow.ProjectID), deref(job.reqRow.RepoID), parsed, job.version, commitSha, deref(job.reqRow.Variant)) && !stopping(ctx) {
+		if job.firstAt.IsZero() {
+			job.firstAt = now
+		}
+		e.holdRedeploy(job)
+	}
 }
 
 func (e *Engine) holdRedeploy(job redeployJob) {
@@ -927,10 +945,73 @@ func (e *Engine) holdRedeploy(job redeployJob) {
 	e.retryMu.Unlock()
 }
 
+func (e *Engine) dropHeldRedeploy(depID string) {
+	e.retryMu.Lock()
+	delete(e.heldRedeploys, depID)
+	e.retryMu.Unlock()
+}
+
+func (e *Engine) deferSettlement(depID string, fn func(context.Context) bool) {
+	e.retryMu.Lock()
+	e.pendingSettlements[depID] = fn
+	e.retryMu.Unlock()
+}
+
+func (e *Engine) flushSettlements(ctx context.Context) {
+	e.retryMu.Lock()
+	if len(e.pendingSettlements) == 0 {
+		e.retryMu.Unlock()
+		return
+	}
+	if stopping(ctx) {
+		clear(e.pendingSettlements)
+		e.retryMu.Unlock()
+		return
+	}
+	depIDs := slices.Collect(maps.Keys(e.pendingSettlements))
+	e.retryMu.Unlock()
+	slices.Sort(depIDs)
+	for _, id := range depIDs {
+		if stopping(ctx) {
+			e.retryMu.Lock()
+			clear(e.pendingSettlements)
+			e.retryMu.Unlock()
+			return
+		}
+		e.retryMu.Lock()
+		fn := e.pendingSettlements[id]
+		delete(e.pendingSettlements, id)
+		e.retryMu.Unlock()
+		if fn == nil {
+			continue
+		}
+		if !fn(ctx) && !stopping(ctx) {
+			e.retryMu.Lock()
+			if e.pendingSettlements[id] == nil {
+				e.pendingSettlements[id] = fn
+			}
+			e.retryMu.Unlock()
+		}
+	}
+}
+
+func (e *Engine) trySupersede(ctx context.Context, depID, detail string) bool {
+	now := time.Now().UTC()
+	if err := store.New(e.Pool).UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
+		ID: depID, Status: "SUPERSEDED", Detail: &detail, FinishedAt: &now,
+	}); err != nil {
+		e.log().Error("could not record a superseded deployment", "deployment", depID, "error", err)
+		return false
+	}
+	return true
+}
+
 // RetryRedeploys tries the held redeploys again, the one tried longest ago first, within the tick's
 // budget. One whose place has moved on since is dropped: it would put an older version back, or
 // start what a person stopped.
 func (e *Engine) RetryRedeploys(ctx context.Context) {
+	e.flushSettlements(ctx)
+
 	e.retryMu.Lock()
 	jobs := slices.Collect(maps.Values(e.heldRedeploys))
 	e.retryMu.Unlock()
@@ -944,6 +1025,87 @@ func (e *Engine) RetryRedeploys(ctx context.Context) {
 		}
 		// A newer version that is still being watched has replaced nothing yet: its verdict comes first.
 		e.settlePlace(job.tier.ID, job.appName)
+		if job.needsQueue || job.reqRow.ID == "" || job.replacesUnknown {
+			cur, err := q.GetDeploymentByID(ctx, job.depID)
+			if errors.Is(err, pgx.ErrNoRows) {
+				e.dropHeldRedeploy(job.depID)
+				continue
+			}
+			if err != nil {
+				continue
+			}
+			if cur.Status != "QUEUED" && cur.Status != "STARTING" {
+				e.dropHeldRedeploy(job.depID)
+				continue
+			}
+			if job.needsQueue {
+				if err := q.UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
+					ID: job.depID, Status: "QUEUED", Detail: strPtrOrNil(job.waitDetail),
+				}); err != nil {
+					continue
+				}
+				job.needsQueue = false
+				job.waitDetail = ""
+				e.holdRedeploy(job)
+			}
+			if job.reqRow.ID == "" {
+				req, err := e.requestOfRow(ctx, cur)
+				if errors.Is(err, pgx.ErrNoRows) {
+					e.dropHeldRedeploy(job.depID)
+					e.refuseRedeploy(ctx, job.depID, job.appName, job.tier, job.version, "", job.causationID,
+						"[not redeployed: no release request is on record for "+job.appName+"@"+job.version+"; nothing was changed]")
+					continue
+				}
+				if err != nil {
+					continue
+				}
+				job.reqRow = req
+				if job.commit == "" && deref(req.DeploymentID) == job.depID {
+					job.commit = deref(req.CommitSha)
+				}
+				e.holdRedeploy(job)
+			}
+			if job.replacesUnknown {
+				deps, err := q.ListDeploymentsForPlaceDesc(ctx, store.ListDeploymentsForPlaceDescParams{
+					ApplicationName: job.appName, EnvironmentID: &job.tier.ID,
+				})
+				if err != nil {
+					continue
+				}
+				var newerActive, prior *store.PdDeployment
+				for i := range deps {
+					d := &deps[i]
+					if d.ID == job.depID {
+						continue
+					}
+					if d.Status == "ACTIVE" && d.Seq != nil && cur.Seq != nil && *d.Seq > *cur.Seq {
+						newerActive = d
+						break
+					}
+					if prior == nil {
+						switch d.Status {
+						case "ACTIVE", "SCALED_TO_ZERO", "DECOMMISSIONED", "GONE":
+							prior = d
+						}
+					}
+				}
+				if newerActive != nil {
+					if e.trySupersede(ctx, job.depID, "[superseded: the later deployment "+newerActive.ID+" ("+tagOfRow(*newerActive)+") is live]") {
+						e.dropHeldRedeploy(job.depID)
+					}
+					continue
+				}
+				if prior != nil {
+					if prior.Status == "GONE" && deref(job.reqRow.DeploymentID) == job.depID {
+						job.replaces = ""
+					} else {
+						job.replaces = prior.ID
+					}
+				}
+				job.replacesUnknown = false
+				e.holdRedeploy(job)
+			}
+		}
 		if deref(job.reqRow.DeploymentID) == job.depID {
 			var err error
 			if job.replaces, err = e.nowReplaces(ctx, job); err != nil {
@@ -961,24 +1123,19 @@ func (e *Engine) RetryRedeploys(ctx context.Context) {
 			continue
 		} else if newer != nil {
 			// Something was deployed while the first deployment of the place waited.
-			e.retryMu.Lock()
-			delete(e.heldRedeploys, job.depID)
-			e.retryMu.Unlock()
-			e.supersede(ctx, store.PdDeployment{ID: job.depID, ApplicationName: job.appName, EnvironmentID: &job.tier.ID, Version: &job.version, CausationID: job.causationID},
-				"[superseded: the later deployment "+newer.ID+" ("+tagOfRow(*newer)+") is live]")
+			if e.trySupersede(ctx, job.depID, "[superseded: the later deployment "+newer.ID+" ("+tagOfRow(*newer)+") is live]") {
+				e.dropHeldRedeploy(job.depID)
+			}
 			continue
 		}
-		e.retryMu.Lock()
-		delete(e.heldRedeploys, job.depID)
-		e.retryMu.Unlock()
 		if replaced.Status != "ACTIVE" {
-			now := time.Now().UTC()
 			detail := "[not redeployed: deployment " + replaced.ID + ", which it was to replace, is " + replaced.Status + " by now; nothing was changed]"
-			_ = q.UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
-				ID: job.depID, Status: "SUPERSEDED", Detail: &detail, FinishedAt: &now,
-			})
+			if e.trySupersede(ctx, job.depID, detail) {
+				e.dropHeldRedeploy(job.depID)
+			}
 			continue
 		}
+		e.dropHeldRedeploy(job.depID)
 		e.redeployOne(ctx, job)
 	}
 }

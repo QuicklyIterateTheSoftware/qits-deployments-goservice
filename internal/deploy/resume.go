@@ -217,6 +217,9 @@ func (e *Engine) deployAgain(ctx context.Context, r store.PdDeployment) {
 		refuse("the request of its release could not be read: " + err.Error())
 		return
 	}
+	if job.commit == "" && deref(job.reqRow.DeploymentID) == r.ID {
+		job.commit = deref(job.reqRow.CommitSha)
+	}
 	e.log().Info("deploying again what a restart interrupted before it reached swarm", "application", r.ApplicationName, "version", job.version, "deployment", r.ID)
 	if deref(job.reqRow.DeclaredVariants) != "" && deref(job.reqRow.DeploymentID) == r.ID && !job.reqRow.DeployHold {
 		// Its variants come after it and have no rows yet, so the whole release runs again, on new
@@ -257,6 +260,10 @@ func (e *Engine) deployAgain(ctx context.Context, r store.PdDeployment) {
 	}
 	if err := q.UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{ID: r.ID, Status: "QUEUED"}); err != nil {
 		e.log().Error("could not queue an interrupted deployment again", "application", r.ApplicationName, "deployment", r.ID, "error", err)
+		if !stopping(ctx) {
+			job.needsQueue = true
+			e.holdRedeploy(job)
+		}
 		return
 	}
 	e.redeployOne(ctx, job)
@@ -284,11 +291,26 @@ func (e *Engine) failInterrupted(ctx context.Context, r store.PdDeployment, deta
 }
 
 func (e *Engine) supersede(ctx context.Context, r store.PdDeployment, detail string) {
+	if stopping(ctx) {
+		return
+	}
 	now := time.Now().UTC()
-	if err := store.New(e.Pool).UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
-		ID: r.ID, Status: "SUPERSEDED", Detail: &detail, FinishedAt: &now,
-	}); err != nil {
-		e.log().Error("could not record a superseded deployment", "deployment", r.ID, "error", err)
+	try := func(tctx context.Context) bool {
+		if stopping(tctx) {
+			return true
+		}
+		wctx, done := outlivingStop(tctx)
+		defer done()
+		if err := store.New(e.Pool).UpdateDeploymentStatus(wctx, store.UpdateDeploymentStatusParams{
+			ID: r.ID, Status: "SUPERSEDED", Detail: &detail, FinishedAt: &now,
+		}); err != nil {
+			e.log().Error("could not record a superseded deployment", "deployment", r.ID, "error", err)
+			return stopping(tctx)
+		}
+		return true
+	}
+	if !try(ctx) {
+		e.deferSettlement(r.ID, try)
 	}
 }
 
@@ -365,72 +387,93 @@ func (e *Engine) resumeAdopted(ctx context.Context, adopted []adoptedRow) {
 func (e *Engine) settleAdopted(ctx context.Context, a adoptedRow, conv swarm.ConvergeResult) {
 	r := a.row
 	service := *r.ContainerName
-	if ctx.Err() != nil {
+	if stopping(ctx) {
 		return // stopped again: the row stays STARTING for the next start
-	}
-	if cur, err := store.New(e.Pool).GetDeploymentByID(ctx, r.ID); err != nil || cur.Status != "STARTING" {
-		return
 	}
 	// This process is the deployment, so a verdict that never came does not make it a failure
 	// while swarm still runs it.
 	if conv.Status == swarm.ConvergeFailed && a.own && e.Driver.ServesDeployment(ctx, a.spec) {
 		conv = swarm.ConvergeResult{Status: swarm.ConvergeHealthy}
 	}
-	now := time.Now().UTC()
-	if conv.Status == swarm.ConvergeHealthy {
-		// Read before the row changes, as the observation does. A row that cannot be announced yet
-		// is left the way sweepInFlight leaves one whose service cannot be read: the observation
-		// recovers and announces it, also after another restart.
-		access, ok := e.liveServiceAccess(ctx, service)
-		if !ok {
-			detail := interruptedDetail + "\n[" + service + " runs this deployment, but its access could not be read: the observation settles and announces it]"
-			e.log().Warn("an adopted deployment could not be announced yet; the observation does it", "application", r.ApplicationName, "service", service)
-			_ = store.New(e.Pool).UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
-				ID: r.ID, Status: "FAILED", Detail: &detail, FinishedAt: &now, Interrupted: true,
-			})
-			return
+	try := func(tctx context.Context) bool {
+		if stopping(tctx) {
+			return true
 		}
-		detail := fmt.Sprintf("[adopted at startup: %s is running this deployment]", service)
-		wctx, done := outlivingStop(ctx)
-		defer done()
-		if err := domain.InTx(wctx, e.Pool, func(tx pgx.Tx) error {
-			tq := store.New(tx)
-			if err := tq.DecommissionActiveDeploymentsForPlace(wctx, store.DecommissionActiveDeploymentsForPlaceParams{
-				ApplicationName: r.ApplicationName, EnvironmentID: r.EnvironmentID, FinishedAt: &now, ID: r.ID,
-			}); err != nil {
-				return err
+		cur, err := store.New(e.Pool).GetDeploymentByID(tctx, r.ID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return true
+		}
+		if err != nil {
+			e.log().Error("could not read an adopted deployment to settle it", "application", r.ApplicationName, "deployment", r.ID, "error", err)
+			return stopping(tctx)
+		}
+		if cur.Status != "STARTING" {
+			return true
+		}
+		now := time.Now().UTC()
+		if conv.Status == swarm.ConvergeHealthy {
+			// Read before the row changes, as the observation does. A row that cannot be announced yet
+			// is left the way sweepInFlight leaves one whose service cannot be read: the observation
+			// recovers and announces it, also after another restart.
+			access, ok := e.liveServiceAccess(tctx, service)
+			if !ok {
+				detail := interruptedDetail + "\n[" + service + " runs this deployment, but its access could not be read: the observation settles and announces it]"
+				e.log().Warn("an adopted deployment could not be announced yet; the observation does it", "application", r.ApplicationName, "service", service)
+				if err := store.New(e.Pool).UpdateDeploymentStatus(tctx, store.UpdateDeploymentStatusParams{
+					ID: r.ID, Status: "FAILED", Detail: &detail, FinishedAt: &now, Interrupted: true,
+				}); err != nil {
+					e.log().Error("could not record an adopted deployment as FAILED", "application", r.ApplicationName, "deployment", r.ID, "error", err)
+					return stopping(tctx)
+				}
+				return true
 			}
-			if err := access.record(wctx, tq, r.ID); err != nil {
-				return err
-			}
-			return tq.UpdateDeploymentStatus(wctx, store.UpdateDeploymentStatusParams{
-				ID: r.ID, Status: "ACTIVE", Detail: &detail, FinishedAt: &now,
+			detail := fmt.Sprintf("[adopted at startup: %s is running this deployment]", service)
+			wctx, done := outlivingStop(tctx)
+			err := domain.InTx(wctx, e.Pool, func(tx pgx.Tx) error {
+				tq := store.New(tx)
+				if err := tq.DecommissionActiveDeploymentsForPlace(wctx, store.DecommissionActiveDeploymentsForPlaceParams{
+					ApplicationName: r.ApplicationName, EnvironmentID: r.EnvironmentID, FinishedAt: &now, ID: r.ID,
+				}); err != nil {
+					return err
+				}
+				if err := access.record(wctx, tq, r.ID); err != nil {
+					return err
+				}
+				return tq.UpdateDeploymentStatus(wctx, store.UpdateDeploymentStatusParams{
+					ID: r.ID, Status: "ACTIVE", Detail: &detail, FinishedAt: &now,
+				})
 			})
-		}); err != nil {
-			e.log().Error("could not record an adopted deployment as ACTIVE", "application", r.ApplicationName, "error", err)
-			return
+			done()
+			if err != nil {
+				e.log().Error("could not record an adopted deployment as ACTIVE", "application", r.ApplicationName, "error", err)
+				return stopping(tctx)
+			}
+			e.AnnounceAdopted(tctx, r, access, now)
+			e.deleteRetiredSettings(tctx, r.ID, r.ApplicationName, a.tier, nil)
+			// Accepted (qits-4310): Certs.AfterDeploy does not run here. Whether the replaced service
+			// held its own certificate was known only to the process that applied the update, so an
+			// adoption that leaves tls: own leaves the own set behind. It costs renewals and grants
+			// nothing.
+			if e.Egress != nil {
+				e.Egress.Reconcile(tctx)
+			}
+			return true
 		}
-		e.AnnounceAdopted(ctx, r, access, now)
-		e.deleteRetiredSettings(ctx, r.ID, r.ApplicationName, a.tier, nil)
-		// Accepted (qits-4310): Certs.AfterDeploy does not run here. Whether the replaced service
-		// held its own certificate was known only to the process that applied the update, so an
-		// adoption that leaves tls: own leaves the own set behind. It costs renewals and grants
-		// nothing.
-		if e.Egress != nil {
-			e.Egress.Reconcile(ctx)
-		}
-		return
-	}
 
-	status, restored := "FAILED", ""
-	switch {
-	case conv.Status == swarm.ConvergeRolledBack:
-		status = "ROLLED_BACK"
-	case e.Driver.IsResolver(r.ApplicationName):
-		restored = e.restoreResolverOf(ctx, a) + "\n"
+		status, restored := "FAILED", ""
+		switch {
+		case conv.Status == swarm.ConvergeRolledBack:
+			status = "ROLLED_BACK"
+		case e.Driver.IsResolver(r.ApplicationName):
+			restored = e.restoreResolverOf(tctx, a) + "\n"
+		}
+		detail, eventDetail := restored+failureText(conv.Detail), restored+failureText(conv.Event)
+		e.recordFailure(tctx, failedDeployment{row: r, tierName: a.tier.Name, variant: e.variantOf(tctx, r), status: status, detail: detail, event: eventDetail})
+		return true
 	}
-	detail, eventDetail := restored+failureText(conv.Detail), restored+failureText(conv.Event)
-	e.recordFailure(ctx, failedDeployment{row: r, tierName: a.tier.Name, variant: e.variantOf(ctx, r), status: status, detail: detail, event: eventDetail})
+	if !try(ctx) {
+		e.deferSettlement(r.ID, try)
+	}
 }
 
 // restoreResolverOf is rollBackResolver for a deployment an earlier process applied. The failed
