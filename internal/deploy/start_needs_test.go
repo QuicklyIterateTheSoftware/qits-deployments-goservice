@@ -16,6 +16,7 @@ import (
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
 )
 
 const (
@@ -578,6 +579,195 @@ func TestADatabaseOutageMidDeploymentStillSettles(t *testing.T) {
 			t.Fatalf("rows %v", got)
 		}
 		h.wantEvents("DeploymentActive", 1)
+		h.assertLeverFree("a")
+	})
+}
+
+func TestDeferredSettlementsDoNotClobberNewerOrSettledState(t *testing.T) {
+	t.Run("deferred cutOver does not replace a newer ACTIVE deployment", func(t *testing.T) {
+		h := newHarness(t)
+		h.running("", "a")()
+		h.newProcess()
+		h.completeAll()
+		h.spec("2.0.0", plain)
+		h.spec("2.0.1", plain)
+
+		// Block only 2.0.0's cutOver to ACTIVE so 2.0.0 stays deferred even while 2.0.1 deploys and goes live.
+		repair := h.breaks("pd_deployment", "UPDATE", "NEW.status = 'ACTIVE' AND NEW.version = '2.0.0'", "57P01")
+		h.takeRelease("a", "2.0.0")
+		h.drain()
+		if h.state("a") != "2.0.0 STARTING" {
+			t.Fatalf("expected 2.0.0 STARTING while cutOver was blocked, got %s", h.state("a"))
+		}
+
+		h.takeRelease("a", "2.0.1")
+		h.drain()
+		if got := h.rowsIn(h.env, "a"); !slices.Equal(got, []string{"2.0.1 ACTIVE", "2.0.0 STARTING", "1.0.0 DECOMMISSIONED"}) {
+			t.Fatalf("rows before flush: %v", got)
+		}
+
+		repair()
+		h.events.reset()
+		h.e.RetryRedeploys(h.ctx)
+		h.drain()
+		if got := h.rowsIn(h.env, "a"); !slices.Equal(got, []string{"2.0.1 ACTIVE", "2.0.0 SUPERSEDED", "1.0.0 DECOMMISSIONED"}) {
+			t.Fatalf("rows after flush: %v", got)
+		}
+		h.wantEvents("DeploymentActive", 0)
+		h.assertLeverFree("a")
+	})
+
+	t.Run("new release settles a deferred cutOver before deploying", func(t *testing.T) {
+		h := newHarness(t)
+		h.running("", "a")()
+		h.newProcess()
+		h.completeAll()
+		h.spec("2.0.0", plain)
+		h.spec("2.0.1", plain)
+
+		repair := h.breaks("pd_deployment", "UPDATE", "NEW.status = 'ACTIVE'", "57P01")
+		h.takeRelease("a", "2.0.0")
+		h.drain()
+		if h.state("a") != "2.0.0 STARTING" {
+			t.Fatalf("expected 2.0.0 STARTING while cutOver was blocked, got %s", h.state("a"))
+		}
+
+		// Postgres returns and 2.0.1 arrives before RetryRedeploys.
+		repair()
+		h.takeRelease("a", "2.0.1")
+		h.drain()
+		h.e.RetryRedeploys(h.ctx)
+		h.drain()
+		if got := h.rowsIn(h.env, "a"); !slices.Equal(got, []string{"2.0.1 ACTIVE", "2.0.0 DECOMMISSIONED", "1.0.0 DECOMMISSIONED"}) {
+			t.Fatalf("rows %v", got)
+		}
+		h.assertLeverFree("a")
+	})
+
+	t.Run("scale to 0 settles a deferred cutOver before scaling", func(t *testing.T) {
+		h := newHarness(t)
+		h.running("", "a")()
+		h.newProcess()
+		h.completeAll()
+		h.spec("2.0.0", plain)
+
+		repair := h.breaks("pd_deployment", "UPDATE", "NEW.status = 'ACTIVE'", "57P01")
+		h.takeRelease("a", "2.0.0")
+		h.drain()
+		if h.state("a") != "2.0.0 STARTING" {
+			t.Fatalf("expected 2.0.0 STARTING while cutOver was blocked, got %s", h.state("a"))
+		}
+
+		repair()
+		zero := 0
+		if _, err := h.e.Scale(h.ctx, h.env.ID+":a", &zero, "op"); err != nil {
+			t.Fatalf("Scale(0): %v", err)
+		}
+		h.drain()
+		h.e.RetryRedeploys(h.ctx)
+		h.drain()
+		if got := h.rowsIn(h.env, "a"); !slices.Equal(got, []string{"2.0.0 SCALED_TO_ZERO", "1.0.0 DECOMMISSIONED"}) {
+			t.Fatalf("rows %v", got)
+		}
+	})
+
+	t.Run("deferred recordFailure does not overwrite an already-settled row", func(t *testing.T) {
+		h := newHarness(t)
+		h.running("", "a")()
+		h.newProcess()
+		h.completeAll()
+		h.spec("2.0.0", withDatabase)
+		var repair func()
+		h.database(errors.New("psql container exited 3: ERROR: permission denied"))
+		h.e.Resources.Pg = actingPg{h.pg, func() {
+			if repair == nil {
+				repair = h.hides("pd_deployment")
+			}
+		}}
+		h.takeRelease("a", "2.0.0")
+		h.drain()
+		repair()
+		h.database(nil)
+
+		// Another path already settled 2.0.0 before the deferred failure flushes.
+		depA := h.deployments("a")[0]
+		now := time.Now().UTC()
+		if err := store.New(h.pool).UpdateDeploymentStatus(h.ctx, store.UpdateDeploymentStatusParams{
+			ID: depA.ID, Status: "DECOMMISSIONED", FinishedAt: &now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		h.events.reset()
+		h.e.RetryRedeploys(h.ctx)
+		h.drain()
+		if got := h.deployment(depA.ID).Status; got != "DECOMMISSIONED" {
+			t.Fatalf("expected DECOMMISSIONED, got %s", got)
+		}
+		h.wantEvents("DeploymentFailed", 0)
+	})
+
+	t.Run("deferred supersede does not overwrite an already-settled row", func(t *testing.T) {
+		h := newHarness(t)
+		h.running("", "a")()
+		h.newProcess()
+		depA := h.seedDeployment(depSeed{app: "a", status: "STARTING", version: "2.0.0", container: "dev-a"})
+
+		repair := h.breaks("pd_deployment", "UPDATE", "NEW.status = 'SUPERSEDED'", "57P01")
+		h.e.supersede(h.ctx, depA, "[superseded]")
+		if got := h.deployment(depA.ID).Status; got != "STARTING" {
+			t.Fatalf("expected STARTING while supersede was blocked, got %s", got)
+		}
+		repair()
+
+		now := time.Now().UTC()
+		if err := store.New(h.pool).UpdateDeploymentStatus(h.ctx, store.UpdateDeploymentStatusParams{
+			ID: depA.ID, Status: "DECOMMISSIONED", FinishedAt: &now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		h.e.RetryRedeploys(h.ctx)
+		h.drain()
+		if got := h.deployment(depA.ID).Status; got != "DECOMMISSIONED" {
+			t.Fatalf("expected DECOMMISSIONED, got %s", got)
+		}
+	})
+
+	t.Run("deferred settleAdopted does not replace a newer ACTIVE deployment", func(t *testing.T) {
+		h := newHarness(t)
+		h.running("", "a")()
+		h.newProcess()
+		h.completeAll()
+		h.spec("2.0.1", plain)
+
+		depA := h.seedDeployment(depSeed{app: "a", status: "STARTING", version: "2.0.0", container: "dev-a"})
+		h.docker.Put("dev-a", &fakeSvc{
+			Image: "x/a:2.0.0", DeploymentID: depA.ID, TaskDep: depA.ID, Tasks: "Running", Replicas: 1,
+			UpdateState: "completed", StartedAt: h.docker.Stamp(),
+		})
+		a := h.e.rowSpec(h.ctx, depA)
+
+		repair := h.breaks("pd_deployment", "UPDATE", "NEW.status = 'ACTIVE' AND NEW.version = '2.0.0'", "57P01")
+		h.e.settleAdopted(h.ctx, a, swarm.ConvergeResult{Status: swarm.ConvergeHealthy})
+		if got := h.deployment(depA.ID).Status; got != "STARTING" {
+			t.Fatalf("expected STARTING while settleAdopted was blocked, got %s", got)
+		}
+
+		h.takeRelease("a", "2.0.1")
+		h.drain()
+		if got := h.rowsIn(h.env, "a"); !slices.Equal(got, []string{"2.0.1 ACTIVE", "2.0.0 STARTING", "1.0.0 DECOMMISSIONED"}) {
+			t.Fatalf("rows before flush: %v", got)
+		}
+
+		repair()
+		h.events.reset()
+		h.e.RetryRedeploys(h.ctx)
+		h.drain()
+		if got := h.rowsIn(h.env, "a"); !slices.Equal(got, []string{"2.0.1 ACTIVE", "2.0.0 SUPERSEDED", "1.0.0 DECOMMISSIONED"}) {
+			t.Fatalf("rows after flush: %v", got)
+		}
+		h.wantEvents("DeploymentActive", 0)
 		h.assertLeverFree("a")
 	})
 }

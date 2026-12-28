@@ -299,18 +299,10 @@ func (e *Engine) supersede(ctx context.Context, r store.PdDeployment, detail str
 		if stopping(tctx) {
 			return true
 		}
-		wctx, done := outlivingStop(tctx)
-		defer done()
-		if err := store.New(e.Pool).UpdateDeploymentStatus(wctx, store.UpdateDeploymentStatusParams{
-			ID: r.ID, Status: "SUPERSEDED", Detail: &detail, FinishedAt: &now,
-		}); err != nil {
-			e.log().Error("could not record a superseded deployment", "deployment", r.ID, "error", err)
-			return stopping(tctx)
-		}
-		return true
+		return e.supersedeIfInFlight(tctx, r.ID, detail, now) || stopping(tctx)
 	}
 	if !try(ctx) {
-		e.deferSettlement(r.ID, try)
+		e.deferSettlement(r.ID, deref(r.EnvironmentID), r.ApplicationName, try)
 	}
 }
 
@@ -412,6 +404,12 @@ func (e *Engine) settleAdopted(ctx context.Context, a adoptedRow, conv swarm.Con
 		}
 		now := time.Now().UTC()
 		if conv.Status == swarm.ConvergeHealthy {
+			if newer, err := newerSettledForPlace(tctx, store.New(e.Pool), cur); err != nil {
+				e.log().Error("could not check whether an adopted deployment was superseded", "application", r.ApplicationName, "deployment", r.ID, "error", err)
+				return stopping(tctx)
+			} else if newer != nil {
+				return e.supersedeIfInFlight(tctx, r.ID, supersededByDetail(*newer), now) || stopping(tctx)
+			}
 			// Read before the row changes, as the observation does. A row that cannot be announced yet
 			// is left the way sweepInFlight leaves one whose service cannot be read: the observation
 			// recovers and announces it, also after another restart.
@@ -419,9 +417,30 @@ func (e *Engine) settleAdopted(ctx context.Context, a adoptedRow, conv swarm.Con
 			if !ok {
 				detail := interruptedDetail + "\n[" + service + " runs this deployment, but its access could not be read: the observation settles and announces it]"
 				e.log().Warn("an adopted deployment could not be announced yet; the observation does it", "application", r.ApplicationName, "service", service)
-				if err := store.New(e.Pool).UpdateDeploymentStatus(tctx, store.UpdateDeploymentStatusParams{
-					ID: r.ID, Status: "FAILED", Detail: &detail, FinishedAt: &now, Interrupted: true,
-				}); err != nil {
+				wctx, done := outlivingStop(tctx)
+				err := domain.InTx(wctx, e.Pool, func(tx pgx.Tx) error {
+					tq := store.New(tx)
+					cur, err := tq.GetDeploymentByID(wctx, r.ID)
+					if errors.Is(err, pgx.ErrNoRows) || (err == nil && cur.Status != "STARTING") {
+						return nil
+					}
+					if err != nil {
+						return err
+					}
+					if newer, err := newerSettledForPlace(wctx, tq, cur); err != nil {
+						return err
+					} else if newer != nil {
+						sd := supersededByDetail(*newer)
+						return tq.UpdateDeploymentStatus(wctx, store.UpdateDeploymentStatusParams{
+							ID: r.ID, Status: "SUPERSEDED", Detail: &sd, FinishedAt: &now,
+						})
+					}
+					return tq.UpdateDeploymentStatus(wctx, store.UpdateDeploymentStatusParams{
+						ID: r.ID, Status: "FAILED", Detail: &detail, FinishedAt: &now, Interrupted: true,
+					})
+				})
+				done()
+				if err != nil {
 					e.log().Error("could not record an adopted deployment as FAILED", "application", r.ApplicationName, "deployment", r.ID, "error", err)
 					return stopping(tctx)
 				}
@@ -429,8 +448,24 @@ func (e *Engine) settleAdopted(ctx context.Context, a adoptedRow, conv swarm.Con
 			}
 			detail := fmt.Sprintf("[adopted at startup: %s is running this deployment]", service)
 			wctx, done := outlivingStop(tctx)
+			activated := false
 			err := domain.InTx(wctx, e.Pool, func(tx pgx.Tx) error {
 				tq := store.New(tx)
+				cur, err := tq.GetDeploymentByID(wctx, r.ID)
+				if errors.Is(err, pgx.ErrNoRows) || (err == nil && cur.Status != "STARTING") {
+					return nil
+				}
+				if err != nil {
+					return err
+				}
+				if newer, err := newerSettledForPlace(wctx, tq, cur); err != nil {
+					return err
+				} else if newer != nil {
+					sd := supersededByDetail(*newer)
+					return tq.UpdateDeploymentStatus(wctx, store.UpdateDeploymentStatusParams{
+						ID: r.ID, Status: "SUPERSEDED", Detail: &sd, FinishedAt: &now,
+					})
+				}
 				if err := tq.DecommissionActiveDeploymentsForPlace(wctx, store.DecommissionActiveDeploymentsForPlaceParams{
 					ApplicationName: r.ApplicationName, EnvironmentID: r.EnvironmentID, FinishedAt: &now, ID: r.ID,
 				}); err != nil {
@@ -439,14 +474,21 @@ func (e *Engine) settleAdopted(ctx context.Context, a adoptedRow, conv swarm.Con
 				if err := access.record(wctx, tq, r.ID); err != nil {
 					return err
 				}
-				return tq.UpdateDeploymentStatus(wctx, store.UpdateDeploymentStatusParams{
+				if err := tq.UpdateDeploymentStatus(wctx, store.UpdateDeploymentStatusParams{
 					ID: r.ID, Status: "ACTIVE", Detail: &detail, FinishedAt: &now,
-				})
+				}); err != nil {
+					return err
+				}
+				activated = true
+				return nil
 			})
 			done()
 			if err != nil {
 				e.log().Error("could not record an adopted deployment as ACTIVE", "application", r.ApplicationName, "error", err)
 				return stopping(tctx)
+			}
+			if !activated {
+				return true
 			}
 			e.AnnounceAdopted(tctx, r, access, now)
 			e.deleteRetiredSettings(tctx, r.ID, r.ApplicationName, a.tier, nil)
@@ -460,6 +502,12 @@ func (e *Engine) settleAdopted(ctx context.Context, a adoptedRow, conv swarm.Con
 			return true
 		}
 
+		if newer, err := newerSettledForPlace(tctx, store.New(e.Pool), cur); err != nil {
+			e.log().Error("could not check whether an adopted deployment was superseded", "application", r.ApplicationName, "deployment", r.ID, "error", err)
+			return stopping(tctx)
+		} else if newer != nil {
+			return e.supersedeIfInFlight(tctx, r.ID, supersededByDetail(*newer), now) || stopping(tctx)
+		}
 		status, restored := "FAILED", ""
 		switch {
 		case conv.Status == swarm.ConvergeRolledBack:
@@ -472,7 +520,7 @@ func (e *Engine) settleAdopted(ctx context.Context, a adoptedRow, conv swarm.Con
 		return true
 	}
 	if !try(ctx) {
-		e.deferSettlement(r.ID, try)
+		e.deferSettlement(r.ID, deref(r.EnvironmentID), r.ApplicationName, try)
 	}
 }
 

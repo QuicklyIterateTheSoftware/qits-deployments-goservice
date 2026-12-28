@@ -109,7 +109,7 @@ func (e *Engine) Scale(ctx context.Context, applicationID string, replicas *int,
 	n := *replicas
 	depID := newest.ID
 	e.Enqueue(func(wctx context.Context) {
-		e.settlePlace(deref(envID), appName)
+		e.settlePlace(wctx, deref(envID), appName)
 		if e.Driver != nil {
 			if err := e.Driver.Scale(wctx, svcName, n); err != nil {
 				e.log().Warn("scale failed", "service", svcName, "replicas", n, "error", err)
@@ -168,7 +168,7 @@ func (e *Engine) Restart(ctx context.Context, applicationID, actor string) (Oper
 	}
 	depID := newest.ID
 	e.Enqueue(func(wctx context.Context) {
-		e.settlePlace(deref(envID), appName)
+		e.settlePlace(wctx, deref(envID), appName)
 		if e.Driver != nil {
 			if err := e.Driver.Restart(wctx, svcName); err != nil {
 				e.log().Warn("restart failed", "service", svcName, "error", err)
@@ -472,7 +472,7 @@ func (e *Engine) Retire(ctx context.Context, applicationID, actor string) (Retir
 	prevStatus := newest.Status
 	depID := newest.ID
 	e.Enqueue(func(wctx context.Context) {
-		e.settlePlace(tier.ID, appName)
+		e.settlePlace(wctx, tier.ID, appName)
 		e.executeRetire(wctx, appName, tier, svcName, depID, actor, access)
 	})
 	return RetireResponse{
@@ -951,13 +951,41 @@ func (e *Engine) dropHeldRedeploy(depID string) {
 	e.retryMu.Unlock()
 }
 
-func (e *Engine) deferSettlement(depID string, fn func(context.Context) bool) {
+type pendingSettlement struct {
+	environmentID string
+	app           string
+	seq           uint64
+	run           func(context.Context) bool
+}
+
+func (e *Engine) deferSettlement(depID, environmentID, app string, fn func(context.Context) bool) {
 	e.retryMu.Lock()
-	e.pendingSettlements[depID] = fn
+	e.pendingSettlementSeq++
+	e.pendingSettlements[depID] = pendingSettlement{
+		environmentID: environmentID,
+		app:           app,
+		seq:           e.pendingSettlementSeq,
+		run:           fn,
+	}
 	e.retryMu.Unlock()
 }
 
+func (e *Engine) hasPendingSettlements() bool {
+	e.retryMu.Lock()
+	n := len(e.pendingSettlements)
+	e.retryMu.Unlock()
+	return n > 0
+}
+
 func (e *Engine) flushSettlements(ctx context.Context) {
+	e.flushSettlementsWhere(ctx, func(pendingSettlement) bool { return true })
+}
+
+func (e *Engine) flushSettlementsWhere(ctx context.Context, match func(pendingSettlement) bool) {
+	type queued struct {
+		id string
+		p  pendingSettlement
+	}
 	e.retryMu.Lock()
 	if len(e.pendingSettlements) == 0 {
 		e.retryMu.Unlock()
@@ -968,10 +996,22 @@ func (e *Engine) flushSettlements(ctx context.Context) {
 		e.retryMu.Unlock()
 		return
 	}
-	depIDs := slices.Collect(maps.Keys(e.pendingSettlements))
+	snapshot := make([]queued, 0, len(e.pendingSettlements))
+	for id, p := range e.pendingSettlements {
+		snapshot = append(snapshot, queued{id: id, p: p})
+	}
 	e.retryMu.Unlock()
-	slices.Sort(depIDs)
-	for _, id := range depIDs {
+	var ids []queued
+	for _, item := range snapshot {
+		if match(item.p) {
+			ids = append(ids, item)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	slices.SortFunc(ids, func(a, b queued) int { return cmp.Compare(a.p.seq, b.p.seq) })
+	for _, item := range ids {
 		if stopping(ctx) {
 			e.retryMu.Lock()
 			clear(e.pendingSettlements)
@@ -979,31 +1019,83 @@ func (e *Engine) flushSettlements(ctx context.Context) {
 			return
 		}
 		e.retryMu.Lock()
-		fn := e.pendingSettlements[id]
-		delete(e.pendingSettlements, id)
-		e.retryMu.Unlock()
-		if fn == nil {
+		p, ok := e.pendingSettlements[item.id]
+		if !ok {
+			e.retryMu.Unlock()
 			continue
 		}
-		if !fn(ctx) && !stopping(ctx) {
+		delete(e.pendingSettlements, item.id)
+		e.retryMu.Unlock()
+		if p.run == nil {
+			continue
+		}
+		if !p.run(ctx) && !stopping(ctx) {
 			e.retryMu.Lock()
-			if e.pendingSettlements[id] == nil {
-				e.pendingSettlements[id] = fn
+			if _, exists := e.pendingSettlements[item.id]; !exists {
+				e.pendingSettlements[item.id] = p
 			}
 			e.retryMu.Unlock()
 		}
 	}
 }
 
-func (e *Engine) trySupersede(ctx context.Context, depID, detail string) bool {
-	now := time.Now().UTC()
-	if err := store.New(e.Pool).UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
-		ID: depID, Status: "SUPERSEDED", Detail: &detail, FinishedAt: &now,
-	}); err != nil {
+// newerSettledForPlace reports a later deployment of the same place that has already taken over
+// (live, stopped, retired, or gone), so an older STARTING row must not cut over on top of it.
+func newerSettledForPlace(ctx context.Context, q *store.Queries, cur store.PdDeployment) (*store.PdDeployment, error) {
+	deps, err := q.ListDeploymentsForPlaceDesc(ctx, store.ListDeploymentsForPlaceDescParams{
+		ApplicationName: cur.ApplicationName, EnvironmentID: cur.EnvironmentID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	for i := range deps {
+		d := &deps[i]
+		if d.ID == cur.ID || d.Seq == nil || cur.Seq == nil || *d.Seq <= *cur.Seq {
+			continue
+		}
+		switch d.Status {
+		case "ACTIVE", "SCALED_TO_ZERO", "DECOMMISSIONED", "GONE":
+			return d, nil
+		}
+	}
+	return nil, nil
+}
+
+func supersededByDetail(newer store.PdDeployment) string {
+	if newer.Status == "ACTIVE" {
+		return "[superseded: the later deployment " + newer.ID + " (" + tagOfRow(newer) + ") is live]"
+	}
+	return "[superseded: the later deployment " + newer.ID + " (" + tagOfRow(newer) + ") is " + newer.Status + "]"
+}
+
+func (e *Engine) supersedeIfInFlight(ctx context.Context, depID, detail string, at time.Time) bool {
+	wctx, done := outlivingStop(ctx)
+	defer done()
+	err := domain.InTx(wctx, e.Pool, func(tx pgx.Tx) error {
+		tq := store.New(tx)
+		cur, err := tq.GetDeploymentByID(wctx, depID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if cur.Status != "QUEUED" && cur.Status != "STARTING" {
+			return nil
+		}
+		return tq.UpdateDeploymentStatus(wctx, store.UpdateDeploymentStatusParams{
+			ID: depID, Status: "SUPERSEDED", Detail: &detail, FinishedAt: &at,
+		})
+	})
+	if err != nil {
 		e.log().Error("could not record a superseded deployment", "deployment", depID, "error", err)
 		return false
 	}
 	return true
+}
+
+func (e *Engine) trySupersede(ctx context.Context, depID, detail string) bool {
+	return e.supersedeIfInFlight(ctx, depID, detail, time.Now().UTC())
 }
 
 // RetryRedeploys tries the held redeploys again, the one tried longest ago first, within the tick's
@@ -1024,7 +1116,7 @@ func (e *Engine) RetryRedeploys(ctx context.Context) {
 			return
 		}
 		// A newer version that is still being watched has replaced nothing yet: its verdict comes first.
-		e.settlePlace(job.tier.ID, job.appName)
+		e.settlePlace(ctx, job.tier.ID, job.appName)
 		if job.needsQueue || job.reqRow.ID == "" || job.replacesUnknown {
 			cur, err := q.GetDeploymentByID(ctx, job.depID)
 			if errors.Is(err, pgx.ErrNoRows) {

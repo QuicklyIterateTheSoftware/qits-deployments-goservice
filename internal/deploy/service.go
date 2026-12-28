@@ -207,8 +207,10 @@ type Engine struct {
 	// heldRedeploys are the redeploys whose spec could not be read yet, by deployment id.
 	heldRedeploys map[string]redeployJob
 	// pendingSettlements are terminal deployment status updates that failed against postgres and are
-	// retried at the start of RetryRedeploys until committed, keyed by deployment id.
-	pendingSettlements map[string]func(context.Context) bool
+	// retried before another operation on the same place and at the start of RetryRedeploys until
+	// committed, keyed by deployment id.
+	pendingSettlements   map[string]pendingSettlement
+	pendingSettlementSeq uint64
 
 	// owedRetirements are the rename retirements a failed step left, keyed by tier and
 	// predecessor; RetryRetirements finishes them on the observation's cadence.
@@ -243,7 +245,7 @@ func NewEngine(e *Engine) *Engine {
 	e.ended = make(chan *watch, maxWatched+1) // the watched ones and the one that starts, so that no sender waits
 	e.specRetries = map[string]*specRetry{}
 	e.heldRedeploys = map[string]redeployJob{}
-	e.pendingSettlements = map[string]func(context.Context) bool{}
+	e.pendingSettlements = map[string]pendingSettlement{}
 	e.tagless = map[string]bool{}
 	e.undecided = map[string]string{}
 	if e.ImageRepository == "" {
@@ -1391,8 +1393,27 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 				return true
 			}
 			wctx, written := outlivingStop(tctx)
+			activated := false
 			err := domain.InTx(wctx, e.Pool, func(tx pgx.Tx) error {
 				tq := store.New(tx)
+				cur, err := tq.GetDeploymentByID(wctx, depID)
+				if errors.Is(err, pgx.ErrNoRows) {
+					return nil
+				}
+				if err != nil {
+					return err
+				}
+				if cur.Status != "STARTING" {
+					return nil
+				}
+				if newer, err := newerSettledForPlace(wctx, tq, cur); err != nil {
+					return err
+				} else if newer != nil {
+					detail := supersededByDetail(*newer)
+					return tq.UpdateDeploymentStatus(wctx, store.UpdateDeploymentStatusParams{
+						ID: depID, Status: "SUPERSEDED", Detail: &detail, FinishedAt: &fin,
+					})
+				}
 				if !containerNameRecorded {
 					if err := tq.UpdateDeploymentContainerName(wctx, store.UpdateDeploymentContainerNameParams{
 						ID: depID, ContainerName: &serviceName,
@@ -1413,14 +1434,21 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 				}); err != nil {
 					return err
 				}
-				return tq.UpdateDeploymentStatus(wctx, store.UpdateDeploymentStatusParams{
+				if err := tq.UpdateDeploymentStatus(wctx, store.UpdateDeploymentStatusParams{
 					ID: depID, Status: "ACTIVE", Detail: strPtrOrNil(joinLines(keptDetail, endpointsReport)), FinishedAt: &fin,
-				})
+				}); err != nil {
+					return err
+				}
+				activated = true
+				return nil
 			})
 			written()
 			if err != nil {
 				e.log().Error("could not record a deployment as ACTIVE", "application", appName, "deployment", depID, "error", err)
 				return stopping(tctx) // if stopping, the next process adopts the row and announces it
+			}
+			if !activated {
+				return true
 			}
 			containerNameRecorded = true
 			tEvCtx := causedBy(tctx, row.CausationID)
@@ -1459,7 +1487,7 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 			return true
 		}
 		if !try(ctx) {
-			e.deferSettlement(depID, try)
+			e.deferSettlement(depID, tier.ID, appName, try)
 		}
 	}
 	if watching == nil {
