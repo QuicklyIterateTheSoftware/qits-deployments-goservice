@@ -37,6 +37,18 @@ func outlivingStop(ctx context.Context) (context.Context, func()) {
 	return out, func() { stop(); cancel() }
 }
 
+// settlingTime is the finished_at for a settlement that may be tried again, as postgres stores it. It is
+// taken once, before the first try, and so is the mark of that settlement: see settledAt.
+func settlingTime() time.Time { return time.Now().UTC().Truncate(time.Microsecond) }
+
+// settledAt reports whether the settlement that took at from settlingTime wrote this row. Postgres may
+// commit one and its answer be lost: the next try then finds the row settled, and what follows the
+// settlement, its event first of all, is still to be done (qits-5682). The status alone does not tell,
+// since an observation makes a row ACTIVE too, and announces it itself.
+func settledAt(cur store.PdDeployment, status string, at time.Time) bool {
+	return cur.Status == status && cur.FinishedAt != nil && cur.FinishedAt.Equal(at)
+}
+
 // failedDeployment is a row that did not go live, as it is recorded and announced.
 type failedDeployment struct {
 	row         store.PdDeployment
@@ -56,7 +68,7 @@ func (e *Engine) recordFailure(ctx context.Context, f failedDeployment) {
 			"application", f.row.ApplicationName, "deployment", f.row.ID, "seen", firstLineOf(f.event))
 		return
 	}
-	fin := time.Now().UTC()
+	fin := settlingTime()
 	try := func(tctx context.Context) bool {
 		if stopping(tctx) {
 			return true
@@ -64,6 +76,7 @@ func (e *Engine) recordFailure(ctx context.Context, f failedDeployment) {
 		wctx, done := outlivingStop(tctx)
 		updated := false
 		err := domain.InTx(wctx, e.Pool, func(tx pgx.Tx) error {
+			updated = false
 			tq := store.New(tx)
 			cur, err := tq.GetDeploymentByID(wctx, f.row.ID)
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -73,6 +86,7 @@ func (e *Engine) recordFailure(ctx context.Context, f failedDeployment) {
 				return err
 			}
 			if cur.Status != "QUEUED" && cur.Status != "STARTING" {
+				updated = settledAt(cur, f.status, fin)
 				return nil
 			}
 			if err := tq.UpdateDeploymentStatus(wctx, store.UpdateDeploymentStatusParams{
