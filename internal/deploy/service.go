@@ -1389,14 +1389,16 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 
 	// 6. Cutover to ACTIVE!
 	cutOver := func() {
-		fin := time.Now().UTC()
+		fin := settlingTime()
+		again := false
 		try := func(tctx context.Context) bool {
 			if stopping(tctx) {
 				return true
 			}
 			wctx, written := outlivingStop(tctx)
-			activated := false
+			activated, tooEarly := false, false
 			err := domain.InTx(wctx, e.Pool, func(tx pgx.Tx) error {
+				activated, tooEarly = false, false
 				tq := store.New(tx)
 				cur, err := tq.GetDeploymentByID(wctx, depID)
 				if errors.Is(err, pgx.ErrNoRows) {
@@ -1405,7 +1407,19 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 				if err != nil {
 					return err
 				}
-				if cur.Status != "STARTING" {
+				ours := settledAt(cur, "ACTIVE", fin)
+				if cur.Status != "STARTING" && !ours {
+					return nil
+				}
+				// What follows would take from a newer deployment that is under way what only that one
+				// declares, such as its idp client. Its verdict comes first.
+				if again {
+					if tooEarly, err = newerStartingForPlace(wctx, tq, cur); err != nil || tooEarly {
+						return err
+					}
+				}
+				if ours {
+					activated = true
 					return nil
 				}
 				if newer, err := newerSettledForPlace(wctx, tq, cur); err != nil {
@@ -1449,6 +1463,9 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 				e.log().Error("could not record a deployment as ACTIVE", "application", appName, "deployment", depID, "error", err)
 				return stopping(tctx) // if stopping, the next process adopts the row and announces it
 			}
+			if tooEarly {
+				return false
+			}
 			if !activated {
 				return true
 			}
@@ -1489,6 +1506,7 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 			return true
 		}
 		if !try(ctx) {
+			again = true
 			e.deferSettlement(depID, tier.ID, appName, try)
 		}
 	}

@@ -1165,6 +1165,16 @@ func newerSettledForPlace(ctx context.Context, q *store.Queries, cur store.PdDep
 	return nil, nil
 }
 
+// newerStartingForPlace reports whether a later deployment of the same place is under way.
+func newerStartingForPlace(ctx context.Context, q *store.Queries, cur store.PdDeployment) (bool, error) {
+	deps, err := q.ListDeploymentsForPlaceDesc(ctx, store.ListDeploymentsForPlaceDescParams{
+		ApplicationName: cur.ApplicationName, EnvironmentID: cur.EnvironmentID,
+	})
+	return slices.ContainsFunc(deps, func(d store.PdDeployment) bool {
+		return d.Status == "STARTING" && d.Seq != nil && cur.Seq != nil && *d.Seq > *cur.Seq
+	}), err
+}
+
 func supersededByDetail(newer store.PdDeployment) string {
 	if newer.Status == "ACTIVE" {
 		return "[superseded: the later deployment " + newer.ID + " (" + tagOfRow(newer) + ") is live]"

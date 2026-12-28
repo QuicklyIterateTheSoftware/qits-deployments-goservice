@@ -2,6 +2,7 @@ package deploy
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -63,7 +64,7 @@ func (o *Observer) ObserveOnce(ctx context.Context) {
 		if observed.Unanswered {
 			continue // docker's failure says nothing of the service: no strike, and none forgotten
 		}
-		at := time.Now().UTC()
+		at := settlingTime()
 
 		switch r.Status {
 		case "FAILED", "GONE", "SCALED_TO_ZERO":
@@ -90,10 +91,15 @@ func (o *Observer) ObserveOnce(ctx context.Context) {
 				}
 				flipped := false
 				err := domain.InTx(ctx, o.Engine.Pool, func(tx pgx.Tx) error {
+					flipped = false
 					tq := store.New(tx)
 					cur, err := tq.GetDeploymentByID(ctx, r.ID)
 					if err != nil {
 						return err
+					}
+					if settledAt(cur, "ACTIVE", at) {
+						flipped = true
+						return nil
 					}
 					if cur.Status != "FAILED" && cur.Status != "GONE" && cur.Status != "SCALED_TO_ZERO" {
 						return nil
@@ -120,13 +126,29 @@ func (o *Observer) ObserveOnce(ctx context.Context) {
 				if err == nil {
 					recovered[domain.ApplicationKeyOf(r.EnvironmentID, r.ApplicationName)] = true
 				}
-				if err == nil && flipped && announce {
-					o.Engine.AnnounceAdopted(ctx, r, access, at)
-				}
-				if err == nil && flipped && r.EnvironmentID != nil {
-					if tier, err := q.GetEnvironmentByID(ctx, *r.EnvironmentID); err == nil {
-						o.Engine.deleteRetiredSettings(ctx, r.ID, r.ApplicationName, tier, nil)
+				follow := func(ctx context.Context) {
+					if announce {
+						o.Engine.AnnounceAdopted(ctx, r, access, at)
 					}
+					if r.EnvironmentID != nil {
+						if tier, err := q.GetEnvironmentByID(ctx, *r.EnvironmentID); err == nil {
+							o.Engine.deleteRetiredSettings(ctx, r.ID, r.ApplicationName, tier, nil)
+						}
+					}
+				}
+				if err == nil && flipped {
+					follow(ctx)
+				}
+				if err != nil && flipped {
+					// Postgres may have it although it did not say so, and then no later pass announces it.
+					// If it has not, the next pass observes the row again.
+					o.Engine.deferSettlement(r.ID, deref(r.EnvironmentID), r.ApplicationName, func(ctx context.Context) bool {
+						cur, err := q.GetDeploymentByID(ctx, r.ID)
+						if err == nil && settledAt(cur, "ACTIVE", at) {
+							follow(ctx)
+						}
+						return err == nil || errors.Is(err, pgx.ErrNoRows)
+					})
 				}
 			}
 
