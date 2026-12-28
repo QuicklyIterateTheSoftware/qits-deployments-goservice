@@ -92,7 +92,7 @@ func TestAFileThatSaysNothingClosesNothing(t *testing.T) {
 	h.ships("one", "1.0.4", "proj-1", opens, joinPath)
 	h.wantHas("one /join, one 27812/udp")
 
-	if _, err := h.e.Retire(h.ctx, h.env.ID+":one", "somebody"); err != nil {
+	if _, err := h.e.Retire(h.ctx, h.env.ID+":one", nil, "somebody"); err != nil {
 		t.Fatal(err)
 	}
 	h.drain()

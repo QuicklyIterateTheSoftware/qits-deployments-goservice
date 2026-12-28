@@ -162,7 +162,7 @@ func TestANameOutlivesFailureAndStopAndEndsWithItsApplication(t *testing.T) {
 			heard = h.names("qits")
 		}
 	}
-	if _, err := h.e.Retire(h.ctx, h.appID("qits-x"), "a"); err != nil {
+	if _, err := h.e.Retire(h.ctx, h.appID("qits-x"), nil, "a"); err != nil {
 		t.Fatal(err)
 	}
 	h.drain()

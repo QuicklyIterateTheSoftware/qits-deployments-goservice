@@ -583,6 +583,14 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 	case "an application running in an environment":
 		envID := seedEnv("dev", true)
 		seedActiveApp(envID, "dev", "contract-app", "contract-repo-id", "contract-app", "2026.1.1")
+		// A retirement says when it is deleted.
+		if _, err := q.InsertResource(ctx, store.InsertResourceParams{
+			ID: ids.New().String(), ApplicationName: "contract-app", EnvironmentName: str("dev"), ResourceName: "db",
+			ResourceType: "postgresql", DatabaseName: str("contract_app"), RoleName: str("contract_app"),
+			Password: "pw", CreatedAt: now, Server: "private",
+		}); err != nil {
+			t.Fatal(err)
+		}
 		// It is running, so swarm lists its service: a retirement reads the access off its labels.
 		b.runner.labelled = []domain.LabelledService{
 			{
@@ -984,10 +992,10 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 
 	case "a public claim table with one claim":
 		envID := seedEnv("dev", true)
-		seedActiveApp(envID, "dev", "qits-onboarding-service", "repo-onb", "qits-onboarding-service", "2026.1.1")
+		seedActiveApp(envID, "dev", "nodes-control", "repo-nodes", "nodes-control", "2026.1.1")
 		_ = q.UpsertPublicDeclaration(ctx, store.UpsertPublicDeclarationParams{
-			ID: "qits-onboarding-service@2026.1.1", ApplicationName: "qits-onboarding-service", Version: "2026.1.1",
-			Claims: []byte(`["/onboarding/api/redeem"]`), ReadAt: now,
+			ID: "nodes-control@2026.1.1", ApplicationName: "nodes-control", Version: "2026.1.1",
+			Claims: []byte(`["/join/sh"]`), ReadAt: now,
 		})
 		return map[string]string{}, false
 	}

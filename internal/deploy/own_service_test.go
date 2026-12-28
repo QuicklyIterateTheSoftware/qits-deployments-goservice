@@ -29,7 +29,7 @@ func TestALeverThatStopsTheDeployerIsRefusedWithItsReason(t *testing.T) {
 			return err
 		},
 		"restart": func(h *harness, app string) error { _, err := h.e.Restart(h.ctx, h.appID(app), "a"); return err },
-		"retire":  func(h *harness, app string) error { _, err := h.e.Retire(h.ctx, h.appID(app), "a"); return err },
+		"retire":  func(h *harness, app string) error { _, err := h.e.Retire(h.ctx, h.appID(app), nil, "a"); return err },
 	}
 	for _, c := range []struct {
 		name, app, self, started string

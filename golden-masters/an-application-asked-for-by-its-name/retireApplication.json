@@ -3,5 +3,13 @@
   "environmentName": "contract-00000001",
   "serviceName": "contract-00000001-contract-app-00000001",
   "deploymentId": "00000000-0000-4000-8000-000000000002",
-  "previousStatus": "ACTIVE"
+  "previousStatus": "ACTIVE",
+  "databases": [
+    {
+      "name": "contract_app_00000001",
+      "dropAfter": "2026-01-01T00:00:00Z",
+      "keptBecause": null
+    }
+  ],
+  "databaseNotice": "The database contract_app_00000001 is deleted for good after 2026-01-01T00:00:00Z, with its role.\nTo keep it: qits deployments retire --application contract-app-00000001 --environment contract-00000001 --keep-database"
 }

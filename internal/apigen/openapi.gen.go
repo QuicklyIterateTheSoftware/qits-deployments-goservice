@@ -1175,13 +1175,34 @@ type ResolverDriftDto struct {
 	Services             []DriftedService `json:"services"`
 }
 
+// RetireRequest is the document's schema.
+type RetireRequest struct {
+	// Holds the application's databases: they are not deleted until somebody ends the hold with
+	// --no-keep-database, or a later deployment of the application is ACTIVE. Without it they are
+	// deleted for good 7 days later.
+	KeepDatabase *bool `json:"keepDatabase,omitempty"`
+}
+
+// RetiredDatabase is the document's schema.
+type RetiredDatabase struct {
+	Name string `json:"name"`
+	// The hourly sweep after this time deletes the database for good, with its role. Null when it
+	// is kept
+	DropAfter *time.Time `json:"dropAfter"`
+	// Why the database is kept. Null when it is deleted
+	KeptBecause *string `json:"keptBecause"`
+}
+
 // RetireResponse is the document's schema.
 type RetireResponse struct {
-	ApplicationName string  `json:"applicationName"`
-	EnvironmentName *string `json:"environmentName"`
-	ServiceName     string  `json:"serviceName"`
-	DeploymentID    string  `json:"deploymentId"`
-	PreviousStatus  string  `json:"previousStatus"`
+	ApplicationName string            `json:"applicationName"`
+	EnvironmentName *string           `json:"environmentName"`
+	ServiceName     string            `json:"serviceName"`
+	DeploymentID    string            `json:"deploymentId"`
+	PreviousStatus  string            `json:"previousStatus"`
+	Databases       []RetiredDatabase `json:"databases"`
+	// The same for a person: what becomes of each database, and how to change it
+	DatabaseNotice string `json:"databaseNotice"`
 }
 
 // RetirementResponse is the document's schema.
@@ -1615,6 +1636,14 @@ func (c RetireApplicationCall) HasEnvironment() bool {
 	return c.isRetireApplicationCall.Given("query", "environment")
 }
 
+// Body is the call's body, of at most limit bytes.
+func (c RetireApplicationCall) Body(limit int64) (*RetireRequest, error) {
+	return apicall.OptionalBody[RetireRequest](c.isRetireApplicationCall, limit)
+}
+
+// ContentType is the header of that name.
+func (c RetireApplicationCall) ContentType() string { return c.isRetireApplicationCall.ContentType() }
+
 // RetireApplicationAnswer is an answer of retireApplication. Only the functions below make one.
 type RetireApplicationAnswer struct{ isRetireApplicationAnswer apicall.Answer }
 
@@ -1642,7 +1671,7 @@ func RetireApplication404(body Message) RetireApplicationAnswer {
 }
 
 // RetireApplication409 answers 409. The deploy worker still has work for it, or it is this
-// deployer's own service
+// deployer's own service, or keepDatabase came while its database was being deleted
 func RetireApplication409(body Message) RetireApplicationAnswer {
 	return RetireApplicationAnswer{apicall.JSON(409, body)}
 }
@@ -2161,7 +2190,8 @@ func ApproveDeploymentRequest404(body Message) ApproveDeploymentRequestAnswer {
 
 // ApproveDeploymentRequest409 answers 409. The request is not held, its gate already settled,
 // its version is no longer the application's newest release (approving it would be a
-// rollback), or the settings of the release cannot be found any more. It stays held
+// rollback), or the settings of the release cannot be found any more, or the 7-day drop of
+// the retired application's database is running. It stays held
 func ApproveDeploymentRequest409(body Message) ApproveDeploymentRequestAnswer {
 	return ApproveDeploymentRequestAnswer{apicall.JSON(409, body)}
 }
@@ -3475,7 +3505,7 @@ type PdApplicationControllerEndpoints interface {
 	RestartApplication(ctx context.Context, call RestartApplicationCall) (RestartApplicationAnswer, error)
 	// RetireApplication answers POST /deployments/api/applications/{applicationId}/retire.
 	// Retire an application with no successor — service, routes, catalogue row, settings and
-	// idp client removed, databases kept
+	// idp client removed, databases dropped 7 days later unless kept
 	RetireApplication(ctx context.Context, call RetireApplicationCall) (RetireApplicationAnswer, error)
 	// RollbackApplication answers POST /deployments/api/applications/{applicationId}/rollback.
 	// Roll one application in one tier back to an earlier version that served there — no build,

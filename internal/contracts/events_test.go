@@ -279,7 +279,7 @@ func (d *deployer) releaseAndRetire(ctx context.Context, application string, dep
 		return err
 	}
 	d.events.Take()
-	if _, err := d.engine.Retire(ctx, d.envID+":"+application, "a-person"); err != nil {
+	if _, err := d.engine.Retire(ctx, d.envID+":"+application, nil, "a-person"); err != nil {
 		return err
 	}
 	return d.published(ctx, "DeploymentActive")
