@@ -201,6 +201,300 @@ func TestReplaceLeadingStamp(t *testing.T) {
 	}
 }
 
+func TestRunnableRow(t *testing.T) {
+	row := func(id, status, container string) store.PdDeployment {
+		return store.PdDeployment{ID: id, Status: status, ContainerName: strPtrOrNil(container)}
+	}
+	cases := []struct {
+		name   string
+		deps   []store.PdDeployment
+		wantID string
+		wantOK bool
+	}{
+		{
+			name:   "active under rolled back",
+			deps:   []store.PdDeployment{row("2", "ROLLED_BACK", "c"), row("1", "ACTIVE", "c")},
+			wantID: "1", wantOK: true,
+		},
+		{
+			name:   "active under failed with container",
+			deps:   []store.PdDeployment{row("2", "FAILED", "c"), row("1", "ACTIVE", "c")},
+			wantID: "1", wantOK: true,
+		},
+		{
+			name:   "scaled to zero under rolled back",
+			deps:   []store.PdDeployment{row("2", "ROLLED_BACK", "c"), row("1", "SCALED_TO_ZERO", "c")},
+			wantID: "1", wantOK: true,
+		},
+		{
+			name:   "scaled to zero under failed with container",
+			deps:   []store.PdDeployment{row("2", "FAILED", "c"), row("1", "SCALED_TO_ZERO", "c")},
+			wantID: "1", wantOK: true,
+		},
+		{
+			name:   "decommissioned replaces older scaled to zero",
+			deps:   []store.PdDeployment{row("2", "DECOMMISSIONED", "c"), row("1", "SCALED_TO_ZERO", "c")},
+			wantID: "2", wantOK: true,
+		},
+		{
+			name:   "gone under rolled back",
+			deps:   []store.PdDeployment{row("2", "ROLLED_BACK", "c"), row("1", "GONE", "c")},
+			wantID: "1", wantOK: true,
+		},
+		{
+			name:   "gone under refused and rolled back",
+			deps:   []store.PdDeployment{row("3", "FAILED", ""), row("2", "ROLLED_BACK", "c"), row("1", "GONE", "c")},
+			wantID: "1", wantOK: true,
+		},
+		{
+			name:   "failed with container replaces older gone",
+			deps:   []store.PdDeployment{row("2", "FAILED", "c"), row("1", "GONE", "c")},
+			wantID: "2", wantOK: true,
+		},
+		{
+			name:   "first deployment failed with container",
+			deps:   []store.PdDeployment{row("1", "FAILED", "c")},
+			wantID: "1", wantOK: true,
+		},
+		{
+			name:   "first deployment starting with container",
+			deps:   []store.PdDeployment{row("1", "STARTING", "c")},
+			wantID: "1", wantOK: true,
+		},
+		{
+			name:   "none with container",
+			deps:   []store.PdDeployment{row("1", "FAILED", "")},
+			wantID: "", wantOK: false,
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got, ok := runnableRow(c.deps)
+			if ok != c.wantOK || got.ID != c.wantID {
+				t.Fatalf("runnableRow = (%q, %v), want (%q, %v)", got.ID, ok, c.wantID, c.wantOK)
+			}
+		})
+	}
+}
+
+func TestScaleToZeroAndBackAfterRolledBackOrFailedKeepsServingVersionActive(t *testing.T) {
+	for _, topStatus := range []string{"ROLLED_BACK", "FAILED"} {
+		for _, clearTasks := range []bool{true, false} {
+			name := topStatus + "/fake-docker-default"
+			if clearTasks {
+				name = topStatus + "/cleared-tasks"
+			}
+			t.Run(name, func(t *testing.T) {
+				h := newHarness(t)
+				serving := h.seedDeployment(depSeed{app: "qits-x", status: "ACTIVE", version: "1.0.0", container: "dev-qits-x", detail: "[serving 1.0.0]"})
+				top := h.seedDeployment(depSeed{app: "qits-x", status: topStatus, version: "2.0.0", container: "dev-qits-x", detail: "[2.0.0 failed]"})
+				h.docker.Put("dev-qits-x", &fakeSvc{
+					Image: "registry.qits.wohlben.eu/qits/qits-x:1.0.0", DeploymentID: serving.ID, Tasks: "Running", Replicas: 1,
+				})
+
+				res0, err := h.e.Scale(h.ctx, h.appID("qits-x"), ip(0), "alice")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if res0.DeploymentID != serving.ID {
+					t.Fatalf("scale 0 targeted %s, want %s", res0.DeploymentID, serving.ID)
+				}
+				h.drain()
+				if got := h.deployment(serving.ID); got.Status != "SCALED_TO_ZERO" || !strings.HasPrefix(deref(got.Detail), "[scaled to 0 by alice at ") {
+					t.Fatalf("serving after scale 0: %+v", got)
+				}
+				if got := h.deployment(top.ID); got.Status != topStatus || deref(got.Detail) != "[2.0.0 failed]" {
+					t.Fatalf("top row mutated by scale 0: %+v", got)
+				}
+
+				if clearTasks {
+					h.docker.Service("dev-qits-x").Tasks = ""
+					h.e.Observer.ObserveOnce(h.ctx)
+					if got := h.deployment(serving.ID); got.Status != "SCALED_TO_ZERO" {
+						t.Fatalf("serving while stopped: %s", got.Status)
+					}
+					if got := h.deployment(top.ID); got.Status != topStatus {
+						t.Fatalf("top while stopped: %s", got.Status)
+					}
+				}
+
+				res1, err := h.e.Scale(h.ctx, h.appID("qits-x"), ip(1), "bob")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if res1.DeploymentID != serving.ID {
+					t.Fatalf("scale 1 targeted %s, want %s", res1.DeploymentID, serving.ID)
+				}
+				h.drain()
+				if got := h.deployment(serving.ID); got.Status != "SCALED_TO_ZERO" || !strings.HasPrefix(deref(got.Detail), "[scaled to 1 by bob at ") {
+					t.Fatalf("serving after scale 1: %+v", got)
+				}
+				if got := h.deployment(top.ID); got.Status != topStatus || deref(got.Detail) != "[2.0.0 failed]" {
+					t.Fatalf("top row mutated by scale 1: %+v", got)
+				}
+
+				if clearTasks {
+					h.docker.Service("dev-qits-x").Tasks = "Running"
+				}
+				h.e.Observer.ObserveOnce(h.ctx)
+				if got := h.deployment(serving.ID); got.Status != "ACTIVE" {
+					t.Fatalf("serving after observe: %+v", got)
+				}
+				if got := h.deployment(top.ID); got.Status != topStatus || deref(got.Detail) != "[2.0.0 failed]" {
+					t.Fatalf("top after observe: %+v", got)
+				}
+				activeEv := h.events.named("DeploymentActive")
+				if len(activeEv) != 1 || activeEv[0].Payload["version"] != "1.0.0" {
+					t.Fatalf("events: %+v", activeEv)
+				}
+			})
+		}
+	}
+}
+
+func TestRestartAfterRolledBackOrFailedStampsServingRowAndLeavesFailedUntouched(t *testing.T) {
+	for _, topStatus := range []string{"ROLLED_BACK", "FAILED"} {
+		t.Run(topStatus, func(t *testing.T) {
+			h := newHarness(t)
+			serving := h.seedDeployment(depSeed{app: "qits-x", status: "ACTIVE", version: "1.0.0", container: "dev-qits-x", detail: "[serving 1.0.0]"})
+			top := h.seedDeployment(depSeed{app: "qits-x", status: topStatus, version: "2.0.0", container: "dev-qits-x", detail: "[2.0.0 failed]"})
+			h.docker.Put("dev-qits-x", &fakeSvc{Image: "x/qits-x:1.0.0", DeploymentID: serving.ID, Tasks: "Running", Replicas: 1})
+
+			res, err := h.e.Restart(h.ctx, h.appID("qits-x"), "alice")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.DeploymentID != serving.ID {
+				t.Fatalf("restart targeted %s, want %s", res.DeploymentID, serving.ID)
+			}
+			h.drain()
+			if got := h.deployment(serving.ID); got.Status != "ACTIVE" || !strings.HasPrefix(deref(got.Detail), "[restarted by alice at ") {
+				t.Fatalf("serving after restart: %+v", got)
+			}
+			if got := h.deployment(top.ID); got.Status != topStatus || deref(got.Detail) != "[2.0.0 failed]" {
+				t.Fatalf("top row mutated by restart: %+v", got)
+			}
+		})
+	}
+}
+
+func TestScaleAndRestartOnFirstFailedDeploymentWithContainerTargetThatRow(t *testing.T) {
+	h := newHarness(t)
+	first := h.seedDeployment(depSeed{app: "qits-x", status: "FAILED", version: "1.0.0", container: "dev-qits-x", detail: "[boot failed]"})
+	h.docker.Put("dev-qits-x", &fakeSvc{Image: "x/qits-x:1.0.0", DeploymentID: first.ID, Tasks: "Failed", Replicas: 1})
+
+	res, err := h.e.Restart(h.ctx, h.appID("qits-x"), "alice")
+	if err != nil || res.DeploymentID != first.ID {
+		t.Fatalf("restart: %v %+v", err, res)
+	}
+	h.drain()
+	if got := h.deployment(first.ID); got.Status != "FAILED" || !strings.HasPrefix(deref(got.Detail), "[restarted by alice at ") {
+		t.Fatalf("after restart: %+v", got)
+	}
+
+	res, err = h.e.Scale(h.ctx, h.appID("qits-x"), ip(0), "bob")
+	if err != nil || res.DeploymentID != first.ID {
+		t.Fatalf("scale 0: %v %+v", err, res)
+	}
+	h.drain()
+	if got := h.deployment(first.ID); got.Status != "SCALED_TO_ZERO" || !strings.HasPrefix(deref(got.Detail), "[scaled to 0 by bob at ") {
+		t.Fatalf("after scale 0: %+v", got)
+	}
+}
+
+func TestScaleAndRestartOnGoneUnderRolledBackTargetGoneRow(t *testing.T) {
+	h := newHarness(t)
+	gone := h.seedDeployment(depSeed{app: "qits-x", status: "GONE", version: "1.0.0", container: "dev-qits-x", detail: "[gone]"})
+	rb := h.seedDeployment(depSeed{app: "qits-x", status: "ROLLED_BACK", version: "2.0.0", container: "dev-qits-x", detail: "[rolled back]"})
+	h.docker.Put("dev-qits-x", &fakeSvc{Image: "x/qits-x:1.0.0", DeploymentID: gone.ID, Tasks: "", Replicas: 1})
+
+	res, err := h.e.Restart(h.ctx, h.appID("qits-x"), "alice")
+	if err != nil || res.DeploymentID != gone.ID {
+		t.Fatalf("restart: %v %+v", err, res)
+	}
+	h.drain()
+	if got := h.deployment(gone.ID); got.Status != "GONE" || !strings.HasPrefix(deref(got.Detail), "[restarted by alice at ") {
+		t.Fatalf("gone after restart: %+v", got)
+	}
+	if got := h.deployment(rb.ID); got.Status != "ROLLED_BACK" || deref(got.Detail) != "[rolled back]" {
+		t.Fatalf("rb after restart: %+v", got)
+	}
+
+	res, err = h.e.Scale(h.ctx, h.appID("qits-x"), ip(0), "bob")
+	if err != nil || res.DeploymentID != gone.ID {
+		t.Fatalf("scale 0: %v %+v", err, res)
+	}
+	h.drain()
+	if got := h.deployment(gone.ID); got.Status != "SCALED_TO_ZERO" || !strings.HasPrefix(deref(got.Detail), "[scaled to 0 by bob at ") {
+		t.Fatalf("gone after scale 0: %+v", got)
+	}
+	if got := h.deployment(rb.ID); got.Status != "ROLLED_BACK" || deref(got.Detail) != "[rolled back]" {
+		t.Fatalf("rb after scale 0: %+v", got)
+	}
+}
+
+func TestScaleAndRestartWhileWatchedDeploymentSettlesUpdateTheWinningRow(t *testing.T) {
+	for _, op := range []string{"scale", "restart"} {
+		for _, verdict := range []string{"completed", "rollback_completed"} {
+			t.Run(op+"/"+verdict, func(t *testing.T) {
+				h := newHarness(t)
+				h.running("", "qits-x")
+				oldRow := h.deployments("qits-x")[0]
+				h.sends("qits-x", "2.0.0", plain)
+				h.begins("qits-x", 1)
+				newRow := h.deployments("qits-x")[0]
+				if newRow.Status != "STARTING" || oldRow.Status != "ACTIVE" {
+					t.Fatalf("expected watched 2.0.0 STARTING over 1.0.0 ACTIVE, got %+v / %+v", newRow.Status, oldRow.Status)
+				}
+
+				var err error
+				if op == "scale" {
+					_, err = h.e.Scale(h.ctx, h.appID("qits-x"), ip(0), "alice")
+				} else {
+					_, err = h.e.Restart(h.ctx, h.appID("qits-x"), "alice")
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				h.docker.End("dev-qits-x", verdict, "verdict detail")
+
+				if verdict == "completed" {
+					if op == "scale" {
+						waitFor(t, func() bool { return h.deployment(newRow.ID).Status == "SCALED_TO_ZERO" })
+						if got := h.deployment(newRow.ID); !strings.HasPrefix(deref(got.Detail), "[scaled to 0 by alice at ") {
+							t.Fatalf("new row detail: %q", deref(got.Detail))
+						}
+					} else {
+						waitFor(t, func() bool { return strings.HasPrefix(deref(h.deployment(newRow.ID).Detail), "[restarted by alice at ") })
+						if got := h.deployment(newRow.ID); got.Status != "ACTIVE" {
+							t.Fatalf("new row status: %s", got.Status)
+						}
+					}
+					if got := h.deployment(oldRow.ID); got.Status != "DECOMMISSIONED" || strings.Contains(deref(got.Detail), "[scaled to ") || strings.Contains(deref(got.Detail), "[restarted by ") {
+						t.Fatalf("old row should be DECOMMISSIONED and unstamped: %+v", got)
+					}
+				} else {
+					if op == "scale" {
+						waitFor(t, func() bool { return h.deployment(oldRow.ID).Status == "SCALED_TO_ZERO" })
+						if got := h.deployment(oldRow.ID); !strings.HasPrefix(deref(got.Detail), "[scaled to 0 by alice at ") {
+							t.Fatalf("old row detail: %q", deref(got.Detail))
+						}
+					} else {
+						waitFor(t, func() bool { return strings.HasPrefix(deref(h.deployment(oldRow.ID).Detail), "[restarted by alice at ") })
+						if got := h.deployment(oldRow.ID); got.Status != "ACTIVE" {
+							t.Fatalf("old row status: %s", got.Status)
+						}
+					}
+					if got := h.deployment(newRow.ID); got.Status != "ROLLED_BACK" || strings.Contains(deref(got.Detail), "[scaled to ") || strings.Contains(deref(got.Detail), "[restarted by ") {
+						t.Fatalf("rolled-back row should be unstamped: %+v", got)
+					}
+				}
+			})
+		}
+	}
+}
+
 // ---------------------------------------------------------------- start / redeploy / rollback refusals
 
 // actionRefusals covers resolveActiveForAction and the self/platform guards each lever shares.

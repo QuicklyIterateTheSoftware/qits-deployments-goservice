@@ -254,7 +254,68 @@ func TestLatestObservableKeepsTheNewestOfEachPlace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sameIDs(t, "latest per place", depIDs(latest), []string{"a-new", "b-env", "b-null", "c-failed", "c-active", "d-gone", "f-retired"})
+	sameIDs(t, "latest per place", depIDs(latest), []string{"a-new", "b-env", "b-null", "c-failed", "c-gone", "c-active", "d-gone", "f-retired"})
+}
+
+func TestLatestObservableIncludesUnreplacedStoppedOrGoneUnderFailedOrRolledBack(t *testing.T) {
+	ctx := context.Background()
+	q, _ := setup(t)
+	withContainer := func(id, app string, env *string, status string) {
+		t.Helper()
+		seedDeployment(t, q, id, app, env, status)
+		if err := q.UpdateDeploymentContainerName(ctx, UpdateDeploymentContainerNameParams{ID: id, ContainerName: ptr("svc-" + app)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Stopped or gone rows beneath newer ROLLED_BACK or FAILED rows with a container are returned.
+	withContainer("g-stopped", "g", ptr("e"), "SCALED_TO_ZERO")
+	withContainer("g-rb", "g", ptr("e"), "ROLLED_BACK")
+
+	withContainer("h-stopped", "h", ptr("e"), "SCALED_TO_ZERO")
+	withContainer("h-failed", "h", ptr("e"), "FAILED")
+
+	withContainer("i-gone", "i", ptr("e"), "GONE")
+	withContainer("i-rb", "i", ptr("e"), "ROLLED_BACK")
+
+	withContainer("j-gone", "j", ptr("e"), "GONE")
+	withContainer("j-failed", "j", ptr("e"), "FAILED")
+
+	// Platform (null environment_id) place behaves the same way.
+	withContainer("p-stopped", "p", nil, "SCALED_TO_ZERO")
+	withContainer("p-rb", "p", nil, "ROLLED_BACK")
+
+	// A newer DECOMMISSIONED (with or without a container) or ACTIVE row hides older SCALED_TO_ZERO/GONE rows.
+	withContainer("k-stopped", "k", ptr("e"), "SCALED_TO_ZERO")
+	withContainer("k-decomm", "k", ptr("e"), "DECOMMISSIONED")
+	withContainer("k-failed", "k", ptr("e"), "FAILED")
+
+	withContainer("l-stopped", "l", ptr("e"), "SCALED_TO_ZERO")
+	seedDeployment(t, q, "l-retired", "l", ptr("e"), "DECOMMISSIONED")
+
+	withContainer("m-stopped", "m", ptr("e"), "SCALED_TO_ZERO")
+	withContainer("m-active", "m", ptr("e"), "ACTIVE")
+	withContainer("m-rb", "m", ptr("e"), "ROLLED_BACK")
+
+	withContainer("n-gone", "n", ptr("e"), "GONE")
+	withContainer("n-active", "n", ptr("e"), "ACTIVE")
+	withContainer("n-failed", "n", ptr("e"), "FAILED")
+
+	latest, err := q.ListLatestObservableDeployments(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sameIDs(t, "unreplaced stopped/gone under failed/rolled-back", depIDs(latest), []string{
+		"g-rb", "g-stopped",
+		"h-failed", "h-stopped",
+		"i-rb", "i-gone",
+		"j-failed", "j-gone",
+		"k-failed",
+		"l-retired",
+		"m-rb", "m-active",
+		"n-failed", "n-active",
+		"p-rb", "p-stopped",
+	})
 }
 
 func seedRequest(t *testing.T, q *Queries, p InsertDeploymentRequestParams) PdDeploymentRequest {

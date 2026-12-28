@@ -118,7 +118,7 @@ func (e *Engine) Scale(ctx context.Context, applicationID string, replicas *int,
 			}
 		}
 		at := time.Now().UTC()
-		cur, gErr := store.New(e.Pool).GetDeploymentByID(wctx, depID)
+		cur, gErr := e.requireRunnable(wctx, applicationID, appName, envID)
 		if gErr != nil {
 			return
 		}
@@ -130,13 +130,13 @@ func (e *Engine) Scale(ctx context.Context, applicationID string, replicas *int,
 				st = "SCALED_TO_ZERO"
 			}
 			_ = store.New(e.Pool).UpdateDeploymentStatus(wctx, store.UpdateDeploymentStatusParams{
-				ID: depID, Status: st, Detail: &detail, FinishedAt: cur.FinishedAt,
+				ID: cur.ID, Status: st, Detail: &detail, FinishedAt: cur.FinishedAt,
 			})
 		} else {
 			stamp := fmt.Sprintf("[scaled to %d by %s at %s: the observation settles this row when the tasks are healthy]", n, actor, at.Format(time.RFC3339))
 			detail := replaceLeadingStamp(deref(cur.Detail), stamp)
 			_ = store.New(e.Pool).UpdateDeploymentDetailOnly(wctx, store.UpdateDeploymentDetailOnlyParams{
-				ID: depID, Detail: &detail,
+				ID: cur.ID, Detail: &detail,
 			})
 		}
 	})
@@ -177,11 +177,11 @@ func (e *Engine) Restart(ctx context.Context, applicationID, actor string) (Oper
 			}
 		}
 		at := time.Now().UTC()
-		if cur, gErr := store.New(e.Pool).GetDeploymentByID(wctx, depID); gErr == nil {
+		if cur, gErr := e.requireRunnable(wctx, applicationID, appName, envID); gErr == nil {
 			stamp := fmt.Sprintf("[restarted by %s at %s: the tasks of %s were replaced, and this deployment is unchanged]", actor, at.Format(time.RFC3339), svcName)
 			detail := replaceLeadingStamp(deref(cur.Detail), stamp)
 			_ = store.New(e.Pool).UpdateDeploymentDetailOnly(wctx, store.UpdateDeploymentDetailOnlyParams{
-				ID: depID, Detail: &detail,
+				ID: cur.ID, Detail: &detail,
 			})
 		}
 	})
@@ -813,8 +813,8 @@ func (e *Engine) refuseIfInUse(ctx context.Context, applicationID, appName strin
 	return nil
 }
 
-// requireRunnable is the place's newest deployment that has a service. A deployment refused before it
-// reached the orchestrator, such as a redeploy whose file could not be read, changed nothing of it.
+// requireRunnable is the deployment that owns the place's service. A failed, rolled-back, or
+// refused deployment on top of a serving one does not take ownership from it.
 func (e *Engine) requireRunnable(ctx context.Context, applicationID, appName string, envID *string) (store.PdDeployment, error) {
 	deps, err := store.New(e.Pool).ListDeploymentsForPlaceDesc(ctx, store.ListDeploymentsForPlaceDescParams{
 		ApplicationName: appName, EnvironmentID: envID,
@@ -825,12 +825,45 @@ func (e *Engine) requireRunnable(ctx context.Context, applicationID, appName str
 	if len(deps) == 0 {
 		return store.PdDeployment{}, domain.NotFound(fmt.Sprintf("nothing has ever been deployed for %s, so there is nothing to run", applicationID))
 	}
-	for _, d := range deps {
-		if strings.TrimSpace(deref(d.ContainerName)) != "" {
-			return d, nil
-		}
+	if d, ok := runnableRow(deps); ok {
+		return d, nil
 	}
 	return store.PdDeployment{}, domain.Conflict(fmt.Sprintf("%s never reached the orchestrator, so no service carries this application yet", applicationID))
+}
+
+func hasContainer(d store.PdDeployment) bool {
+	return strings.TrimSpace(deref(d.ContainerName)) != ""
+}
+
+// runnableRow picks the deployment that owns the place's service from its rows, newest first,
+// considering only rows with a non-empty container_name:
+//  1. the newest row deployedRows considers deployed (ACTIVE, or an unreplaced SCALED_TO_ZERO);
+//  2. an unreplaced GONE row beneath ROLLED_BACK rows (Swarm rolled those back to the predecessor);
+//  3. otherwise the newest row with a container (e.g. a first FAILED or STARTING deployment).
+func runnableRow(deps []store.PdDeployment) (store.PdDeployment, bool) {
+	deployed := deployedRows(deps)
+	for _, d := range deps {
+		if deployed[d.ID] && hasContainer(d) {
+			return d, true
+		}
+	}
+	for _, d := range deps {
+		if d.Status == "GONE" && hasContainer(d) {
+			return d, true
+		}
+		if d.Status == "ROLLED_BACK" {
+			continue
+		}
+		if d.Status == "DECOMMISSIONED" || hasContainer(d) {
+			break
+		}
+	}
+	for _, d := range deps {
+		if hasContainer(d) {
+			return d, true
+		}
+	}
+	return store.PdDeployment{}, false
 }
 
 // deployedRows are the ids of the rows that say the place is still deployed, of its rows newest

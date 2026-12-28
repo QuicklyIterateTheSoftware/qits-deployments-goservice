@@ -28,8 +28,9 @@ type Observer struct {
 	strikes map[string]int
 }
 
-// ObserveOnce executes one observation pass across each place's newest deployment row and its newest
-// ACTIVE one: after a failed update or a restore the serving version is the older row. A row that
+// ObserveOnce executes one observation pass across each place's newest deployment row, its newest
+// ACTIVE one, and any unreplaced SCALED_TO_ZERO or GONE row beneath newer failed or rolled-back
+// attempts: after a failed update or a restore the serving version is the older row. A row that
 // never got a container, such as a refused redeploy's, does not hide the one below it.
 func (o *Observer) ObserveOnce(ctx context.Context) {
 	if o.Engine == nil || o.Engine.Driver == nil {
@@ -42,10 +43,10 @@ func (o *Observer) ObserveOnce(ctx context.Context) {
 	}
 
 	seen := map[string]bool{}
-	recovered := map[string]bool{} // places whose newest row was recovered in this pass
+	recovered := map[string]bool{} // places whose row was recovered in this pass
 	for _, r := range rows {
 		if recovered[domain.ApplicationKeyOf(r.EnvironmentID, r.ApplicationName)] {
-			continue // the recovery decommissioned this older ACTIVE row
+			continue // the recovery settled this place already
 		}
 		if r.ContainerName == nil || strings.TrimSpace(*r.ContainerName) == "" {
 			continue
@@ -69,7 +70,7 @@ func (o *Observer) ObserveOnce(ctx context.Context) {
 		switch r.Status {
 		case "FAILED", "GONE", "SCALED_TO_ZERO":
 			if observed.Healthy() {
-				if r.Status == "FAILED" && !o.serves(ctx, r, cname) {
+				if !o.serves(ctx, r, cname) {
 					continue
 				}
 				// Read first: once the row is ACTIVE no later pass announces it, so a row whose
@@ -193,12 +194,13 @@ func (o *Observer) ObserveOnce(ctx context.Context) {
 	o.mu.Unlock()
 }
 
-// serves reports whether the healthy service under a FAILED row's name can be that row's. One whose
-// label names another deployment proves nothing about it, whatever became of that other row:
-// swarm or the deployer put it back, and recovering this row would record the failed version as
-// live and decommission the one that serves. A service whose image cannot be read is no proof
-// either; the next pass asks again. A service without the label is judged by its name, and one with
-// this row's label by its tasks, since a start-first predecessor may still be the one running.
+// serves reports whether the healthy service under a FAILED, GONE, or SCALED_TO_ZERO row's name
+// can be that row's. One whose label names another deployment proves nothing about it, whatever
+// became of that other row: swarm or the deployer put it back, and recovering this row would
+// record the wrong version as live and decommission the one that serves. A service whose image
+// cannot be read is no proof either; the next pass asks again. A service without the label is
+// judged by its name, and one with this row's label by its tasks, since a start-first predecessor
+// may still be the one running.
 func (o *Observer) serves(ctx context.Context, row store.PdDeployment, service string) bool {
 	info, ok := o.Engine.Driver.RunningImage(ctx, service)
 	if !ok {

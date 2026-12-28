@@ -1790,6 +1790,14 @@ WHERE id IN (
     FROM pd_deployment
     WHERE status = 'ACTIVE'
     ORDER BY application_name, environment_id, seq DESC
+) OR id IN (
+    SELECT id FROM (
+        SELECT DISTINCT ON (application_name, environment_id) id, status
+        FROM pd_deployment
+        WHERE status IN ('ACTIVE', 'SCALED_TO_ZERO', 'GONE', 'DECOMMISSIONED')
+        ORDER BY application_name, environment_id, seq DESC
+    ) latest_settled
+    WHERE status IN ('SCALED_TO_ZERO', 'GONE')
 )
 ORDER BY application_name, environment_id, seq DESC
 `

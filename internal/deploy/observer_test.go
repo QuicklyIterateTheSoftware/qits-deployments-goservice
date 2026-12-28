@@ -64,15 +64,110 @@ func TestARecoveredRowWhoseServiceRunsAnotherImageIsNotAnnounced(t *testing.T) {
 
 // Whatever became of the deployment the service runs, it is not the failed one.
 func TestAFailedRowWhoseServiceRunsAnotherDeploymentIsNeverRecovered(t *testing.T) {
-	for _, other := range []string{"ACTIVE", "DECOMMISSIONED", "GONE", "FAILED"} {
-		t.Run(other, func(t *testing.T) {
+	for _, c := range []struct {
+		other       string
+		wantServing string
+	}{
+		{"ACTIVE", "ACTIVE"},
+		{"DECOMMISSIONED", "DECOMMISSIONED"},
+		{"GONE", "ACTIVE"},
+		{"SCALED_TO_ZERO", "ACTIVE"},
+		{"FAILED", "FAILED"},
+	} {
+		t.Run(c.other, func(t *testing.T) {
 			h := newHarness(t)
-			serving := h.seedDeployment(depSeed{app: "qits-obs", status: other, version: "1.0.0", container: "dev-qits-obs"})
+			serving := h.seedDeployment(depSeed{app: "qits-obs", status: c.other, version: "1.0.0", container: "dev-qits-obs"})
 			failed := h.seedDeployment(depSeed{app: "qits-obs", status: "FAILED", version: "1.0.1", container: "dev-qits-obs"})
 			h.docker.Put("dev-qits-obs", &fakeSvc{Image: obsImage + "1.0.0", DeploymentID: serving.ID, Tasks: "Running"})
 			h.e.Observer.ObserveOnce(h.ctx)
-			if a, b := h.deployment(serving.ID).Status, h.deployment(failed.ID).Status; a != other || b != "FAILED" {
-				t.Fatalf("serving row %s, failed row %s", a, b)
+			if a, b := h.deployment(serving.ID).Status, h.deployment(failed.ID).Status; a != c.wantServing || b != "FAILED" {
+				t.Fatalf("serving row %s (want %s), failed row %s", a, c.wantServing, b)
+			}
+		})
+	}
+}
+
+func TestAScaledOrGoneRowWhoseServiceRunsAnotherDeploymentOrPredecessorIsNeverPromoted(t *testing.T) {
+	for _, status := range []string{"SCALED_TO_ZERO", "GONE"} {
+		t.Run(status+"/other-deployment-label", func(t *testing.T) {
+			h := newHarness(t)
+			serving := h.seedDeployment(depSeed{app: "qits-obs", status: "ACTIVE", version: "1.0.0", container: "dev-qits-obs"})
+			wrong := h.seedDeployment(depSeed{app: "qits-obs", status: status, version: "2.0.0", container: "dev-qits-obs"})
+			h.docker.Put("dev-qits-obs", &fakeSvc{Image: obsImage + "1.0.0", DeploymentID: serving.ID, Tasks: "Running"})
+			h.e.Observer.ObserveOnce(h.ctx)
+			if a, b := h.deployment(serving.ID).Status, h.deployment(wrong.ID).Status; a != "ACTIVE" || b != status {
+				t.Fatalf("serving row %s, %s row %s", a, status, b)
+			}
+			if len(h.events.named("DeploymentActive")) != 0 {
+				t.Fatalf("events %v", h.events.names())
+			}
+		})
+		t.Run(status+"/predecessor-task-running", func(t *testing.T) {
+			h := newHarness(t)
+			row := h.seedDeployment(depSeed{app: "qits-obs", status: status, version: "2.0.0", container: "dev-qits-obs"})
+			h.docker.Put("dev-qits-obs", &fakeSvc{Image: obsImage + "2.0.0", DeploymentID: row.ID, TaskDep: "the-predecessor", Tasks: "Running"})
+			h.e.Observer.ObserveOnce(h.ctx)
+			if got := h.deployment(row.ID).Status; got != status {
+				t.Fatalf("predecessor task running promoted %s row to %s", status, got)
+			}
+			h.docker.Service("dev-qits-obs").TaskDep = row.ID
+			h.e.Observer.ObserveOnce(h.ctx)
+			if got := h.deployment(row.ID).Status; got != "ACTIVE" {
+				t.Fatalf("once its own task runs, expected ACTIVE, got %s", got)
+			}
+		})
+	}
+}
+
+func TestAStoppedOrGoneRowUnderRolledBackOrFailedRecoversWhenItServesAndRetiredStaysRetired(t *testing.T) {
+	for _, underlyingStatus := range []string{"SCALED_TO_ZERO", "GONE"} {
+		for _, topStatus := range []string{"ROLLED_BACK", "FAILED"} {
+			t.Run(underlyingStatus+"-under-"+topStatus+"/underlying-serves", func(t *testing.T) {
+				h := newHarness(t)
+				underlying := h.seedDeployment(depSeed{app: "qits-obs", status: underlyingStatus, version: "1.0.0", container: "dev-qits-obs"})
+				top := h.seedDeployment(depSeed{app: "qits-obs", status: topStatus, version: "2.0.0", container: "dev-qits-obs"})
+				h.docker.Put("dev-qits-obs", &fakeSvc{Image: obsImage + "1.0.0", DeploymentID: underlying.ID, Tasks: "Running"})
+
+				h.e.Observer.ObserveOnce(h.ctx)
+				if a, b := h.deployment(underlying.ID).Status, h.deployment(top.ID).Status; a != "ACTIVE" || b != topStatus {
+					t.Fatalf("underlying %s, top %s", a, b)
+				}
+				active := h.events.named("DeploymentActive")
+				if len(active) != 1 || active[0].Payload["version"] != "1.0.0" {
+					t.Fatalf("events %+v", active)
+				}
+			})
+		}
+
+		t.Run(underlyingStatus+"-under-FAILED/failed-serves", func(t *testing.T) {
+			h := newHarness(t)
+			underlying := h.seedDeployment(depSeed{app: "qits-obs", status: underlyingStatus, version: "1.0.0", container: "dev-qits-obs"})
+			top := h.seedDeployment(depSeed{app: "qits-obs", status: "FAILED", version: "2.0.0", container: "dev-qits-obs"})
+			h.docker.Put("dev-qits-obs", &fakeSvc{Image: obsImage + "2.0.0", DeploymentID: top.ID, Tasks: "Running"})
+
+			h.e.Observer.ObserveOnce(h.ctx)
+			if a, b := h.deployment(underlying.ID).Status, h.deployment(top.ID).Status; a != underlyingStatus || b != "ACTIVE" {
+				t.Fatalf("underlying %s, top %s", a, b)
+			}
+			active := h.events.named("DeploymentActive")
+			if len(active) != 1 || active[0].Payload["version"] != "2.0.0" {
+				t.Fatalf("events %+v", active)
+			}
+		})
+
+		t.Run(underlyingStatus+"-under-DECOMMISSIONED-stays-retired", func(t *testing.T) {
+			h := newHarness(t)
+			underlying := h.seedDeployment(depSeed{app: "qits-obs", status: underlyingStatus, version: "1.0.0", container: "dev-qits-obs"})
+			h.seedDeployment(depSeed{app: "qits-obs", status: "DECOMMISSIONED", version: "1.0.0", container: "dev-qits-obs"})
+			h.seedDeployment(depSeed{app: "qits-obs", status: "ROLLED_BACK", version: "2.0.0", container: "dev-qits-obs"})
+			h.docker.Put("dev-qits-obs", &fakeSvc{Image: obsImage + "1.0.0", DeploymentID: underlying.ID, Tasks: "Running"})
+
+			h.e.Observer.ObserveOnce(h.ctx)
+			if got := h.deployment(underlying.ID).Status; got != underlyingStatus {
+				t.Fatalf("retired place recovered: %s", got)
+			}
+			if len(h.events.named("DeploymentActive")) != 0 {
+				t.Fatalf("events %v", h.events.names())
 			}
 		})
 	}
