@@ -310,10 +310,10 @@ func TestAnUnchangedTableKeepsItsVersionAndAChangedOneMovesOn(t *testing.T) {
 func TestTheTableIsWrittenInTheFormQitsPublicParses(t *testing.T) {
 	f := newFixture(t)
 	dev := f.env("dev")
-	f.declare("nodes-control-goservice", "2026.1210.101500",
-		DeclaredClaim{Prefix: "/nodes/api/redeem", Cookies: []string{"state", "sid"}},
-		DeclaredClaim{Prefix: "/nodes/api/ping"})
-	f.deploy("nodes-control-goservice", "2026.1210.101500", dev, "ACTIVE")
+	f.declare("nodes-control", "2026.1210.101500",
+		DeclaredClaim{Prefix: "/join/sh", Cookies: []string{"state", "sid"}},
+		DeclaredClaim{Prefix: "/join/nodes-agent"})
+	f.deploy("nodes-control", "2026.1210.101500", dev, "ACTIVE")
 
 	table := ForEnvironment(f.current(), "dev")
 	table.Version = 12
@@ -322,12 +322,12 @@ func TestTheTableIsWrittenInTheFormQitsPublicParses(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := `{"version":12,"claims":[` +
-		`{"principal":"application:nodes-control-goservice",` +
-		`"application":"nodes-control-goservice","environment":"dev",` +
-		`"deployedVersion":"2026.1210.101500","prefix":"/nodes/api/ping"},` +
-		`{"principal":"application:nodes-control-goservice",` +
-		`"application":"nodes-control-goservice","environment":"dev",` +
-		`"deployedVersion":"2026.1210.101500","prefix":"/nodes/api/redeem",` +
+		`{"principal":"application:nodes-control",` +
+		`"application":"nodes-control","environment":"dev",` +
+		`"deployedVersion":"2026.1210.101500","prefix":"/join/nodes-agent"},` +
+		`{"principal":"application:nodes-control",` +
+		`"application":"nodes-control","environment":"dev",` +
+		`"deployedVersion":"2026.1210.101500","prefix":"/join/sh",` +
 		`"cookies":["state","sid"]}` +
 		`],"refused":[]}`
 	if string(body) != want {

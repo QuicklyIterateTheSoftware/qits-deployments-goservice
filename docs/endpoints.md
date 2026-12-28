@@ -249,7 +249,7 @@ read. With such a file the application keeps the endpoints it had.
 version: 1
 issuer: true             # optional, false when absent
 claims:
-  - prefix: /nodes/api/redeem
+  - prefix: /join/sh
     cookies: [state]     # optional
     access: key          # optional, open when absent
 ```
@@ -262,9 +262,9 @@ claims:
   refuses a member it does not know.
 
 ```json
-{"version":1766650000000,"claims":[{"principal":"application:nodes-control-goservice","application":"nodes-control-goservice",
-  "environment":"dev","deployedVersion":"2026.1225.1","prefix":"/nodes/api/redeem","cookies":["state"],"access":"key"}],
-  "refused":[],"issuers":["application:nodes-control-goservice"]}
+{"version":1766650000000,"claims":[{"principal":"application:nodes-control","application":"nodes-control",
+  "environment":"dev","deployedVersion":"2026.1225.1","prefix":"/join/sh","cookies":["state"],"access":"key"}],
+  "refused":[],"issuers":["application:nodes-control"]}
 ```
 
 - Two deployed versions of one application that claim the same prefix, during a deployment, give the
