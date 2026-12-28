@@ -198,6 +198,8 @@ func TestEveryQueryFailsOnAClosedPool(t *testing.T) {
 		"ClaimResourceDrop":        func() error { _, e := q.ClaimResourceDrop(ctx, ClaimResourceDropParams{}); return e },
 		"UnclaimResourceDrop":      func() error { return q.UnclaimResourceDrop(ctx, UnclaimResourceDropParams{}) },
 		"ClearResourceDropDate":    func() error { _, e := q.ClearResourceDropDate(ctx, ""); return e },
+		"ClearResourceDropDatesOf": func() error { return q.ClearResourceDropDatesOf(ctx, ClearResourceDropDatesOfParams{}) },
+		"RenewResourceDropHolds":   func() error { return q.RenewResourceDropHolds(ctx, RenewResourceDropHoldsParams{}) },
 		"HoldResourceDrops":        func() error { return q.HoldResourceDrops(ctx, HoldResourceDropsParams{}) },
 		"ReleaseResourceDropHolds": func() error { return q.ReleaseResourceDropHolds(ctx, ReleaseResourceDropHoldsParams{}) },
 		"ListResourceDropsOfApplication": func() error {
@@ -227,8 +229,8 @@ func TestEveryQueryFailsOnAClosedPool(t *testing.T) {
 		"SetAutoResolveIssue":     func() error { return q.SetAutoResolveIssue(ctx, SetAutoResolveIssueParams{}) },
 		"UnmarkLiveResourceDrops": func() error { _, e := q.UnmarkLiveResourceDrops(ctx); return e },
 	}
-	if len(calls) != 151 {
-		t.Fatalf("expected one entry per generated method (151), have %d", len(calls))
+	if len(calls) != 153 {
+		t.Fatalf("expected one entry per generated method (153), have %d", len(calls))
 	}
 	for name, call := range calls {
 		if err := call(); err == nil {

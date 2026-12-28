@@ -32,11 +32,44 @@ SELECT EXISTS (
       AND r.application_name = sqlc.arg(application_name)
       AND r.environment_name = sqlc.arg(environment_name));
 
--- The sweep takes a due row before it deletes anything. From then on no hold is accepted.
+-- The sweep takes a due row before it deletes anything. From then on no hold and no approved
+-- deployment is accepted. The application has to be retired still: a deployment may have been
+-- recorded since the sweep began.
 -- name: ClaimResourceDrop :execrows
-UPDATE pd_resource_drop
+UPDATE pd_resource_drop x
 SET reason = 'dropping'
-WHERE resource_id = sqlc.arg(resource_id) AND reason <> 'held' AND drop_after <= sqlc.arg(now)::timestamptz;
+FROM pd_resource r
+WHERE x.resource_id = sqlc.arg(resource_id) AND x.reason <> 'held' AND x.drop_after <= sqlc.arg(now)::timestamptz
+  AND r.id = x.resource_id
+  AND (SELECT d.status
+       FROM pd_deployment d JOIN pd_environment e ON e.id = d.environment_id
+       WHERE d.application_name = r.application_name AND e.name = r.environment_name
+       ORDER BY d.seq DESC LIMIT 1) = 'DECOMMISSIONED'
+  AND NOT EXISTS (
+      SELECT 1
+      FROM pd_deployment d JOIN pd_environment e ON e.id = d.environment_id
+      WHERE d.application_name = r.application_name AND e.name = r.environment_name
+        AND d.status IN ('ACTIVE', 'SCALED_TO_ZERO', 'QUEUED', 'STARTING'));
+
+-- A deployment recorded beside the worker takes the dates away in its own transaction. The claim
+-- above then finds no row, or this waits for the claim and leaves the row.
+-- name: ClearResourceDropDatesOf :exec
+DELETE FROM pd_resource_drop x
+USING pd_resource r
+WHERE r.id = x.resource_id
+  AND x.reason NOT IN ('held', 'dropping')
+  AND r.application_name = sqlc.arg(application_name)
+  AND r.environment_name = sqlc.arg(environment_name);
+
+-- A plain retirement asked for again: a deployment from before it ends the hold no more.
+-- name: RenewResourceDropHolds :exec
+UPDATE pd_resource_drop x
+SET marked_at = sqlc.arg(marked_at)::timestamptz
+FROM pd_resource r
+WHERE r.id = x.resource_id
+  AND x.reason = 'held'
+  AND r.application_name = sqlc.arg(application_name)
+  AND r.environment_name = sqlc.arg(environment_name);
 
 -- name: UnclaimResourceDrop :exec
 UPDATE pd_resource_drop

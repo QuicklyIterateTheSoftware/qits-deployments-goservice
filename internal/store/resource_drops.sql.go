@@ -11,9 +11,20 @@ import (
 )
 
 const claimResourceDrop = `-- name: ClaimResourceDrop :execrows
-UPDATE pd_resource_drop
+UPDATE pd_resource_drop x
 SET reason = 'dropping'
-WHERE resource_id = $1 AND reason <> 'held' AND drop_after <= $2::timestamptz
+FROM pd_resource r
+WHERE x.resource_id = $1 AND x.reason <> 'held' AND x.drop_after <= $2::timestamptz
+  AND r.id = x.resource_id
+  AND (SELECT d.status
+       FROM pd_deployment d JOIN pd_environment e ON e.id = d.environment_id
+       WHERE d.application_name = r.application_name AND e.name = r.environment_name
+       ORDER BY d.seq DESC LIMIT 1) = 'DECOMMISSIONED'
+  AND NOT EXISTS (
+      SELECT 1
+      FROM pd_deployment d JOIN pd_environment e ON e.id = d.environment_id
+      WHERE d.application_name = r.application_name AND e.name = r.environment_name
+        AND d.status IN ('ACTIVE', 'SCALED_TO_ZERO', 'QUEUED', 'STARTING'))
 `
 
 type ClaimResourceDropParams struct {
@@ -21,7 +32,9 @@ type ClaimResourceDropParams struct {
 	Now        time.Time
 }
 
-// The sweep takes a due row before it deletes anything. From then on no hold is accepted.
+// The sweep takes a due row before it deletes anything. From then on no hold and no approved
+// deployment is accepted. The application has to be retired still: a deployment may have been
+// recorded since the sweep began.
 func (q *Queries) ClaimResourceDrop(ctx context.Context, arg ClaimResourceDropParams) (int64, error) {
 	result, err := q.db.Exec(ctx, claimResourceDrop, arg.ResourceID, arg.Now)
 	if err != nil {
@@ -52,6 +65,27 @@ func (q *Queries) ClearResourceDropDate(ctx context.Context, resourceID string) 
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const clearResourceDropDatesOf = `-- name: ClearResourceDropDatesOf :exec
+DELETE FROM pd_resource_drop x
+USING pd_resource r
+WHERE r.id = x.resource_id
+  AND x.reason NOT IN ('held', 'dropping')
+  AND r.application_name = $1
+  AND r.environment_name = $2
+`
+
+type ClearResourceDropDatesOfParams struct {
+	ApplicationName string
+	EnvironmentName *string
+}
+
+// A deployment recorded beside the worker takes the dates away in its own transaction. The claim
+// above then finds no row, or this waits for the claim and leaves the row.
+func (q *Queries) ClearResourceDropDatesOf(ctx context.Context, arg ClearResourceDropDatesOfParams) error {
+	_, err := q.db.Exec(ctx, clearResourceDropDatesOf, arg.ApplicationName, arg.EnvironmentName)
+	return err
 }
 
 const deleteOrphanResourceDrops = `-- name: DeleteOrphanResourceDrops :execrows
@@ -402,6 +436,28 @@ type ReleaseResourceDropHoldsParams struct {
 
 func (q *Queries) ReleaseResourceDropHolds(ctx context.Context, arg ReleaseResourceDropHoldsParams) error {
 	_, err := q.db.Exec(ctx, releaseResourceDropHolds, arg.Reason, arg.ApplicationName, arg.EnvironmentName)
+	return err
+}
+
+const renewResourceDropHolds = `-- name: RenewResourceDropHolds :exec
+UPDATE pd_resource_drop x
+SET marked_at = $1::timestamptz
+FROM pd_resource r
+WHERE r.id = x.resource_id
+  AND x.reason = 'held'
+  AND r.application_name = $2
+  AND r.environment_name = $3
+`
+
+type RenewResourceDropHoldsParams struct {
+	MarkedAt        time.Time
+	ApplicationName string
+	EnvironmentName *string
+}
+
+// A plain retirement asked for again: a deployment from before it ends the hold no more.
+func (q *Queries) RenewResourceDropHolds(ctx context.Context, arg RenewResourceDropHoldsParams) error {
+	_, err := q.db.Exec(ctx, renewResourceDropHolds, arg.MarkedAt, arg.ApplicationName, arg.EnvironmentName)
 	return err
 }
 

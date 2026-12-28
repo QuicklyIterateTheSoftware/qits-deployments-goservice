@@ -608,6 +608,11 @@ func (e *Engine) markDatabases(ctx context.Context, appName, envName string, kee
 	if e.DBDrops == nil {
 		return out, "", nil
 	}
+	if keep == nil {
+		if err := e.DBDrops.RenewHold(ctx, appName, envName); err != nil {
+			return nil, "", err
+		}
+	}
 	err := e.DBDrops.MarkRetired(ctx, appName, envName, keep)
 	if errors.Is(err, dbdrops.ErrDropping) {
 		return nil, "", domain.Conflict(fmt.Sprintf("the 7 days are over and a database of %s in %s is being deleted right now, so it cannot be kept any more; nothing was changed", appName, envName))

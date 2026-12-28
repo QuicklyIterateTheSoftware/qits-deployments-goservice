@@ -44,6 +44,8 @@ type fakeDocker struct {
 	logsOut   string // output of a plain `logs <name>`
 	logsFails bool
 	logsErr   error
+	runExit   int
+	inspect   swarm.CmdResult
 }
 
 func (d *fakeDocker) Run(_ context.Context, env []string, _ string, _ string, args ...string) (swarm.CmdResult, error) {
@@ -57,7 +59,9 @@ func (d *fakeDocker) Run(_ context.Context, env []string, _ string, _ string, ar
 		}
 		return swarm.CmdResult{ExitCode: 1, Stderr: "no such service"}, nil
 	case "run":
-		return swarm.CmdResult{}, nil
+		return swarm.CmdResult{ExitCode: d.runExit}, nil
+	case "container":
+		return d.inspect, nil
 	case "wait":
 		out := d.waitOut
 		if out == "" {
@@ -803,6 +807,56 @@ func TestAHoldDuringTheDropIsRefused(t *testing.T) {
 	d.svc.SweepRetiredDatabases(ctx)
 	if !d.sql.exists("database", name) {
 		t.Fatal("held")
+	}
+}
+
+// An application that is released again while the sweep runs keeps its database.
+func TestADeploymentRecordedDuringTheSweepKeepsTheDatabase(t *testing.T) {
+	for _, status := range []string{"QUEUED", "ACTIVE", "FAILED"} {
+		t.Run(status, func(t *testing.T) {
+			d := newDropFixture(t)
+			name := unique("qits_t_mid")
+			d.sql.create(name)
+			d.retire("back")
+			id := d.claim("back", d.env, "db", name)
+			d.due(id)
+			d.svc.ServerSQL = holdsBeforeDrop{d.sql, sync.OnceFunc(func() { d.deployment("back", status, s("3")) })}
+			d.svc.SweepRetiredDatabases(context.Background())
+			if !d.sql.exists("database", name) || !d.rowExists(id) {
+				t.Fatal("dropped under a new deployment")
+			}
+		})
+	}
+}
+
+// A drop that never reached the server leaves the database free to be held.
+func TestADropThatRanNothingCanStillBeHeld(t *testing.T) {
+	yes := true
+	for name, c := range map[string]struct {
+		set  func(f *fixture)
+		held bool
+	}{
+		"the server is not running":  {func(f *fixture) { f.docker.running = map[string]string{} }, true},
+		"the server does not answer": {func(f *fixture) { f.docker.waitOut = exitNoServer }, true},
+		"the container was never made": {func(f *fixture) {
+			f.docker.runExit, f.docker.inspect = 125, swarm.CmdResult{ExitCode: 1, Stderr: "Error: No such container: x"}
+		}, true},
+		"the container was made": {func(f *fixture) { f.docker.runExit = 125 }, false},
+		"a statement failed":     {func(f *fixture) { f.docker.waitOut = "1" }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := newDropFixture(t)
+			d.svc.ServerSQL = nil
+			d.serverRunning()
+			c.set(d.fixture)
+			d.retire("down")
+			d.due(d.claim("down", d.env, "db", "qits_down"))
+			d.svc.SweepRetiredDatabases(context.Background())
+			err := d.svc.MarkRetired(context.Background(), "down", d.env, &yes)
+			if c.held && err != nil || !c.held && !errors.Is(err, ErrDropping) {
+				t.Fatalf("hold: %v", err)
+			}
+		})
 	}
 }
 

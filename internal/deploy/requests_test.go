@@ -5,10 +5,13 @@ package deploy
 import (
 	"bytes"
 	"cmp"
+	"context"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -101,6 +104,64 @@ func TestAnApprovalQueuesTheDeploymentAndTheWorkerRunsIt(t *testing.T) {
 	// A second approval is refused: the gate already settled.
 	if _, err := h.e.ApproveRequest(h.ctx, id, "alice"); statusOf(t, err) != http.StatusConflict {
 		t.Fatal("double approve should conflict")
+	}
+}
+
+// approvesInTheMiddle approves a request at one point of the retired-database sweep.
+type approvesInTheMiddle struct{ list, drop func() }
+
+func (a approvesInTheMiddle) Databases(context.Context, string) ([]string, error) {
+	a.list()
+	return []string{"qits_demo"}, nil
+}
+func (a approvesInTheMiddle) Exec(context.Context, string, []string) error { a.drop(); return nil }
+
+// qits-5690: an approval is recorded beside the worker, so also while the sweep drops the database of
+// the retired application that it brings back, or of the one that this was called before.
+func TestAnApprovalDuringTheSweepNeverLosesTheDatabaseUnseen(t *testing.T) {
+	for _, owner := range []string{"qits-demo", "qits-old"} {
+		for _, late := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s late=%v", owner, late), func(t *testing.T) {
+				h := newHarness(t)
+				file := "routes: /demo\n"
+				if owner == "qits-old" {
+					file += "renamed_from: qits-old\n"
+				}
+				h.spec("1.0.0", file)
+				h.seedDeployment(depSeed{app: owner, status: "DECOMMISSIONED", version: "0.9"})
+				heldBusRelease(h, "qits-demo", "1.0.0", "qits-rr-1")
+				id := h.requests("qits-demo")[0].ID
+				db, resID := "qits_demo", ids.New().String()
+				if _, err := h.q.InsertResource(h.ctx, store.InsertResourceParams{ID: resID, ApplicationName: owner, EnvironmentName: &h.env.Name, ResourceName: "db",
+					ResourceType: "postgresql", DatabaseName: &db, RoleName: &db, Password: "pw", CreatedAt: time.Now(), Server: "private"}); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := h.pool.Exec(h.ctx, `INSERT INTO pd_resource_drop VALUES ($1, now() - interval '1 hour', now() - interval '8 days', 'retired')`, resID); err != nil {
+					t.Fatal(err)
+				}
+				var approval error
+				dropped := false
+				approve := sync.OnceFunc(func() { _, approval = h.e.ApproveRequest(h.ctx, id, "alice") })
+				sql := approvesInTheMiddle{list: approve, drop: func() { dropped = true }}
+				if late {
+					sql = approvesInTheMiddle{list: func() {}, drop: func() { dropped = true; approve() }}
+				}
+				h.e.DBDrops.ServerSQL = sql
+				h.e.DBDrops.SweepRetiredDatabases(h.ctx)
+				if !late && (approval != nil || dropped) {
+					t.Fatalf("approved before the drop, so the database stays: %v, dropped %v", approval, dropped)
+				}
+				if late {
+					if !dropped || approval == nil || statusOf(t, approval) != http.StatusConflict {
+						t.Fatalf("dropped %v, approval %v", dropped, approval)
+					}
+					mustContain(t, approval.Error(), "its database in dev is being deleted right now")
+					if _, err := h.e.ApproveRequest(h.ctx, id, "alice"); err != nil {
+						t.Fatalf("the request stays held, and starts afterwards: %v", err)
+					}
+				}
+			})
+		}
 	}
 }
 

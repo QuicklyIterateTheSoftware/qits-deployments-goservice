@@ -924,7 +924,7 @@ paths:
           description: "The request is not held, its gate already settled, its\
             \ version is no longer the application's newest release (approving it\
             \ would be a rollback), or the settings of the release cannot be found\
-            \ any more. It stays held"
+            \ any more, or the 7-day drop of the retired application's database is running. It stays held"
           content:
             application/json:
               schema:

@@ -2182,7 +2182,8 @@ func ApproveDeploymentRequest404(body Message) ApproveDeploymentRequestAnswer {
 
 // ApproveDeploymentRequest409 answers 409. The request is not held, its gate already settled,
 // its version is no longer the application's newest release (approving it would be a
-// rollback), or the settings of the release cannot be found any more. It stays held
+// rollback), or the settings of the release cannot be found any more, or the 7-day drop of
+// the retired application's database is running. It stays held
 func ApproveDeploymentRequest409(body Message) ApproveDeploymentRequestAnswer {
 	return ApproveDeploymentRequestAnswer{apicall.JSON(409, body)}
 }

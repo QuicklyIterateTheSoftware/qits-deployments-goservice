@@ -750,6 +750,37 @@ func TestARetirementHoldsItsDatabase(t *testing.T) {
 	h.drain()
 }
 
+// qits-5690: what a plain retirement answers as held is held, also when a sweep comes before its job
+// and the application was deployed since the hold.
+func TestAPlainRetirementRenewsAHold(t *testing.T) {
+	h := newHarness(t)
+	yes := true
+	dbName, resID := "qits_x", ids.New().String()
+	if _, err := h.q.InsertResource(h.ctx, store.InsertResourceParams{ID: resID, ApplicationName: "qits-x", EnvironmentName: &h.env.Name, ResourceName: "db",
+		ResourceType: "postgresql", DatabaseName: &dbName, RoleName: &dbName, Password: "pw", CreatedAt: time.Now(), Server: "private"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.e.DBDrops.MarkRetired(h.ctx, "qits-x", h.env.Name, &yes); err != nil {
+		t.Fatal(err)
+	}
+	h.seedDeployment(depSeed{app: "qits-x", status: "ACTIVE", version: "2", container: "dev-qits-x"})
+	if _, err := h.pool.Exec(h.ctx, `UPDATE pd_resource_drop SET marked_at = now() - interval '1 day'`); err != nil {
+		t.Fatal(err)
+	}
+	res, err := h.e.Retire(h.ctx, h.appID("qits-x"), nil, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustContain(t, res.DatabaseNotice, "it is held")
+	if _, err := h.q.UnmarkLiveResourceDrops(h.ctx); err != nil {
+		t.Fatal(err)
+	}
+	h.drain()
+	if drop, err := h.q.GetResourceDrop(h.ctx, resID); err != nil || drop.Reason != "held" {
+		t.Fatalf("held %+v %v", drop, err)
+	}
+}
+
 func TestRetireRefusals(t *testing.T) {
 	h := newHarness(t)
 	h.seedDeployment(depSeed{app: "qits-busy", status: "STARTING", version: "1", container: "c"})

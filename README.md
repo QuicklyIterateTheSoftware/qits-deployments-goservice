@@ -183,7 +183,9 @@ settled gets the date from the next sweep. Volumes stay.
 - A deployment ends a date when it begins. It ends a hold only once it is ACTIVE: a release that fails, or that is
   skipped because the application is retired, ends no hold.
 - The sweep claims a database before it deletes it (reason `dropping`). A `--keep-database` that comes after
-  that is refused with a 409.
+  that is refused with a 409, and so is the approval of a held release: approve it again when the drop is over.
+  An approval that comes before the claim keeps the database. When a drop failed and nobody can say whether it
+  ran, the row stays `dropping` until the next hourly sweep finishes it.
 - A database that several applications claim goes with the last of them.
 - A hold is a row of `pd_resource_drop` with the reason `held` and the drop date 9999-12-31.
 - **Rolling this service back** to a version that does not know holds: it drops no held database at once, but
