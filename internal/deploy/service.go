@@ -2215,6 +2215,17 @@ func (e *Engine) start(ctx context.Context, id string, by starter) (run func(), 
 				return err
 			}
 		}
+		// This runs beside the worker, where the retired-database sweep may be dropping what the
+		// application, or the one it was renamed from, comes back to.
+		for _, app := range []string{locked.ApplicationName, parsed.RenamedFrom} {
+			err := dbdrops.KeepForDeployment(ctx, tq, app, tier.Name)
+			if errors.Is(err, dbdrops.ErrDropping) {
+				return domain.Conflict(fmt.Sprintf("%s was retired more than 7 days ago and its database in %s is being deleted right now; approve the request again in a few minutes, and it starts on a new, empty database", app, tier.Name))
+			}
+			if err != nil {
+				return err
+			}
+		}
 		port := int32(parsed.UpstreamPort)
 		if port <= 0 {
 			port = domain.DefaultUpstreamPort

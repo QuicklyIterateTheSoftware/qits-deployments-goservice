@@ -173,6 +173,29 @@ deploys the application again and ends the retirement. qits-release says which i
 the release request): while it does not answer or does not say, the release waits; if it does not know
 the request, the deployment is held for a person, as in "Manual deployment".
 
+Its databases go too (qits-5690). `retire` gives each one a date 7 days ahead and names both in its answer;
+the hourly sweep after that date drops the database and its role. An application that only `decommission`
+settled gets the date from the next sweep. Volumes stay.
+
+- `qits deployments retire … --keep-database` holds the databases of that application, with the retirement or
+  later, until `--no-keep-database`, which gives a new date 7 days ahead. Without either, a hold and a date
+  stay as they are. The newest request counts.
+- A deployment ends a date when it begins. It ends a hold only once it is ACTIVE: a release that fails, or that is
+  skipped because the application is retired, ends no hold.
+- The sweep claims a database before it deletes it (reason `dropping`). A `--keep-database` that comes after
+  that is refused with a 409, and so is the approval of a held release: approve it again when the drop is over.
+  An approval that comes before the claim keeps the database. When a drop failed and nobody can say whether it
+  ran, the row stays `dropping` until the next hourly sweep finishes it.
+- A database that several applications claim goes with the last of them.
+- A hold is a row of `pd_resource_drop` with the reason `held` and the drop date 9999-12-31.
+- **Rolling this service back** to a version that does not know holds: it drops no held database at once, but
+  it forgets a hold at the next release of the application, also a failed or skipped one, and gives a new date
+  7 days ahead. So before such a rollback name the held databases in `QITS_DEPLOYMENTS_DATABASE_DROP_HOLD`. They
+  are in `SELECT r.database_name FROM pd_resource_drop x JOIN pd_resource r ON r.id = x.resource_id WHERE x.reason = 'held'`.
+  Once this version or a newer one runs again, hold each one again with `--keep-database`.
+- `QITS_DEPLOYMENTS_DATABASE_DROP_HOLD` names databases that are never dropped, whoever retires what. It needs
+  a deployment of this service.
+
 ## The project in a service's credential
 
 The deployer states at qits-idp which project each service belongs to (qits-5401), so the service's

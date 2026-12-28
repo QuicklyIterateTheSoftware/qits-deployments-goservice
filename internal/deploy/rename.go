@@ -453,7 +453,7 @@ func (e *Engine) retire(ctx context.Context, r retirement) bool {
 	}
 	if e.DBDrops != nil {
 		step = "giving its databases a drop date"
-		if err := e.DBDrops.MarkRetired(ctx, r.predecessor, r.tier.Name); err != nil {
+		if err := e.DBDrops.MarkRetired(ctx, r.predecessor, r.tier.Name, nil); err != nil {
 			return fail(err)
 		}
 	}

@@ -1,6 +1,6 @@
 // Package dbdrops is the retired-database sweep (qits-4313). Retiring an application keeps its
 // Postgres databases. Seven days later this sweep drops each database and its role and deletes
-// the resource row. It also finds applications retired earlier and gives them a drop date.
+// the resource row, unless the retirement asked to keep them (qits-5690). It also finds applications retired earlier and gives them a drop date.
 package dbdrops
 
 import (
@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/resources"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
@@ -30,7 +31,20 @@ const DefaultDropDelay = 7 * 24 * time.Hour
 const (
 	DropReasonRetired = "retired"
 	DropReasonFound   = "found-retired"
+	DropReasonHeld    = "held"
+	// DropReasonDropping is a database that the sweep is deleting; it cannot be held any more.
+	DropReasonDropping = "dropping"
 )
+
+// errNothingRan is a drop that failed before its first statement.
+var errNothingRan = errors.New("no statement ran")
+
+// ErrDropping refuses a hold or a deployment that comes too late.
+var ErrDropping = errors.New("the database is being deleted right now")
+
+// heldUntil is the drop date of a held database: one that never comes. A deployer from before
+// qits-5690 honours it too, so a rollback of this service drops no held database.
+var heldUntil = time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)
 
 // Service runs the sweep.
 type Service struct {
@@ -51,7 +65,8 @@ type Service struct {
 
 // ServerSQL runs admin SQL on the database server of environment envName.
 type ServerSQL interface {
-	// Exec runs each statement in order, outside a transaction, and stops at the first error.
+	// Exec runs each statement in order, outside a transaction, and stops at the first error. The
+	// error is an errNothingRan when it is certain that none ran.
 	Exec(ctx context.Context, envName string, statements []string) error
 	// Databases lists every database on the server.
 	Databases(ctx context.Context, envName string) ([]string, error)
@@ -115,24 +130,130 @@ func (s *Service) ownDatabase() string {
 }
 
 // MarkRetired gives every Postgres resource of appName in envName a drop date DropDelay from
-// now. A resource that already has a drop date keeps it. Retire calls it.
-func (s *Service) MarkRetired(ctx context.Context, appName, envName string) error {
+// now. A resource that already has a drop date keeps it. keep true holds them instead, and keep
+// false ends such a hold with a new date; nil leaves a hold as it is. Retire calls it.
+func (s *Service) MarkRetired(ctx context.Context, appName, envName string, keep *bool) error {
 	now := time.Now().UTC()
-	rows, err := store.New(s.Pool).MarkResourcesForDrop(ctx, store.MarkResourcesForDropParams{
+	log := s.log().With("application", appName, "environment", envName)
+	q := store.New(s.Pool)
+	if keep != nil && *keep {
+		if err := domain.InTx(ctx, s.Pool, func(tx pgx.Tx) error {
+			q := store.New(tx)
+			if err := q.HoldResourceDrops(ctx, store.HoldResourceDropsParams{
+				DropAfter: heldUntil, MarkedAt: now, Reason: DropReasonHeld,
+				ApplicationName: appName, EnvironmentName: &envName,
+			}); err != nil {
+				return err
+			}
+			dropping, err := q.IsDroppingResourcesOf(ctx, store.IsDroppingResourcesOfParams{ApplicationName: appName, EnvironmentName: &envName})
+			if err == nil && dropping {
+				err = ErrDropping
+			}
+			return err
+		}); err != nil {
+			log.Warn("could not hold the retired application's databases", "error", err)
+			return err
+		}
+		log.Info("retired application's databases are held")
+		return nil
+	}
+	if keep != nil {
+		if err := q.ReleaseResourceDropHolds(ctx, store.ReleaseResourceDropHoldsParams{
+			Reason: DropReasonHeld, ApplicationName: appName, EnvironmentName: &envName,
+		}); err != nil {
+			log.Warn("could not end the hold of the retired application's databases", "error", err)
+			return err
+		}
+	}
+	rows, err := q.MarkResourcesForDrop(ctx, store.MarkResourcesForDropParams{
 		DropAfter: now.Add(s.dropDelay()), MarkedAt: now, Reason: DropReasonRetired,
 		ApplicationName: appName, EnvironmentName: &envName,
 	})
 	if err != nil {
-		s.log().Warn("could not give the retired application's databases a drop date",
-			"application", appName, "environment", envName, "error", err)
+		log.Warn("could not give the retired application's databases a drop date", "error", err)
 		return err
 	}
 	for _, r := range rows {
-		s.log().Info("retired application's database resource gets a drop date",
-			"application", appName, "environment", envName, "resourceId", r.ResourceID,
-			"dropAfter", r.DropAfter.UTC(), "reason", DropReasonRetired)
+		log.Info("retired application's database resource gets a drop date",
+			"resourceId", r.ResourceID, "dropAfter", r.DropAfter.UTC(), "reason", DropReasonRetired)
 	}
 	return nil
+}
+
+// RenewHold makes a hold count from now, so that a deployment from before does not end it.
+func (s *Service) RenewHold(ctx context.Context, appName, envName string) error {
+	return store.New(s.Pool).RenewResourceDropHolds(ctx, store.RenewResourceDropHoldsParams{
+		MarkedAt: time.Now().UTC(), ApplicationName: appName, EnvironmentName: &envName,
+	})
+}
+
+// KeepForDeployment takes the drop dates of appName in envName away in the transaction that records a
+// deployment, for one recorded beside the deploy worker, where the sweep may be running. It answers
+// ErrDropping when the sweep has taken the database already: the application would start on an empty one.
+func KeepForDeployment(ctx context.Context, q *store.Queries, appName, envName string) error {
+	if err := q.ClearResourceDropDatesOf(ctx, store.ClearResourceDropDatesOfParams{ApplicationName: appName, EnvironmentName: &envName}); err != nil {
+		return err
+	}
+	dropping, err := q.IsDroppingResourcesOf(ctx, store.IsDroppingResourcesOfParams{ApplicationName: appName, EnvironmentName: &envName})
+	if err == nil && dropping {
+		err = ErrDropping
+	}
+	return err
+}
+
+// PlannedDrop says what becomes of one database of a retired application: it is dropped after
+// DropAfter, or, when that is nil, kept for the reason KeptBecause.
+type PlannedDrop struct {
+	Database    string
+	DropAfter   *time.Time
+	KeptBecause string
+	// Held is a hold of this one application, which a retirement can end.
+	Held bool
+	// Dropping is a database that is being deleted now.
+	Dropping bool
+}
+
+// Planned reads what the sweep will do with the databases of appName in envName.
+func (s *Service) Planned(ctx context.Context, appName, envName string) ([]PlannedDrop, error) {
+	q := store.New(s.Pool)
+	drops, err := q.ListResourceDropsOfApplication(ctx, store.ListResourceDropsOfApplicationParams{ApplicationName: appName, EnvironmentName: &envName})
+	if err != nil || len(drops) == 0 {
+		return nil, err
+	}
+	others, err := q.ListResourcesInEnvironment(ctx, &envName)
+	if err != nil {
+		return nil, err
+	}
+	out := []PlannedDrop{}
+	for _, d := range drops {
+		p := PlannedDrop{Database: deref(d.DatabaseName)}
+		// A database with several claimants goes with the last of them.
+		var sharedWith []string
+		at := d.DropAfter.UTC()
+		for _, o := range others {
+			switch {
+			case o.ID == d.ID || deref(o.DatabaseName) != p.Database:
+			case o.DropAfter == nil || deref(o.DropReason) == DropReasonHeld:
+				sharedWith = append(sharedWith, o.ApplicationName)
+			case o.DropAfter.After(at):
+				at = o.DropAfter.UTC()
+			}
+		}
+		switch {
+		case d.Reason == DropReasonHeld:
+			p.Held, p.KeptBecause = true, "it is held"
+		case s.dropHeld(p.Database):
+			p.KeptBecause = "QITS_DEPLOYMENTS_DATABASE_DROP_HOLD names it"
+		case p.Database == s.ownDatabase():
+			p.KeptBecause = "it is the deployer's own"
+		case len(sharedWith) > 0:
+			p.KeptBecause = "it is also claimed by " + strings.Join(sharedWith, ", ") + ", and kept only as long as that lasts"
+		default:
+			p.DropAfter, p.Dropping = &at, d.Reason == DropReasonDropping
+		}
+		out = append(out, p)
+	}
+	return out, nil
 }
 
 // SweepRetiredDatabases runs one pass of the retired-database sweep. It runs at boot and on a
@@ -236,7 +357,19 @@ func (s *Service) dropOne(ctx context.Context, exec ServerSQL, q *store.Queries,
 		}
 	}
 
+	// A hold may have come since the due drops were listed; from here on none is accepted.
+	claim := func() bool {
+		n, err := q.ClaimResourceDrop(ctx, store.ClaimResourceDropParams{ResourceID: d.ID, Now: time.Now().UTC()})
+		if err != nil || n == 0 {
+			log.Info("retired-database sweep: the drop date changed meanwhile, kept", "error", err)
+		}
+		return err == nil && n > 0
+	}
+
 	if len(sharedWith) > 0 {
+		if !claim() {
+			return
+		}
 		s.deleteRow(ctx, q, log, d.ID, "the database is also claimed by "+strings.Join(sharedWith, ", ")+": kept, only this row goes")
 		return
 	}
@@ -266,14 +399,37 @@ func (s *Service) dropOne(ctx context.Context, exec ServerSQL, q *store.Queries,
 		log = log.With("roleKeptFor", strings.Join(roleSharedWith, ", "))
 	}
 
+	if !claim() {
+		return
+	}
 	if len(stmts) > 0 {
 		if err := exec.Exec(ctx, envName, stmts); err != nil {
 			log.Warn("retired-database sweep: drop failed, tried again next sweep", "error", err)
+			s.unclaim(ctx, exec, q, log, d, envName, database, errors.Is(err, errNothingRan))
 			return
 		}
 		log.Info("retired-database sweep: dropped", "statements", strings.Join(stmts, " "), "reason", reason)
 	}
 	s.deleteRow(ctx, q, log, d.ID, reason)
+}
+
+// unclaim lets the database be held again after a failed drop, if it is known to be there still:
+// nothing ran, or the server lists it.
+// Otherwise the row stays claimed, and the next sweep finishes the drop.
+func (s *Service) unclaim(ctx context.Context, exec ServerSQL, q *store.Queries, log *slog.Logger, d store.ListDueResourceDropsRow, envName, database string, nothingRan bool) {
+	if !nothingRan {
+		names, err := exec.Databases(ctx, envName)
+		if err != nil || !slices.Contains(names, database) {
+			return
+		}
+	}
+	reason := d.Reason
+	if reason == DropReasonDropping {
+		reason = DropReasonRetired
+	}
+	if err := q.UnclaimResourceDrop(ctx, store.UnclaimResourceDropParams{ResourceID: d.ID, Reason: reason}); err != nil {
+		log.Warn("retired-database sweep: could not give the row back, so its database cannot be held", "error", err)
+	}
 }
 
 func (s *Service) deleteRow(ctx context.Context, q *store.Queries, log *slog.Logger, id, reason string) {
@@ -328,6 +484,9 @@ func (s *Service) reportUnclaimed(ctx context.Context, exec ServerSQL, q *store.
 // containerSQL runs psql in a one-shot container of the server's own image.
 type containerSQL struct{ s *Service }
 
+// exitNoServer is the exit code of a drop script that reached no server.
+const exitNoServer = "97"
+
 var errServerNotRunning = errors.New("the database server is not running")
 
 func (c containerSQL) image(ctx context.Context, envName string) (string, string, error) {
@@ -342,10 +501,12 @@ func (c containerSQL) image(ctx context.Context, envName string) (string, string
 func (c containerSQL) Exec(ctx context.Context, envName string, statements []string) error {
 	host, image, err := c.image(ctx, envName)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errNothingRan, err)
 	}
 	var b strings.Builder
 	b.WriteString("set -eu\n")
+	// A server that cannot be reached is told apart from a statement that failed.
+	fmt.Fprintf(&b, "psql -h \"$PGHOST\" -p 5432 -U \"$PGUSER\" -d postgres -c 'SELECT 1' >/dev/null || exit %s\n", exitNoServer)
 	for _, st := range statements {
 		// Names passed safeName, so the statement holds no single quote.
 		fmt.Fprintf(&b, "psql -v ON_ERROR_STOP=1 -h \"$PGHOST\" -p 5432 -U \"$PGUSER\" -d postgres -c '%s'\n", st)
@@ -396,7 +557,13 @@ func (s *Service) runScript(ctx context.Context, pgHost, image, purpose, script 
 		return "", err
 	}
 	if res.ExitCode != 0 {
-		return "", fmt.Errorf("docker run failed: %s", strings.ReplaceAll(res.Combined(), s.AdminPassword, "***"))
+		err := fmt.Errorf("docker run failed: %s", strings.ReplaceAll(res.Combined(), s.AdminPassword, "***"))
+		// A container that was made may have been started all the same.
+		if made, iErr := s.Driver.Runner.Run(ctx, s.Driver.Cfg.Credentials.ChildEnv(), "", s.Driver.Cfg.Binary, "container", "inspect", cname); iErr == nil && made.ExitCode != 0 &&
+			strings.Contains(strings.ToLower(made.Combined()), "no such container") {
+			return "", fmt.Errorf("%w: %w", errNothingRan, err)
+		}
+		return "", err
 	}
 	defer func() {
 		rmCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -409,7 +576,11 @@ func (s *Service) runScript(ctx context.Context, pgHost, image, purpose, script 
 	}
 	if wRes.ExitCode != 0 || strings.TrimSpace(wRes.Stdout) != "0" {
 		lRes, _ := s.Driver.Runner.Run(ctx, s.Driver.Cfg.Credentials.ChildEnv(), "", s.Driver.Cfg.Binary, "logs", "--tail", "500", cname)
-		return "", fmt.Errorf("psql container exited %s: %s", strings.TrimSpace(wRes.Stdout), strings.ReplaceAll(lRes.Combined(), s.AdminPassword, "***"))
+		err := fmt.Errorf("psql container exited %s: %s", strings.TrimSpace(wRes.Stdout), strings.ReplaceAll(lRes.Combined(), s.AdminPassword, "***"))
+		if wRes.ExitCode == 0 && strings.TrimSpace(wRes.Stdout) == exitNoServer {
+			err = fmt.Errorf("%w: %w", errNothingRan, err)
+		}
+		return "", err
 	}
 	if !wantOutput {
 		return "", nil

@@ -411,8 +411,9 @@ func (p *Provisioner) ensurePostgres(
 		}); err != nil {
 			return err
 		}
-		// A deploy before the drop date keeps the database (qits-4313).
-		cleared, err := q.ClearResourceDrop(ctx, existing.ID)
+		// A deploy before the drop date keeps the database (qits-4313). A hold stays, since this
+		// deployment may still fail; the sweep ends it once the application is live (qits-5690).
+		cleared, err := q.ClearResourceDropDate(ctx, existing.ID)
 		if err != nil {
 			return err
 		}

@@ -10,6 +10,39 @@ import (
 	"time"
 )
 
+const claimResourceDrop = `-- name: ClaimResourceDrop :execrows
+UPDATE pd_resource_drop x
+SET reason = 'dropping'
+FROM pd_resource r
+WHERE x.resource_id = $1 AND x.reason <> 'held' AND x.drop_after <= $2::timestamptz
+  AND r.id = x.resource_id
+  AND (SELECT d.status
+       FROM pd_deployment d JOIN pd_environment e ON e.id = d.environment_id
+       WHERE d.application_name = r.application_name AND e.name = r.environment_name
+       ORDER BY d.seq DESC LIMIT 1) = 'DECOMMISSIONED'
+  AND NOT EXISTS (
+      SELECT 1
+      FROM pd_deployment d JOIN pd_environment e ON e.id = d.environment_id
+      WHERE d.application_name = r.application_name AND e.name = r.environment_name
+        AND d.status IN ('ACTIVE', 'SCALED_TO_ZERO', 'QUEUED', 'STARTING'))
+`
+
+type ClaimResourceDropParams struct {
+	ResourceID string
+	Now        time.Time
+}
+
+// The sweep takes a due row before it deletes anything. From then on no hold and no approved
+// deployment is accepted. The application has to be retired still: a deployment may have been
+// recorded since the sweep began.
+func (q *Queries) ClaimResourceDrop(ctx context.Context, arg ClaimResourceDropParams) (int64, error) {
+	result, err := q.db.Exec(ctx, claimResourceDrop, arg.ResourceID, arg.Now)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const clearResourceDrop = `-- name: ClearResourceDrop :execrows
 DELETE FROM pd_resource_drop WHERE resource_id = $1
 `
@@ -20,6 +53,39 @@ func (q *Queries) ClearResourceDrop(ctx context.Context, resourceID string) (int
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const clearResourceDropDate = `-- name: ClearResourceDropDate :execrows
+DELETE FROM pd_resource_drop WHERE resource_id = $1 AND reason <> 'held'
+`
+
+func (q *Queries) ClearResourceDropDate(ctx context.Context, resourceID string) (int64, error) {
+	result, err := q.db.Exec(ctx, clearResourceDropDate, resourceID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const clearResourceDropDatesOf = `-- name: ClearResourceDropDatesOf :exec
+DELETE FROM pd_resource_drop x
+USING pd_resource r
+WHERE r.id = x.resource_id
+  AND x.reason NOT IN ('held', 'dropping')
+  AND r.application_name = $1
+  AND r.environment_name = $2
+`
+
+type ClearResourceDropDatesOfParams struct {
+	ApplicationName string
+	EnvironmentName *string
+}
+
+// A deployment recorded beside the worker takes the dates away in its own transaction. The claim
+// above then finds no row, or this waits for the claim and leaves the row.
+func (q *Queries) ClearResourceDropDatesOf(ctx context.Context, arg ClearResourceDropDatesOfParams) error {
+	_, err := q.db.Exec(ctx, clearResourceDropDatesOf, arg.ApplicationName, arg.EnvironmentName)
+	return err
 }
 
 const deleteOrphanResourceDrops = `-- name: DeleteOrphanResourceDrops :execrows
@@ -51,6 +117,59 @@ func (q *Queries) GetResourceDrop(ctx context.Context, resourceID string) (PdRes
 		&i.Reason,
 	)
 	return i, err
+}
+
+const holdResourceDrops = `-- name: HoldResourceDrops :exec
+INSERT INTO pd_resource_drop (resource_id, drop_after, marked_at, reason)
+SELECT r.id, $1::timestamptz, $2::timestamptz, $3::varchar
+FROM pd_resource r
+WHERE r.resource_type = 'postgresql'
+  AND r.application_name = $4
+  AND r.environment_name = $5
+ON CONFLICT (resource_id) DO UPDATE
+SET drop_after = EXCLUDED.drop_after, marked_at = EXCLUDED.marked_at, reason = EXCLUDED.reason
+WHERE pd_resource_drop.reason <> 'dropping'
+`
+
+type HoldResourceDropsParams struct {
+	DropAfter       time.Time
+	MarkedAt        time.Time
+	Reason          string
+	ApplicationName string
+	EnvironmentName *string
+}
+
+// A database that the sweep is deleting right now is not held any more: see ClaimResourceDrop.
+func (q *Queries) HoldResourceDrops(ctx context.Context, arg HoldResourceDropsParams) error {
+	_, err := q.db.Exec(ctx, holdResourceDrops,
+		arg.DropAfter,
+		arg.MarkedAt,
+		arg.Reason,
+		arg.ApplicationName,
+		arg.EnvironmentName,
+	)
+	return err
+}
+
+const isDroppingResourcesOf = `-- name: IsDroppingResourcesOf :one
+SELECT EXISTS (
+    SELECT 1
+    FROM pd_resource_drop x JOIN pd_resource r ON r.id = x.resource_id
+    WHERE x.reason = 'dropping'
+      AND r.application_name = $1
+      AND r.environment_name = $2)
+`
+
+type IsDroppingResourcesOfParams struct {
+	ApplicationName string
+	EnvironmentName *string
+}
+
+func (q *Queries) IsDroppingResourcesOf(ctx context.Context, arg IsDroppingResourcesOfParams) (bool, error) {
+	row := q.db.QueryRow(ctx, isDroppingResourcesOf, arg.ApplicationName, arg.EnvironmentName)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const listDueResourceDrops = `-- name: ListDueResourceDrops :many
@@ -100,11 +219,60 @@ func (q *Queries) ListDueResourceDrops(ctx context.Context, now time.Time) ([]Li
 	return items, nil
 }
 
+const listResourceDropsOfApplication = `-- name: ListResourceDropsOfApplication :many
+SELECT r.id, r.database_name, x.drop_after, x.reason
+FROM pd_resource_drop x
+JOIN pd_resource r ON r.id = x.resource_id
+WHERE r.application_name = $1
+  AND r.environment_name = $2
+  AND r.database_name IS NOT NULL
+ORDER BY r.database_name ASC, r.id ASC
+`
+
+type ListResourceDropsOfApplicationParams struct {
+	ApplicationName string
+	EnvironmentName *string
+}
+
+type ListResourceDropsOfApplicationRow struct {
+	ID           string
+	DatabaseName *string
+	DropAfter    time.Time
+	Reason       string
+}
+
+func (q *Queries) ListResourceDropsOfApplication(ctx context.Context, arg ListResourceDropsOfApplicationParams) ([]ListResourceDropsOfApplicationRow, error) {
+	rows, err := q.db.Query(ctx, listResourceDropsOfApplication, arg.ApplicationName, arg.EnvironmentName)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListResourceDropsOfApplicationRow
+	for rows.Next() {
+		var i ListResourceDropsOfApplicationRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.DatabaseName,
+			&i.DropAfter,
+			&i.Reason,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listResourcesInEnvironment = `-- name: ListResourcesInEnvironment :many
-SELECT id, application_name, resource_type, database_name, role_name
-FROM pd_resource
-WHERE environment_name = $1::varchar OR environment_name IS NULL
-ORDER BY application_name ASC, resource_name ASC
+SELECT r.id, r.application_name, r.resource_type, r.database_name, r.role_name,
+       x.drop_after, x.reason AS drop_reason
+FROM pd_resource r
+LEFT JOIN pd_resource_drop x ON x.resource_id = r.id
+WHERE r.environment_name = $1::varchar OR r.environment_name IS NULL
+ORDER BY r.application_name ASC, r.resource_name ASC
 `
 
 type ListResourcesInEnvironmentRow struct {
@@ -113,6 +281,8 @@ type ListResourcesInEnvironmentRow struct {
 	ResourceType    string
 	DatabaseName    *string
 	RoleName        *string
+	DropAfter       *time.Time
+	DropReason      *string
 }
 
 // A row with no environment claims its database in every environment,
@@ -132,6 +302,8 @@ func (q *Queries) ListResourcesInEnvironment(ctx context.Context, environmentNam
 			&i.ResourceType,
 			&i.DatabaseName,
 			&i.RoleName,
+			&i.DropAfter,
+			&i.DropReason,
 		); err != nil {
 			return nil, err
 		}
@@ -247,10 +419,76 @@ func (q *Queries) MarkRetiredResourcesForDrop(ctx context.Context, arg MarkRetir
 	return items, nil
 }
 
+const releaseResourceDropHolds = `-- name: ReleaseResourceDropHolds :exec
+DELETE FROM pd_resource_drop x
+USING pd_resource r
+WHERE r.id = x.resource_id
+  AND x.reason = $1::varchar
+  AND r.application_name = $2
+  AND r.environment_name = $3
+`
+
+type ReleaseResourceDropHoldsParams struct {
+	Reason          string
+	ApplicationName string
+	EnvironmentName *string
+}
+
+func (q *Queries) ReleaseResourceDropHolds(ctx context.Context, arg ReleaseResourceDropHoldsParams) error {
+	_, err := q.db.Exec(ctx, releaseResourceDropHolds, arg.Reason, arg.ApplicationName, arg.EnvironmentName)
+	return err
+}
+
+const renewResourceDropHolds = `-- name: RenewResourceDropHolds :exec
+UPDATE pd_resource_drop x
+SET marked_at = $1::timestamptz
+FROM pd_resource r
+WHERE r.id = x.resource_id
+  AND x.reason = 'held'
+  AND r.application_name = $2
+  AND r.environment_name = $3
+`
+
+type RenewResourceDropHoldsParams struct {
+	MarkedAt        time.Time
+	ApplicationName string
+	EnvironmentName *string
+}
+
+// A plain retirement asked for again: a deployment from before it ends the hold no more.
+func (q *Queries) RenewResourceDropHolds(ctx context.Context, arg RenewResourceDropHoldsParams) error {
+	_, err := q.db.Exec(ctx, renewResourceDropHolds, arg.MarkedAt, arg.ApplicationName, arg.EnvironmentName)
+	return err
+}
+
+const unclaimResourceDrop = `-- name: UnclaimResourceDrop :exec
+UPDATE pd_resource_drop
+SET reason = $1::varchar
+WHERE resource_id = $2 AND reason = 'dropping'
+`
+
+type UnclaimResourceDropParams struct {
+	Reason     string
+	ResourceID string
+}
+
+func (q *Queries) UnclaimResourceDrop(ctx context.Context, arg UnclaimResourceDropParams) error {
+	_, err := q.db.Exec(ctx, unclaimResourceDrop, arg.Reason, arg.ResourceID)
+	return err
+}
+
 const unmarkLiveResourceDrops = `-- name: UnmarkLiveResourceDrops :many
 WITH gone AS (
     DELETE FROM pd_resource_drop x
-    WHERE x.resource_id IN (
+    WHERE (x.reason = 'held' AND EXISTS (
+        SELECT 1
+        FROM pd_resource r
+        JOIN pd_deployment d ON d.application_name = r.application_name
+        JOIN pd_environment e ON e.id = d.environment_id AND e.name = r.environment_name
+        WHERE r.id = x.resource_id
+          AND d.status IN ('ACTIVE', 'SCALED_TO_ZERO')
+          AND d.created_at > x.marked_at))
+    OR (x.reason <> 'held' AND x.resource_id IN (
         SELECT r.id
         FROM pd_resource r
         WHERE NOT (
@@ -264,7 +502,7 @@ WITH gone AS (
                 SELECT 1
                 FROM pd_deployment d JOIN pd_environment e ON e.id = d.environment_id
                 WHERE d.application_name = r.application_name AND e.name = r.environment_name
-                  AND d.status IN ('ACTIVE', 'SCALED_TO_ZERO', 'QUEUED', 'STARTING'))))
+                  AND d.status IN ('ACTIVE', 'SCALED_TO_ZERO', 'QUEUED', 'STARTING')))))
     RETURNING x.resource_id
 )
 SELECT r.id, r.application_name, r.environment_name, r.database_name
@@ -280,6 +518,8 @@ type UnmarkLiveResourceDropsRow struct {
 	DatabaseName    *string
 }
 
+// A hold ends only once a deployment made after it is live. A release that waits, is skipped or
+// fails does not end it: the next sweep would give the database a date that nobody asked for.
 func (q *Queries) UnmarkLiveResourceDrops(ctx context.Context) ([]UnmarkLiveResourceDropsRow, error) {
 	rows, err := q.db.Query(ctx, unmarkLiveResourceDrops)
 	if err != nil {
