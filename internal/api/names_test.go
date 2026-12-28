@@ -186,6 +186,8 @@ func TestEveryRouteTakesNames(t *testing.T) {
 		{"POST", "applications/both/scale?environment=dev", `{"replicas":1}`, 409, "never reached"},
 		{"POST", "applications/both/retire", "", 400, "dev, live"},
 		{"POST", "applications/both/retire?environment=nowhere", "", 404, "nowhere"},
+		{"POST", "applications/both/retire?environment=dev", `{"keepDatabase":"yes"}`, 400, "the retire body must be"},
+		{"POST", "applications/retired/retire?environment=dev", `{"keepDatabase":true}`, 202, `"databases":[]`},
 		{"POST", "applications/both/decommission", "", 400, "dev, live"},
 		// Only the place that is named is touched: in live the application is deployed.
 		{"POST", "applications/both/decommission?environment=live", "", 409, "still deployed"},

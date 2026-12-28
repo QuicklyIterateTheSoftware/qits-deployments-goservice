@@ -1,6 +1,6 @@
 // Package dbdrops is the retired-database sweep (qits-4313). Retiring an application keeps its
 // Postgres databases. Seven days later this sweep drops each database and its role and deletes
-// the resource row. It also finds applications retired earlier and gives them a drop date.
+// the resource row, unless the retirement asked to keep them (qits-5690). It also finds applications retired earlier and gives them a drop date.
 package dbdrops
 
 import (
@@ -30,7 +30,12 @@ const DefaultDropDelay = 7 * 24 * time.Hour
 const (
 	DropReasonRetired = "retired"
 	DropReasonFound   = "found-retired"
+	DropReasonHeld    = "held"
 )
+
+// heldUntil is the drop date of a held database: one that never comes. A deployer from before
+// qits-5690 honours it too, so a rollback of this service drops no held database.
+var heldUntil = time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)
 
 // Service runs the sweep.
 type Service struct {
@@ -115,24 +120,92 @@ func (s *Service) ownDatabase() string {
 }
 
 // MarkRetired gives every Postgres resource of appName in envName a drop date DropDelay from
-// now. A resource that already has a drop date keeps it. Retire calls it.
-func (s *Service) MarkRetired(ctx context.Context, appName, envName string) error {
+// now. A resource that already has a drop date keeps it. keep true holds them instead, and keep
+// false ends such a hold with a new date; nil leaves a hold as it is. Retire calls it.
+func (s *Service) MarkRetired(ctx context.Context, appName, envName string, keep *bool) error {
 	now := time.Now().UTC()
-	rows, err := store.New(s.Pool).MarkResourcesForDrop(ctx, store.MarkResourcesForDropParams{
+	log := s.log().With("application", appName, "environment", envName)
+	q := store.New(s.Pool)
+	if keep != nil && *keep {
+		if err := q.HoldResourceDrops(ctx, store.HoldResourceDropsParams{
+			DropAfter: heldUntil, MarkedAt: now, Reason: DropReasonHeld,
+			ApplicationName: appName, EnvironmentName: &envName,
+		}); err != nil {
+			log.Warn("could not hold the retired application's databases", "error", err)
+			return err
+		}
+		log.Info("retired application's databases are held")
+		return nil
+	}
+	if keep != nil {
+		if err := q.ReleaseResourceDropHolds(ctx, store.ReleaseResourceDropHoldsParams{
+			Reason: DropReasonHeld, ApplicationName: appName, EnvironmentName: &envName,
+		}); err != nil {
+			log.Warn("could not end the hold of the retired application's databases", "error", err)
+			return err
+		}
+	}
+	rows, err := q.MarkResourcesForDrop(ctx, store.MarkResourcesForDropParams{
 		DropAfter: now.Add(s.dropDelay()), MarkedAt: now, Reason: DropReasonRetired,
 		ApplicationName: appName, EnvironmentName: &envName,
 	})
 	if err != nil {
-		s.log().Warn("could not give the retired application's databases a drop date",
-			"application", appName, "environment", envName, "error", err)
+		log.Warn("could not give the retired application's databases a drop date", "error", err)
 		return err
 	}
 	for _, r := range rows {
-		s.log().Info("retired application's database resource gets a drop date",
-			"application", appName, "environment", envName, "resourceId", r.ResourceID,
-			"dropAfter", r.DropAfter.UTC(), "reason", DropReasonRetired)
+		log.Info("retired application's database resource gets a drop date",
+			"resourceId", r.ResourceID, "dropAfter", r.DropAfter.UTC(), "reason", DropReasonRetired)
 	}
 	return nil
+}
+
+// PlannedDrop says what becomes of one database of a retired application: it is dropped after
+// DropAfter, or, when that is nil, kept for the reason KeptBecause.
+type PlannedDrop struct {
+	Database    string
+	DropAfter   *time.Time
+	KeptBecause string
+	// Held is a hold of this one application, which a retirement can end.
+	Held bool
+}
+
+// Planned reads what the sweep will do with the databases of appName in envName.
+func (s *Service) Planned(ctx context.Context, appName, envName string) ([]PlannedDrop, error) {
+	q := store.New(s.Pool)
+	drops, err := q.ListResourceDropsOfApplication(ctx, store.ListResourceDropsOfApplicationParams{ApplicationName: appName, EnvironmentName: &envName})
+	if err != nil || len(drops) == 0 {
+		return nil, err
+	}
+	others, err := q.ListResourcesInEnvironment(ctx, &envName)
+	if err != nil {
+		return nil, err
+	}
+	out := []PlannedDrop{}
+	for _, d := range drops {
+		p := PlannedDrop{Database: deref(d.DatabaseName)}
+		var sharedWith []string
+		for _, o := range others {
+			if o.ID != d.ID && deref(o.DatabaseName) == p.Database {
+				sharedWith = append(sharedWith, o.ApplicationName)
+			}
+		}
+		switch {
+		case d.Reason == DropReasonHeld:
+			p.Held, p.KeptBecause = true, "it is held"
+		case s.dropHeld(p.Database):
+			p.KeptBecause = "QITS_DEPLOYMENTS_DATABASE_DROP_HOLD names it"
+		case p.Database == s.ownDatabase():
+			p.KeptBecause = "it is the deployer's own"
+		case len(sharedWith) > 0:
+			p.KeptBecause = "it is also claimed by " + strings.Join(sharedWith, ", ")
+		default:
+			at := d.DropAfter.UTC()
+			p.DropAfter = &at
+		}
+		out = append(out, p)
+	}
+	return out, nil
 }
 
 // SweepRetiredDatabases runs one pass of the retired-database sweep. It runs at boot and on a
@@ -267,6 +340,11 @@ func (s *Service) dropOne(ctx context.Context, exec ServerSQL, q *store.Queries,
 	}
 
 	if len(stmts) > 0 {
+		// A hold may have come since the due drops were listed.
+		if now, err := q.GetResourceDrop(ctx, d.ID); err != nil || now.DropAfter.After(d.DropAfter) {
+			log.Info("retired-database sweep: the drop date changed meanwhile, kept", "error", err)
+			return
+		}
 		if err := exec.Exec(ctx, envName, stmts); err != nil {
 			log.Warn("retired-database sweep: drop failed, tried again next sweep", "error", err)
 			return

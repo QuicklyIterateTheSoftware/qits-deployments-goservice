@@ -188,9 +188,15 @@ func TestEveryQueryFailsOnAClosedPool(t *testing.T) {
 		"UpdateResourceBoot":          func() error { return q.UpdateResourceBoot(ctx, UpdateResourceBootParams{}) },
 		"UpdateResourceProvisioned":   func() error { return q.UpdateResourceProvisioned(ctx, UpdateResourceProvisionedParams{}) },
 		// resource_drops
-		"ClearResourceDrop":          func() error { _, e := q.ClearResourceDrop(ctx, ""); return e },
-		"DeleteOrphanResourceDrops":  func() error { _, e := q.DeleteOrphanResourceDrops(ctx); return e },
-		"GetResourceDrop":            func() error { _, e := q.GetResourceDrop(ctx, ""); return e },
+		"ClearResourceDrop":         func() error { _, e := q.ClearResourceDrop(ctx, ""); return e },
+		"DeleteOrphanResourceDrops": func() error { _, e := q.DeleteOrphanResourceDrops(ctx); return e },
+		"GetResourceDrop":           func() error { _, e := q.GetResourceDrop(ctx, ""); return e },
+		"HoldResourceDrops":         func() error { return q.HoldResourceDrops(ctx, HoldResourceDropsParams{}) },
+		"ReleaseResourceDropHolds":  func() error { return q.ReleaseResourceDropHolds(ctx, ReleaseResourceDropHoldsParams{}) },
+		"ListResourceDropsOfApplication": func() error {
+			_, e := q.ListResourceDropsOfApplication(ctx, ListResourceDropsOfApplicationParams{})
+			return e
+		},
 		"ListDueResourceDrops":       func() error { _, e := q.ListDueResourceDrops(ctx, at(0)); return e },
 		"ListResourcesInEnvironment": func() error { _, e := q.ListResourcesInEnvironment(ctx, nil); return e },
 		"MarkResourcesForDrop":       func() error { _, e := q.MarkResourcesForDrop(ctx, MarkResourcesForDropParams{}); return e },
@@ -214,8 +220,8 @@ func TestEveryQueryFailsOnAClosedPool(t *testing.T) {
 		"SetAutoResolveIssue":     func() error { return q.SetAutoResolveIssue(ctx, SetAutoResolveIssueParams{}) },
 		"UnmarkLiveResourceDrops": func() error { _, e := q.UnmarkLiveResourceDrops(ctx); return e },
 	}
-	if len(calls) != 144 {
-		t.Fatalf("expected one entry per generated method (144), have %d", len(calls))
+	if len(calls) != 147 {
+		t.Fatalf("expected one entry per generated method (147), have %d", len(calls))
 	}
 	for name, call := range calls {
 		if err := call(); err == nil {

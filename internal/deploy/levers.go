@@ -415,8 +415,9 @@ func hasServed(d store.PdDeployment) bool {
 	return (d.Status == "ACTIVE" || d.Status == "DECOMMISSIONED") && !neverRan(d)
 }
 
-// Retire implements POST /deployments/api/applications/{applicationId}/retire.
-func (e *Engine) Retire(ctx context.Context, applicationID, actor string) (RetireResponse, error) {
+// Retire implements POST /deployments/api/applications/{applicationId}/retire. keepDatabase true
+// holds the databases, false ends such a hold, and nil leaves it as it is.
+func (e *Engine) Retire(ctx context.Context, applicationID string, keepDatabase *bool, actor string) (RetireResponse, error) {
 	envID, appName, err := parseApplicationID(applicationID, true)
 	if err != nil {
 		return RetireResponse{}, err
@@ -469,11 +470,17 @@ func (e *Engine) Retire(ctx context.Context, applicationID, actor string) (Retir
 	if strings.TrimSpace(actor) == "" {
 		actor = "an operator"
 	}
+	// The dates are written before the work is queued, so that the answer says what is on record. If
+	// the retirement then fails, the sweep takes them away again, before it drops anything.
+	databases, notice, err := e.markDatabases(ctx, appName, tier.Name, keepDatabase)
+	if err != nil {
+		return RetireResponse{}, err
+	}
 	prevStatus := newest.Status
 	depID := newest.ID
 	e.Enqueue(func(wctx context.Context) {
 		e.settlePlace(wctx, tier.ID, appName)
-		e.executeRetire(wctx, appName, tier, svcName, depID, actor, access)
+		e.executeRetire(wctx, appName, tier, svcName, depID, actor, access, keepDatabase)
 	})
 	return RetireResponse{
 		ApplicationName: appName,
@@ -481,6 +488,8 @@ func (e *Engine) Retire(ctx context.Context, applicationID, actor string) (Retir
 		ServiceName:     svcName,
 		DeploymentID:    depID,
 		PreviousStatus:  prevStatus,
+		Databases:       databases,
+		DatabaseNotice:  notice,
 	}, nil
 }
 
@@ -521,7 +530,7 @@ func (e *Engine) liveServicesOf(ctx context.Context, envID, appName, recorded st
 	return append(named, labelled...), true
 }
 
-func (e *Engine) executeRetire(ctx context.Context, appName string, tier store.PdEnvironment, svcName, newestDepID, actor string, access liveAccess) {
+func (e *Engine) executeRetire(ctx context.Context, appName string, tier store.PdEnvironment, svcName, newestDepID, actor string, access liveAccess, keepDatabase *bool) {
 	// The services go first: while one runs, or docker does not say, it keeps all that it needs, and
 	// its rows still say that it is deployed, so the retirement can be asked for again.
 	live, ok := e.liveServicesOf(ctx, tier.ID, appName, svcName)
@@ -580,11 +589,52 @@ func (e *Engine) executeRetire(ctx context.Context, appName string, tier store.P
 	if e.Certs != nil {
 		e.Certs.Release(ctx, appName, svcName)
 	}
-	// The databases stay for now; the retired-database sweep drops them at this date.
+	// Again, as a sweep since the request took the dates of an application that was still live.
 	if e.DBDrops != nil {
-		_ = e.DBDrops.MarkRetired(ctx, appName, tier.Name)
+		_ = e.DBDrops.MarkRetired(ctx, appName, tier.Name, keepDatabase)
 	}
 	e.settleEndpoints(ctx)
+}
+
+// markDatabases gives the application's databases their drop date, or holds them, and says what
+// becomes of each.
+func (e *Engine) markDatabases(ctx context.Context, appName, envName string, keep *bool) ([]apigen.RetiredDatabase, string, error) {
+	out := []apigen.RetiredDatabase{}
+	if e.DBDrops == nil {
+		return out, "", nil
+	}
+	if err := e.DBDrops.MarkRetired(ctx, appName, envName, keep); err != nil {
+		return nil, "", err
+	}
+	planned, err := e.DBDrops.Planned(ctx, appName, envName)
+	if err != nil {
+		return nil, "", err
+	}
+	if len(planned) == 0 {
+		return out, "It has no database.", nil
+	}
+	var lines []string
+	dropped, held := false, false
+	for _, p := range planned {
+		d := apigen.RetiredDatabase{Name: p.Database, DropAfter: p.DropAfter}
+		if p.DropAfter != nil {
+			dropped = true
+			lines = append(lines, fmt.Sprintf("The database %s is deleted for good after %s, with its role.", p.Database, p.DropAfter.Format(time.RFC3339)))
+		} else {
+			held = held || p.Held
+			d.KeptBecause = &p.KeptBecause
+			lines = append(lines, fmt.Sprintf("The database %s is kept: %s.", p.Database, p.KeptBecause))
+		}
+		out = append(out, d)
+	}
+	command := fmt.Sprintf("qits deployments retire --application %s --environment %s", appName, envName)
+	if dropped {
+		lines = append(lines, "To keep it: "+command+" --keep-database")
+	}
+	if held {
+		lines = append(lines, "To let it be deleted, 7 days later: "+command+" --no-keep-database")
+	}
+	return out, strings.Join(lines, "\n"), nil
 }
 
 // Decommission implements POST /deployments/api/applications/{applicationId}/decommission (synchronous 200).

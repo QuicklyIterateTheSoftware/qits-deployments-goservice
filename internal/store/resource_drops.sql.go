@@ -53,6 +53,36 @@ func (q *Queries) GetResourceDrop(ctx context.Context, resourceID string) (PdRes
 	return i, err
 }
 
+const holdResourceDrops = `-- name: HoldResourceDrops :exec
+INSERT INTO pd_resource_drop (resource_id, drop_after, marked_at, reason)
+SELECT r.id, $1::timestamptz, $2::timestamptz, $3::varchar
+FROM pd_resource r
+WHERE r.resource_type = 'postgresql'
+  AND r.application_name = $4
+  AND r.environment_name = $5
+ON CONFLICT (resource_id) DO UPDATE
+SET drop_after = EXCLUDED.drop_after, marked_at = EXCLUDED.marked_at, reason = EXCLUDED.reason
+`
+
+type HoldResourceDropsParams struct {
+	DropAfter       time.Time
+	MarkedAt        time.Time
+	Reason          string
+	ApplicationName string
+	EnvironmentName *string
+}
+
+func (q *Queries) HoldResourceDrops(ctx context.Context, arg HoldResourceDropsParams) error {
+	_, err := q.db.Exec(ctx, holdResourceDrops,
+		arg.DropAfter,
+		arg.MarkedAt,
+		arg.Reason,
+		arg.ApplicationName,
+		arg.EnvironmentName,
+	)
+	return err
+}
+
 const listDueResourceDrops = `-- name: ListDueResourceDrops :many
 SELECT r.id, r.application_name, r.environment_name, r.database_name, r.role_name,
        x.drop_after, x.reason
@@ -87,6 +117,53 @@ func (q *Queries) ListDueResourceDrops(ctx context.Context, now time.Time) ([]Li
 			&i.EnvironmentName,
 			&i.DatabaseName,
 			&i.RoleName,
+			&i.DropAfter,
+			&i.Reason,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listResourceDropsOfApplication = `-- name: ListResourceDropsOfApplication :many
+SELECT r.id, r.database_name, x.drop_after, x.reason
+FROM pd_resource_drop x
+JOIN pd_resource r ON r.id = x.resource_id
+WHERE r.application_name = $1
+  AND r.environment_name = $2
+  AND r.database_name IS NOT NULL
+ORDER BY r.database_name ASC, r.id ASC
+`
+
+type ListResourceDropsOfApplicationParams struct {
+	ApplicationName string
+	EnvironmentName *string
+}
+
+type ListResourceDropsOfApplicationRow struct {
+	ID           string
+	DatabaseName *string
+	DropAfter    time.Time
+	Reason       string
+}
+
+func (q *Queries) ListResourceDropsOfApplication(ctx context.Context, arg ListResourceDropsOfApplicationParams) ([]ListResourceDropsOfApplicationRow, error) {
+	rows, err := q.db.Query(ctx, listResourceDropsOfApplication, arg.ApplicationName, arg.EnvironmentName)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListResourceDropsOfApplicationRow
+	for rows.Next() {
+		var i ListResourceDropsOfApplicationRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.DatabaseName,
 			&i.DropAfter,
 			&i.Reason,
 		); err != nil {
@@ -245,6 +322,26 @@ func (q *Queries) MarkRetiredResourcesForDrop(ctx context.Context, arg MarkRetir
 		return nil, err
 	}
 	return items, nil
+}
+
+const releaseResourceDropHolds = `-- name: ReleaseResourceDropHolds :exec
+DELETE FROM pd_resource_drop x
+USING pd_resource r
+WHERE r.id = x.resource_id
+  AND x.reason = $1::varchar
+  AND r.application_name = $2
+  AND r.environment_name = $3
+`
+
+type ReleaseResourceDropHoldsParams struct {
+	Reason          string
+	ApplicationName string
+	EnvironmentName *string
+}
+
+func (q *Queries) ReleaseResourceDropHolds(ctx context.Context, arg ReleaseResourceDropHoldsParams) error {
+	_, err := q.db.Exec(ctx, releaseResourceDropHolds, arg.Reason, arg.ApplicationName, arg.EnvironmentName)
+	return err
 }
 
 const unmarkLiveResourceDrops = `-- name: UnmarkLiveResourceDrops :many

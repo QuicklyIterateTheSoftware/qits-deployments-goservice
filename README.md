@@ -173,6 +173,18 @@ deploys the application again and ends the retirement. qits-release says which i
 the release request): while it does not answer or does not say, the release waits; if it does not know
 the request, the deployment is held for a person, as in "Manual deployment".
 
+Its databases go too (qits-5690). `retire` gives each one a date 7 days ahead and names both in its answer;
+the hourly sweep after that date drops the database and its role. An application that only `decommission`
+settled gets the date from the next sweep. Volumes stay.
+
+- `qits deployments retire … --keep-database` holds the databases of that application, with the retirement or
+  later, until `--no-keep-database`, which gives a new date 7 days ahead. Without either, a hold and a date
+  stay as they are. A deployment of the application ends both.
+- A hold is a row of `pd_resource_drop` with the reason `held` and the drop date 9999-12-31. So an older
+  version of this service, after a rollback, drops no held database either.
+- `QITS_DEPLOYMENTS_DATABASE_DROP_HOLD` names databases that are never dropped, whoever retires what. It needs
+  a deployment of this service.
+
 ## The project in a service's credential
 
 The deployer states at qits-idp which project each service belongs to (qits-5401), so the service's

@@ -626,13 +626,20 @@ func TestAnActiveApplicationIsRetiredCompletely(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res, err := h.e.Retire(h.ctx, h.appID("qits-x"), "alice")
+	res, err := h.e.Retire(h.ctx, h.appID("qits-x"), nil, "alice")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if res.ServiceName != "dev-qits-x" || res.PreviousStatus != "ACTIVE" || res.DeploymentID != active.ID {
 		t.Fatalf("response %+v", res)
 	}
+	// qits-5690: the answer names the database and the time after which it is deleted.
+	if len(res.Databases) != 1 || res.Databases[0].Name != dbName || res.Databases[0].DropAfter == nil {
+		t.Fatalf("databases %+v", res.Databases)
+	}
+	dropAfter := *res.Databases[0].DropAfter
+	mustContain(t, res.DatabaseNotice, "The database qits_x is deleted for good after "+dropAfter.Format(time.RFC3339))
+	mustContain(t, res.DatabaseNotice, "qits deployments retire --application qits-x --environment dev --keep-database")
 	h.drain()
 
 	if got := h.deployment(active.ID); got.Status != "DECOMMISSIONED" || !strings.HasPrefix(deref(got.Detail), "[decommissioned by alice at ") {
@@ -662,11 +669,56 @@ func TestAnActiveApplicationIsRetiredCompletely(t *testing.T) {
 	}
 	// qits-4313: the database stays for now, with a drop date seven days out.
 	drop, err := h.q.GetResourceDrop(h.ctx, resID)
-	if err != nil || drop.Reason != "retired" || time.Until(drop.DropAfter) < 7*24*time.Hour-time.Minute {
+	if err != nil || drop.Reason != "retired" || time.Until(drop.DropAfter) < 7*24*time.Hour-time.Minute || !drop.DropAfter.Equal(dropAfter) {
 		t.Fatalf("drop date %+v %v", drop, err)
 	}
 	if _, err := h.q.GetResourceOne(h.ctx, store.GetResourceOneParams{ApplicationName: "qits-x", EnvironmentName: &h.env.Name, ResourceName: "db"}); err != nil {
 		t.Fatalf("the row stays until the date: %v", err)
+	}
+}
+
+// qits-5690: a hold is asked for with the retirement or after it, and survives a sweep in between.
+func TestARetirementHoldsItsDatabase(t *testing.T) {
+	h := newHarness(t)
+	h.seedDeployment(depSeed{app: "qits-x", status: "ACTIVE", version: "1.1", container: "dev-qits-x"})
+	dbName, resID := "qits_x", ids.New().String()
+	if _, err := h.q.InsertResource(h.ctx, store.InsertResourceParams{ID: resID, ApplicationName: "qits-x", EnvironmentName: &h.env.Name, ResourceName: "db",
+		ResourceType: "postgresql", DatabaseName: &dbName, RoleName: &dbName, Password: "pw", CreatedAt: time.Now(), Server: "private"}); err != nil {
+		t.Fatal(err)
+	}
+	retire := func(keep *bool) RetireResponse {
+		t.Helper()
+		res, err := h.e.Retire(h.ctx, h.appID("qits-x"), keep, "alice")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	yes, no := true, false
+	res := retire(&yes)
+	// The application is live until the worker comes to it, so a sweep takes the hold away.
+	if _, err := h.q.UnmarkLiveResourceDrops(h.ctx); err != nil {
+		t.Fatal(err)
+	}
+	h.drain()
+	if drop, err := h.q.GetResourceDrop(h.ctx, resID); err != nil || drop.Reason != "held" {
+		t.Fatalf("held %+v %v", drop, err)
+	}
+	if d := res.Databases; len(d) != 1 || d[0].DropAfter != nil || deref(d[0].KeptBecause) != "it is held" {
+		t.Fatalf("databases %+v", d)
+	}
+	mustContain(t, res.DatabaseNotice, "The database qits_x is kept: it is held.")
+	mustContain(t, res.DatabaseNotice, "--no-keep-database")
+
+	res = retire(&no)
+	h.drain()
+	if drop, err := h.q.GetResourceDrop(h.ctx, resID); err != nil || drop.Reason != "retired" || !drop.DropAfter.Equal(*res.Databases[0].DropAfter) {
+		t.Fatalf("let go %+v %v", drop, err)
+	}
+	retire(&yes)
+	h.drain()
+	if drop, err := h.q.GetResourceDrop(h.ctx, resID); err != nil || drop.Reason != "held" {
+		t.Fatalf("held after the retirement %+v %v", drop, err)
 	}
 }
 
@@ -688,13 +740,13 @@ func TestRetireRefusals(t *testing.T) {
 		{h.appID("qits-deployments"), 409, "is this deployer's own service"},
 	}
 	for _, c := range cases {
-		_, err := h.e.Retire(h.ctx, c.id, "")
+		_, err := h.e.Retire(h.ctx, c.id, nil, "")
 		if got := statusOf(t, err); got != c.status {
 			t.Fatalf("%s: status %d (%v)", c.id, got, err)
 		}
 		mustContain(t, err.Error(), c.msg)
 	}
-	if strings.Contains(func() string { _, err := h.e.Retire(h.ctx, "bad", ""); return err.Error() }(), "platform:<name>") {
+	if strings.Contains(func() string { _, err := h.e.Retire(h.ctx, "bad", nil, ""); return err.Error() }(), "platform:<name>") {
 		t.Fatal("the retire door uses the short id message")
 	}
 }
@@ -703,7 +755,7 @@ func TestRetireWithoutOptionalCollaboratorsStillRetiresTheRows(t *testing.T) {
 	h := newHarness(t)
 	active := h.seedDeployment(depSeed{app: "qits-x", status: "SCALED_TO_ZERO", version: "1", container: "dev-qits-x"})
 	h.e.Driver, h.e.Topology, h.e.Resources, h.e.PublicClaims, h.e.Certs, h.e.Announcer = nil, nil, nil, nil, nil, nil
-	if _, err := h.e.Retire(h.ctx, h.appID("qits-x"), ""); err != nil {
+	if _, err := h.e.Retire(h.ctx, h.appID("qits-x"), nil, ""); err != nil {
 		t.Fatal(err)
 	}
 	h.drain()
@@ -1152,7 +1204,7 @@ func TestARetirementSettlesTheLiveRowUnderARefusedRedeploy(t *testing.T) {
 		h := newHarness(t)
 		h.artifact.handle(jsonReply(200, map[string]any{"removed": []any{}}))
 		live, refused := h.refusedOnTop("qits-x", status)
-		if _, err := h.e.Retire(h.ctx, h.appID("qits-x"), "alice"); err != nil {
+		if _, err := h.e.Retire(h.ctx, h.appID("qits-x"), nil, "alice"); err != nil {
 			t.Fatal(err)
 		}
 		h.drain()
@@ -1169,7 +1221,7 @@ func TestARetirementNeedsDockerToAnswer(t *testing.T) {
 	h := newHarness(t)
 	live, _ := h.refusedOnTop("qits-x", "ACTIVE")
 	h.dockerFails(func([]string) bool { return true })
-	_, err := h.e.Retire(h.ctx, h.appID("qits-x"), "a")
+	_, err := h.e.Retire(h.ctx, h.appID("qits-x"), nil, "a")
 	if statusOf(t, err) != http.StatusBadGateway {
 		t.Fatal(err)
 	}

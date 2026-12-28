@@ -57,6 +57,7 @@ paths:
         summary: "Retire what is left of one application in one environment and DELETE FOR GOOD the packages its repositories published: images, maven, npm and the other artifacts in qits-artifacts. Nothing restores them. The deployer marks its deployments DECOMMISSIONED and purges what the application's own project published: the artifacts of every repository of that project its release ledger knows, plus each --repository. It prints what it deleted; an empty table means that no published artifact was left."
         notes:
         - "It takes the name after `retire` too. `qits deployments decommissions` shows every run."
+        - "It gives no date in its answer, but the databases of the application go too: the hourly sweep deletes each one for good 7 days after `retire`, or, for an application that never ran it, 7 days after this command. `qits deployments retire` with --keep-database holds them, before or after this command."
         - "The deleted packages are gone for good. Run it only for an application nothing will deploy again."
         - "Calling it again retries a purge that failed; it deletes nothing a first run already deleted."
         - "A name that the deployer never deployed is taken only together with its environment's name, as --application dev:qits-stt, without --environment and with --repository."
@@ -344,13 +345,15 @@ paths:
   /deployments/api/applications/{applicationId}/retire:
     post:
       summary: "Retire an application with no successor — service, routes, catalogue\
-        \ row, settings and idp client removed, databases kept"
+        \ row, settings and idp client removed, databases dropped 7 days later unless kept"
       operationId: retireApplication
       x-qits-action:
         version: 1
         command: deployments retire
-        summary: "Remove one application in one environment that nothing replaces. The deployer removes its swarm service, its catalogue row, its settings and its idp client (unless a setting still names that client), and marks its deployments DECOMMISSIONED. It keeps its databases and volumes. A rollback does not undo it: only a new release of its repository deploys the application again, and its settings are gone. It prints the service it removes."
+        summary: "Remove one application in one environment that nothing replaces. The deployer removes its swarm service, its catalogue row, its settings and its idp client (unless a setting still names that client), and marks its deployments DECOMMISSIONED. Its DATABASES ARE DELETED FOR GOOD 7 days later, each with its role, unless --keep-database holds them. Its volumes stay. A rollback does not undo it: only a new release of its repository deploys the application again, and its settings are gone. It prints the service it removes, and each database with the time after which it is deleted."
         notes:
+        - "The databases are deleted by an hourly sweep, the first one after the printed time. Nothing restores them. A deployment of the application before that keeps them, and ends a hold."
+        - "To hold the databases of an application that is retired already, call it again with --keep-database. --no-keep-database ends the hold: they are deleted 7 days after that. Without either, a hold and a date stay as they are."
         - "The deployer does the work after it answers; `qits deployments` listings show the result."
         - "When its service cannot be removed, nothing else is removed either and its deployment stays as it is: call it again."
         - "Calling it again on a retired application finishes what was left."
@@ -360,12 +363,14 @@ paths:
         args:
           applicationId: { option: --application, completes: deployments applications }
           environment: { completes: deployments environments }
+          body.keepDatabase: { option: --no-keep-database, negate: true }
         output:
           columns:
           - applicationName
           - environmentName
           - serviceName
           - previousStatus
+          text: databaseNotice
       parameters:
       - name: applicationId
         description: "The application's name, qits-ci, together with the environment."
@@ -374,6 +379,13 @@ paths:
         schema:
           type: string
       - $ref: "#/components/parameters/ApplicationEnvironment"
+      requestBody:
+        description: Whether its databases are kept; may be omitted
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RetireRequest"
+        required: false
       responses:
         "202":
           description: Queued on the deploy worker; the rows it will settle and the
@@ -2499,7 +2511,7 @@ x-qits-action-groups:
     summary: "The deployer, qits-deployments."
     notes:
     - "`settings` reads and writes the values it hands each application in each environment. `requests` shows a deployment request and starts or declines one held for manual deployment. `endpoints` shows what is public. `public-edge` shows what the public ingress really serves. `rollback` puts one application back on a version that served before. `redeploy` deploys one application again at the version it is serving, so changed settings reach it."
-    - "`retire` removes one application that nothing replaces. `decommission` then deletes the packages it published, for good; `decommissions` lists those runs."
+    - "`retire` removes one application that nothing replaces, and its databases 7 days later. `decommission` then deletes the packages it published, for good; `decommissions` lists those runs."
     - "`resolver-drift` shows which private services resolve through other DNS servers than a deployment would hand them now; `resolver-drift align` moves the ones a rolling update can move."
     - "`environments` lists the environments, `applications` every application in every environment, and `list` one environment's deployments."
   deployments settings:
@@ -3657,9 +3669,28 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/DriftedService"
+    RetireRequest:
+      type: object
+      properties:
+        keepDatabase:
+          description: "Holds the application's databases: they are not deleted until somebody ends the hold with --no-keep-database, or a deployment of the application does. Without it they are deleted for good 7 days later."
+          type: boolean
+    RetiredDatabase:
+      type: object
+      required: [name, dropAfter, keptBecause]
+      properties:
+        name:
+          type: string
+        dropAfter:
+          type: [string, "null"]
+          format: date-time
+          description: "The hourly sweep after this time deletes the database for good, with its role. Null when it is kept"
+        keptBecause:
+          type: [string, "null"]
+          description: "Why the database is kept. Null when it is deleted"
     RetireResponse:
       type: object
-      required: [applicationName, environmentName, serviceName, deploymentId, previousStatus]
+      required: [applicationName, environmentName, serviceName, deploymentId, previousStatus, databases, databaseNotice]
       properties:
         applicationName:
           type: string
@@ -3671,6 +3702,13 @@ components:
           type: string
         previousStatus:
           type: string
+        databases:
+          type: array
+          items:
+            $ref: "#/components/schemas/RetiredDatabase"
+        databaseNotice:
+          type: string
+          description: "The same for a person: what becomes of each database, and how to change it"
     RetirementResponse:
       type: object
       required: [applicationName, environmentName, currentDeploymentId, previousStatus,

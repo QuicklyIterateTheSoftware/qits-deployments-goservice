@@ -253,7 +253,7 @@ func TestTheEndpointsOfARetiredServiceAreFree(t *testing.T) {
 	h := newHarness(t)
 	h.ships("one", "1.0.0", "proj-1", "", joinPath)
 	h.ships("two", "1.0.1", "proj-1", "", joinPath)
-	if _, err := h.e.Retire(h.ctx, h.env.ID+":one", "somebody"); err != nil {
+	if _, err := h.e.Retire(h.ctx, h.env.ID+":one", nil, "somebody"); err != nil {
 		t.Fatal(err)
 	}
 	h.drain()

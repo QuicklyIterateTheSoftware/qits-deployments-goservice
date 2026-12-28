@@ -211,7 +211,7 @@ func TestDatabaseErrorsSurface(t *testing.T) {
 	if _, err := h.e.Rollback(h.ctx, "e:qits-x", &RollbackRequest{Version: "1", Reason: "r"}, ""); err == nil {
 		t.Fatal()
 	}
-	if _, err := h.e.Retire(h.ctx, "e:qits-x", ""); err == nil {
+	if _, err := h.e.Retire(h.ctx, "e:qits-x", nil, ""); err == nil {
 		t.Fatal()
 	}
 	if _, err := h.e.Decommission(h.ctx, "e:qits-x", nil, nil, ""); err == nil {

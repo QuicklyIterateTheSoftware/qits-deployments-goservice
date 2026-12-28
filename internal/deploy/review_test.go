@@ -56,7 +56,7 @@ func TestAPortTakenDuringARenameLeavesThePredecessor(t *testing.T) {
 // decommissions retires app as an operator does.
 func (h *harness) decommissions(app string) {
 	h.t.Helper()
-	if _, err := h.e.Retire(h.ctx, h.env.ID+":"+app, "alice"); err != nil {
+	if _, err := h.e.Retire(h.ctx, h.env.ID+":"+app, nil, "alice"); err != nil {
 		h.t.Fatal(err)
 	}
 	h.drain()

@@ -44,7 +44,7 @@ func (h *harness) retired(app, spec string) {
 
 func (h *harness) retire(app string) {
 	h.t.Helper()
-	if _, err := h.e.Retire(h.ctx, h.appID(app), "alice"); err != nil {
+	if _, err := h.e.Retire(h.ctx, h.appID(app), nil, "alice"); err != nil {
 		h.t.Fatal(err)
 	}
 	h.drain()
