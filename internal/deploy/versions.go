@@ -151,6 +151,13 @@ func (t *ReleaseTips) advance(ctx context.Context, app, version string, allowEqu
 	return true, nil
 }
 
+// isClaimed reports whether a release of exactly this version was the last one this process claimed.
+func (t *ReleaseTips) isClaimed(app, version string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.announced[app] == version
+}
+
 // Unclaim takes back the claim of a release that could not be recorded, so that it can be claimed when
 // it comes again.
 func (t *ReleaseTips) Unclaim(app, version string) {

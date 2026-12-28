@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 )
 
 // RemovedArtifact matches ArtifactPurge.RemovedArtifact.
@@ -200,7 +202,7 @@ func (c *CertificatesClient) FetchWildcard(ctx context.Context) (PublicCert, boo
 		return PublicCert{}, false, nil
 	}
 	if resp.StatusCode != http.StatusOK {
-		return PublicCert{}, false, fmt.Errorf("qits-certificates answered %d", resp.StatusCode)
+		return PublicCert{}, false, domain.Answered(resp.StatusCode, fmt.Errorf("qits-certificates answered %d", resp.StatusCode))
 	}
 	cert, err := decodePublicCert(resp.Body)
 	return cert, err == nil, err
@@ -243,7 +245,7 @@ func (c *CertificatesClient) PutOwn(ctx context.Context, app string, names []str
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
-		return PublicCert{}, &OwnCertificateError{Application: app, Status: resp.StatusCode, Body: strings.TrimSpace(string(body))}
+		return PublicCert{}, domain.Answered(resp.StatusCode, &OwnCertificateError{Application: app, Status: resp.StatusCode, Body: strings.TrimSpace(string(body))})
 	}
 	return decodePublicCert(resp.Body)
 }
@@ -593,7 +595,7 @@ func mintBearer(ctx context.Context, tokens TokenSource) (string, error) {
 	}
 	tok, err := tokens.Token(ctx)
 	if err != nil || strings.TrimSpace(tok) == "" {
-		return "", fmt.Errorf("could not mint bearer token: %v", err)
+		return "", domain.NotReached(fmt.Errorf("could not mint bearer token: %v", err)) // the git host waits for one too
 	}
 	return tok, nil
 }

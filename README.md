@@ -40,6 +40,12 @@ record, so a restart of this service loses none. That holds for a release off th
 - After a start the releases that wait are deployed at once, the oldest first and before those that arrive
   meanwhile. The next version of this service, and what must be deployed alone, waits until swarm has its
   verdict on this service's own update (qits-5570).
+- A deployment that needs something which cannot be reached (the database server, qits-certificates, qits-idp,
+  the registry) changes nothing and stays `QUEUED`, with the reason in its `detail`. It is tried again every
+  30 s for 10 minutes, counted from this service's start if that is later, and then fails. A refusal fails it
+  at once (qits-5570).
+- A deployment that a restart interrupted is not repeated while docker does not say what became of it, nor
+  when the service turns out to run it (qits-5570).
 - An announcement at the door deploys its version whatever is on record for it: also one that failed, or
   one that runs. A caller that may have to send it again gives it an `idempotencyKey`: under the same key
   it is deployed once, also across a restart. The same key for another release is a 400.

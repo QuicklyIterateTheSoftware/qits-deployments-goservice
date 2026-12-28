@@ -30,9 +30,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
 	"qits.wohlben.eu/qits-integrations-golib/ids"
 )
 
@@ -669,6 +671,17 @@ func (e *Engine) takeUp(ctx context.Context, in ReleaseInput) (deploy func(), er
 		}
 		return e.owing(ctx, in, func(in ReleaseInput) { e.deployOwedVariants(ctx, in, variantsLeft, nil) })
 	}
+	if requested {
+		why := e.unsettledDeployment(ctx, in, tiers)
+		if why != "" {
+			if e.undecided[in.OwedID] != why {
+				e.undecided[in.OwedID] = why
+				e.log().Warn("an interrupted release is not deployed again yet", "application", in.ApplicationName, "version", in.Version, "why", why)
+			}
+			return nil, nil
+		}
+		delete(e.undecided, in.OwedID)
+	}
 	in.state.again = requested
 	if in.askID() != nil { // it claims no tip: its version is usually known already
 		outdated, err := e.isOutdated(ctx, in, in.ApplicationName)
@@ -689,6 +702,11 @@ func (e *Engine) takeUp(ctx context.Context, in ReleaseInput) (deploy func(), er
 		return nil, err
 	}
 	if !ok {
+		if e.Tips.isClaimed(in.ApplicationName, in.Version) {
+			// Its event came again since the sweep read it, and HandleSoftwareRelease deploys it. If that
+			// fails, or another release of this version was claimed, a later sweep decides (qits-5570).
+			return nil, nil
+		}
 		return nil, e.settle(ctx, in, "SUPERSEDED", nil)
 	}
 	deploy, err = e.owing(ctx, in, whole)
@@ -696,6 +714,48 @@ func (e *Engine) takeUp(ctx context.Context, in ReleaseInput) (deploy func(), er
 		e.Tips.Unclaim(in.ApplicationName, in.Version)
 	}
 	return deploy, err
+}
+
+// unsettledDeployment is why an interrupted release must not be deployed again now, or "": docker does not
+// say what became of its deployment, or that is starting or live, and the observation records it. The
+// deployment was settled as failed only because docker had not answered at the start (qits-5570).
+func (e *Engine) unsettledDeployment(ctx context.Context, in ReleaseInput, tiers []store.PdEnvironment) string {
+	if e.Driver == nil {
+		return ""
+	}
+	for _, r := range in.state.recorded {
+		i := slices.IndexFunc(tiers, func(t store.PdEnvironment) bool { return t.ID == deref(r.EnvironmentID) })
+		if !r.Interrupted || i < 0 {
+			continue
+		}
+		service := e.Driver.LiveName(ctx, domain.WireAlias(tiers[i].Name, r.ApplicationName))
+		silent := "docker does not say what " + service + " runs"
+		info, ok := e.Driver.RunningImage(ctx, service)
+		if !ok {
+			if e.Driver.ServiceGone(ctx, service) {
+				continue
+			}
+			return silent
+		}
+		if info.DeploymentID == "" {
+			if !imageCarriesTag(info.Image, in.Version) {
+				continue
+			}
+		} else if row, err := store.New(e.Pool).GetDeploymentByID(ctx, info.DeploymentID); errors.Is(err, pgx.ErrNoRows) {
+			continue
+		} else if err != nil {
+			return "what " + service + " runs could not be read: " + err.Error()
+		} else if row.Status != "FAILED" || !row.Interrupted || deref(row.Version) != in.Version {
+			continue
+		}
+		if info.UpdateState == "updating" || e.Driver.ServesDeployment(ctx, swarm.ServiceSpec{ServiceName: service, DeploymentID: info.DeploymentID}) {
+			return service + " runs it already, and the observation records that"
+		}
+		if e.Driver.Observe(ctx, service).Unanswered {
+			return silent
+		}
+	}
+	return ""
 }
 
 // owing makes a release owed by this process and returns the first attempt at it.

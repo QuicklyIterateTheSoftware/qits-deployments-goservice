@@ -188,3 +188,20 @@ func TestApplyCreateIncludesLabelsTLSAndEnv(t *testing.T) {
 		}
 	}
 }
+
+// qits-5570: a deployment waits for docker or the registry to answer, and for nothing else.
+func TestAPullThatNobodyAnsweredIsTold(t *testing.T) {
+	for out, want := range map[string]bool{
+		"Cannot connect to the Docker daemon at unix:///var/run/docker.sock.":              true,
+		"Get \"https://registry/v2/\": dial tcp 10.0.0.1:443: connect: connection refused": true,
+		"received unexpected HTTP status: 502 Bad Gateway":                                 true,
+		"unauthorized: authentication required":                                            false,
+		"manifest unknown":                                                                 false,
+		"failed to register layer: timeout":                                                false,
+		"something else":                                                                   false,
+	} {
+		if got := ClassifyPullFailure(out).Unreached; got != want {
+			t.Errorf("%s: %t", out, got)
+		}
+	}
+}

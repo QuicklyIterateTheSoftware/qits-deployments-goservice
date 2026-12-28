@@ -656,7 +656,8 @@ func TestCertificates(t *testing.T) {
 		h.spec("1.0.0", "routes: /demo\ningress: direct\ntls: wildcard\n")
 		h.announce(rel{app: "qits-demo", version: "1.0.0"})
 		d := h.deployments("qits-demo")[0]
-		if d.Status != "FAILED" || len(h.docker.CallsLike("service", "update")) != 0 {
+		// Docker did not answer, so it waits (qits-5570).
+		if d.Status != "QUEUED" || len(h.docker.CallsLike("service", "update")) != 0 {
 			t.Fatalf("the live service keeps its certificate: %s %v", d.Status, h.docker.CallsLike("service"))
 		}
 		mustContain(t, deref(d.Detail), "could not be listed")

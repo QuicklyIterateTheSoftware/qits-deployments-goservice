@@ -5,6 +5,7 @@ package deploy
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -110,13 +111,29 @@ func (e *Engine) settleEndpoints(ctx context.Context) {
 // be able to answer now, or it has only a temporary one while a trusted one runs (certs.KeepTrusted).
 // False once the refusal is final.
 func (e *Engine) waitForCertificate(ctx context.Context, row store.PdDeployment, tier store.PdEnvironment, why error) bool {
-	return certs.MayComeLater(why) && e.waitLater(ctx, row, tier, "[waiting for the certificate of the public ingress; it is asked for again: "+why.Error()+"]")
+	return certs.MayComeLater(why) && e.waitLater(ctx, row, tier, waitingFor+"the certificate of the public ingress; it is asked for again: "+why.Error()+"]")
 }
 
+// waitForNeed is waitLater for a deployment that needs something that cannot be reached now, as after a
+// restart of the host (qits-5570). False when why is a refusal, or once it has waited too long.
+func (e *Engine) waitForNeed(ctx context.Context, row store.PdDeployment, tier store.PdEnvironment, why error) bool {
+	return domain.IsNotReached(why) && e.waitLater(ctx, row, tier, waitingFor+"something it needs that cannot be reached; it is tried again: "+why.Error()+"]")
+}
+
+// waitingFor begins the detail of a row that waitLater left QUEUED.
+const waitingFor = "[waiting for "
+
+func waits(row store.PdDeployment) bool { return strings.HasPrefix(deref(row.Detail), waitingFor) }
+
 // waitLater leaves a deployment that has changed nothing QUEUED, and RetryRedeploys goes on with it.
-// False once it has waited too long.
+// False once it has waited too long: RedeployRetryDeadline since it was asked for, or since this process
+// started. row is as it was before this try, and says whether the wait was logged.
 func (e *Engine) waitLater(ctx context.Context, row store.PdDeployment, tier store.PdEnvironment, detail string) bool {
-	if time.Since(row.CreatedAt) > RedeployRetryDeadline || stopping(ctx) {
+	since := row.CreatedAt
+	if since.Before(e.started) {
+		since = e.started
+	}
+	if time.Since(since) > RedeployRetryDeadline || stopping(ctx) {
 		return false
 	}
 	req, err := e.requestOfRow(ctx, row)
@@ -132,12 +149,14 @@ func (e *Engine) waitLater(ctx context.Context, row store.PdDeployment, tier sto
 	}
 	job := redeployJob{
 		depID: row.ID, appName: row.ApplicationName, version: deref(row.Version), tier: tier, reqRow: req,
-		causationID: row.CausationID, firstAt: row.CreatedAt,
+		causationID: row.CausationID, firstAt: since,
 	}
 	if live != nil {
 		job.replaces = live.ID
 	}
-	e.log().Warn("a deployment waits", "application", job.appName, "version", job.version, "deployment", row.ID, "why", detail)
+	if !waits(row) {
+		e.log().Warn("a deployment waits", "application", job.appName, "version", job.version, "deployment", row.ID, "why", detail)
+	}
 	e.holdRedeploy(job)
 	return true
 }
