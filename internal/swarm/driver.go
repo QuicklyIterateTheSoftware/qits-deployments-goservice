@@ -173,12 +173,19 @@ func (d *Driver) dockerStdin(ctx context.Context, stdin string, args ...string) 
 func (d *Driver) Pull(ctx context.Context, imageRef string) PullResult {
 	res, err := d.docker(ctx, "pull", imageRef)
 	if err != nil {
-		return PullResult{Status: PullError, Detail: err.Error()}
+		return PullResult{Status: PullError, Detail: err.Error(), Unreached: true}
 	}
 	if res.ExitCode == 0 {
 		return PullResult{Status: PullOK}
 	}
 	return ClassifyPullFailure(res.Combined())
+}
+
+// noAnswer is what docker prints when it, or the registry, could not be asked.
+var noAnswer = []string{
+	"cannot connect to the docker daemon", "connection refused", "connection reset", "no route to host",
+	"no such host", "server misbehaving", "name resolution", "timeout", "timed out", "deadline exceeded",
+	"eof", "bad gateway", "service unavailable",
 }
 
 // ClassifyPullFailure maps docker pull error output to PullStatus matching SwarmDeploymentDriver.
@@ -220,7 +227,7 @@ func ClassifyPullFailure(output string) PullResult {
 			return PullResult{Status: PullImageMissing, Detail: detail}
 		}
 	}
-	return PullResult{Status: PullError, Detail: detail}
+	return PullResult{Status: PullError, Detail: detail, Unreached: slices.ContainsFunc(noAnswer, func(m string) bool { return strings.Contains(lower, m) })}
 }
 
 // pullProgress is a line of docker pull's progress: a layer's state, or the summary at the end.

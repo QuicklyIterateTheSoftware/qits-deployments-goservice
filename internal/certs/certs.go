@@ -102,16 +102,15 @@ func (m *Manager) ForDeploy(ctx context.Context, appName, serviceName string, tl
 		b := certBinding(cert)
 		return &b, cert.Serial, nil
 	}
-	reason := "no public certificate held yet"
-	if err != nil {
-		reason = err.Error()
+	if err == nil {
+		err = domain.NotReached(errors.New("no public certificate held yet"))
 	}
 	// Going on without a certificate takes a live service's away, so it needs an answer that there
 	// is none to lose. Services that cannot be listed are no such answer, for qits-certificates
 	// either (Java deployed that one without a certificate).
 	live, listed := m.liveServices(ctx)
 	if !listed {
-		return nil, "", fmt.Errorf("[certificate unavailable: %s; the live services could not be listed, so whether one holds a certificate is unknown; nothing was changed, the running service keeps its certificate]", reason)
+		return nil, "", domain.NotReached(fmt.Errorf("[certificate unavailable: %w; the live services could not be listed, so whether one holds a certificate is unknown; nothing was changed, the running service keeps its certificate]", err))
 	}
 	if appName == m.certsApp() {
 		if serial := heldSerial(live, serviceName); serial != "" {
@@ -124,7 +123,7 @@ func (m *Manager) ForDeploy(ctx context.Context, appName, serviceName string, tl
 		m.log().Warn("wildcard certificate unavailable on cold boot; deploying without cert", "application", appName)
 		return nil, "", nil
 	}
-	return nil, "", fmt.Errorf("[certificate unavailable: %s]", reason)
+	return nil, "", fmt.Errorf("[certificate unavailable: %w]", err)
 }
 
 // MayComeLater reports whether an own certificate that ForDeploy did not get may be given soon.

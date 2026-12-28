@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-integrations-golib/publicgrant"
 )
 
@@ -125,7 +126,7 @@ func (c *IdpServiceClient) Exists(ctx context.Context, clientID string) (bool, e
 		return false, nil
 	}
 	if status != http.StatusOK {
-		return false, fmt.Errorf("qits-idp GET service client %s answered %d", clientID, status)
+		return false, domain.Answered(status, fmt.Errorf("qits-idp GET service client %s answered %d", clientID, status))
 	}
 	var payload struct {
 		Source string `json:"source"`
@@ -150,7 +151,7 @@ func (c *IdpServiceClient) Create(ctx context.Context, clientID string) (secret 
 		return "", true, nil
 	}
 	if status != http.StatusCreated {
-		return "", false, fmt.Errorf("qits-idp create service client %s answered %d", clientID, status)
+		return "", false, domain.Answered(status, fmt.Errorf("qits-idp create service client %s answered %d", clientID, status))
 	}
 	sec, err := parseSecret(body)
 	if err != nil {
@@ -172,7 +173,7 @@ func (c *IdpServiceClient) Rotate(ctx context.Context, clientID string) (secret 
 		return "", false, nil
 	}
 	if status != http.StatusOK {
-		return "", false, fmt.Errorf("qits-idp rotate service client %s answered %d", clientID, status)
+		return "", false, domain.Answered(status, fmt.Errorf("qits-idp rotate service client %s answered %d", clientID, status))
 	}
 	sec, err := parseSecret(body)
 	if err != nil {
@@ -248,7 +249,7 @@ func (c *IdpServiceClient) state(ctx context.Context, clientID, route string, bo
 		}
 		return fmt.Errorf("qits-idp has no service client %s", clientID)
 	}
-	return fmt.Errorf("qits-idp %s of service client %s answered %d", strings.ReplaceAll(route, "-", " "), clientID, status)
+	return domain.Answered(status, fmt.Errorf("qits-idp %s of service client %s answered %d", strings.ReplaceAll(route, "-", " "), clientID, status))
 }
 
 // Statement is what a client's bearer states of its service. What it does not state, or what the idp

@@ -944,6 +944,12 @@ func (e *Engine) RetryRedeploys(ctx context.Context) {
 		}
 		// A newer version that is still being watched has replaced nothing yet: its verdict comes first.
 		e.settlePlace(job.tier.ID, job.appName)
+		if deref(job.reqRow.DeploymentID) == job.depID {
+			var err error
+			if job.replaces, err = e.nowReplaces(ctx, job); err != nil {
+				continue
+			}
+		}
 		// One resumed after a restart may have been the first of its place, and replaces nothing.
 		replaced := store.PdDeployment{Status: "ACTIVE"}
 		if job.replaces != "" {
@@ -975,6 +981,32 @@ func (e *Engine) RetryRedeploys(ctx context.Context) {
 		}
 		e.redeployOne(ctx, job)
 	}
+}
+
+// nowReplaces is what the deployment of a release replaces by now. An older version may have waited beside
+// it and gone live first, or the live one may be gone, which stops no release. Otherwise it is what it was.
+func (e *Engine) nowReplaces(ctx context.Context, job redeployJob) (string, error) {
+	q := store.New(e.Pool)
+	row, err := q.GetDeploymentByID(ctx, job.depID)
+	if err != nil {
+		return "", err
+	}
+	live, err := e.lastActive(ctx, job.appName, job.tier.ID, job.depID)
+	if err != nil {
+		return "", err
+	}
+	if live != nil {
+		if live.Seq != nil && row.Seq != nil && *live.Seq < *row.Seq {
+			return live.ID, nil
+		}
+		return job.replaces, nil
+	}
+	if job.replaces != "" {
+		if was, err := q.GetDeploymentByID(ctx, job.replaces); err != nil || was.Status == "GONE" {
+			return "", err
+		}
+	}
+	return job.replaces, nil
 }
 
 func (e *Engine) refuseRedeploy(ctx context.Context, depID, appName string, tier store.PdEnvironment, version, variant string, causationID *string, detail string) {

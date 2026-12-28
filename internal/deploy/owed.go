@@ -30,9 +30,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
 	"qits.wohlben.eu/qits-integrations-golib/ids"
 )
 
@@ -583,7 +585,9 @@ func (e *Engine) RetrySpecReads(ctx context.Context) {
 	}
 }
 
-// OwedReleaseSweep takes up the releases that an earlier process left owed.
+// OwedReleaseSweep takes up the releases that an earlier process left owed, and deploys them here and now,
+// the oldest first: queued, they would come after every release that arrived meanwhile. All are taken up
+// before the first is deployed, whose request would make an ask that came after it look outdated.
 func (e *Engine) OwedReleaseSweep(ctx context.Context) {
 	orphans, err := store.New(e.Pool).ListOrphanedOwedReleases(ctx, &e.instanceID)
 	if err != nil {
@@ -596,6 +600,7 @@ func (e *Engine) OwedReleaseSweep(ctx context.Context) {
 			newest[o.ApplicationName] = o.Version
 		}
 	}
+	var due []func()
 	for _, o := range orphans {
 		if stopping(ctx) {
 			return
@@ -619,21 +624,28 @@ func (e *Engine) OwedReleaseSweep(ctx context.Context) {
 			_ = e.settle(ctx, in, "SUPERSEDED", nil)
 			continue
 		}
-		if err := e.takeUp(ctx, in); err != nil {
+		deploy, err := e.takeUp(ctx, in)
+		if err != nil {
 			e.log().Warn("an owed release could not be taken up; the next sweep does", "application", o.ApplicationName, "version", o.Version, "error", err)
 		}
+		if deploy != nil {
+			due = append(due, deploy)
+		}
+	}
+	for _, deploy := range due {
+		deploy() // nothing, once this process is being stopped
 	}
 }
 
-// takeUp settles a release that an earlier process left owed, or makes it owed by this one. With an
-// error it is left as it was.
-func (e *Engine) takeUp(ctx context.Context, in ReleaseInput) error {
+// takeUp settles a release that an earlier process left owed, or makes it owed by this one and returns
+// what deploys it. With an error it is left as it was.
+func (e *Engine) takeUp(ctx context.Context, in ReleaseInput) (deploy func(), err error) {
 	tiers, err := e.designatedTiers(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := e.readRecorded(ctx, in); err != nil {
-		return err
+		return nil, err
 	}
 	requested, decided := false, false
 	for _, r := range in.state.recorded {
@@ -641,37 +653,45 @@ func (e *Engine) takeUp(ctx context.Context, in ReleaseInput) error {
 			requested, decided = true, decided || !r.Interrupted
 		}
 	}
+	whole := func(in ReleaseInput) { e.processRelease(ctx, in) }
 	if decided {
 		mainLeft, variantsLeft := in.state.left("", tiers), in.state.variantsLeft(tiers)
 		if len(mainLeft) == 0 && len(variantsLeft) == 0 {
-			return e.settle(ctx, in, "ALREADY_REQUESTED", nil)
+			return nil, e.settle(ctx, in, "ALREADY_REQUESTED", nil)
 		}
 		outdated, err := e.isOutdated(ctx, in, in.ApplicationName)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if outdated {
-			return e.settle(ctx, in, "SUPERSEDED", nil)
+			return nil, e.settle(ctx, in, "SUPERSEDED", nil)
 		}
 		if len(mainLeft) > 0 {
-			return e.AnnounceDurably(ctx, in)
+			return e.owing(ctx, in, whole)
 		}
-		if in, err = e.accept(ctx, in); err != nil {
-			return err
+		return e.owing(ctx, in, func(in ReleaseInput) { e.deployOwedVariants(ctx, in, variantsLeft, nil) })
+	}
+	if requested {
+		why := e.unsettledDeployment(ctx, in, tiers)
+		if why != "" {
+			if e.undecided[in.OwedID] != why {
+				e.undecided[in.OwedID] = why
+				e.log().Warn("an interrupted release is not deployed again yet", "application", in.ApplicationName, "version", in.Version, "why", why)
+			}
+			return nil, nil
 		}
-		e.attempt(ctx, in, func(in ReleaseInput) { e.deployOwedVariants(ctx, in, variantsLeft, nil) })
-		return nil
+		delete(e.undecided, in.OwedID)
 	}
 	in.state.again = requested
 	if in.askID() != nil { // it claims no tip: its version is usually known already
 		outdated, err := e.isOutdated(ctx, in, in.ApplicationName)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if outdated {
-			return e.settle(ctx, in, "SUPERSEDED", nil)
+			return nil, e.settle(ctx, in, "SUPERSEDED", nil)
 		}
-		return e.AnnounceDurably(ctx, in)
+		return e.owing(ctx, in, whole)
 	}
 	advance := e.Tips.Claim
 	if requested {
@@ -679,14 +699,69 @@ func (e *Engine) takeUp(ctx context.Context, in ReleaseInput) error {
 	}
 	ok, err := advance(ctx, in.ApplicationName, in.Version)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !ok {
-		return e.settle(ctx, in, "SUPERSEDED", nil)
+		if e.Tips.isClaimed(in.ApplicationName, in.Version) {
+			// Its event came again since the sweep read it, and HandleSoftwareRelease deploys it. If that
+			// fails, or another release of this version was claimed, a later sweep decides (qits-5570).
+			return nil, nil
+		}
+		return nil, e.settle(ctx, in, "SUPERSEDED", nil)
 	}
-	if err := e.AnnounceDurably(ctx, in); err != nil {
+	deploy, err = e.owing(ctx, in, whole)
+	if err != nil {
 		e.Tips.Unclaim(in.ApplicationName, in.Version)
-		return err
 	}
-	return nil
+	return deploy, err
+}
+
+// unsettledDeployment is why an interrupted release must not be deployed again now, or "": docker does not
+// say what became of its deployment, or that is starting or live, and the observation records it. The
+// deployment was settled as failed only because docker had not answered at the start (qits-5570).
+func (e *Engine) unsettledDeployment(ctx context.Context, in ReleaseInput, tiers []store.PdEnvironment) string {
+	if e.Driver == nil {
+		return ""
+	}
+	for _, r := range in.state.recorded {
+		i := slices.IndexFunc(tiers, func(t store.PdEnvironment) bool { return t.ID == deref(r.EnvironmentID) })
+		if !r.Interrupted || i < 0 {
+			continue
+		}
+		service := e.Driver.LiveName(ctx, domain.WireAlias(tiers[i].Name, r.ApplicationName))
+		silent := "docker does not say what " + service + " runs"
+		info, ok := e.Driver.RunningImage(ctx, service)
+		if !ok {
+			if e.Driver.ServiceGone(ctx, service) {
+				continue
+			}
+			return silent
+		}
+		if info.DeploymentID == "" {
+			if !imageCarriesTag(info.Image, in.Version) {
+				continue
+			}
+		} else if row, err := store.New(e.Pool).GetDeploymentByID(ctx, info.DeploymentID); errors.Is(err, pgx.ErrNoRows) {
+			continue
+		} else if err != nil {
+			return "what " + service + " runs could not be read: " + err.Error()
+		} else if row.Status != "FAILED" || !row.Interrupted || deref(row.Version) != in.Version {
+			continue
+		}
+		if info.UpdateState == "updating" || e.Driver.ServesDeployment(ctx, swarm.ServiceSpec{ServiceName: service, DeploymentID: info.DeploymentID}) {
+			return service + " runs it already, and the observation records that"
+		}
+		if e.Driver.Observe(ctx, service).Unanswered {
+			return silent
+		}
+	}
+	return ""
+}
+
+// owing makes a release owed by this process and returns the first attempt at it.
+func (e *Engine) owing(ctx context.Context, in ReleaseInput, work func(ReleaseInput)) (attempt func(), err error) {
+	if in, err = e.accept(ctx, in); err != nil {
+		return nil, err
+	}
+	return func() { e.attempt(ctx, in, work) }, nil
 }

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
 )
 
@@ -40,7 +41,7 @@ func (a *ContainerPgAdmin) postgresImage(ctx context.Context, envName string) (s
 	host := ServerHost(envName)
 	info, ok := a.Driver.RunningImage(ctx, host)
 	if !ok || strings.TrimSpace(info.Image) == "" {
-		return "", fmt.Errorf("postgres service %s is not running; cannot provision resources", host)
+		return "", domain.NotReached(fmt.Errorf("postgres service %s is not running; cannot provision resources", host))
 	}
 	return info.Image, nil
 }
@@ -155,6 +156,8 @@ func conditionalAlterRole(roleName string, rotate bool) string {
 	return fmt.Sprintf("ALTER ROLE %s WITH LOGIN PASSWORD :'role_password';", roleName)
 }
 
+// runOneShot runs a script of psql. Its error is domain.NotReached unless the server refused the script:
+// a container that docker does not run says nothing about what was to be provisioned.
 func (a *ContainerPgAdmin) runOneShot(ctx context.Context, pgHost, image, script, rolePassword string) error {
 	timeout := a.Timeout
 	if timeout <= 0 {
@@ -185,10 +188,10 @@ func (a *ContainerPgAdmin) runOneShot(ctx context.Context, pgHost, image, script
 	}
 	runRes, err := a.Driver.Runner.Run(ctx, env, "", a.Driver.Cfg.Binary, args...)
 	if err != nil {
-		return err
+		return domain.NotReached(err)
 	}
 	if runRes.ExitCode != 0 {
-		return fmt.Errorf("docker run failed: %s", redact(runRes.Combined(), a.AdminPassword, rolePassword))
+		return domain.NotReached(fmt.Errorf("docker run failed: %s", redact(runRes.Combined(), a.AdminPassword, rolePassword)))
 	}
 	defer func() {
 		rmCtx, rmCancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -198,12 +201,18 @@ func (a *ContainerPgAdmin) runOneShot(ctx context.Context, pgHost, image, script
 
 	waitRes, err := a.Driver.Runner.Run(ctx, a.Driver.Cfg.Credentials.ChildEnv(), "", a.Driver.Cfg.Binary, "wait", cname)
 	if err != nil {
-		return err
+		return domain.NotReached(err)
 	}
 	exitText := strings.TrimSpace(waitRes.Stdout)
 	if waitRes.ExitCode != 0 || exitText != "0" {
 		logRes, _ := a.Driver.Runner.Run(ctx, a.Driver.Cfg.Credentials.ChildEnv(), "", a.Driver.Cfg.Binary, "logs", "--tail", "200", cname)
-		return fmt.Errorf("psql container exited %s: %s", exitText, redact(logRes.Combined(), a.AdminPassword, rolePassword))
+		output := redact(logRes.Combined(), a.AdminPassword, rolePassword)
+		err := fmt.Errorf("psql container exited %s: %s", exitText, output)
+		// psql exits with 2 when it has no connection.
+		if waitRes.ExitCode != 0 || exitText == "2" && !strings.Contains(output, "authentication failed") {
+			return domain.NotReached(err)
+		}
+		return err
 	}
 	return nil
 }

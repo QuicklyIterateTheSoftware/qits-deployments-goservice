@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
 )
 
@@ -272,4 +273,25 @@ func TestARefusedProvisioningCarriesPostgresOwnWordsAndNoPassword(t *testing.T) 
 	d = &fakeDocker{image: "pg:18", waitErr: errors.New("wait interrupted")}
 	_, err = newPgAdmin(d).EnsureDatabase(context.Background(), "dev", "qits_a", "qits_a", "f", nil)
 	mustContain(t, err, "wait interrupted")
+}
+
+// qits-5570: only the server's answer is a refusal. Anything else may work a little later.
+func TestAServerThatCannotBeReachedIsNoRefusal(t *testing.T) {
+	for name, c := range map[string]struct {
+		docker  *fakeDocker
+		reached bool
+	}{
+		"no service":           {&fakeDocker{}, false},
+		"docker is silent":     {&fakeDocker{image: "pg:18", runErr: errors.New("timeout")}, false},
+		"docker does not run":  {&fakeDocker{image: "pg:18", runResult: swarm.CmdResult{ExitCode: 125, Stderr: "Cannot connect to the Docker daemon"}}, false},
+		"docker stops waiting": {&fakeDocker{image: "pg:18", waitErr: errors.New("timeout")}, false},
+		"no connection":        {&fakeDocker{image: "pg:18", waitOut: "2", logs: "psql: error: connection refused"}, false},
+		"a wrong password":     {&fakeDocker{image: "pg:18", waitOut: "2", logs: "FATAL: password authentication failed for user"}, true},
+		"a refused statement":  {&fakeDocker{image: "pg:18", waitOut: "3", logs: "ERROR: permission denied"}, true},
+	} {
+		_, err := newPgAdmin(c.docker).EnsureDatabase(context.Background(), "dev", "d", "r", "p", nil)
+		if err == nil || domain.IsNotReached(err) == c.reached {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
 }

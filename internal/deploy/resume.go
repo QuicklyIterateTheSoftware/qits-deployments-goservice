@@ -337,18 +337,21 @@ func (e *Engine) rowSpec(ctx context.Context, r store.PdDeployment) adoptedRow {
 
 // resumeAdopted waits for swarm's verdict on every adopted row and settles it. A row of another
 // service holds the worker, as its deployment did. The deployer's own does not: its update is
-// complete only once this process has been healthy for swarm's monitoring time, and everything
-// else must not wait for that.
+// complete only once this process has been healthy for swarm's monitoring time, and most else
+// must not wait for that. It is watched like any other (watch.go), so what could undo it does wait:
+// the next version of the deployer, and a service that this process needs to become healthy.
 func (e *Engine) resumeAdopted(ctx context.Context, adopted []adoptedRow) {
 	wait := func(a adoptedRow) swarm.ConvergeResult {
 		return e.Driver.ResumeConverged(ctx, a.spec, e.resumeTimeout(ctx, a.spec.ServiceName))
 	}
 	for _, a := range adopted {
 		if a.own {
+			w := &watch{environmentID: deref(a.row.EnvironmentID), app: a.row.ApplicationName}
+			w.settle = func(conv swarm.ConvergeResult) { e.settleAdopted(ctx, a, conv) }
+			e.watches = append(e.watches, w)
 			go func() {
-				if conv := wait(a); ctx.Err() == nil {
-					e.Enqueue(func(wctx context.Context) { e.settleAdopted(wctx, a, conv) })
-				}
+				w.verdict = wait(a) // ends with ctx
+				e.ended <- w
 			}()
 		}
 	}

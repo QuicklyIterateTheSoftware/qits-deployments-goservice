@@ -195,6 +195,7 @@ type Engine struct {
 	AutoResolve *AutoResolver
 
 	instanceID string
+	started    time.Time // when Run began
 	workCh     chan func(context.Context)
 	workerDone chan struct{}
 	obsPending atomic.Bool
@@ -221,6 +222,10 @@ type Engine struct {
 	// alignment is touched by the worker alone.
 	alignment resolverAlignment
 
+	// undecided are the owed releases, by id, that takeUp leaves, with the reason it logged. The worker alone
+	// touches it.
+	undecided map[string]string
+
 	// watches are the deployments that docker still watches (watch.go). The worker alone touches it.
 	watches []*watch
 	// ended has every deployment that docker gave its verdict on, for the worker to settle.
@@ -236,6 +241,7 @@ func NewEngine(e *Engine) *Engine {
 	e.specRetries = map[string]*specRetry{}
 	e.heldRedeploys = map[string]redeployJob{}
 	e.tagless = map[string]bool{}
+	e.undecided = map[string]string{}
 	if e.ImageRepository == "" {
 		e.ImageRepository = "qits"
 	}
@@ -290,6 +296,7 @@ func (e *Engine) log() *slog.Logger {
 
 // Run starts the single serial deploy worker and background tickers until ctx is cancelled.
 func (e *Engine) Run(ctx context.Context) {
+	e.started = time.Now()
 	e.AutoResolve.holdBack()
 
 	// Worker goroutine.
@@ -328,11 +335,14 @@ func (e *Engine) Run(ctx context.Context) {
 		if e.DBDrops != nil {
 			e.DBDrops.SweepRetiredDatabases(wctx)
 		}
-		// Last, since it waits like the interrupted deployment did.
+		// After the quick ones, since it waits like the interrupted deployment did.
 		e.resume(wctx, left)
 		if e.Endpoints != nil {
 			e.Endpoints.Reconcile(wctx)
 		}
+		// Last: what resume deploys again, or fails for good, decides what is still owed. What arrived
+		// since the start is queued behind this, so the older releases go first (qits-5570).
+		e.OwedReleaseSweep(wctx)
 	})
 
 	// Observation ticker.
@@ -529,8 +539,7 @@ func (e *Engine) HandleSoftwareRelease(ctx context.Context, eventID string, p bu
 	return err
 }
 
-// AnnounceDurably records that this process owes a release of the bus, or one that an earlier process
-// left, then queues it onto the worker.
+// AnnounceDurably records that this process owes a release of the bus, then queues it onto the worker.
 func (e *Engine) AnnounceDurably(ctx context.Context, in ReleaseInput) error {
 	in, err := e.accept(ctx, in)
 	if err != nil {
@@ -960,7 +969,7 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 		return false
 	}
 	began = true
-	if e.Announcer != nil {
+	if e.Announcer != nil && !waits(row) { // else it was announced before it waited
 		envName := tier.Name
 		envID := tier.ID
 		_ = e.Announcer.DeploymentStarted(evCtx, domain.DeploymentStartedEvent{
@@ -1123,6 +1132,9 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 		var err error
 		resBindings, err = e.Resources.EnsureAll(ctx, appName, tier.Name, s.RenamedFrom, resolved, nil, settingsCopy)
 		if err != nil {
+			if e.waitForNeed(ctx, row, tier, err) {
+				return
+			}
 			fail("FAILED", "[resource provisioning failed: "+err.Error()+"]")
 			return
 		}
@@ -1140,13 +1152,16 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 	}
 	imageRef := fmt.Sprintf("%s/%s/%s:%s", registryHost, e.ImageRepository, imgName, version)
 	if e.Driver != nil {
-		pr := e.pullWithRetries(ctx, serviceName, imageRef)
+		pr := e.pullWithRetries(ctx, serviceName, imageRef, !waits(row))
 		switch pr.Status {
 		case swarm.PullImageMissing:
 			fail("IMAGE_MISSING", "["+pr.Detail+"]")
 			return
 		case swarm.PullAuthRefused, swarm.PullError:
 			if e.Driver.LocalDigest(ctx, imageRef) == "" {
+				if pr.Unreached && e.waitForNeed(ctx, row, tier, domain.NotReached(errors.New(pr.Detail))) {
+					return
+				}
 				fail("FAILED", "[image pull failed: "+pr.Detail+"]")
 				return
 			}
@@ -1199,7 +1214,7 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 		if err == nil && s.PublicIngress {
 			err = e.Certs.KeepTrusted(ctx, tier.ID, appName, serviceName, certBind)
 		}
-		if err != nil && s.PublicIngress && e.waitForCertificate(ctx, row, tier, err) {
+		if err != nil && (s.PublicIngress && e.waitForCertificate(ctx, row, tier, err) || e.waitForNeed(ctx, row, tier, err)) {
 			return
 		}
 		if err != nil {
@@ -1267,6 +1282,9 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 		}
 		// The new process asks for its credential as soon as it starts.
 		if err := e.state(ctx, appName, statement); err != nil {
+			if e.waitForNeed(ctx, row, tier, err) {
+				return
+			}
 			fail("FAILED", "[what the service may publish could not be stated at qits-idp: "+err.Error()+"; nothing was changed]")
 			return
 		}
@@ -2539,9 +2557,10 @@ var _ = slices.Sort[[]string]
 // race or a registry being redeployed, failed a deployment for good, and nothing ran it again.
 // Only the pull is retried, on the deploy worker, before anything has stopped. A missing image
 // and a refused credential are answers and return at once. Each retry is one WARN with the error.
-func (e *Engine) pullWithRetries(ctx context.Context, serviceName, imageRef string) swarm.PullResult {
+// Without again it is tried once: the deployment waits already, and comes back.
+func (e *Engine) pullWithRetries(ctx context.Context, serviceName, imageRef string, again bool) swarm.PullResult {
 	pr := e.Driver.Pull(ctx, imageRef)
-	for retry := 0; retry < len(e.PullRetryDelays) && pr.Status == swarm.PullError; retry++ {
+	for retry := 0; again && retry < len(e.PullRetryDelays) && pr.Status == swarm.PullError; retry++ {
 		delay := e.PullRetryDelays[retry]
 		e.log().Warn(fmt.Sprintf("The pull of %s for %s failed (attempt %d of %d), trying again in %gs: %s",
 			imageRef, serviceName, retry+1, len(e.PullRetryDelays)+1, delay.Seconds(), firstLineOf(pr.Detail)))

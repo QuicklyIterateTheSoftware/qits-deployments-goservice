@@ -32,6 +32,8 @@ const (
 type PullResult struct {
 	Status PullStatus
 	Detail string
+	// Unreached: neither docker nor the registry said anything of the image.
+	Unreached bool
 }
 
 // ConvergeStatus classifies awaiting a Swarm rolling update / start.
