@@ -96,7 +96,7 @@ func (l *replyLoser) wantLost(t *testing.T) {
 	}
 }
 
-// A connection that ends is not tried again by domain.InTx, and one that is reset is.
+// pgx says "conn closed" of a commit in both cases, which domain.InTx does not try again by itself.
 var lostReplies = map[string]error{
 	"the connection ended":     io.ErrUnexpectedEOF,
 	"the connection was reset": &net.OpError{Op: "read", Net: "tcp", Err: syscall.ECONNRESET},
