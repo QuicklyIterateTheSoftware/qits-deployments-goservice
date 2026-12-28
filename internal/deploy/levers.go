@@ -329,6 +329,9 @@ func (e *Engine) Rollback(ctx context.Context, applicationID string, req *Rollba
 	if !served[targetVer] {
 		return RollbackResponse{}, domain.Conflict(fmt.Sprintf("%s has never served %s in %s (serving %s)", appName, targetVer, tier.Name, fromVer))
 	}
+	if floor, floorReason := effectiveRollbackFloor(deps, retiredAt); floor != "" && domain.CompareVersions(targetVer, floor) < 0 {
+		return RollbackResponse{}, domain.Conflict(fmt.Sprintf("%s cannot be rolled back to %s: its rollback floor is %s (%s)", appName, targetVer, floor, floorReason))
+	}
 
 	// A stop-first target is dark between the two, so the caller has to accept that.
 	if e.GitHost != nil {
@@ -414,6 +417,39 @@ func isPurged(d store.PdDeployment, until time.Time) bool {
 // back while it is not purged.
 func hasServed(d store.PdDeployment) bool {
 	return (d.Status == "ACTIVE" || d.Status == "DECOMMISSIONED") && !neverRan(d)
+}
+
+// servedForFloor reports whether a deployment actually served its place and therefore participates
+// in determining the effective rollback floor.
+func servedForFloor(d store.PdDeployment) bool {
+	switch d.Status {
+	case "ACTIVE", "SCALED_TO_ZERO", "GONE":
+		return true
+	case "DECOMMISSIONED":
+		return !neverRan(d)
+	default:
+		return false
+	}
+}
+
+func effectiveRollbackFloor(deps []store.PdDeployment, retiredAt time.Time) (string, string) {
+	rows := make([]domain.ServedFloorRow, 0, len(deps))
+	for _, d := range deps {
+		if isPurged(d, retiredAt) || !servedForFloor(d) || d.Version == nil || *d.Version == "" {
+			continue
+		}
+		var seq int64
+		if d.Seq != nil {
+			seq = *d.Seq
+		}
+		rows = append(rows, domain.ServedFloorRow{
+			Version:             *d.Version,
+			Seq:                 seq,
+			RollbackFloor:       deref(d.RollbackFloor),
+			RollbackFloorReason: deref(d.RollbackFloorReason),
+		})
+	}
+	return domain.EffectiveRollbackFloor(rows)
 }
 
 // Retire implements POST /deployments/api/applications/{applicationId}/retire. keepDatabase true
@@ -993,6 +1029,7 @@ func (e *Engine) redeployOne(ctx context.Context, job redeployJob) {
 		err = q.SetDeploymentSpec(ctx, store.SetDeploymentSpecParams{
 			ID: job.depID, CommitSha: strPtrOrNil(commitSha), Routes: strPtrOrNil(strings.Join(parsed.Routes, ",")),
 			UpstreamPort: &port, BrowserHost: strPtrOrNil(browserHostOf(job.appName, parsed)), ApiDocs: strPtrOrNil(parsed.ApiDocs),
+			RollbackFloor: strPtrOrNil(parsed.RollbackFloor), RollbackFloorReason: strPtrOrNil(parsed.RollbackFloorReason),
 		})
 	} else {
 		_, err = q.InsertDeployment(ctx, store.InsertDeploymentParams{
@@ -1001,6 +1038,7 @@ func (e *Engine) redeployOne(ctx context.Context, job redeployJob) {
 			CausationID: job.causationID, Routes: strPtrOrNil(strings.Join(parsed.Routes, ",")),
 			UpstreamPort: &port, BrowserHost: strPtrOrNil(browserHostOf(job.appName, parsed)),
 			ApiDocs: strPtrOrNil(parsed.ApiDocs), Version: &job.version,
+			RollbackFloor: strPtrOrNil(parsed.RollbackFloor), RollbackFloorReason: strPtrOrNil(parsed.RollbackFloorReason),
 		})
 	}
 	if err != nil {

@@ -77,6 +77,34 @@ CROSS JOIN LATERAL (
     LIMIT 1
 ) l;
 
+-- name: ListApplicationRollbackFloors :many
+-- The served versions of each application in its environment since its latest decommission,
+-- picking the newest row per version so Go can select the highest version numerically with
+-- domain.CompareVersions.
+SELECT p.application_name::text AS application_name, p.environment_id::text AS environment_id,
+       l.version, l.seq, l.rollback_floor, l.rollback_floor_reason
+FROM (SELECT unnest(@application_names::text[]) AS application_name, unnest(@environment_ids::text[]) AS environment_id) p
+CROSS JOIN LATERAL (
+    SELECT DISTINCT ON (d.version)
+           d.version, d.seq, d.rollback_floor, d.rollback_floor_reason
+    FROM pd_deployment d
+    WHERE d.application_name = p.application_name
+      AND (d.environment_id = p.environment_id OR (p.environment_id = '' AND d.environment_id IS NULL))
+      AND COALESCE(d.version, '') <> ''
+      AND (
+          d.status IN ('ACTIVE', 'SCALED_TO_ZERO', 'GONE')
+          OR (d.status = 'DECOMMISSIONED' AND btrim(COALESCE(d.container_name, '')) <> '')
+      )
+      AND d.created_at > COALESCE(
+          (SELECT max(dc.decommissioned_at)
+           FROM pd_decommission dc
+           WHERE dc.application_name = p.application_name
+             AND (dc.environment_id = p.environment_id OR (p.environment_id = '' AND dc.environment_id IS NULL))),
+          '-infinity'::timestamptz
+      )
+    ORDER BY d.version, d.seq DESC
+) l;
+
 -- name: GetPublicIngressNode :one
 SELECT COALESCE((SELECT node FROM pd_public_ingress_node), '')::text AS node;
 

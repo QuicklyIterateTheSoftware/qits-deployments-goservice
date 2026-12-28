@@ -678,6 +678,7 @@ type depSeed struct {
 	noEnv                                   bool
 	created                                 time.Time // zero means now
 	causation                               string
+	rollbackFloor, rollbackFloorReason      string
 }
 
 // seedDeployment writes a pd_deployment row directly; rows get increasing seq.
@@ -706,6 +707,7 @@ func (h *harness) seedDeployment(s depSeed) store.PdDeployment {
 		BrowserHost: strPtrOrNil(s.browserHost), ApiDocs: strPtrOrNil(s.apiDocs), UpstreamPort: port,
 		CommitSha: strPtrOrNil(s.commit), RunID: strPtrOrNil(s.runID), Interrupted: s.interrupted,
 		CausationID: strPtrOrNil(s.causation),
+		RollbackFloor: strPtrOrNil(s.rollbackFloor), RollbackFloorReason: strPtrOrNil(s.rollbackFloorReason),
 	})
 	if err != nil {
 		h.t.Fatal(err)

@@ -338,7 +338,8 @@ const getDeploymentByID = `-- name: GetDeploymentByID :one
 SELECT id, application_name, environment_id, commit_sha, run_id, status,
        container_name, detail, created_at, finished_at, seq, causation_id,
        routes, upstream_port, navigation_label, navigation_position,
-       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id
+       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id,
+       rollback_floor, rollback_floor_reason
 FROM pd_deployment
 WHERE id = $1
 `
@@ -370,6 +371,8 @@ func (q *Queries) GetDeploymentByID(ctx context.Context, id string) (PdDeploymen
 		&i.Interrupted,
 		&i.RetiredSettings,
 		&i.OwedID,
+		&i.RollbackFloor,
+		&i.RollbackFloorReason,
 	)
 	return i, err
 }
@@ -595,43 +598,48 @@ INSERT INTO pd_deployment (
     id, application_name, environment_id, commit_sha, run_id, status,
     container_name, detail, created_at, finished_at, causation_id,
     routes, upstream_port, navigation_label, navigation_position,
-    browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id
+    browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id,
+    rollback_floor, rollback_floor_reason
 )
 VALUES (
     $1, $2, $3, $4, $5, $6,
     $7, $8, $9, $10, $11,
     $12, $13, $14, $15,
-    $16, $17, $18, $19, $20, $21, $22
+    $16, $17, $18, $19, $20, $21, $22,
+    $23, $24
 )
 RETURNING id, application_name, environment_id, commit_sha, run_id, status,
           container_name, detail, created_at, finished_at, seq, causation_id,
           routes, upstream_port, navigation_label, navigation_position,
-          browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id
+          browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id,
+          rollback_floor, rollback_floor_reason
 `
 
 type InsertDeploymentParams struct {
-	ID                 string
-	ApplicationName    string
-	EnvironmentID      *string
-	CommitSha          *string
-	RunID              *string
-	Status             string
-	ContainerName      *string
-	Detail             *string
-	CreatedAt          time.Time
-	FinishedAt         *time.Time
-	CausationID        *string
-	Routes             *string
-	UpstreamPort       *int32
-	NavigationLabel    *string
-	NavigationPosition *int32
-	BrowserHost        *string
-	NavigationEntries  *string
-	ApiDocs            *string
-	Version            *string
-	Interrupted        bool
-	RetiredSettings    *string
-	OwedID             *string
+	ID                  string
+	ApplicationName     string
+	EnvironmentID       *string
+	CommitSha           *string
+	RunID               *string
+	Status              string
+	ContainerName       *string
+	Detail              *string
+	CreatedAt           time.Time
+	FinishedAt          *time.Time
+	CausationID         *string
+	Routes              *string
+	UpstreamPort        *int32
+	NavigationLabel     *string
+	NavigationPosition  *int32
+	BrowserHost         *string
+	NavigationEntries   *string
+	ApiDocs             *string
+	Version             *string
+	Interrupted         bool
+	RetiredSettings     *string
+	OwedID              *string
+	RollbackFloor       *string
+	RollbackFloorReason *string
 }
 
 // Feature 4: Deployments, Deployment Requests, Owed Releases, and Decommissions.
@@ -659,6 +667,8 @@ func (q *Queries) InsertDeployment(ctx context.Context, arg InsertDeploymentPara
 		arg.Interrupted,
 		arg.RetiredSettings,
 		arg.OwedID,
+		arg.RollbackFloor,
+		arg.RollbackFloorReason,
 	)
 	var i PdDeployment
 	err := row.Scan(
@@ -685,6 +695,8 @@ func (q *Queries) InsertDeployment(ctx context.Context, arg InsertDeploymentPara
 		&i.Interrupted,
 		&i.RetiredSettings,
 		&i.OwedID,
+		&i.RollbackFloor,
+		&i.RollbackFloorReason,
 	)
 	return i, err
 }
@@ -849,7 +861,8 @@ const listActiveAndDeployingDeployments = `-- name: ListActiveAndDeployingDeploy
 SELECT id, application_name, environment_id, commit_sha, run_id, status,
        container_name, detail, created_at, finished_at, seq, causation_id,
        routes, upstream_port, navigation_label, navigation_position,
-       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id
+       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id,
+       rollback_floor, rollback_floor_reason
 FROM pd_deployment
 WHERE status IN ('ACTIVE', 'QUEUED', 'STARTING')
 ORDER BY seq ASC
@@ -888,6 +901,8 @@ func (q *Queries) ListActiveAndDeployingDeployments(ctx context.Context) ([]PdDe
 			&i.Interrupted,
 			&i.RetiredSettings,
 			&i.OwedID,
+			&i.RollbackFloor,
+			&i.RollbackFloorReason,
 		); err != nil {
 			return nil, err
 		}
@@ -903,7 +918,8 @@ const listActiveDeployments = `-- name: ListActiveDeployments :many
 SELECT id, application_name, environment_id, commit_sha, run_id, status,
        container_name, detail, created_at, finished_at, seq, causation_id,
        routes, upstream_port, navigation_label, navigation_position,
-       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id
+       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id,
+       rollback_floor, rollback_floor_reason
 FROM pd_deployment
 WHERE status = 'ACTIVE'
 ORDER BY seq DESC
@@ -942,6 +958,8 @@ func (q *Queries) ListActiveDeployments(ctx context.Context) ([]PdDeployment, er
 			&i.Interrupted,
 			&i.RetiredSettings,
 			&i.OwedID,
+			&i.RollbackFloor,
+			&i.RollbackFloorReason,
 		); err != nil {
 			return nil, err
 		}
@@ -1298,7 +1316,8 @@ const listDeploymentsByApplicationDesc = `-- name: ListDeploymentsByApplicationD
 SELECT id, application_name, environment_id, commit_sha, run_id, status,
        container_name, detail, created_at, finished_at, seq, causation_id,
        routes, upstream_port, navigation_label, navigation_position,
-       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id
+       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id,
+       rollback_floor, rollback_floor_reason
 FROM pd_deployment
 WHERE application_name = $1
 ORDER BY seq DESC
@@ -1337,6 +1356,8 @@ func (q *Queries) ListDeploymentsByApplicationDesc(ctx context.Context, applicat
 			&i.Interrupted,
 			&i.RetiredSettings,
 			&i.OwedID,
+			&i.RollbackFloor,
+			&i.RollbackFloorReason,
 		); err != nil {
 			return nil, err
 		}
@@ -1352,7 +1373,8 @@ const listDeploymentsForPlaceDesc = `-- name: ListDeploymentsForPlaceDesc :many
 SELECT id, application_name, environment_id, commit_sha, run_id, status,
        container_name, detail, created_at, finished_at, seq, causation_id,
        routes, upstream_port, navigation_label, navigation_position,
-       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id
+       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id,
+       rollback_floor, rollback_floor_reason
 FROM pd_deployment
 WHERE application_name = $1
   AND environment_id IS NOT DISTINCT FROM $2::varchar
@@ -1397,6 +1419,8 @@ func (q *Queries) ListDeploymentsForPlaceDesc(ctx context.Context, arg ListDeplo
 			&i.Interrupted,
 			&i.RetiredSettings,
 			&i.OwedID,
+			&i.RollbackFloor,
+			&i.RollbackFloorReason,
 		); err != nil {
 			return nil, err
 		}
@@ -1412,7 +1436,8 @@ const listDeploymentsToWatchForCrashes = `-- name: ListDeploymentsToWatchForCras
 SELECT id, application_name, environment_id, commit_sha, run_id, status,
        container_name, detail, created_at, finished_at, seq, causation_id,
        routes, upstream_port, navigation_label, navigation_position,
-       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id
+       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id,
+       rollback_floor, rollback_floor_reason
 FROM pd_deployment
 WHERE status = 'ACTIVE'
   AND container_name <> ''
@@ -1455,6 +1480,8 @@ func (q *Queries) ListDeploymentsToWatchForCrashes(ctx context.Context, finished
 			&i.Interrupted,
 			&i.RetiredSettings,
 			&i.OwedID,
+			&i.RollbackFloor,
+			&i.RollbackFloorReason,
 		); err != nil {
 			return nil, err
 		}
@@ -1670,7 +1697,8 @@ const listHeldSpecDeployments = `-- name: ListHeldSpecDeployments :many
 SELECT id, application_name, environment_id, commit_sha, run_id, status,
        container_name, detail, created_at, finished_at, seq, causation_id,
        routes, upstream_port, navigation_label, navigation_position,
-       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id
+       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id,
+       rollback_floor, rollback_floor_reason
 FROM pd_deployment
 WHERE status = 'SPEC_UNREADABLE'
 ORDER BY seq ASC
@@ -1709,6 +1737,8 @@ func (q *Queries) ListHeldSpecDeployments(ctx context.Context) ([]PdDeployment, 
 			&i.Interrupted,
 			&i.RetiredSettings,
 			&i.OwedID,
+			&i.RollbackFloor,
+			&i.RollbackFloorReason,
 		); err != nil {
 			return nil, err
 		}
@@ -1724,7 +1754,8 @@ const listInFlightDeployments = `-- name: ListInFlightDeployments :many
 SELECT id, application_name, environment_id, commit_sha, run_id, status,
        container_name, detail, created_at, finished_at, seq, causation_id,
        routes, upstream_port, navigation_label, navigation_position,
-       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id
+       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id,
+       rollback_floor, rollback_floor_reason
 FROM pd_deployment
 WHERE status IN ('QUEUED', 'STARTING')
 ORDER BY seq ASC
@@ -1763,6 +1794,8 @@ func (q *Queries) ListInFlightDeployments(ctx context.Context) ([]PdDeployment, 
 			&i.Interrupted,
 			&i.RetiredSettings,
 			&i.OwedID,
+			&i.RollbackFloor,
+			&i.RollbackFloorReason,
 		); err != nil {
 			return nil, err
 		}
@@ -1778,7 +1811,8 @@ const listLatestObservableDeployments = `-- name: ListLatestObservableDeployment
 SELECT id, application_name, environment_id, commit_sha, run_id, status,
        container_name, detail, created_at, finished_at, seq, causation_id,
        routes, upstream_port, navigation_label, navigation_position,
-       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id
+       browser_host, navigation_entries, api_docs, version, interrupted, retired_settings, owed_id,
+       rollback_floor, rollback_floor_reason
 FROM pd_deployment
 WHERE id IN (
     SELECT DISTINCT ON (application_name, environment_id) id
@@ -1835,6 +1869,8 @@ func (q *Queries) ListLatestObservableDeployments(ctx context.Context) ([]PdDepl
 			&i.Interrupted,
 			&i.RetiredSettings,
 			&i.OwedID,
+			&i.RollbackFloor,
+			&i.RollbackFloorReason,
 		); err != nil {
 			return nil, err
 		}
@@ -2392,17 +2428,21 @@ SET commit_sha = $2,
     routes = $3,
     upstream_port = $4,
     browser_host = $5,
-    api_docs = $6
+    api_docs = $6,
+    rollback_floor = $7,
+    rollback_floor_reason = $8
 WHERE id = $1
 `
 
 type SetDeploymentSpecParams struct {
-	ID           string
-	CommitSha    *string
-	Routes       *string
-	UpstreamPort *int32
-	BrowserHost  *string
-	ApiDocs      *string
+	ID                  string
+	CommitSha           *string
+	Routes              *string
+	UpstreamPort        *int32
+	BrowserHost         *string
+	ApiDocs             *string
+	RollbackFloor       *string
+	RollbackFloorReason *string
 }
 
 func (q *Queries) SetDeploymentSpec(ctx context.Context, arg SetDeploymentSpecParams) error {
@@ -2413,6 +2453,8 @@ func (q *Queries) SetDeploymentSpec(ctx context.Context, arg SetDeploymentSpecPa
 		arg.UpstreamPort,
 		arg.BrowserHost,
 		arg.ApiDocs,
+		arg.RollbackFloor,
+		arg.RollbackFloorReason,
 	)
 	return err
 }

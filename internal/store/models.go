@@ -38,29 +38,31 @@ type PdDecommission struct {
 }
 
 type PdDeployment struct {
-	ID                 string
-	ApplicationName    string
-	EnvironmentID      *string
-	CommitSha          *string
-	RunID              *string
-	Status             string
-	ContainerName      *string
-	Detail             *string
-	CreatedAt          time.Time
-	FinishedAt         *time.Time
-	Seq                *int64
-	CausationID        *string
-	Routes             *string
-	UpstreamPort       *int32
-	NavigationLabel    *string
-	NavigationPosition *int32
-	BrowserHost        *string
-	NavigationEntries  *string
-	ApiDocs            *string
-	Version            *string
-	Interrupted        bool
-	RetiredSettings    *string
-	OwedID             *string
+	ID                  string
+	ApplicationName     string
+	EnvironmentID       *string
+	CommitSha           *string
+	RunID               *string
+	Status              string
+	ContainerName       *string
+	Detail              *string
+	CreatedAt           time.Time
+	FinishedAt          *time.Time
+	Seq                 *int64
+	CausationID         *string
+	Routes              *string
+	UpstreamPort        *int32
+	NavigationLabel     *string
+	NavigationPosition  *int32
+	BrowserHost         *string
+	NavigationEntries   *string
+	ApiDocs             *string
+	Version             *string
+	Interrupted         bool
+	RetiredSettings     *string
+	OwedID              *string
+	RollbackFloor       *string
+	RollbackFloorReason *string
 }
 
 type PdDeploymentAccess struct {

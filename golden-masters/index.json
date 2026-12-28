@@ -2286,6 +2286,52 @@
       ]
     },
     {
+      "name": "an application with a rollback floor",
+      "slug": "an-application-with-a-rollback-floor",
+      "params": {
+        "applicationId": "00000000-0000-4000-8000-000000000001:contract-app",
+        "applicationName": "contract-app",
+        "environmentId": "00000000-0000-4000-8000-000000000001",
+        "environmentName": "dev",
+        "version": "2026.1.1"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "listApplications",
+          "method": "GET",
+          "path": "/deployments/api/applications",
+          "status": 200,
+          "file": "an-application-with-a-rollback-floor/listApplications.json",
+          "frozen": {
+            "ids": [],
+            "instants": [
+              "$.applications[*].createdAt"
+            ],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "rollbackApplication",
+          "method": "POST",
+          "path": "/deployments/api/applications/{applicationId}/rollback",
+          "body": {
+            "version": "{version}",
+            "reason": "trying older version"
+          },
+          "status": 409,
+          "file": "an-application-with-a-rollback-floor/rollbackApplication.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
       "name": "an application with declared endpoints",
       "slug": "an-application-with-declared-endpoints",
       "params": {},

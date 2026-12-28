@@ -131,7 +131,11 @@ func (s *Service) GetEnvironment(ctx context.Context, envID string) (Environment
 	}
 	apps, err := s.environmentApplications(ctx, q, row)
 	if err == nil {
-		err = nameRepositories(ctx, q, apps, inEnvironment(row.ID, apps))
+		envIDs := inEnvironment(row.ID, apps)
+		err = nameRepositories(ctx, q, apps, envIDs)
+		if err == nil {
+			err = nameRollbackFloors(ctx, q, apps, envIDs)
+		}
 	}
 	if err != nil {
 		return EnvironmentDTO{}, err
@@ -192,6 +196,63 @@ func inEnvironment(id string, apps []ApplicationDTO) []*string {
 	return slices.Repeat([]*string{&id}, len(apps))
 }
 
+// nameRollbackFloors adds each application's effective rollback floor and reason from the highest
+// version that has served in its environment since its latest decommission.
+func nameRollbackFloors(ctx context.Context, q *store.Queries, apps []ApplicationDTO, environmentIDs []*string) error {
+	if len(apps) == 0 {
+		return nil
+	}
+	var places store.ListApplicationRollbackFloorsParams
+	for i, app := range apps {
+		environment := ""
+		if environmentIDs[i] != nil {
+			environment = *environmentIDs[i]
+		}
+		places.ApplicationNames = append(places.ApplicationNames, app.Name)
+		places.EnvironmentIds = append(places.EnvironmentIds, environment)
+	}
+	rows, err := q.ListApplicationRollbackFloors(ctx, places)
+	if err != nil || len(rows) == 0 {
+		return err
+	}
+	byPlace := make(map[string][]domain.ServedFloorRow)
+	for _, r := range rows {
+		var seq int64
+		if r.Seq != nil {
+			seq = *r.Seq
+		}
+		var ver, floor, reason string
+		if r.Version != nil {
+			ver = *r.Version
+		}
+		if r.RollbackFloor != nil {
+			floor = *r.RollbackFloor
+		}
+		if r.RollbackFloorReason != nil {
+			reason = *r.RollbackFloorReason
+		}
+		key := r.EnvironmentID + ":" + r.ApplicationName
+		byPlace[key] = append(byPlace[key], domain.ServedFloorRow{
+			Version:             ver,
+			Seq:                 seq,
+			RollbackFloor:       floor,
+			RollbackFloorReason: reason,
+		})
+	}
+	for i := range apps {
+		floor, reason := domain.EffectiveRollbackFloor(byPlace[domain.ApplicationKeyOf(environmentIDs[i], apps[i].Name)])
+		if floor != "" {
+			f := floor
+			apps[i].RollbackFloor = &f
+		}
+		if reason != "" {
+			r := reason
+			apps[i].RollbackFloorReason = &r
+		}
+	}
+	return nil
+}
+
 func (s *Service) environmentApplications(ctx context.Context, q *store.Queries, env store.PdEnvironment) ([]ApplicationDTO, error) {
 	links, err := q.ListServiceLinksByEnvironment(ctx, env.ID)
 	if err != nil {
@@ -201,14 +262,16 @@ func (s *Service) environmentApplications(ctx context.Context, q *store.Queries,
 	envName := env.Name
 	for _, l := range links {
 		apps = append(apps, ApplicationDTO{
-			RepositoryName:  nil,
-			ProjectSlug:     nil, // nameRepositories fills both
-			Name:            l.ServiceName,
-			EnvironmentName: &envName,
-			AvailableOnEnv:  l.ServiceAvailableOnEnv,
-			Branch:          l.ServiceBranch,
-			HealthPath:      l.ServiceHealthPath,
-			CreatedAt:       l.ServiceCreatedAt.UTC(),
+			RepositoryName:      nil,
+			ProjectSlug:         nil, // nameRepositories fills both
+			Name:                l.ServiceName,
+			EnvironmentName:     &envName,
+			AvailableOnEnv:      l.ServiceAvailableOnEnv,
+			Branch:              l.ServiceBranch,
+			HealthPath:          l.ServiceHealthPath,
+			RollbackFloor:       nil,
+			RollbackFloorReason: nil, // nameRollbackFloors fills both
+			CreatedAt:           l.ServiceCreatedAt.UTC(),
 		})
 	}
 	return apps, nil
@@ -361,9 +424,13 @@ func (s *Service) UpdateEnvironment(ctx context.Context, envID string, req Updat
 		return EnvironmentDTO{}, err
 	}
 
-	// The environment is changed; without the repositories the answer is right too.
-	if err := nameRepositories(ctx, store.New(s.Pool), apps, inEnvironment(updated.ID, apps)); err != nil {
+	// The environment is changed; without the repositories or floors the answer is right too.
+	envIDs := inEnvironment(updated.ID, apps)
+	if err := nameRepositories(ctx, store.New(s.Pool), apps, envIDs); err != nil {
 		s.log().Warn("could not read the repositories of an environment's applications", "environmentId", updated.ID, "error", err)
+	}
+	if err := nameRollbackFloors(ctx, store.New(s.Pool), apps, envIDs); err != nil {
+		s.log().Warn("could not read the rollback floors of an environment's applications", "environmentId", updated.ID, "error", err)
 	}
 
 	if s.Announcer != nil {
@@ -731,14 +798,16 @@ func (s *Service) AllApplications(ctx context.Context) ([]ApplicationDTO, error)
 		if len(eids) == 0 {
 			environmentIDs = append(environmentIDs, nil)
 			out = append(out, ApplicationDTO{
-				RepositoryName:  nil,
-				ProjectSlug:     nil, // nameRepositories fills both
-				Name:            svc.Name,
-				EnvironmentName: nil,
-				AvailableOnEnv:  svc.AvailableOnEnv,
-				Branch:          svc.Branch,
-				HealthPath:      svc.HealthPath,
-				CreatedAt:       svc.CreatedAt.UTC(),
+				RepositoryName:      nil,
+				ProjectSlug:         nil, // nameRepositories fills both
+				Name:                svc.Name,
+				EnvironmentName:     nil,
+				AvailableOnEnv:      svc.AvailableOnEnv,
+				Branch:              svc.Branch,
+				HealthPath:          svc.HealthPath,
+				RollbackFloor:       nil,
+				RollbackFloorReason: nil, // nameRollbackFloors fills both
+				CreatedAt:           svc.CreatedAt.UTC(),
 			})
 			continue
 		}
@@ -750,16 +819,24 @@ func (s *Service) AllApplications(ctx context.Context) ([]ApplicationDTO, error)
 			}
 			environmentIDs = append(environmentIDs, &eid)
 			out = append(out, ApplicationDTO{
-				RepositoryName:  nil,
-				ProjectSlug:     nil, // nameRepositories fills both
-				Name:            svc.Name,
-				EnvironmentName: enPtr,
-				AvailableOnEnv:  svc.AvailableOnEnv,
-				Branch:          svc.Branch,
-				HealthPath:      svc.HealthPath,
-				CreatedAt:       svc.CreatedAt.UTC(),
+				RepositoryName:      nil,
+				ProjectSlug:         nil, // nameRepositories fills both
+				Name:                svc.Name,
+				EnvironmentName:     enPtr,
+				AvailableOnEnv:      svc.AvailableOnEnv,
+				Branch:              svc.Branch,
+				HealthPath:          svc.HealthPath,
+				RollbackFloor:       nil,
+				RollbackFloorReason: nil, // nameRollbackFloors fills both
+				CreatedAt:           svc.CreatedAt.UTC(),
 			})
 		}
 	}
-	return out, nameRepositories(ctx, q, out, environmentIDs)
+	if err := nameRepositories(ctx, q, out, environmentIDs); err != nil {
+		return nil, err
+	}
+	if err := nameRollbackFloors(ctx, q, out, environmentIDs); err != nil {
+		return nil, err
+	}
+	return out, nil
 }

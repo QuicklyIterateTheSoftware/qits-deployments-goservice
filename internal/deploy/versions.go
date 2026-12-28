@@ -5,10 +5,10 @@ package deploy
 
 import (
 	"context"
-	"strconv"
 	"strings"
 	"sync"
 
+	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 	"qits.wohlben.eu/qits-integrations-golib/db"
 )
@@ -17,65 +17,12 @@ import (
 // dot-separated segments; when both are non-empty ASCII digits <= 18 chars compare as int64,
 // else lexicographically; tie-break on segment count.
 func CompareVersions(left, right string) int {
-	if left == right {
-		return 0
-	}
-	if left == "" {
-		return -1
-	}
-	if right == "" {
-		return 1
-	}
-	ls := strings.Split(left, ".")
-	rs := strings.Split(right, ".")
-	n := len(ls)
-	if len(rs) < n {
-		n = len(rs)
-	}
-	for i := 0; i < n; i++ {
-		if ls[i] == rs[i] {
-			continue
-		}
-		if isNumericSegment(ls[i]) && isNumericSegment(rs[i]) {
-			lv, _ := strconv.ParseInt(ls[i], 10, 64)
-			rv, _ := strconv.ParseInt(rs[i], 10, 64)
-			if lv < rv {
-				return -1
-			}
-			if lv > rv {
-				return 1
-			}
-			continue
-		}
-		if ls[i] < rs[i] {
-			return -1
-		}
-		return 1
-	}
-	if len(ls) < len(rs) {
-		return -1
-	}
-	if len(ls) > len(rs) {
-		return 1
-	}
-	return 0
+	return domain.CompareVersions(left, right)
 }
 
 // IsNewerVersion reports whether candidate is strictly newer than floor.
 func IsNewerVersion(candidate, floor string) bool {
-	return CompareVersions(candidate, floor) > 0
-}
-
-func isNumericSegment(s string) bool {
-	if len(s) == 0 || len(s) > 18 {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return false
-		}
-	}
-	return true
+	return domain.IsNewerVersion(candidate, floor)
 }
 
 // PackageAppName extracts the application name from a Docker package name (e.g. "qits/qits-ci" -> "qits-ci").

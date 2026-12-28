@@ -93,6 +93,76 @@ func (q *Queries) ListApplicationRepositories(ctx context.Context, arg ListAppli
 	return items, nil
 }
 
+const listApplicationRollbackFloors = `-- name: ListApplicationRollbackFloors :many
+SELECT p.application_name::text AS application_name, p.environment_id::text AS environment_id,
+       l.version, l.seq, l.rollback_floor, l.rollback_floor_reason
+FROM (SELECT unnest($1::text[]) AS application_name, unnest($2::text[]) AS environment_id) p
+CROSS JOIN LATERAL (
+    SELECT DISTINCT ON (d.version)
+           d.version, d.seq, d.rollback_floor, d.rollback_floor_reason
+    FROM pd_deployment d
+    WHERE d.application_name = p.application_name
+      AND (d.environment_id = p.environment_id OR (p.environment_id = '' AND d.environment_id IS NULL))
+      AND COALESCE(d.version, '') <> ''
+      AND (
+          d.status IN ('ACTIVE', 'SCALED_TO_ZERO', 'GONE')
+          OR (d.status = 'DECOMMISSIONED' AND btrim(COALESCE(d.container_name, '')) <> '')
+      )
+      AND d.created_at > COALESCE(
+          (SELECT max(dc.decommissioned_at)
+           FROM pd_decommission dc
+           WHERE dc.application_name = p.application_name
+             AND (dc.environment_id = p.environment_id OR (p.environment_id = '' AND dc.environment_id IS NULL))),
+          '-infinity'::timestamptz
+      )
+    ORDER BY d.version, d.seq DESC
+) l
+`
+
+type ListApplicationRollbackFloorsParams struct {
+	ApplicationNames []string
+	EnvironmentIds   []string
+}
+
+type ListApplicationRollbackFloorsRow struct {
+	ApplicationName     string
+	EnvironmentID       string
+	Version             *string
+	Seq                 *int64
+	RollbackFloor       *string
+	RollbackFloorReason *string
+}
+
+// The served versions of each application in its environment since its latest decommission,
+// picking the newest row per version so Go can select the highest version numerically with
+// domain.CompareVersions.
+func (q *Queries) ListApplicationRollbackFloors(ctx context.Context, arg ListApplicationRollbackFloorsParams) ([]ListApplicationRollbackFloorsRow, error) {
+	rows, err := q.db.Query(ctx, listApplicationRollbackFloors, arg.ApplicationNames, arg.EnvironmentIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListApplicationRollbackFloorsRow
+	for rows.Next() {
+		var i ListApplicationRollbackFloorsRow
+		if err := rows.Scan(
+			&i.ApplicationName,
+			&i.EnvironmentID,
+			&i.Version,
+			&i.Seq,
+			&i.RollbackFloor,
+			&i.RollbackFloorReason,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listKnownRepositories = `-- name: ListKnownRepositories :many
 SELECT k.id::text AS id,
        COALESCE(
