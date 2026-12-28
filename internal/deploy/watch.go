@@ -87,7 +87,10 @@ func (e *Engine) settleWatches(which func(*watch) bool) {
 	}
 }
 
-func (e *Engine) settlePlace(environmentID, app string) {
+func (e *Engine) settlePlace(ctx context.Context, environmentID, app string) {
+	e.flushSettlementsWhere(ctx, func(p pendingSettlement) bool {
+		return p.environmentID == environmentID && p.app == app
+	})
 	e.settleWatches(func(w *watch) bool { return w.environmentID == environmentID && w.app == app })
 }
 
@@ -98,6 +101,7 @@ func (e *Engine) watched(environmentID, app string) bool {
 // EnqueueAlone is Enqueue for an operation that must not run while a deployment is being watched.
 func (e *Engine) EnqueueAlone(fn func(context.Context)) {
 	e.Enqueue(func(ctx context.Context) {
+		e.flushSettlements(ctx)
 		e.settleWatches(func(*watch) bool { return true })
 		if !stopping(ctx) {
 			fn(ctx)
@@ -113,9 +117,11 @@ func (e *Engine) EnqueueAlone(fn func(context.Context)) {
 //     the public name, since it is handed what the others claim there;
 //   - any, while there are more than maxWatched.
 func (e *Engine) makeWay(ctx context.Context, app string, tier store.PdEnvironment, projectNamed, version string, s spec.Spec) {
-	e.settleEnded()
-	if len(e.watches) == 0 {
-		return
+	if !e.hasPendingSettlements() {
+		e.settleEnded()
+		if len(e.watches) == 0 {
+			return
+		}
 	}
 	alone := s.PublicName
 	if !alone {
@@ -127,15 +133,22 @@ func (e *Engine) makeWay(ctx context.Context, app string, tier store.PdEnvironme
 		alone = e.isResolver(app, s) || s.UpdateOrder == spec.UpdateOrderStopFirst && e.neededFor(app, tier, project, s) != ""
 	}
 	public := e.hasEndpoints(ctx, tier.ID, app, version, s)
-	e.settleWatches(func(w *watch) bool {
-		if alone || len(e.watches) > maxWatched {
+	matches := func(environmentID, targetApp string) bool {
+		if alone {
 			return true
 		}
-		if w.environmentID != tier.ID {
+		if environmentID != tier.ID {
 			return false
 		}
-		return w.app == app || w.app == s.RenamedFrom || w.app == s.TakesHostFrom ||
-			public && e.hasEndpoints(ctx, tier.ID, w.app, "", spec.Spec{})
+		return targetApp == app || targetApp == s.RenamedFrom || targetApp == s.TakesHostFrom ||
+			public && e.hasEndpoints(ctx, tier.ID, targetApp, "", spec.Spec{})
+	}
+	e.flushSettlementsWhere(ctx, func(p pendingSettlement) bool {
+		return matches(p.environmentID, p.app)
+	})
+	e.settleEnded()
+	e.settleWatches(func(w *watch) bool {
+		return len(e.watches) > maxWatched || matches(w.environmentID, w.app)
 	})
 }
 

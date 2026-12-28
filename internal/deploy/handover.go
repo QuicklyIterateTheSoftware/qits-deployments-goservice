@@ -9,7 +9,10 @@ package deploy
 
 import (
 	"context"
+	"errors"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
@@ -59,12 +62,34 @@ func (e *Engine) recordFailure(ctx context.Context, f failedDeployment) {
 			return true
 		}
 		wctx, done := outlivingStop(tctx)
-		defer done()
-		if err := store.New(e.Pool).UpdateDeploymentStatus(wctx, store.UpdateDeploymentStatusParams{
-			ID: f.row.ID, Status: f.status, Detail: &f.detail, FinishedAt: &fin, Interrupted: f.interrupted,
-		}); err != nil {
+		updated := false
+		err := domain.InTx(wctx, e.Pool, func(tx pgx.Tx) error {
+			tq := store.New(tx)
+			cur, err := tq.GetDeploymentByID(wctx, f.row.ID)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if cur.Status != "QUEUED" && cur.Status != "STARTING" {
+				return nil
+			}
+			if err := tq.UpdateDeploymentStatus(wctx, store.UpdateDeploymentStatusParams{
+				ID: f.row.ID, Status: f.status, Detail: &f.detail, FinishedAt: &fin, Interrupted: f.interrupted,
+			}); err != nil {
+				return err
+			}
+			updated = true
+			return nil
+		})
+		done()
+		if err != nil {
 			e.log().Error("could not record a failed deployment", "application", f.row.ApplicationName, "deployment", f.row.ID, "error", err)
 			return stopping(tctx)
+		}
+		if !updated {
+			return true
 		}
 		if e.Announcer != nil {
 			_ = e.Announcer.DeploymentFailed(causedBy(tctx, f.row.CausationID), domain.DeploymentFailedEvent{
@@ -76,7 +101,7 @@ func (e *Engine) recordFailure(ctx context.Context, f failedDeployment) {
 		return true
 	}
 	if !try(ctx) {
-		e.deferSettlement(f.row.ID, try)
+		e.deferSettlement(f.row.ID, deref(f.row.EnvironmentID), f.row.ApplicationName, try)
 	}
 }
 
