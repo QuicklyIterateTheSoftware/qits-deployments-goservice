@@ -352,12 +352,12 @@ paths:
         command: deployments retire
         summary: "Remove one application in one environment that nothing replaces. The deployer removes its swarm service, its catalogue row, its settings and its idp client (unless a setting still names that client), and marks its deployments DECOMMISSIONED. Its DATABASES ARE DELETED FOR GOOD 7 days later, each with its role, unless --keep-database holds them. Its volumes stay. A rollback does not undo it: only a new release of its repository deploys the application again, and its settings are gone. It prints the service it removes, and each database with the time after which it is deleted."
         notes:
-        - "The databases are deleted by an hourly sweep, the first one after the printed time. Nothing restores them. A deployment of the application before that keeps them, and ends a hold."
+        - "The databases are deleted by an hourly sweep, the first one after the printed time. Nothing restores them. A deployment of the application before that keeps them. A hold ends once a later deployment is ACTIVE, not when one fails."
         - "To hold the databases of an application that is retired already, call it again with --keep-database. --no-keep-database ends the hold: they are deleted 7 days after that. Without either, a hold and a date stay as they are."
         - "The deployer does the work after it answers; `qits deployments` listings show the result."
         - "When its service cannot be removed, nothing else is removed either and its deployment stays as it is: call it again."
         - "Calling it again on a retired application finishes what was left."
-        - "HTTP 400: not an application's name, or no --environment. HTTP 404: no such application in that environment, or nothing was ever deployed for it. HTTP 409: a deployment of it is still in flight, or it is the deployer itself. Each is exit 1, and nothing was queued."
+        - "HTTP 400: not an application's name, or no --environment. HTTP 404: no such application in that environment, or nothing was ever deployed for it. HTTP 409: a deployment of it is still in flight, or it is the deployer itself, or --keep-database came while the database was being deleted. Each is exit 1, and nothing was queued."
         examples:
         - "qits deployments retire --application qits-stt --environment dev"
         args:
@@ -409,7 +409,7 @@ paths:
                 $ref: "#/components/schemas/Message"
         "409":
           description: "The deploy worker still has work for it, or it is this deployer's\
-            \ own service"
+            \ own service, or keepDatabase came while its database was being deleted"
           content:
             application/json:
               schema:
@@ -3673,7 +3673,7 @@ components:
       type: object
       properties:
         keepDatabase:
-          description: "Holds the application's databases: they are not deleted until somebody ends the hold with --no-keep-database, or a deployment of the application does. Without it they are deleted for good 7 days later."
+          description: "Holds the application's databases: they are not deleted until somebody ends the hold with --no-keep-database, or a later deployment of the application is ACTIVE. Without it they are deleted for good 7 days later."
           type: boolean
     RetiredDatabase:
       type: object

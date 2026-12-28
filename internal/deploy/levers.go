@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/apigen"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/dbdrops"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
@@ -470,8 +471,9 @@ func (e *Engine) Retire(ctx context.Context, applicationID string, keepDatabase 
 	if strings.TrimSpace(actor) == "" {
 		actor = "an operator"
 	}
-	// The dates are written before the work is queued, so that the answer says what is on record. If
-	// the retirement then fails, the sweep takes them away again, before it drops anything.
+	// Dates and holds are written here and not by the queued work, so that the answer says what is on
+	// record and the newest request wins. If the retirement then fails, the sweep takes the dates away
+	// again, before it drops anything; a hold stays.
 	databases, notice, err := e.markDatabases(ctx, appName, tier.Name, keepDatabase)
 	if err != nil {
 		return RetireResponse{}, err
@@ -480,7 +482,7 @@ func (e *Engine) Retire(ctx context.Context, applicationID string, keepDatabase 
 	depID := newest.ID
 	e.Enqueue(func(wctx context.Context) {
 		e.settlePlace(wctx, tier.ID, appName)
-		e.executeRetire(wctx, appName, tier, svcName, depID, actor, access, keepDatabase)
+		e.executeRetire(wctx, appName, tier, svcName, depID, actor, access)
 	})
 	return RetireResponse{
 		ApplicationName: appName,
@@ -530,7 +532,7 @@ func (e *Engine) liveServicesOf(ctx context.Context, envID, appName, recorded st
 	return append(named, labelled...), true
 }
 
-func (e *Engine) executeRetire(ctx context.Context, appName string, tier store.PdEnvironment, svcName, newestDepID, actor string, access liveAccess, keepDatabase *bool) {
+func (e *Engine) executeRetire(ctx context.Context, appName string, tier store.PdEnvironment, svcName, newestDepID, actor string, access liveAccess) {
 	// The services go first: while one runs, or docker does not say, it keeps all that it needs, and
 	// its rows still say that it is deployed, so the retirement can be asked for again.
 	live, ok := e.liveServicesOf(ctx, tier.ID, appName, svcName)
@@ -589,9 +591,12 @@ func (e *Engine) executeRetire(ctx context.Context, appName string, tier store.P
 	if e.Certs != nil {
 		e.Certs.Release(ctx, appName, svcName)
 	}
-	// Again, as a sweep since the request took the dates of an application that was still live.
+	// Again, as a sweep since the request took the dates of an application that was still live. Never
+	// with the request's own flag: a newer request may have set or ended a hold since.
 	if e.DBDrops != nil {
-		_ = e.DBDrops.MarkRetired(ctx, appName, tier.Name, keepDatabase)
+		if err := e.DBDrops.MarkRetired(ctx, appName, tier.Name, nil); err != nil {
+			e.log().Error("a retired application's databases may have no drop date; the next sweep gives them one", "application", appName, "environment", tier.Name, "error", err)
+		}
 	}
 	e.settleEndpoints(ctx)
 }
@@ -603,7 +608,11 @@ func (e *Engine) markDatabases(ctx context.Context, appName, envName string, kee
 	if e.DBDrops == nil {
 		return out, "", nil
 	}
-	if err := e.DBDrops.MarkRetired(ctx, appName, envName, keep); err != nil {
+	err := e.DBDrops.MarkRetired(ctx, appName, envName, keep)
+	if errors.Is(err, dbdrops.ErrDropping) {
+		return nil, "", domain.Conflict(fmt.Sprintf("the 7 days are over and a database of %s in %s is being deleted right now, so it cannot be kept any more; nothing was changed", appName, envName))
+	}
+	if err != nil {
 		return nil, "", err
 	}
 	planned, err := e.DBDrops.Planned(ctx, appName, envName)
@@ -617,7 +626,9 @@ func (e *Engine) markDatabases(ctx context.Context, appName, envName string, kee
 	dropped, held := false, false
 	for _, p := range planned {
 		d := apigen.RetiredDatabase{Name: p.Database, DropAfter: p.DropAfter, KeptBecause: nil}
-		if p.DropAfter != nil {
+		if p.Dropping {
+			lines = append(lines, fmt.Sprintf("The database %s is being deleted for good now, with its role.", p.Database))
+		} else if p.DropAfter != nil {
 			dropped = true
 			lines = append(lines, fmt.Sprintf("The database %s is deleted for good after %s, with its role.", p.Database, p.DropAfter.Format(time.RFC3339)))
 		} else {

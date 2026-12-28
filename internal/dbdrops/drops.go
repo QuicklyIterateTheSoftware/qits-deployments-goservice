@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/resources"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
@@ -31,7 +32,12 @@ const (
 	DropReasonRetired = "retired"
 	DropReasonFound   = "found-retired"
 	DropReasonHeld    = "held"
+	// DropReasonDropping is a database that the sweep is deleting; it cannot be held any more.
+	DropReasonDropping = "dropping"
 )
+
+// ErrDropping refuses a hold that comes too late.
+var ErrDropping = errors.New("the database is being deleted right now")
 
 // heldUntil is the drop date of a held database: one that never comes. A deployer from before
 // qits-5690 honours it too, so a rollback of this service drops no held database.
@@ -127,9 +133,19 @@ func (s *Service) MarkRetired(ctx context.Context, appName, envName string, keep
 	log := s.log().With("application", appName, "environment", envName)
 	q := store.New(s.Pool)
 	if keep != nil && *keep {
-		if err := q.HoldResourceDrops(ctx, store.HoldResourceDropsParams{
-			DropAfter: heldUntil, MarkedAt: now, Reason: DropReasonHeld,
-			ApplicationName: appName, EnvironmentName: &envName,
+		if err := domain.InTx(ctx, s.Pool, func(tx pgx.Tx) error {
+			q := store.New(tx)
+			if err := q.HoldResourceDrops(ctx, store.HoldResourceDropsParams{
+				DropAfter: heldUntil, MarkedAt: now, Reason: DropReasonHeld,
+				ApplicationName: appName, EnvironmentName: &envName,
+			}); err != nil {
+				return err
+			}
+			dropping, err := q.IsDroppingResourcesOf(ctx, store.IsDroppingResourcesOfParams{ApplicationName: appName, EnvironmentName: &envName})
+			if err == nil && dropping {
+				err = ErrDropping
+			}
+			return err
 		}); err != nil {
 			log.Warn("could not hold the retired application's databases", "error", err)
 			return err
@@ -168,6 +184,8 @@ type PlannedDrop struct {
 	KeptBecause string
 	// Held is a hold of this one application, which a retirement can end.
 	Held bool
+	// Dropping is a database that is being deleted now.
+	Dropping bool
 }
 
 // Planned reads what the sweep will do with the databases of appName in envName.
@@ -184,10 +202,16 @@ func (s *Service) Planned(ctx context.Context, appName, envName string) ([]Plann
 	out := []PlannedDrop{}
 	for _, d := range drops {
 		p := PlannedDrop{Database: deref(d.DatabaseName)}
+		// A database with several claimants goes with the last of them.
 		var sharedWith []string
+		at := d.DropAfter.UTC()
 		for _, o := range others {
-			if o.ID != d.ID && deref(o.DatabaseName) == p.Database {
+			switch {
+			case o.ID == d.ID || deref(o.DatabaseName) != p.Database:
+			case o.DropAfter == nil || deref(o.DropReason) == DropReasonHeld:
 				sharedWith = append(sharedWith, o.ApplicationName)
+			case o.DropAfter.After(at):
+				at = o.DropAfter.UTC()
 			}
 		}
 		switch {
@@ -198,10 +222,9 @@ func (s *Service) Planned(ctx context.Context, appName, envName string) ([]Plann
 		case p.Database == s.ownDatabase():
 			p.KeptBecause = "it is the deployer's own"
 		case len(sharedWith) > 0:
-			p.KeptBecause = "it is also claimed by " + strings.Join(sharedWith, ", ")
+			p.KeptBecause = "it is also claimed by " + strings.Join(sharedWith, ", ") + ", and kept only as long as that lasts"
 		default:
-			at := d.DropAfter.UTC()
-			p.DropAfter = &at
+			p.DropAfter, p.Dropping = &at, d.Reason == DropReasonDropping
 		}
 		out = append(out, p)
 	}
@@ -309,7 +332,19 @@ func (s *Service) dropOne(ctx context.Context, exec ServerSQL, q *store.Queries,
 		}
 	}
 
+	// A hold may have come since the due drops were listed; from here on none is accepted.
+	claim := func() bool {
+		n, err := q.ClaimResourceDrop(ctx, store.ClaimResourceDropParams{ResourceID: d.ID, Now: time.Now().UTC()})
+		if err != nil || n == 0 {
+			log.Info("retired-database sweep: the drop date changed meanwhile, kept", "error", err)
+		}
+		return err == nil && n > 0
+	}
+
 	if len(sharedWith) > 0 {
+		if !claim() {
+			return
+		}
 		s.deleteRow(ctx, q, log, d.ID, "the database is also claimed by "+strings.Join(sharedWith, ", ")+": kept, only this row goes")
 		return
 	}
@@ -339,19 +374,34 @@ func (s *Service) dropOne(ctx context.Context, exec ServerSQL, q *store.Queries,
 		log = log.With("roleKeptFor", strings.Join(roleSharedWith, ", "))
 	}
 
+	if !claim() {
+		return
+	}
 	if len(stmts) > 0 {
-		// A hold may have come since the due drops were listed.
-		if now, err := q.GetResourceDrop(ctx, d.ID); err != nil || now.DropAfter.After(d.DropAfter) {
-			log.Info("retired-database sweep: the drop date changed meanwhile, kept", "error", err)
-			return
-		}
 		if err := exec.Exec(ctx, envName, stmts); err != nil {
 			log.Warn("retired-database sweep: drop failed, tried again next sweep", "error", err)
+			s.unclaim(ctx, exec, q, log, d, envName, database)
 			return
 		}
 		log.Info("retired-database sweep: dropped", "statements", strings.Join(stmts, " "), "reason", reason)
 	}
 	s.deleteRow(ctx, q, log, d.ID, reason)
+}
+
+// unclaim lets the database be held again after a failed drop, if it is known to be there still.
+// Otherwise the row stays claimed, and the next sweep finishes the drop.
+func (s *Service) unclaim(ctx context.Context, exec ServerSQL, q *store.Queries, log *slog.Logger, d store.ListDueResourceDropsRow, envName, database string) {
+	names, err := exec.Databases(ctx, envName)
+	if err != nil || !slices.Contains(names, database) {
+		return
+	}
+	reason := d.Reason
+	if reason == DropReasonDropping {
+		reason = DropReasonRetired
+	}
+	if err := q.UnclaimResourceDrop(ctx, store.UnclaimResourceDropParams{ResourceID: d.ID, Reason: reason}); err != nil {
+		log.Warn("retired-database sweep: could not give the row back, so its database cannot be held", "error", err)
+	}
 }
 
 func (s *Service) deleteRow(ctx context.Context, q *store.Queries, log *slog.Logger, id, reason string) {

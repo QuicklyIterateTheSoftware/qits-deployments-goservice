@@ -12,6 +12,7 @@ WHERE r.resource_type = 'postgresql'
 ON CONFLICT (resource_id) DO NOTHING
 RETURNING resource_id, drop_after;
 
+-- A database that the sweep is deleting right now is not held any more: see ClaimResourceDrop.
 -- name: HoldResourceDrops :exec
 INSERT INTO pd_resource_drop (resource_id, drop_after, marked_at, reason)
 SELECT r.id, sqlc.arg(drop_after)::timestamptz, sqlc.arg(marked_at)::timestamptz, sqlc.arg(reason)::varchar
@@ -20,7 +21,27 @@ WHERE r.resource_type = 'postgresql'
   AND r.application_name = sqlc.arg(application_name)
   AND r.environment_name = sqlc.arg(environment_name)
 ON CONFLICT (resource_id) DO UPDATE
-SET drop_after = EXCLUDED.drop_after, marked_at = EXCLUDED.marked_at, reason = EXCLUDED.reason;
+SET drop_after = EXCLUDED.drop_after, marked_at = EXCLUDED.marked_at, reason = EXCLUDED.reason
+WHERE pd_resource_drop.reason <> 'dropping';
+
+-- name: IsDroppingResourcesOf :one
+SELECT EXISTS (
+    SELECT 1
+    FROM pd_resource_drop x JOIN pd_resource r ON r.id = x.resource_id
+    WHERE x.reason = 'dropping'
+      AND r.application_name = sqlc.arg(application_name)
+      AND r.environment_name = sqlc.arg(environment_name));
+
+-- The sweep takes a due row before it deletes anything. From then on no hold is accepted.
+-- name: ClaimResourceDrop :execrows
+UPDATE pd_resource_drop
+SET reason = 'dropping'
+WHERE resource_id = sqlc.arg(resource_id) AND reason <> 'held' AND drop_after <= sqlc.arg(now)::timestamptz;
+
+-- name: UnclaimResourceDrop :exec
+UPDATE pd_resource_drop
+SET reason = sqlc.arg(reason)::varchar
+WHERE resource_id = sqlc.arg(resource_id) AND reason = 'dropping';
 
 -- name: ReleaseResourceDropHolds :exec
 DELETE FROM pd_resource_drop x
@@ -57,10 +78,20 @@ WHERE r.resource_type = 'postgresql'
 ON CONFLICT (resource_id) DO NOTHING
 RETURNING resource_id, drop_after;
 
+-- A hold ends only once a deployment made after it is live. A release that waits, is skipped or
+-- fails does not end it: the next sweep would give the database a date that nobody asked for.
 -- name: UnmarkLiveResourceDrops :many
 WITH gone AS (
     DELETE FROM pd_resource_drop x
-    WHERE x.resource_id IN (
+    WHERE (x.reason = 'held' AND EXISTS (
+        SELECT 1
+        FROM pd_resource r
+        JOIN pd_deployment d ON d.application_name = r.application_name
+        JOIN pd_environment e ON e.id = d.environment_id AND e.name = r.environment_name
+        WHERE r.id = x.resource_id
+          AND d.status IN ('ACTIVE', 'SCALED_TO_ZERO')
+          AND d.created_at > x.marked_at))
+    OR (x.reason <> 'held' AND x.resource_id IN (
         SELECT r.id
         FROM pd_resource r
         WHERE NOT (
@@ -74,7 +105,7 @@ WITH gone AS (
                 SELECT 1
                 FROM pd_deployment d JOIN pd_environment e ON e.id = d.environment_id
                 WHERE d.application_name = r.application_name AND e.name = r.environment_name
-                  AND d.status IN ('ACTIVE', 'SCALED_TO_ZERO', 'QUEUED', 'STARTING'))))
+                  AND d.status IN ('ACTIVE', 'SCALED_TO_ZERO', 'QUEUED', 'STARTING')))))
     RETURNING x.resource_id
 )
 SELECT r.id, r.application_name, r.environment_name, r.database_name
@@ -88,6 +119,9 @@ WHERE NOT EXISTS (SELECT 1 FROM pd_resource r WHERE r.id = x.resource_id);
 
 -- name: ClearResourceDrop :execrows
 DELETE FROM pd_resource_drop WHERE resource_id = $1;
+
+-- name: ClearResourceDropDate :execrows
+DELETE FROM pd_resource_drop WHERE resource_id = $1 AND reason <> 'held';
 
 -- name: GetResourceDrop :one
 SELECT resource_id, drop_after, marked_at, reason
@@ -105,7 +139,9 @@ ORDER BY x.drop_after ASC, r.id ASC;
 -- A row with no environment claims its database in every environment,
 -- the same rule the provisioner uses.
 -- name: ListResourcesInEnvironment :many
-SELECT id, application_name, resource_type, database_name, role_name
-FROM pd_resource
-WHERE environment_name = sqlc.narg(environment_name)::varchar OR environment_name IS NULL
-ORDER BY application_name ASC, resource_name ASC;
+SELECT r.id, r.application_name, r.resource_type, r.database_name, r.role_name,
+       x.drop_after, x.reason AS drop_reason
+FROM pd_resource r
+LEFT JOIN pd_resource_drop x ON x.resource_id = r.id
+WHERE r.environment_name = sqlc.narg(environment_name)::varchar OR r.environment_name IS NULL
+ORDER BY r.application_name ASC, r.resource_name ASC;

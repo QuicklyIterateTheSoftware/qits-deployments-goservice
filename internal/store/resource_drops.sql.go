@@ -10,12 +10,44 @@ import (
 	"time"
 )
 
+const claimResourceDrop = `-- name: ClaimResourceDrop :execrows
+UPDATE pd_resource_drop
+SET reason = 'dropping'
+WHERE resource_id = $1 AND reason <> 'held' AND drop_after <= $2::timestamptz
+`
+
+type ClaimResourceDropParams struct {
+	ResourceID string
+	Now        time.Time
+}
+
+// The sweep takes a due row before it deletes anything. From then on no hold is accepted.
+func (q *Queries) ClaimResourceDrop(ctx context.Context, arg ClaimResourceDropParams) (int64, error) {
+	result, err := q.db.Exec(ctx, claimResourceDrop, arg.ResourceID, arg.Now)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const clearResourceDrop = `-- name: ClearResourceDrop :execrows
 DELETE FROM pd_resource_drop WHERE resource_id = $1
 `
 
 func (q *Queries) ClearResourceDrop(ctx context.Context, resourceID string) (int64, error) {
 	result, err := q.db.Exec(ctx, clearResourceDrop, resourceID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const clearResourceDropDate = `-- name: ClearResourceDropDate :execrows
+DELETE FROM pd_resource_drop WHERE resource_id = $1 AND reason <> 'held'
+`
+
+func (q *Queries) ClearResourceDropDate(ctx context.Context, resourceID string) (int64, error) {
+	result, err := q.db.Exec(ctx, clearResourceDropDate, resourceID)
 	if err != nil {
 		return 0, err
 	}
@@ -62,6 +94,7 @@ WHERE r.resource_type = 'postgresql'
   AND r.environment_name = $5
 ON CONFLICT (resource_id) DO UPDATE
 SET drop_after = EXCLUDED.drop_after, marked_at = EXCLUDED.marked_at, reason = EXCLUDED.reason
+WHERE pd_resource_drop.reason <> 'dropping'
 `
 
 type HoldResourceDropsParams struct {
@@ -72,6 +105,7 @@ type HoldResourceDropsParams struct {
 	EnvironmentName *string
 }
 
+// A database that the sweep is deleting right now is not held any more: see ClaimResourceDrop.
 func (q *Queries) HoldResourceDrops(ctx context.Context, arg HoldResourceDropsParams) error {
 	_, err := q.db.Exec(ctx, holdResourceDrops,
 		arg.DropAfter,
@@ -81,6 +115,27 @@ func (q *Queries) HoldResourceDrops(ctx context.Context, arg HoldResourceDropsPa
 		arg.EnvironmentName,
 	)
 	return err
+}
+
+const isDroppingResourcesOf = `-- name: IsDroppingResourcesOf :one
+SELECT EXISTS (
+    SELECT 1
+    FROM pd_resource_drop x JOIN pd_resource r ON r.id = x.resource_id
+    WHERE x.reason = 'dropping'
+      AND r.application_name = $1
+      AND r.environment_name = $2)
+`
+
+type IsDroppingResourcesOfParams struct {
+	ApplicationName string
+	EnvironmentName *string
+}
+
+func (q *Queries) IsDroppingResourcesOf(ctx context.Context, arg IsDroppingResourcesOfParams) (bool, error) {
+	row := q.db.QueryRow(ctx, isDroppingResourcesOf, arg.ApplicationName, arg.EnvironmentName)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const listDueResourceDrops = `-- name: ListDueResourceDrops :many
@@ -178,10 +233,12 @@ func (q *Queries) ListResourceDropsOfApplication(ctx context.Context, arg ListRe
 }
 
 const listResourcesInEnvironment = `-- name: ListResourcesInEnvironment :many
-SELECT id, application_name, resource_type, database_name, role_name
-FROM pd_resource
-WHERE environment_name = $1::varchar OR environment_name IS NULL
-ORDER BY application_name ASC, resource_name ASC
+SELECT r.id, r.application_name, r.resource_type, r.database_name, r.role_name,
+       x.drop_after, x.reason AS drop_reason
+FROM pd_resource r
+LEFT JOIN pd_resource_drop x ON x.resource_id = r.id
+WHERE r.environment_name = $1::varchar OR r.environment_name IS NULL
+ORDER BY r.application_name ASC, r.resource_name ASC
 `
 
 type ListResourcesInEnvironmentRow struct {
@@ -190,6 +247,8 @@ type ListResourcesInEnvironmentRow struct {
 	ResourceType    string
 	DatabaseName    *string
 	RoleName        *string
+	DropAfter       *time.Time
+	DropReason      *string
 }
 
 // A row with no environment claims its database in every environment,
@@ -209,6 +268,8 @@ func (q *Queries) ListResourcesInEnvironment(ctx context.Context, environmentNam
 			&i.ResourceType,
 			&i.DatabaseName,
 			&i.RoleName,
+			&i.DropAfter,
+			&i.DropReason,
 		); err != nil {
 			return nil, err
 		}
@@ -344,10 +405,34 @@ func (q *Queries) ReleaseResourceDropHolds(ctx context.Context, arg ReleaseResou
 	return err
 }
 
+const unclaimResourceDrop = `-- name: UnclaimResourceDrop :exec
+UPDATE pd_resource_drop
+SET reason = $1::varchar
+WHERE resource_id = $2 AND reason = 'dropping'
+`
+
+type UnclaimResourceDropParams struct {
+	Reason     string
+	ResourceID string
+}
+
+func (q *Queries) UnclaimResourceDrop(ctx context.Context, arg UnclaimResourceDropParams) error {
+	_, err := q.db.Exec(ctx, unclaimResourceDrop, arg.Reason, arg.ResourceID)
+	return err
+}
+
 const unmarkLiveResourceDrops = `-- name: UnmarkLiveResourceDrops :many
 WITH gone AS (
     DELETE FROM pd_resource_drop x
-    WHERE x.resource_id IN (
+    WHERE (x.reason = 'held' AND EXISTS (
+        SELECT 1
+        FROM pd_resource r
+        JOIN pd_deployment d ON d.application_name = r.application_name
+        JOIN pd_environment e ON e.id = d.environment_id AND e.name = r.environment_name
+        WHERE r.id = x.resource_id
+          AND d.status IN ('ACTIVE', 'SCALED_TO_ZERO')
+          AND d.created_at > x.marked_at))
+    OR (x.reason <> 'held' AND x.resource_id IN (
         SELECT r.id
         FROM pd_resource r
         WHERE NOT (
@@ -361,7 +446,7 @@ WITH gone AS (
                 SELECT 1
                 FROM pd_deployment d JOIN pd_environment e ON e.id = d.environment_id
                 WHERE d.application_name = r.application_name AND e.name = r.environment_name
-                  AND d.status IN ('ACTIVE', 'SCALED_TO_ZERO', 'QUEUED', 'STARTING'))))
+                  AND d.status IN ('ACTIVE', 'SCALED_TO_ZERO', 'QUEUED', 'STARTING')))))
     RETURNING x.resource_id
 )
 SELECT r.id, r.application_name, r.environment_name, r.database_name
@@ -377,6 +462,8 @@ type UnmarkLiveResourceDropsRow struct {
 	DatabaseName    *string
 }
 
+// A hold ends only once a deployment made after it is live. A release that waits, is skipped or
+// fails does not end it: the next sweep would give the database a date that nobody asked for.
 func (q *Queries) UnmarkLiveResourceDrops(ctx context.Context) ([]UnmarkLiveResourceDropsRow, error) {
 	rows, err := q.db.Query(ctx, unmarkLiveResourceDrops)
 	if err != nil {

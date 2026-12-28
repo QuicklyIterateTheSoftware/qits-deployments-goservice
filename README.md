@@ -179,9 +179,18 @@ settled gets the date from the next sweep. Volumes stay.
 
 - `qits deployments retire … --keep-database` holds the databases of that application, with the retirement or
   later, until `--no-keep-database`, which gives a new date 7 days ahead. Without either, a hold and a date
-  stay as they are. A deployment of the application ends both.
-- A hold is a row of `pd_resource_drop` with the reason `held` and the drop date 9999-12-31. So an older
-  version of this service, after a rollback, drops no held database either.
+  stay as they are. The newest request counts.
+- A deployment ends a date when it begins. It ends a hold only once it is ACTIVE: a release that fails, or that is
+  skipped because the application is retired, ends no hold.
+- The sweep claims a database before it deletes it (reason `dropping`). A `--keep-database` that comes after
+  that is refused with a 409.
+- A database that several applications claim goes with the last of them.
+- A hold is a row of `pd_resource_drop` with the reason `held` and the drop date 9999-12-31.
+- **Rolling this service back** to a version that does not know holds: it drops no held database at once, but
+  it forgets a hold at the next release of the application, also a failed or skipped one, and gives a new date
+  7 days ahead. So before such a rollback name the held databases in `QITS_DEPLOYMENTS_DATABASE_DROP_HOLD`. They
+  are in `SELECT r.database_name FROM pd_resource_drop x JOIN pd_resource r ON r.id = x.resource_id WHERE x.reason = 'held'`.
+  Once this version or a newer one runs again, hold each one again with `--keep-database`.
 - `QITS_DEPLOYMENTS_DATABASE_DROP_HOLD` names databases that are never dropped, whoever retires what. It needs
   a deployment of this service.
 

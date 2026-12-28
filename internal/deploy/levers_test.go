@@ -720,6 +720,34 @@ func TestARetirementHoldsItsDatabase(t *testing.T) {
 	if drop, err := h.q.GetResourceDrop(h.ctx, resID); err != nil || drop.Reason != "held" {
 		t.Fatalf("held after the retirement %+v %v", drop, err)
 	}
+
+	// The newest request counts, whatever waits for the worker: here only the job of the older one runs.
+	retire(&no)
+	retire(&yes)
+	(<-h.e.workCh)(h.ctx)
+	if drop, err := h.q.GetResourceDrop(h.ctx, resID); err != nil || drop.Reason != "held" {
+		t.Fatalf("the newer hold %+v %v", drop, err)
+	}
+	h.drain()
+	retire(&yes)
+	retire(&no)
+	(<-h.e.workCh)(h.ctx)
+	if drop, err := h.q.GetResourceDrop(h.ctx, resID); err != nil || drop.Reason != "retired" {
+		t.Fatalf("the newer end of the hold %+v %v", drop, err)
+	}
+	h.drain()
+
+	// The sweep is deleting it.
+	if _, err := h.pool.Exec(h.ctx, `UPDATE pd_resource_drop SET reason = 'dropping'`); err != nil {
+		t.Fatal(err)
+	}
+	mustContain(t, retire(nil).DatabaseNotice, "The database qits_x is being deleted for good now")
+	_, err := h.e.Retire(h.ctx, h.appID("qits-x"), &yes, "alice")
+	if err == nil || statusOf(t, err) != http.StatusConflict {
+		t.Fatal(err)
+	}
+	mustContain(t, err.Error(), "is being deleted right now, so it cannot be kept any more")
+	h.drain()
 }
 
 func TestRetireRefusals(t *testing.T) {

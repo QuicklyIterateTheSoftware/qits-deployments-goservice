@@ -711,6 +711,142 @@ func TestAHoldInTheMiddleOfASweepStillCounts(t *testing.T) {
 	}
 }
 
+// weekLater lets seven days pass for every date; a hold has none.
+func (d *dropFixture) weekLater() {
+	d.t.Helper()
+	if _, err := d.pool.Exec(context.Background(), `UPDATE pd_resource_drop SET drop_after = now() - interval '1 minute' WHERE reason <> 'held'`); err != nil {
+		d.t.Fatal(err)
+	}
+}
+
+// A release of a held application that waits, is skipped or fails ends no hold, or the next sweep
+// would give the database a date that nobody asked for.
+func TestAHoldSurvivesAReleaseThatDoesNotGoLive(t *testing.T) {
+	for _, status := range []string{"SPEC_UNREADABLE", "FAILED", "DECLARATION_REFUSED", "IMAGE_MISSING", "ROLLED_BACK", "QUEUED", "STARTING"} {
+		t.Run(status, func(t *testing.T) {
+			d := newDropFixture(t)
+			ctx, yes := context.Background(), true
+			name := unique("qits_t_skip")
+			d.sql.create(name)
+			d.retire("gone")
+			id := d.claim("gone", d.env, "db", name)
+			if err := d.svc.MarkRetired(ctx, "gone", d.env, &yes); err != nil {
+				t.Fatal(err)
+			}
+			row := d.deployment("gone", status, s("3"))
+			d.svc.SweepRetiredDatabases(ctx)
+			if status == "QUEUED" || status == "STARTING" { // and then it fails
+				if err := d.q.UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{ID: row, Status: "FAILED"}); err != nil {
+					t.Fatal(err)
+				}
+				d.svc.SweepRetiredDatabases(ctx)
+			}
+			d.deployment("gone", "DECOMMISSIONED", s("4")) // the next one is skipped
+			d.svc.SweepRetiredDatabases(ctx)
+			d.weekLater()
+			d.svc.SweepRetiredDatabases(ctx)
+			if r, ok := d.dropDate(id); !ok || r.Reason != DropReasonHeld || !d.sql.exists("database", name) {
+				t.Fatalf("the hold is gone: %+v %v", r, ok)
+			}
+		})
+	}
+}
+
+// The deployment that ran before the application was held ends no hold either.
+func TestAHoldOfAnApplicationThatIsNotRetiredYetStays(t *testing.T) {
+	d := newDropFixture(t)
+	yes := true
+	d.deployment("live", "ACTIVE", s("1"))
+	id := d.claim("live", d.env, "db", unique("qits_t_live"))
+	if err := d.svc.MarkRetired(context.Background(), "live", d.env, &yes); err != nil {
+		t.Fatal(err)
+	}
+	d.svc.SweepRetiredDatabases(context.Background())
+	if r, ok := d.dropDate(id); !ok || r.Reason != DropReasonHeld {
+		t.Fatalf("the hold is gone: %+v %v", r, ok)
+	}
+}
+
+// duringDrop runs before the statements; failing keeps them from running.
+type duringDrop struct {
+	*realSQL
+	before  func()
+	failing bool
+}
+
+func (h duringDrop) Exec(ctx context.Context, envName string, statements []string) error {
+	h.before()
+	if h.failing {
+		return errors.New("no")
+	}
+	return h.realSQL.Exec(ctx, envName, statements)
+}
+
+func TestAHoldDuringTheDropIsRefused(t *testing.T) {
+	d := newDropFixture(t)
+	ctx, yes := context.Background(), true
+	name := unique("qits_t_race")
+	d.sql.create(name)
+	d.retire("late")
+	id := d.claim("late", d.env, "db", name)
+	d.due(id)
+	var refused error
+	d.svc.ServerSQL = duringDrop{realSQL: d.sql, before: func() { refused = d.svc.MarkRetired(ctx, "late", d.env, &yes) }, failing: true}
+	d.svc.SweepRetiredDatabases(ctx)
+	if refused == nil {
+		t.Fatal("a hold is promised while the database is being dropped")
+	}
+	// The drop failed and the database is there, so it can be held again.
+	if err := d.svc.MarkRetired(ctx, "late", d.env, &yes); err != nil || !d.sql.exists("database", name) {
+		t.Fatal(err)
+	}
+	d.svc.SweepRetiredDatabases(ctx)
+	if !d.sql.exists("database", name) {
+		t.Fatal("held")
+	}
+}
+
+// Of two retired claimants the last one takes the database with it, so its answer has the date.
+func TestARetiredClaimantKeepsNoDatabase(t *testing.T) {
+	d := newDropFixture(t)
+	ctx, yes := context.Background(), true
+	name := unique("qits_t_two")
+	d.sql.create(name)
+	d.retire("a")
+	d.retire("b")
+	a := d.claim("a", d.env, "db", name)
+	d.claim("b", d.env, "db", name)
+	planned := func(app string, keep *bool) PlannedDrop {
+		t.Helper()
+		if err := d.svc.MarkRetired(ctx, app, d.env, keep); err != nil {
+			t.Fatal(err)
+		}
+		p, err := d.svc.Planned(ctx, app, d.env)
+		if err != nil || len(p) != 1 {
+			t.Fatalf("%+v %v", p, err)
+		}
+		return p[0]
+	}
+	if p := planned("a", nil); p.DropAfter != nil || !strings.Contains(p.KeptBecause, "claimed by b, and kept only as long as that lasts") {
+		t.Fatalf("b is not retired yet: %+v", p)
+	}
+	b := planned("b", nil)
+	if b.DropAfter == nil {
+		t.Fatalf("both are retired: %+v", b)
+	}
+	if p := planned("a", nil); p.DropAfter == nil || !p.DropAfter.Equal(*b.DropAfter) {
+		t.Fatalf("it goes with the last one, at %s: %+v", b.DropAfter, p)
+	}
+	if planned("b", &yes); planned("a", nil).DropAfter != nil {
+		t.Fatal("b holds it")
+	}
+	d.weekLater()
+	d.svc.SweepRetiredDatabases(ctx)
+	if !d.sql.exists("database", name) || d.rowExists(a) {
+		t.Fatal("only the row of a goes")
+	}
+}
+
 // What the sweep will not drop is not announced as deleted.
 func TestPlannedNamesWhyADatabaseIsKept(t *testing.T) {
 	d := newDropFixture(t)

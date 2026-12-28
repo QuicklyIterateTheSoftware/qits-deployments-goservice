@@ -1171,8 +1171,8 @@ type ResolverDriftDto struct {
 // RetireRequest is the document's schema.
 type RetireRequest struct {
 	// Holds the application's databases: they are not deleted until somebody ends the hold with
-	// --no-keep-database, or a deployment of the application does. Without it they are deleted
-	// for good 7 days later.
+	// --no-keep-database, or a later deployment of the application is ACTIVE. Without it they are
+	// deleted for good 7 days later.
 	KeepDatabase *bool `json:"keepDatabase,omitempty"`
 }
 
@@ -1664,7 +1664,7 @@ func RetireApplication404(body Message) RetireApplicationAnswer {
 }
 
 // RetireApplication409 answers 409. The deploy worker still has work for it, or it is this
-// deployer's own service
+// deployer's own service, or keepDatabase came while its database was being deleted
 func RetireApplication409(body Message) RetireApplicationAnswer {
 	return RetireApplicationAnswer{apicall.JSON(409, body)}
 }

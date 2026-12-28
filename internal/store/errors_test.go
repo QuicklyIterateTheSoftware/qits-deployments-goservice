@@ -191,8 +191,15 @@ func TestEveryQueryFailsOnAClosedPool(t *testing.T) {
 		"ClearResourceDrop":         func() error { _, e := q.ClearResourceDrop(ctx, ""); return e },
 		"DeleteOrphanResourceDrops": func() error { _, e := q.DeleteOrphanResourceDrops(ctx); return e },
 		"GetResourceDrop":           func() error { _, e := q.GetResourceDrop(ctx, ""); return e },
-		"HoldResourceDrops":         func() error { return q.HoldResourceDrops(ctx, HoldResourceDropsParams{}) },
-		"ReleaseResourceDropHolds":  func() error { return q.ReleaseResourceDropHolds(ctx, ReleaseResourceDropHoldsParams{}) },
+		"IsDroppingResourcesOf": func() error {
+			_, e := q.IsDroppingResourcesOf(ctx, IsDroppingResourcesOfParams{})
+			return e
+		},
+		"ClaimResourceDrop":        func() error { _, e := q.ClaimResourceDrop(ctx, ClaimResourceDropParams{}); return e },
+		"UnclaimResourceDrop":      func() error { return q.UnclaimResourceDrop(ctx, UnclaimResourceDropParams{}) },
+		"ClearResourceDropDate":    func() error { _, e := q.ClearResourceDropDate(ctx, ""); return e },
+		"HoldResourceDrops":        func() error { return q.HoldResourceDrops(ctx, HoldResourceDropsParams{}) },
+		"ReleaseResourceDropHolds": func() error { return q.ReleaseResourceDropHolds(ctx, ReleaseResourceDropHoldsParams{}) },
 		"ListResourceDropsOfApplication": func() error {
 			_, e := q.ListResourceDropsOfApplication(ctx, ListResourceDropsOfApplicationParams{})
 			return e
@@ -220,8 +227,8 @@ func TestEveryQueryFailsOnAClosedPool(t *testing.T) {
 		"SetAutoResolveIssue":     func() error { return q.SetAutoResolveIssue(ctx, SetAutoResolveIssueParams{}) },
 		"UnmarkLiveResourceDrops": func() error { _, e := q.UnmarkLiveResourceDrops(ctx); return e },
 	}
-	if len(calls) != 147 {
-		t.Fatalf("expected one entry per generated method (147), have %d", len(calls))
+	if len(calls) != 151 {
+		t.Fatalf("expected one entry per generated method (151), have %d", len(calls))
 	}
 	for name, call := range calls {
 		if err := call(); err == nil {
