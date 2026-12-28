@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-const parserSource = ".config/qits/public.yml of qits-onboarding@2026.1210.1"
+const parserSource = ".config/qits/public.yml of nodes-control-goservice@2026.1210.1"
 
 // refusal parses yaml, requires a refusal naming the source, and returns the message.
 func refusal(t *testing.T, yaml string) string {
@@ -23,12 +23,12 @@ func refusal(t *testing.T, yaml string) string {
 
 // PublicDeclarationParserTest.theContractsShapeParses
 func TestParseTheContractsShape(t *testing.T) {
-	got, err := Parse("version: 1\nclaims:\n  - prefix: /onboarding/api/redeem   # a comment\n"+
+	got, err := Parse("version: 1\nclaims:\n  - prefix: /nodes/api/redeem   # a comment\n"+
 		"  - prefix: \"/githost/public/ping\"\n", parserSource)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []DeclaredClaim{{Prefix: "/onboarding/api/redeem"}, {Prefix: "/githost/public/ping"}}
+	want := []DeclaredClaim{{Prefix: "/nodes/api/redeem"}, {Prefix: "/githost/public/ping"}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}

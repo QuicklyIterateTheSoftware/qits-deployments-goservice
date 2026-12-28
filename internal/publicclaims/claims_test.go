@@ -310,10 +310,10 @@ func TestAnUnchangedTableKeepsItsVersionAndAChangedOneMovesOn(t *testing.T) {
 func TestTheTableIsWrittenInTheFormQitsPublicParses(t *testing.T) {
 	f := newFixture(t)
 	dev := f.env("dev")
-	f.declare("qits-onboarding-service", "2026.1210.101500",
-		DeclaredClaim{Prefix: "/onboarding/api/redeem", Cookies: []string{"state", "sid"}},
-		DeclaredClaim{Prefix: "/onboarding/api/ping"})
-	f.deploy("qits-onboarding-service", "2026.1210.101500", dev, "ACTIVE")
+	f.declare("nodes-control-goservice", "2026.1210.101500",
+		DeclaredClaim{Prefix: "/nodes/api/redeem", Cookies: []string{"state", "sid"}},
+		DeclaredClaim{Prefix: "/nodes/api/ping"})
+	f.deploy("nodes-control-goservice", "2026.1210.101500", dev, "ACTIVE")
 
 	table := ForEnvironment(f.current(), "dev")
 	table.Version = 12
@@ -322,12 +322,12 @@ func TestTheTableIsWrittenInTheFormQitsPublicParses(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := `{"version":12,"claims":[` +
-		`{"principal":"application:qits-onboarding-service",` +
-		`"application":"qits-onboarding-service","environment":"dev",` +
-		`"deployedVersion":"2026.1210.101500","prefix":"/onboarding/api/ping"},` +
-		`{"principal":"application:qits-onboarding-service",` +
-		`"application":"qits-onboarding-service","environment":"dev",` +
-		`"deployedVersion":"2026.1210.101500","prefix":"/onboarding/api/redeem",` +
+		`{"principal":"application:nodes-control-goservice",` +
+		`"application":"nodes-control-goservice","environment":"dev",` +
+		`"deployedVersion":"2026.1210.101500","prefix":"/nodes/api/ping"},` +
+		`{"principal":"application:nodes-control-goservice",` +
+		`"application":"nodes-control-goservice","environment":"dev",` +
+		`"deployedVersion":"2026.1210.101500","prefix":"/nodes/api/redeem",` +
 		`"cookies":["state","sid"]}` +
 		`],"refused":[]}`
 	if string(body) != want {

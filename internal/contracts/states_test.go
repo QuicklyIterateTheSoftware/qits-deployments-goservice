@@ -962,10 +962,10 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 
 	case "a public claim table with one claim":
 		envID := seedEnv("dev", true)
-		seedActiveApp(envID, "dev", "qits-onboarding-service", "repo-onb", "qits-onboarding-service", "2026.1.1")
+		seedActiveApp(envID, "dev", "nodes-control-goservice", "repo-nodes", "nodes-control-goservice", "2026.1.1")
 		_ = q.UpsertPublicDeclaration(ctx, store.UpsertPublicDeclarationParams{
-			ID: "qits-onboarding-service@2026.1.1", ApplicationName: "qits-onboarding-service", Version: "2026.1.1",
-			Claims: []byte(`["/onboarding/api/redeem"]`), ReadAt: now,
+			ID: "nodes-control-goservice@2026.1.1", ApplicationName: "nodes-control-goservice", Version: "2026.1.1",
+			Claims: []byte(`["/nodes/api/redeem"]`), ReadAt: now,
 		})
 		return map[string]string{}, false
 	}

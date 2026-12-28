@@ -249,7 +249,7 @@ read. With such a file the application keeps the endpoints it had.
 version: 1
 issuer: true             # optional, false when absent
 claims:
-  - prefix: /onboarding/api/redeem
+  - prefix: /nodes/api/redeem
     cookies: [state]     # optional
     access: key          # optional, open when absent
 ```
@@ -262,9 +262,9 @@ claims:
   refuses a member it does not know.
 
 ```json
-{"version":1766650000000,"claims":[{"principal":"application:qits-onboarding","application":"qits-onboarding",
-  "environment":"dev","deployedVersion":"2026.1225.1","prefix":"/onboarding/api/redeem","cookies":["state"],"access":"key"}],
-  "refused":[],"issuers":["application:qits-onboarding"]}
+{"version":1766650000000,"claims":[{"principal":"application:nodes-control-goservice","application":"nodes-control-goservice",
+  "environment":"dev","deployedVersion":"2026.1225.1","prefix":"/nodes/api/redeem","cookies":["state"],"access":"key"}],
+  "refused":[],"issuers":["application:nodes-control-goservice"]}
 ```
 
 - Two deployed versions of one application that claim the same prefix, during a deployment, give the

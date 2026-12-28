@@ -8,7 +8,7 @@ import (
 func TestParseAndValidatePublicYAML(t *testing.T) {
 	raw := `version: 1
 claims:
-  - prefix: /onboarding/api/redeem
+  - prefix: /nodes/api/redeem
     cookies: [state, sid]
   - prefix: /landing
 `
@@ -16,7 +16,7 @@ claims:
 	if err != nil {
 		t.Fatalf("Parse failed: %v", err)
 	}
-	if len(claims) != 2 || claims[0].Prefix != "/onboarding/api/redeem" || !slices.Equal(claims[0].Cookies, []string{"state", "sid"}) {
+	if len(claims) != 2 || claims[0].Prefix != "/nodes/api/redeem" || !slices.Equal(claims[0].Cookies, []string{"state", "sid"}) {
 		t.Fatalf("unexpected parsed claims: %+v", claims)
 	}
 	if !Overlaps("/a", "/a/b") || !Overlaps("/a/b", "/a") || Overlaps("/a", "/ab") {
