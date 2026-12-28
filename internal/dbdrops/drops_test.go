@@ -44,6 +44,8 @@ type fakeDocker struct {
 	logsOut   string // output of a plain `logs <name>`
 	logsFails bool
 	logsErr   error
+	runExit   int
+	inspect   swarm.CmdResult
 }
 
 func (d *fakeDocker) Run(_ context.Context, env []string, _ string, _ string, args ...string) (swarm.CmdResult, error) {
@@ -57,7 +59,9 @@ func (d *fakeDocker) Run(_ context.Context, env []string, _ string, _ string, ar
 		}
 		return swarm.CmdResult{ExitCode: 1, Stderr: "no such service"}, nil
 	case "run":
-		return swarm.CmdResult{}, nil
+		return swarm.CmdResult{ExitCode: d.runExit}, nil
+	case "container":
+		return d.inspect, nil
 	case "wait":
 		out := d.waitOut
 		if out == "" {
@@ -404,7 +408,7 @@ func TestMarkRetiredGivesADropDateSevenDaysOut(t *testing.T) {
 	two := d.claim("gone", d.env, "events", "qits_gone_events")
 	other := d.claim("other", d.env, "db", "qits_other")
 	before := time.Now().UTC().Add(-time.Millisecond) // Postgres keeps microseconds
-	if err := d.svc.MarkRetired(context.Background(), "gone", d.env); err != nil {
+	if err := d.svc.MarkRetired(context.Background(), "gone", d.env, nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []string{one, two} {
@@ -614,6 +618,309 @@ func TestAHeldDatabaseIsNeverDropped(t *testing.T) {
 	d.svc.SweepRetiredDatabases(context.Background())
 	if d.sql.exists("database", name) || d.rowExists(id) {
 		t.Fatal("dropped once the hold is lifted")
+	}
+}
+
+// qits-5690: the databases of one retired application are held without a setting, and let go again.
+func TestARetiredApplicationsDatabaseIsHeldUntilTheHoldEnds(t *testing.T) {
+	d := newDropFixture(t)
+	ctx := context.Background()
+	yes, no := true, false
+	name, otherName := unique("qits_t_kept"), unique("qits_t_other")
+	d.sql.create(name)
+	d.sql.create(otherName)
+	d.retire("gone")
+	d.retire("other")
+	id, other := d.claim("gone", d.env, "db", name), d.claim("other", d.env, "db", otherName)
+	d.due(id)
+	d.due(other)
+	mark := func(keep *bool) PlannedDrop {
+		t.Helper()
+		if err := d.svc.MarkRetired(ctx, "gone", d.env, keep); err != nil {
+			t.Fatal(err)
+		}
+		planned, err := d.svc.Planned(ctx, "gone", d.env)
+		if err != nil || len(planned) != 1 || planned[0].Database != name {
+			t.Fatalf("planned %+v %v", planned, err)
+		}
+		return planned[0]
+	}
+
+	if p := mark(&yes); !p.Held || p.DropAfter != nil {
+		t.Fatalf("held: %+v", p)
+	}
+	d.svc.SweepRetiredDatabases(ctx)
+	if !d.sql.exists("database", name) || !d.sql.exists("role", name) || !d.rowExists(id) {
+		t.Fatal("held: database, role and row stay")
+	}
+	if d.sql.exists("database", otherName) || d.rowExists(other) {
+		t.Fatal("the hold is of one application only")
+	}
+
+	if p := mark(nil); !p.Held {
+		t.Fatalf("retiring again keeps the hold: %+v", p)
+	}
+	if p := mark(&no); p.Held || p.DropAfter == nil || time.Until(*p.DropAfter) < DefaultDropDelay-time.Minute {
+		t.Fatalf("the end of a hold gives a new date: %+v", p)
+	}
+	first := mark(nil).DropAfter
+	if again := mark(&no).DropAfter; !again.Equal(*first) {
+		t.Fatalf("ending no hold moves no date: %s, %s", first, again)
+	}
+}
+
+// A deployment that brings the application back ends the hold.
+func TestAHoldEndsWithTheRetirement(t *testing.T) {
+	d := newDropFixture(t)
+	yes := true
+	d.retire("back")
+	id := d.claim("back", d.env, "db", unique("qits_t_back"))
+	if err := d.svc.MarkRetired(context.Background(), "back", d.env, &yes); err != nil {
+		t.Fatal(err)
+	}
+	d.deployment("back", "ACTIVE", s("3"))
+	d.svc.SweepRetiredDatabases(context.Background())
+	if _, ok := d.dropDate(id); ok {
+		t.Fatal("an application that is deployed has no hold")
+	}
+}
+
+// holdsBeforeDrop holds the application's databases once the sweep has listed what is due.
+type holdsBeforeDrop struct {
+	*realSQL
+	hold func()
+}
+
+func (h holdsBeforeDrop) Databases(ctx context.Context, envName string) ([]string, error) {
+	h.hold()
+	return h.realSQL.Databases(ctx, envName)
+}
+
+func TestAHoldInTheMiddleOfASweepStillCounts(t *testing.T) {
+	d := newDropFixture(t)
+	yes := true
+	name := unique("qits_t_late")
+	d.sql.create(name)
+	d.retire("late")
+	id := d.claim("late", d.env, "db", name)
+	d.due(id)
+	d.svc.ServerSQL = holdsBeforeDrop{d.sql, func() {
+		if err := d.svc.MarkRetired(context.Background(), "late", d.env, &yes); err != nil {
+			t.Error(err)
+		}
+	}}
+	d.svc.SweepRetiredDatabases(context.Background())
+	if !d.sql.exists("database", name) || !d.rowExists(id) {
+		t.Fatal("the hold came before the drop")
+	}
+}
+
+// weekLater lets seven days pass for every date; a hold has none.
+func (d *dropFixture) weekLater() {
+	d.t.Helper()
+	if _, err := d.pool.Exec(context.Background(), `UPDATE pd_resource_drop SET drop_after = now() - interval '1 minute' WHERE reason <> 'held'`); err != nil {
+		d.t.Fatal(err)
+	}
+}
+
+// A release of a held application that waits, is skipped or fails ends no hold, or the next sweep
+// would give the database a date that nobody asked for.
+func TestAHoldSurvivesAReleaseThatDoesNotGoLive(t *testing.T) {
+	for _, status := range []string{"SPEC_UNREADABLE", "FAILED", "DECLARATION_REFUSED", "IMAGE_MISSING", "ROLLED_BACK", "QUEUED", "STARTING"} {
+		t.Run(status, func(t *testing.T) {
+			d := newDropFixture(t)
+			ctx, yes := context.Background(), true
+			name := unique("qits_t_skip")
+			d.sql.create(name)
+			d.retire("gone")
+			id := d.claim("gone", d.env, "db", name)
+			if err := d.svc.MarkRetired(ctx, "gone", d.env, &yes); err != nil {
+				t.Fatal(err)
+			}
+			row := d.deployment("gone", status, s("3"))
+			d.svc.SweepRetiredDatabases(ctx)
+			if status == "QUEUED" || status == "STARTING" { // and then it fails
+				if err := d.q.UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{ID: row, Status: "FAILED"}); err != nil {
+					t.Fatal(err)
+				}
+				d.svc.SweepRetiredDatabases(ctx)
+			}
+			d.deployment("gone", "DECOMMISSIONED", s("4")) // the next one is skipped
+			d.svc.SweepRetiredDatabases(ctx)
+			d.weekLater()
+			d.svc.SweepRetiredDatabases(ctx)
+			if r, ok := d.dropDate(id); !ok || r.Reason != DropReasonHeld || !d.sql.exists("database", name) {
+				t.Fatalf("the hold is gone: %+v %v", r, ok)
+			}
+		})
+	}
+}
+
+// The deployment that ran before the application was held ends no hold either.
+func TestAHoldOfAnApplicationThatIsNotRetiredYetStays(t *testing.T) {
+	d := newDropFixture(t)
+	yes := true
+	d.deployment("live", "ACTIVE", s("1"))
+	id := d.claim("live", d.env, "db", unique("qits_t_live"))
+	if err := d.svc.MarkRetired(context.Background(), "live", d.env, &yes); err != nil {
+		t.Fatal(err)
+	}
+	d.svc.SweepRetiredDatabases(context.Background())
+	if r, ok := d.dropDate(id); !ok || r.Reason != DropReasonHeld {
+		t.Fatalf("the hold is gone: %+v %v", r, ok)
+	}
+}
+
+// duringDrop runs before the statements; failing keeps them from running.
+type duringDrop struct {
+	*realSQL
+	before  func()
+	failing bool
+}
+
+func (h duringDrop) Exec(ctx context.Context, envName string, statements []string) error {
+	h.before()
+	if h.failing {
+		return errors.New("no")
+	}
+	return h.realSQL.Exec(ctx, envName, statements)
+}
+
+func TestAHoldDuringTheDropIsRefused(t *testing.T) {
+	d := newDropFixture(t)
+	ctx, yes := context.Background(), true
+	name := unique("qits_t_race")
+	d.sql.create(name)
+	d.retire("late")
+	id := d.claim("late", d.env, "db", name)
+	d.due(id)
+	var refused error
+	d.svc.ServerSQL = duringDrop{realSQL: d.sql, before: func() { refused = d.svc.MarkRetired(ctx, "late", d.env, &yes) }, failing: true}
+	d.svc.SweepRetiredDatabases(ctx)
+	if refused == nil {
+		t.Fatal("a hold is promised while the database is being dropped")
+	}
+	// The drop failed and the database is there, so it can be held again.
+	if err := d.svc.MarkRetired(ctx, "late", d.env, &yes); err != nil || !d.sql.exists("database", name) {
+		t.Fatal(err)
+	}
+	d.svc.SweepRetiredDatabases(ctx)
+	if !d.sql.exists("database", name) {
+		t.Fatal("held")
+	}
+}
+
+// An application that is released again while the sweep runs keeps its database.
+func TestADeploymentRecordedDuringTheSweepKeepsTheDatabase(t *testing.T) {
+	for _, status := range []string{"QUEUED", "ACTIVE", "FAILED"} {
+		t.Run(status, func(t *testing.T) {
+			d := newDropFixture(t)
+			name := unique("qits_t_mid")
+			d.sql.create(name)
+			d.retire("back")
+			id := d.claim("back", d.env, "db", name)
+			d.due(id)
+			d.svc.ServerSQL = holdsBeforeDrop{d.sql, sync.OnceFunc(func() { d.deployment("back", status, s("3")) })}
+			d.svc.SweepRetiredDatabases(context.Background())
+			if !d.sql.exists("database", name) || !d.rowExists(id) {
+				t.Fatal("dropped under a new deployment")
+			}
+		})
+	}
+}
+
+// A drop that never reached the server leaves the database free to be held.
+func TestADropThatRanNothingCanStillBeHeld(t *testing.T) {
+	yes := true
+	for name, c := range map[string]struct {
+		set  func(f *fixture)
+		held bool
+	}{
+		"the server is not running":  {func(f *fixture) { f.docker.running = map[string]string{} }, true},
+		"the server does not answer": {func(f *fixture) { f.docker.waitOut = exitNoServer }, true},
+		"the container was never made": {func(f *fixture) {
+			f.docker.runExit, f.docker.inspect = 125, swarm.CmdResult{ExitCode: 1, Stderr: "Error: No such container: x"}
+		}, true},
+		"the container was made": {func(f *fixture) { f.docker.runExit = 125 }, false},
+		"a statement failed":     {func(f *fixture) { f.docker.waitOut = "1" }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := newDropFixture(t)
+			d.svc.ServerSQL = nil
+			d.serverRunning()
+			c.set(d.fixture)
+			d.retire("down")
+			d.due(d.claim("down", d.env, "db", "qits_down"))
+			d.svc.SweepRetiredDatabases(context.Background())
+			err := d.svc.MarkRetired(context.Background(), "down", d.env, &yes)
+			if c.held && err != nil || !c.held && !errors.Is(err, ErrDropping) {
+				t.Fatalf("hold: %v", err)
+			}
+		})
+	}
+}
+
+// Of two retired claimants the last one takes the database with it, so its answer has the date.
+func TestARetiredClaimantKeepsNoDatabase(t *testing.T) {
+	d := newDropFixture(t)
+	ctx, yes := context.Background(), true
+	name := unique("qits_t_two")
+	d.sql.create(name)
+	d.retire("a")
+	d.retire("b")
+	a := d.claim("a", d.env, "db", name)
+	d.claim("b", d.env, "db", name)
+	planned := func(app string, keep *bool) PlannedDrop {
+		t.Helper()
+		if err := d.svc.MarkRetired(ctx, app, d.env, keep); err != nil {
+			t.Fatal(err)
+		}
+		p, err := d.svc.Planned(ctx, app, d.env)
+		if err != nil || len(p) != 1 {
+			t.Fatalf("%+v %v", p, err)
+		}
+		return p[0]
+	}
+	if p := planned("a", nil); p.DropAfter != nil || !strings.Contains(p.KeptBecause, "claimed by b, and kept only as long as that lasts") {
+		t.Fatalf("b is not retired yet: %+v", p)
+	}
+	b := planned("b", nil)
+	if b.DropAfter == nil {
+		t.Fatalf("both are retired: %+v", b)
+	}
+	if p := planned("a", nil); p.DropAfter == nil || !p.DropAfter.Equal(*b.DropAfter) {
+		t.Fatalf("it goes with the last one, at %s: %+v", b.DropAfter, p)
+	}
+	if planned("b", &yes); planned("a", nil).DropAfter != nil {
+		t.Fatal("b holds it")
+	}
+	d.weekLater()
+	d.svc.SweepRetiredDatabases(ctx)
+	if !d.sql.exists("database", name) || d.rowExists(a) {
+		t.Fatal("only the row of a goes")
+	}
+}
+
+// What the sweep will not drop is not announced as deleted.
+func TestPlannedNamesWhyADatabaseIsKept(t *testing.T) {
+	d := newDropFixture(t)
+	d.svc.DropHold = []string{"qits_setting"}
+	d.claim("gone", d.env, "a", "qits_setting")
+	d.claim("gone", d.env, "b", "qits_shared")
+	d.claim("successor", d.env, "db", "qits_shared")
+	d.claim("gone", d.env, "c", d.svc.ownDatabase())
+	if err := d.svc.MarkRetired(context.Background(), "gone", d.env, nil); err != nil {
+		t.Fatal(err)
+	}
+	planned, err := d.svc.Planned(context.Background(), "gone", d.env)
+	if err != nil || len(planned) != 3 {
+		t.Fatalf("%+v %v", planned, err)
+	}
+	want := map[string]string{"qits_setting": "DROP_HOLD", "qits_shared": "claimed by successor", d.svc.ownDatabase(): "the deployer's own"}
+	for _, p := range planned {
+		if p.DropAfter != nil || p.Held || !strings.Contains(p.KeptBecause, want[p.Database]) {
+			t.Errorf("%+v", p)
+		}
 	}
 }
 
@@ -841,8 +1148,16 @@ func TestStoreFailuresStopTheSweepQuietly(t *testing.T) {
 	d := newDropFixture(t)
 	d.pool.Close()
 	d.svc.SweepRetiredDatabases(context.Background())
-	if err := d.svc.MarkRetired(context.Background(), "a", "dev"); err == nil {
+	if err := d.svc.MarkRetired(context.Background(), "a", "dev", nil); err == nil {
 		t.Fatal("mark fails on a closed pool")
+	}
+	for _, keep := range []bool{true, false} {
+		if err := d.svc.MarkRetired(context.Background(), "a", "dev", &keep); err == nil {
+			t.Fatal("a hold that is not stored is an error")
+		}
+	}
+	if _, err := d.svc.Planned(context.Background(), "a", "dev"); err == nil {
+		t.Fatal("planned fails on a closed pool")
 	}
 	if len(d.logs.find("could not clear drop dates of gone resources", nil)) != 1 {
 		t.Fatalf("logged %+v", d.logs.lines)

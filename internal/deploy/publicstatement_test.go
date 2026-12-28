@@ -238,7 +238,7 @@ func TestTheStatementFollowsTheReleases(t *testing.T) {
 	h.wantDuring("/join key; /new open")
 	h.wants("one", "/join key; /new open")
 
-	if _, err := h.e.Retire(h.ctx, h.env.ID+":one", "somebody"); err != nil {
+	if _, err := h.e.Retire(h.ctx, h.env.ID+":one", nil, "somebody"); err != nil {
 		t.Fatal(err)
 	}
 	h.drain()

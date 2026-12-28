@@ -118,6 +118,16 @@ func TestARedeploymentCancelsTheDropOfARetiredDatabase(t *testing.T) {
 	if err := f.pool.QueryRow(ctx, `SELECT count(*) FROM pd_resource_drop WHERE resource_id = $1`, id).Scan(&n); err != nil || n != 0 {
 		t.Fatalf("drop date cleared: %d %v", n, err)
 	}
+	// A hold stays: this deployment may still fail (qits-5690).
+	if _, err := f.pool.Exec(ctx, `INSERT INTO pd_resource_drop (resource_id, drop_after, marked_at, reason) VALUES ($1, now(), now(), 'held')`, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.ensure(app, "", one("db", database)); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.pool.QueryRow(ctx, `SELECT count(*) FROM pd_resource_drop WHERE resource_id = $1`, id).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("hold kept: %d %v", n, err)
+	}
 	// A second deploy finds no date and clears nothing.
 	if _, err := f.ensure(app, "", one("db", database)); err != nil {
 		t.Fatal(err)

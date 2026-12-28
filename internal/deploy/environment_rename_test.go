@@ -98,7 +98,7 @@ func TestARetirementAfterTheEnvironmentWasRenamedRemovesTheServiceThatRuns(t *te
 				}
 				return swarmRes{}, false
 			})
-			res, err := h.e.Retire(h.ctx, h.appID(app), "a")
+			res, err := h.e.Retire(h.ctx, h.appID(app), nil, "a")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -126,7 +126,7 @@ func TestARetirementLeavesTheServiceOfTheEnvironmentThatTookTheOldName(t *testin
 	labels := h.labels("qits-x")
 	labels[domain.LabelEnvironment] = h.seedEnv("dev", false).ID
 	h.docker.Put("dev-qits-x", &fakeSvc{Tasks: "Running", Labels: labels})
-	if _, err := h.e.Retire(h.ctx, h.appID("qits-x"), "a"); err != nil {
+	if _, err := h.e.Retire(h.ctx, h.appID("qits-x"), nil, "a"); err != nil {
 		t.Fatal(err)
 	}
 	h.drain()
@@ -151,7 +151,7 @@ func TestARetirementDeletesNothingWhileItsServiceMayRun(t *testing.T) {
 			row := h.served("qits-x", "1.0.0")
 			h.belongings("qits-x")
 			h.docker.Put("dev-qits-x", &fakeSvc{Tasks: "Running"})
-			if _, err := h.e.Retire(h.ctx, h.appID("qits-x"), "a"); err != nil {
+			if _, err := h.e.Retire(h.ctx, h.appID("qits-x"), nil, "a"); err != nil {
 				t.Fatal(err)
 			}
 			h.docker.SetScript(func(args []string) (swarmRes, bool) { return failRes(c.answer), c.match(args) })
@@ -161,7 +161,7 @@ func TestARetirementDeletesNothingWhileItsServiceMayRun(t *testing.T) {
 			}
 			// It can be asked for again.
 			h.docker.SetScript(nil)
-			if _, err := h.e.Retire(h.ctx, h.appID("qits-x"), "a"); err != nil {
+			if _, err := h.e.Retire(h.ctx, h.appID("qits-x"), nil, "a"); err != nil {
 				t.Fatal(err)
 			}
 			h.drain()
@@ -177,7 +177,7 @@ func TestAnApplicationThatNeverGotAServiceIsRetired(t *testing.T) {
 	row := h.seedDeployment(depSeed{app: "qits-x", status: "IMAGE_MISSING", version: "1"})
 	h.renameEnv("new")
 	h.belongings("qits-x")
-	if res, err := h.e.Retire(h.ctx, h.appID("qits-x"), "a"); err != nil || res.ServiceName != "new-qits-x" {
+	if res, err := h.e.Retire(h.ctx, h.appID("qits-x"), nil, "a"); err != nil || res.ServiceName != "new-qits-x" {
 		t.Fatalf("%+v %v", res, err)
 	}
 	h.drain()
@@ -205,7 +205,7 @@ func TestTheDeployerKnowsItsOwnServiceAfterItsEnvironmentWasRenamed(t *testing.T
 			h.renameEnv("new")
 			h.belongings(app)
 			h.docker.Put("dev-"+app, &fakeSvc{Tasks: "Running", Labels: h.labels(app)})
-			_, err := h.e.Retire(h.ctx, h.appID(app), "a")
+			_, err := h.e.Retire(h.ctx, h.appID(app), nil, "a")
 			if got := statusOf(t, err); got != c.status {
 				t.Fatalf("status %d: %v", got, err)
 			}

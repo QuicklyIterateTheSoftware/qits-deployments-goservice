@@ -508,11 +508,15 @@ func (h *Handlers) RollbackApplication(ctx context.Context, call apigen.Rollback
 
 func (h *Handlers) RetireApplication(ctx context.Context, call apigen.RetireApplicationCall) (apigen.RetireApplicationAnswer, error) {
 	refused := refusals[apigen.RetireApplicationAnswer]{400: apigen.RetireApplication400, 404: apigen.RetireApplication404, 409: apigen.RetireApplication409, 502: apigen.RetireApplication502}
+	req, err := call.Body(maxBody)
+	if err != nil {
+		return apigen.RetireApplication400(apigen.Message{Message: `the retire body must be {"keepDatabase":true|false} or absent: ` + unreadable(err, `struct { KeepDatabase *bool "json:\"keepDatabase\"" }`).Error()}), nil
+	}
 	id, err := h.applicationID(ctx, call.ApplicationID())
 	if err != nil {
 		return refuse(err, refused)
 	}
-	res, err := h.Deploy.Retire(ctx, id, actorStr(ctx))
+	res, err := h.Deploy.Retire(ctx, id, orZero(req).KeepDatabase, actorStr(ctx))
 	if err != nil {
 		return refuse(err, refused)
 	}

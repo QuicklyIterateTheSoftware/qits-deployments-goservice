@@ -178,6 +178,13 @@
             "--environment"
           ],
           "type": "string"
+        },
+        {
+          "names": [
+            "--keep-database",
+            "--no-keep-database"
+          ],
+          "type": "boolean"
         }
       ]
     },
