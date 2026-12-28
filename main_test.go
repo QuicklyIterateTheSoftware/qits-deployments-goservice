@@ -10,7 +10,6 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
-	"fmt"
 	"io"
 	"log/slog"
 	"math/big"
@@ -485,29 +484,30 @@ func TestRunFailsWhenTheSecurePortIsTaken(t *testing.T) {
 
 func TestStartExitCodes(t *testing.T) {
 	quiet(t)
-	if code := start(); code != 1 {
+	if code := start(nil); code != 1 {
 		t.Fatalf("start without an idp client = %d, want 1", code)
 	}
 
 	environment(t)
-	free, err := net.Listen("tcp", "127.0.0.1:0")
+	listening := make(chan string, 1)
+	exit := make(chan int, 1)
+	go func() { exit <- start(func(plain, _ net.Addr) { listening <- plain.String() }) }()
+	var addr string
+	select {
+	case addr = <-listening:
+	case code := <-exit:
+		t.Fatalf("start returned %d before it listened", code)
+	case <-time.After(20 * time.Second):
+		t.Fatal("start never listened")
+	}
+	res, err := http.Get("http://" + addr + "/deployments/q/health/ready")
 	if err != nil {
 		t.Fatal(err)
 	}
-	addr := free.Addr().String()
-	free.Close()
-	t.Setenv("QITS_HTTP_ADDR", addr)
-	exit := make(chan int, 1)
-	go func() { exit <- start() }()
-	c := &http.Client{Timeout: time.Second}
-	waitFor(t, "the service to answer", func() bool {
-		res, err := c.Get(fmt.Sprintf("http://%s/deployments/q/health/ready", addr))
-		if err != nil {
-			return false
-		}
-		res.Body.Close()
-		return res.StatusCode == 200
-	})
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("the health path answered %d, want 200", res.StatusCode)
+	}
 	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
