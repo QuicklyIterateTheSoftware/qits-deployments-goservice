@@ -37,6 +37,9 @@ A release is stored in `pd_owed_release` before it is accepted, and stays owed u
 record, so a restart of this service loses none. That holds for a release off the bus, for one announced at
 `POST /deployments/api/events/software-released`, and for `qits deployments start` (qits-5297).
 
+- After a start the releases that wait are deployed at once, the oldest first and before those that arrive
+  meanwhile. The next version of this service, and what must be deployed alone, waits until swarm has its
+  verdict on this service's own update (qits-5570).
 - An announcement at the door deploys its version whatever is on record for it: also one that failed, or
   one that runs. A caller that may have to send it again gives it an `idempotencyKey`: under the same key
   it is deployed once, also across a restart. The same key for another release is a 400.

@@ -583,7 +583,9 @@ func (e *Engine) RetrySpecReads(ctx context.Context) {
 	}
 }
 
-// OwedReleaseSweep takes up the releases that an earlier process left owed.
+// OwedReleaseSweep takes up the releases that an earlier process left owed, and deploys them here and now,
+// the oldest first: queued, they would come after every release that arrived meanwhile. All are taken up
+// before the first is deployed, whose request would make an ask that came after it look outdated.
 func (e *Engine) OwedReleaseSweep(ctx context.Context) {
 	orphans, err := store.New(e.Pool).ListOrphanedOwedReleases(ctx, &e.instanceID)
 	if err != nil {
@@ -596,6 +598,7 @@ func (e *Engine) OwedReleaseSweep(ctx context.Context) {
 			newest[o.ApplicationName] = o.Version
 		}
 	}
+	var due []func()
 	for _, o := range orphans {
 		if stopping(ctx) {
 			return
@@ -619,21 +622,28 @@ func (e *Engine) OwedReleaseSweep(ctx context.Context) {
 			_ = e.settle(ctx, in, "SUPERSEDED", nil)
 			continue
 		}
-		if err := e.takeUp(ctx, in); err != nil {
+		deploy, err := e.takeUp(ctx, in)
+		if err != nil {
 			e.log().Warn("an owed release could not be taken up; the next sweep does", "application", o.ApplicationName, "version", o.Version, "error", err)
 		}
+		if deploy != nil {
+			due = append(due, deploy)
+		}
+	}
+	for _, deploy := range due {
+		deploy() // nothing, once this process is being stopped
 	}
 }
 
-// takeUp settles a release that an earlier process left owed, or makes it owed by this one. With an
-// error it is left as it was.
-func (e *Engine) takeUp(ctx context.Context, in ReleaseInput) error {
+// takeUp settles a release that an earlier process left owed, or makes it owed by this one and returns
+// what deploys it. With an error it is left as it was.
+func (e *Engine) takeUp(ctx context.Context, in ReleaseInput) (deploy func(), err error) {
 	tiers, err := e.designatedTiers(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := e.readRecorded(ctx, in); err != nil {
-		return err
+		return nil, err
 	}
 	requested, decided := false, false
 	for _, r := range in.state.recorded {
@@ -641,37 +651,34 @@ func (e *Engine) takeUp(ctx context.Context, in ReleaseInput) error {
 			requested, decided = true, decided || !r.Interrupted
 		}
 	}
+	whole := func(in ReleaseInput) { e.processRelease(ctx, in) }
 	if decided {
 		mainLeft, variantsLeft := in.state.left("", tiers), in.state.variantsLeft(tiers)
 		if len(mainLeft) == 0 && len(variantsLeft) == 0 {
-			return e.settle(ctx, in, "ALREADY_REQUESTED", nil)
+			return nil, e.settle(ctx, in, "ALREADY_REQUESTED", nil)
 		}
 		outdated, err := e.isOutdated(ctx, in, in.ApplicationName)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if outdated {
-			return e.settle(ctx, in, "SUPERSEDED", nil)
+			return nil, e.settle(ctx, in, "SUPERSEDED", nil)
 		}
 		if len(mainLeft) > 0 {
-			return e.AnnounceDurably(ctx, in)
+			return e.owing(ctx, in, whole)
 		}
-		if in, err = e.accept(ctx, in); err != nil {
-			return err
-		}
-		e.attempt(ctx, in, func(in ReleaseInput) { e.deployOwedVariants(ctx, in, variantsLeft, nil) })
-		return nil
+		return e.owing(ctx, in, func(in ReleaseInput) { e.deployOwedVariants(ctx, in, variantsLeft, nil) })
 	}
 	in.state.again = requested
 	if in.askID() != nil { // it claims no tip: its version is usually known already
 		outdated, err := e.isOutdated(ctx, in, in.ApplicationName)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if outdated {
-			return e.settle(ctx, in, "SUPERSEDED", nil)
+			return nil, e.settle(ctx, in, "SUPERSEDED", nil)
 		}
-		return e.AnnounceDurably(ctx, in)
+		return e.owing(ctx, in, whole)
 	}
 	advance := e.Tips.Claim
 	if requested {
@@ -679,14 +686,22 @@ func (e *Engine) takeUp(ctx context.Context, in ReleaseInput) error {
 	}
 	ok, err := advance(ctx, in.ApplicationName, in.Version)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !ok {
-		return e.settle(ctx, in, "SUPERSEDED", nil)
+		return nil, e.settle(ctx, in, "SUPERSEDED", nil)
 	}
-	if err := e.AnnounceDurably(ctx, in); err != nil {
+	deploy, err = e.owing(ctx, in, whole)
+	if err != nil {
 		e.Tips.Unclaim(in.ApplicationName, in.Version)
-		return err
 	}
-	return nil
+	return deploy, err
+}
+
+// owing makes a release owed by this process and returns the first attempt at it.
+func (e *Engine) owing(ctx context.Context, in ReleaseInput, work func(ReleaseInput)) (attempt func(), err error) {
+	if in, err = e.accept(ctx, in); err != nil {
+		return nil, err
+	}
+	return func() { e.attempt(ctx, in, work) }, nil
 }

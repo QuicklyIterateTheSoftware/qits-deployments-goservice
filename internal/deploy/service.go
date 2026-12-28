@@ -328,11 +328,14 @@ func (e *Engine) Run(ctx context.Context) {
 		if e.DBDrops != nil {
 			e.DBDrops.SweepRetiredDatabases(wctx)
 		}
-		// Last, since it waits like the interrupted deployment did.
+		// After the quick ones, since it waits like the interrupted deployment did.
 		e.resume(wctx, left)
 		if e.Endpoints != nil {
 			e.Endpoints.Reconcile(wctx)
 		}
+		// Last: what resume deploys again, or fails for good, decides what is still owed. What arrived
+		// since the start is queued behind this, so the older releases go first (qits-5570).
+		e.OwedReleaseSweep(wctx)
 	})
 
 	// Observation ticker.
@@ -529,8 +532,7 @@ func (e *Engine) HandleSoftwareRelease(ctx context.Context, eventID string, p bu
 	return err
 }
 
-// AnnounceDurably records that this process owes a release of the bus, or one that an earlier process
-// left, then queues it onto the worker.
+// AnnounceDurably records that this process owes a release of the bus, then queues it onto the worker.
 func (e *Engine) AnnounceDurably(ctx context.Context, in ReleaseInput) error {
 	in, err := e.accept(ctx, in)
 	if err != nil {

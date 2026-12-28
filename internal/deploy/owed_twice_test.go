@@ -260,18 +260,17 @@ func TestAReleaseThatEndsTheProcessEachTimeIsGivenUp(t *testing.T) {
 	h.spec("2.0.0", "routes: /y\n")
 	h.git.answer("2.0.0", specPath, http.StatusServiceUnavailable, "")
 	ev, other := h.takeRelease("qits-x", "1.0.0"), h.takeRelease("qits-y", "2.0.0")
-	crash := func() {
+	crash := func(work func(context.Context)) {
 		defer func() { _ = recover() }()
-		(<-h.e.workCh)(crashing{h.ctx})
+		work(crashing{h.ctx})
 	}
-	crash()
+	crash(<-h.e.workCh)
 	for i := range MaxOwedAttempts - 1 {
 		if n := owedAttempts(h, ev); n != int32(i+1) {
 			t.Fatalf("%d attempts after %d crashes", n, i+1)
 		}
 		h.newProcess()
-		h.e.OwedReleaseSweep(h.ctx)
-		crash()
+		crash(h.e.OwedReleaseSweep)
 	}
 	h.wantOutcome(ev, "")
 	// Giving up may fail too, and is then what is tried again.
