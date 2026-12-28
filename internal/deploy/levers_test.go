@@ -5,9 +5,11 @@ package deploy
 // PdApplicationDecommissionPurgeTest.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -440,15 +442,24 @@ func TestRedeployOneRecordsAnInsertFailureAndStops(t *testing.T) {
 
 func TestQueueRedeployLive(t *testing.T) {
 	h := newHarness(t)
+	var logs bytes.Buffer
+	h.e.Log = slog.New(slog.NewTextHandler(&logs, nil))
 	h.served("qits-x", "1.0.0")
 	if err := h.e.QueueRedeployLive(h.ctx, "qits-x", "dev", "the certificate rotated"); err != nil {
 		t.Fatal(err)
 	}
-	if len(h.e.workCh) != 1 {
-		t.Fatal("one redeploy queued")
+	if len(h.e.workCh) != 1 || strings.Count(logs.String(), "queuing rollout redeploy") != 1 {
+		t.Fatalf("one redeploy queued and logged, got %d: %s", len(h.e.workCh), logs.String())
 	}
 	if err := h.e.QueueRedeployLive(h.ctx, "qits-x", "nowhere", "x"); err == nil {
 		t.Fatal("an unknown tier is an error")
+	}
+	h.seedDeployment(depSeed{app: "qits-x", status: "STARTING", version: "1.0.1"})
+	if err := h.e.QueueRedeployLive(h.ctx, "qits-x", "dev", "x"); err == nil {
+		t.Fatal("a redeploy while another deployment is starting is refused")
+	}
+	if len(h.e.workCh) != 1 || strings.Count(logs.String(), "queuing rollout redeploy") != 1 {
+		t.Fatalf("a refused redeploy queues and logs nothing, got %d: %s", len(h.e.workCh), logs.String())
 	}
 }
 

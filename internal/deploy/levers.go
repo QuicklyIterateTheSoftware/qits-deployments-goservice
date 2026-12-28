@@ -991,9 +991,11 @@ func (e *Engine) QueueRedeployLive(ctx context.Context, appName, envName, why st
 	if err != nil {
 		return err
 	}
+	if _, err := e.Redeploy(ctx, domain.ApplicationKeyOf(&env.ID, appName)); err != nil {
+		return err // not logged here: a caller may ask again every few seconds
+	}
 	e.log().Info("queuing rollout redeploy", "application", appName, "environment", envName, "why", why)
-	_, err = e.Redeploy(ctx, domain.ApplicationKeyOf(&env.ID, appName))
-	return err
+	return nil
 }
 
 func replaceLeadingStamp(existing, newStamp string) string {

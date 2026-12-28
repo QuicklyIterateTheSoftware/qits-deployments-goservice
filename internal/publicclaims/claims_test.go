@@ -1,12 +1,14 @@
 package publicclaims
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -953,6 +955,79 @@ func TestARedeployThatFailedIsQueuedAgainAfterTheWindowOrARestart(t *testing.T) 
 	rf.expect("the window has passed", 2)
 	rf.svc.rolloutLog = nil
 	rf.expect("the deployer restarted", 3)
+}
+
+// refusing puts a queue before the fixture's own one that refuses as long as *refusal is set, and
+// counts how often it was asked.
+func (rf *rolloutFixture) refusing(refusal *error) (asked *int) {
+	asked = new(int)
+	queue := rf.svc.QueueRedeploy
+	rf.svc.QueueRedeploy = func(ctx context.Context, app, envName, why string) error {
+		*asked++
+		if *refusal != nil {
+			return *refusal
+		}
+		return queue(ctx, app, envName, why)
+	}
+	return asked
+}
+
+func TestARefusedRolloutIsAskedForAgainAtTheNextLook(t *testing.T) {
+	rf := newRolloutFixture(t)
+	rf.runner.services = []domain.LabelledService{rf.publicName("an-older-table", "")}
+	refusal := errors.New("a deployment is STARTING")
+	asked := rf.refusing(&refusal)
+	rf.svc.CheckRollout(rf.ctx)
+	if *asked != 1 || len(rf.redeploys) != 0 {
+		t.Fatalf("asked %d times, redeployed %v", *asked, rf.redeploys)
+	}
+	refusal = nil
+	rf.expect("accepted at the next look", 1)
+	if *asked != 2 {
+		t.Fatalf("asked %d times, want 2", *asked)
+	}
+}
+
+func TestARefusalThatLastsIsLoggedOnce(t *testing.T) {
+	rf := newRolloutFixture(t)
+	var logs bytes.Buffer
+	rf.svc.Log = slog.New(slog.NewTextHandler(&logs, nil))
+	anchors := pemA
+	rf.svc.TrustAnchors = func() string { return anchors }
+	older := []domain.LabelledService{rf.publicName("an-older-table", TrustAnchorsDigest(pemA))}
+	rf.runner.services = older
+	refusal := errors.New("a deployment is STARTING")
+	asked := rf.refusing(&refusal)
+	warned := func(step string, n int) {
+		t.Helper()
+		before := *asked
+		for range 3 {
+			rf.svc.CheckRollout(rf.ctx)
+		}
+		if *asked != before+3 {
+			t.Fatalf("%s: asked %d times in 3 looks", step, *asked-before)
+		}
+		if got := strings.Count(logs.String(), "level=WARN"); got != n || strings.Count(logs.String(), "it is tried again") != n {
+			t.Fatalf("%s: %d warnings, want %d:\n%s", step, got, n, logs.String())
+		}
+	}
+
+	warned("a refusal", 1)
+	refusal = errors.New("nothing is ACTIVE")
+	warned("another error", 2)
+	anchors = pemB
+	warned("another content", 3)
+
+	refusal = nil
+	rf.expect("accepted", 1)
+	rf.svc.rolloutLog = nil // the window has passed
+	refusal = errors.New("nothing is ACTIVE")
+	warned("the same refusal after an accepted redeploy", 4)
+
+	rf.runner.services = []domain.LabelledService{rf.publicName(rf.inForce(), TrustAnchorsDigest(pemB))}
+	rf.expect("what is in force is live", 1)
+	rf.runner.services = older
+	warned("the same refusal after that", 5)
 }
 
 func TestARolloutRedeploysOnAChangedBundle(t *testing.T) {

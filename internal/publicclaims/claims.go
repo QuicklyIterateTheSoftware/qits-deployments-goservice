@@ -85,8 +85,12 @@ type Service struct {
 	Log            *slog.Logger
 
 	mu         sync.Mutex
-	rolloutLog map[string]time.Time
+	rolloutLog map[string]time.Time      // when a redeploy for a content was accepted
+	refusals   map[string]rolloutRefusal // the refusal logged last, by environment and application
 }
+
+// rolloutRefusal is a redeploy that was not accepted: for which content, and why.
+type rolloutRefusal struct{ content, reason string }
 
 func (s *Service) log() *slog.Logger {
 	if s.Log != nil {
@@ -678,7 +682,8 @@ func TrustAnchorsDigest(pem string) string {
 }
 
 // CheckRollout implements PublicNameRollout.check, queuing live redeploys when a public_name
-// service's claims digest or trust-anchors digest has drifted.
+// service's claims digest or trust-anchors digest has drifted. One that is refused is asked for again
+// at the next look, and logged only when the refusal is a new one.
 func (s *Service) CheckRollout(ctx context.Context) {
 	if s.Driver == nil || s.QueueRedeploy == nil {
 		return
@@ -737,22 +742,43 @@ func (s *Service) CheckRollout(ctx context.Context) {
 			return strings.HasPrefix(k, place) && (len(why) == 0 || k != dedupeKey)
 		})
 		if len(why) == 0 {
+			delete(s.refusals, place)
 			s.mu.Unlock()
 			continue
-		}
-		if s.rolloutLog == nil {
-			s.rolloutLog = map[string]time.Time{}
 		}
 		if last, exists := s.rolloutLog[dedupeKey]; exists && now.Sub(last) < RolloutDedupeWindow {
 			s.mu.Unlock()
 			continue
 		}
-		s.rolloutLog[dedupeKey] = now
 		s.mu.Unlock()
-		if err := s.QueueRedeploy(ctx, app, envName, strings.Join(why, " and ")); err != nil {
-			s.log().Warn("public-name rollout redeploy failed", "application", app, "environment", envName, "error", err)
+		err := s.QueueRedeploy(ctx, app, envName, strings.Join(why, " and "))
+		if s.noteRollout(place, dedupeKey, now, err) {
+			s.log().Warn("public-name rollout redeploy failed; it is tried again", "application", app, "environment", envName, "error", err)
 		}
 	}
+}
+
+// noteRollout remembers the answer to a redeploy asked for, and says whether it is a refusal to log.
+func (s *Service) noteRollout(place, content string, at time.Time, err error) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err == nil {
+		if s.rolloutLog == nil {
+			s.rolloutLog = map[string]time.Time{}
+		}
+		s.rolloutLog[content] = at
+		delete(s.refusals, place)
+		return false
+	}
+	refusal := rolloutRefusal{content: content, reason: err.Error()}
+	if s.refusals[place] == refusal {
+		return false
+	}
+	if s.refusals == nil {
+		s.refusals = map[string]rolloutRefusal{}
+	}
+	s.refusals[place] = refusal
+	return true
 }
 
 // ReleasePublishOwners removes any pd_publish_owner entries held by appName in envID.
