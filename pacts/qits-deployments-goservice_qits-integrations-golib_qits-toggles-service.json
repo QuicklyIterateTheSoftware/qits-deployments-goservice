@@ -18,7 +18,7 @@
           "qits-via": {
             "artifact": "qits-integrations-golib",
             "repository": "qits-integrations-golib",
-            "version": "v0.20261228.123716"
+            "version": "v0.20261228.192659"
           }
         }
       },
@@ -95,7 +95,7 @@
           "qits-via": {
             "artifact": "qits-integrations-golib",
             "repository": "qits-integrations-golib",
-            "version": "v0.20261228.123716"
+            "version": "v0.20261228.192659"
           }
         }
       },
