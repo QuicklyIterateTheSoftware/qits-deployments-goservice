@@ -207,12 +207,32 @@ service that Docker does not have under the name `<environment>-<application>`. 
 home, and so does this service itself. A first deployment
 
 1. stores nodes-control as the home of the service, under a new id;
-2. has nodes-control take over the hand-started copy, when there is one, and remove it, and waits until it is gone;
-3. requests the service.
+2. when there is a hand-started copy, asks nodes-control whether it would take the service once the copy is gone
+   (`POST /nodes/api/services/comparison?replaces=qits_<name>`), and gets a new token of qits-idp;
+3. has nodes-control take over the copy and remove it, and waits until it is gone;
+4. waits until no task of either name runs any more on this machine, so that a private volume never has two writers
+   and the memory of the copy does not count any more;
+5. requests the service.
 
-It goes on where it was after a restart, and while nodes-control is away it waits. When the copy cannot be taken
-over, it stays as it is, and the deployment fails. A hand-started copy never counts as a deployment, also when its
-image is of the same version.
+It goes on where it was after a restart, and while nodes-control is away it waits. When nodes-control would refuse the
+service, or the copy cannot be taken over, the copy stays as it is, and the deployment fails with the reason. A
+hand-started copy never counts as a deployment, also when its image is of the same version.
+
+The question before the removal finds that there is no room (`no-space`, `no-memory-limit`), that another service there
+has the name, that the request is invalid or too large, and what lets the definition fail, such as a network that
+is missing. A nodes-control that is older than nodes-75 does not say whether there is room: then the copy goes all
+the same. It does not find what changes after it: somebody else takes the room or the name, or nodes-control does not
+answer any more. When there is no room only after the copy went, the deployment waits for it. A service that Docker has already is not replaced in this way, and a rename is cut over in Docker.
+
+The copy may be what a retry needs. What was read of the release is therefore stored before the copy goes
+(`pd_prepared_spec`, no secret), and a retry asks the git host for nothing, also after a restart. The prepared request
+is kept in memory, since it has secrets. It is sent again without qits-idp, for as long as this process runs and its
+token is valid. After a restart a retry needs Postgres, nodes-control, qits-idp, and qits-certificates when the service has
+a certificate. So when this process ends between the removal of the copy of qits-idp or qits-certificates and the
+request, nobody can go on by itself. **Then start the copy again by hand**, as the bootstrap did: the same
+`qits_<environment>-<application>` with the same label `qits.platform.deployments.application=<environment>:<application>` and
+the same volumes, and without `qits.nodes.id`. First look that no service `<environment>-<application>` is there, since
+the two must not run together. The waiting deployment, or the next one, then replaces the copy as before.
 
 What the bootstrap has to do, in this order:
 
@@ -234,9 +254,11 @@ What the bootstrap has to do, in this order:
 4. Then the first deployments, as before: nodes-control first, the others after it.
 5. In a second run, no service with the label `qits.nodes.id` may be in the stack: `docker stack deploy` would write
    over the labels of nodes-control.
-6. When the platform is set up again with its volumes, nodes-control still has the services of before. Those that
-   Docker does not have are removed there (`DELETE /nodes/api/services/<id>`) before the agent joins, and none may be
-   `ending` before step 3. The homes stored here need no change: a move or a deployment gives the service a new id.
+6. When the platform is set up again with its volumes, nodes-control still has the services of before. Every entry
+   whose id is not the label `qits.nodes.id` of a service in Docker is removed there (`DELETE /nodes/api/services/<id>`),
+   also when Docker has a service of that name, such as nodes-control started by hand again. Otherwise the name stays
+   taken, and the move or the first deployment fails. It is done before the agent joins, and none may be `ending`
+   before step 3. The homes stored here need no change: a move or a deployment gives the service a new id.
 
 At the end every service in `GET /deployments/api/service-homes` has the home `nodes`.
 

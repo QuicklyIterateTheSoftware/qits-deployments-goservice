@@ -46,6 +46,12 @@ type fakeNodes struct {
 	swarmAway  bool // no manager calls
 	keeps      bool // the tasks, whatever is defined
 	comparison *nodescontrol.Comparison
+	room       *nodescontrol.Room // what a comparison says of it, nil as from before nodes-75
+	noCompare  string             // the code that a comparison is refused with
+	replaces   []string           // what the comparisons named that goes
+	noScale    bool               // there is no room for a scale
+	full       bool               // nor for a definition
+	keys       []string           // the applications that takeovers asked for
 	// before and after are called with the number of each call, before it is taken up and before it is answered.
 	before, after func(call int)
 	beside        []string // the services that were made while their hand-started copy was there
@@ -69,10 +75,10 @@ func (h *harness) secondHome() {
 		h.t.Fatal(err)
 	}
 	h.driver.UseNodes(&swarm.NodesHome{
-		NewServices: h.newServices, KeepCopies: []string{resources.PrivatePostgresApp, "nodes-control"},
+		NewToken: h.newToken, NewServices: h.newServices, KeepCopies: []string{resources.PrivatePostgresApp, "nodes-control"},
 		Homes: loaded, Client: nodescontrol.New(h.nodes.URL, "", staticTokens{}), Username: "deployer", Password: "pull-secret",
 		Pace: swarm.Pace{Poll: time.Millisecond, Patience: 10 * time.Millisecond, Busy: 50 * time.Millisecond, Away: 10 * time.Millisecond,
-			Overdue: 100 * time.Millisecond, Removal: 50 * time.Millisecond, LabelsGone: 10 * time.Millisecond},
+			Overdue: 100 * time.Millisecond, Removal: 50 * time.Millisecond, LabelsGone: 10 * time.Millisecond, Drained: 10 * time.Millisecond},
 	})
 }
 
@@ -119,6 +125,10 @@ func (n *fakeNodes) apply(id string, s *nodeService, req nodescontrol.Request) {
 	svc.DeploymentID, svc.Replicas, svc.Tasks = req.Deployment, req.Replicas, "Running 1 second ago"
 	if !n.keeps {
 		svc.Image, svc.TaskDep, svc.UpdateState = req.Image, req.Deployment, "completed"
+	}
+	svc.Aliases = nil
+	for _, network := range req.Networks {
+		svc.Aliases = append(svc.Aliases, network.Aliases...)
 	}
 	svc.Labels = map[string]string{nodescontrol.LabelID: id}
 	for k, v := range req.Labels {
@@ -176,6 +186,19 @@ func (n *fakeNodes) serve(w http.ResponseWriter, r *http.Request) {
 		if n.comparison != nil {
 			c = *n.comparison
 			c.Name = req.Name
+		} else if n.docker.Service(req.Name) == nil {
+			c.Found, c.Changes = &no, nil
+		}
+		for id, svc := range n.services {
+			if svc.name == req.Name {
+				c.Service = &id
+			}
+		}
+		c.Room = n.room
+		n.replaces = append(n.replaces, r.URL.Query().Get("replaces"))
+		if status := map[string]int{"too-large": 409, "invalid-request": 400, "unknown-swarm": 404, "agent-too-old": 409, "no-answer": 504, "node-away": 503}[n.noCompare]; status != 0 {
+			refuse(status, n.noCompare)
+			return
 		}
 		_ = json.NewEncoder(w).Encode(c)
 		return
@@ -241,7 +264,10 @@ func (n *fakeNodes) serve(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case s != nil && s.ending && r.Method != http.MethodGet && r.Method != http.MethodDelete:
 		refuse(http.StatusConflict, nodescontrol.CodeEnded)
+	case sub == "replicas" && n.noScale, r.Method == http.MethodPut && sub == "" && n.full:
+		refuse(http.StatusConflict, "no-space")
 	case sub == "takeover":
+		n.keys = append(n.keys, lever.Application)
 		if s == nil {
 			s = &nodeService{application: lever.Application}
 			n.docker.Mu.Lock()

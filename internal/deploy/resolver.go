@@ -280,7 +280,7 @@ func (e *Engine) restoredSpec(ctx context.Context, tier store.PdEnvironment, fai
 	}
 	restored.ImageRef = fmt.Sprintf("registry.qits.%s/%s/%s:%s", e.PlatformDomain, e.ImageRepository, imageName, tagOfRow(previous))
 	restored.Routing = routingOfRow(previous)
-	restored.TakesOverPredecessor = false
+	restored.TakesOverPredecessor, restored.PutsBack = false, true
 
 	var bindings []swarm.ResourceBinding
 	recorded, err := []swarm.ResourceBinding(nil), errors.New("no claims are kept")

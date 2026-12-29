@@ -222,6 +222,7 @@ func nodesControlPact(t *testing.T) contracts.ConsumerPact {
 				_, err := c.Scale(ctx, p["service"], 0, "scale-1")
 				return err
 			}),
+		comparison(appReleased, compareAnswer, ""),
 		comparison(compare, compareAnswer, ""),
 		comparison(move, compareAnswer, ""),
 		takeOver("a service that nobody has taken over"+by, ""),

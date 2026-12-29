@@ -182,8 +182,18 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 	if cfg.NewServicesAtNodes {
 		newServices = homes.Nodes
 	}
+	// Of its own, so that no other client is without a token when no new one is to be had.
+	nodesTokens, err := auth.FromEnv()
+	if err != nil {
+		return err
+	}
 	driver.UseNodes(&swarm.NodesHome{
-		Homes: serviceHomes, Client: nodescontrol.New(cfg.NodesURL, cfg.NodesAlias, tokens), Swarm: cfg.NodesSwarm,
+		NewToken: func(ctx context.Context) error {
+			nodesTokens.Invalidate()
+			_, err := nodesTokens.Token(ctx)
+			return err
+		},
+		Homes: serviceHomes, Client: nodescontrol.New(cfg.NodesURL, cfg.NodesAlias, nodesTokens), Swarm: cfg.NodesSwarm,
 		Username: pullUser, Password: nodescontrol.Secret(pullPassword), NewServices: newServices,
 		// Both are needed while a copy is removed: the homes are stored in the one, and the other removes it.
 		KeepCopies: []string{resources.PrivatePostgresApp, "nodes-control"},

@@ -20,7 +20,7 @@ func (q *Queries) DeleteServiceHome(ctx context.Context, service string) error {
 }
 
 const listServiceHomes = `-- name: ListServiceHomes :many
-SELECT service, application, home, nodes_id, problem, changed_at, changed_by, moving_since FROM pd_service_home ORDER BY service
+SELECT service, application, home, nodes_id, problem, changed_at, changed_by, moving_since, takeover_key FROM pd_service_home ORDER BY service
 `
 
 func (q *Queries) ListServiceHomes(ctx context.Context) ([]PdServiceHome, error) {
@@ -41,6 +41,7 @@ func (q *Queries) ListServiceHomes(ctx context.Context) ([]PdServiceHome, error)
 			&i.ChangedAt,
 			&i.ChangedBy,
 			&i.MovingSince,
+			&i.TakeoverKey,
 		); err != nil {
 			return nil, err
 		}
@@ -53,12 +54,12 @@ func (q *Queries) ListServiceHomes(ctx context.Context) ([]PdServiceHome, error)
 }
 
 const setServiceHome = `-- name: SetServiceHome :exec
-INSERT INTO pd_service_home (service, application, home, nodes_id, problem, changed_at, changed_by, moving_since)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+INSERT INTO pd_service_home (service, application, home, nodes_id, problem, changed_at, changed_by, moving_since, takeover_key)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 ON CONFLICT (service) DO UPDATE
     SET application = excluded.application, home = excluded.home, nodes_id = excluded.nodes_id,
         problem = excluded.problem, changed_at = excluded.changed_at, changed_by = excluded.changed_by,
-        moving_since = excluded.moving_since
+        moving_since = excluded.moving_since, takeover_key = excluded.takeover_key
 `
 
 type SetServiceHomeParams struct {
@@ -70,6 +71,7 @@ type SetServiceHomeParams struct {
 	ChangedAt   time.Time
 	ChangedBy   string
 	MovingSince *time.Time
+	TakeoverKey *string
 }
 
 func (q *Queries) SetServiceHome(ctx context.Context, arg SetServiceHomeParams) error {
@@ -82,6 +84,7 @@ func (q *Queries) SetServiceHome(ctx context.Context, arg SetServiceHomeParams) 
 		arg.ChangedAt,
 		arg.ChangedBy,
 		arg.MovingSince,
+		arg.TakeoverKey,
 	)
 	return err
 }

@@ -16,15 +16,17 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/apigen"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/dbdrops"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/homes"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
 	"qits.wohlben.eu/qits-integrations-golib/ids"
 )
 
 const maxScaleReplicas = 1
 
-var stampPrefixes = []string{"[scaled to ", "[restarted by ", "[decommissioned by "}
+var stampPrefixes = []string{"[scaled to ", "[not scaled to ", "[restarted by ", "[decommissioned by "}
 
 // The shapes of the API, as docs/openapi.yml has them.
 type (
@@ -117,6 +119,9 @@ func (e *Engine) Scale(ctx context.Context, applicationID string, replicas *int,
 		if e.Driver != nil {
 			if err := e.Driver.Scale(wctx, svcName, n); err != nil {
 				e.log().Warn("scale failed", "service", svcName, "replicas", n, "error", err)
+				if e.Driver.HomeOf(svcName).State != homes.Docker && !stopping(wctx) {
+					e.stampNotScaled(wctx, applicationID, n, actor, err)
+				}
 				return
 			}
 		}
@@ -153,6 +158,28 @@ func (e *Engine) Scale(ctx context.Context, applicationID string, replicas *int,
 		DeploymentID:    depID,
 		Replicas:        &shown,
 	}, nil
+}
+
+// stampNotScaled says in the detail of an application's newest deployment that nodes-control did not scale it,
+// or did not say that it has.
+func (e *Engine) stampNotScaled(ctx context.Context, applicationID string, n int, actor string, why error) {
+	envID, appName, err := parseApplicationID(applicationID, false)
+	if err != nil {
+		return
+	}
+	cur, err := e.requireRunnable(ctx, applicationID, appName, envID)
+	if err != nil {
+		return
+	}
+	outcome := "refused"
+	if errors.Is(why, swarm.ErrNotKnown) {
+		outcome = "not confirmed, and may still be done"
+	}
+	stamp := fmt.Sprintf("[not scaled to %d: what %s asked for at %s was %s: %s]", n, actor, time.Now().UTC().Format(time.RFC3339), outcome, firstLineOf(why.Error()))
+	detail := replaceLeadingStamp(deref(cur.Detail), stamp)
+	if err := store.New(e.Pool).UpdateDeploymentDetailOnly(ctx, store.UpdateDeploymentDetailOnlyParams{ID: cur.ID, Detail: &detail}); err != nil {
+		e.log().Warn("why a service was not scaled could not be stored", "deployment", cur.ID, "error", err)
+	}
 }
 
 // Restart implements POST /deployments/api/applications/{applicationId}/restart.
@@ -1039,7 +1066,9 @@ func (e *Engine) redeployOne(ctx context.Context, job redeployJob) {
 	parsed := spec.Defaults()
 	commitSha := ""
 	unreadable, retryable := "", false
-	if e.GitHost != nil {
+	if s, sha, found := e.preparedSpec(ctx, job); found {
+		parsed, commitSha = s, sha
+	} else if e.GitHost != nil {
 		rev := cmp.Or(job.commit, tagRef(job.version))
 		s, sha, found, err := e.releasedSpecAt(ctx, job.reqRow, job.version, rev)
 		switch {

@@ -8,6 +8,378 @@
         "references": {
           "qits-call": {
             "app": "nodes-control-goservice",
+            "operationId": "compareService"
+          },
+          "qits-trigger": {
+            "app": "qits-deployments-goservice",
+            "event": "SoftwareRelease",
+            "kind": "event"
+          }
+        }
+      },
+      "description": "SoftwareRelease: compareService a swarm whose manager answers what a definition would change, asked by an admin",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "a swarm whose manager answers what a definition would change, asked by an admin",
+          "params": {
+            "authorization": "Bearer contract-qits-admin",
+            "node": "laptop",
+            "service": "00000000-0000-4000-8000-000000000001",
+            "swarm": "laptop"
+          }
+        }
+      ],
+      "request": {
+        "body": {
+          "content": {
+            "binds": [
+              {
+                "path": "/etc/ssl/certs",
+                "readOnly": true,
+                "source": "/etc/ssl/certs"
+              }
+            ],
+            "capabilities": [
+              "NET_ADMIN"
+            ],
+            "consumer": "qits-deployments",
+            "containerLabels": {
+              "qits.platform.deployments.deployment": "deployment-2"
+            },
+            "deployment": "deployment-2",
+            "dns": {
+              "resolver": {
+                "network": "example-net",
+                "service": "dev-dns"
+              }
+            },
+            "environment": {
+              "OTEL_RESOURCE_ATTRIBUTES": "service.version=2",
+              "OTEL_SERVICE_NAME": "example"
+            },
+            "health": {
+              "command": "curl -fsS http://localhost:8080/ready || exit 1",
+              "intervalSeconds": 3,
+              "retries": 3,
+              "startPeriodSeconds": 60
+            },
+            "image": "registry.example.org/example:2",
+            "init": true,
+            "labels": {
+              "qits.platform.deployments.application": "dev:example"
+            },
+            "memoryMb": 256,
+            "name": "dev-example",
+            "networks": [
+              {
+                "aliases": [
+                  "example"
+                ],
+                "name": "example-net"
+              }
+            ],
+            "ports": [
+              {
+                "mode": "host",
+                "protocol": "tcp",
+                "published": 18080,
+                "target": 8080
+              }
+            ],
+            "registryLogin": {
+              "password": "not-a-real-password",
+              "username": "puller"
+            },
+            "replicas": 1,
+            "secretFiles": [
+              {
+                "content": "not-a-real-key",
+                "labels": {
+                  "app": "example"
+                },
+                "mode": 292,
+                "path": "tls.key",
+                "secret": "example-tls-1-key"
+              }
+            ],
+            "secrets": {
+              "TOKEN": "not-a-real-token"
+            },
+            "stopGraceSeconds": 10,
+            "swarm": "laptop",
+            "sysctls": {
+              "net.core.somaxconn": "1024"
+            },
+            "timeoutSeconds": 180,
+            "update": {
+              "monitorSeconds": 30,
+              "order": "stop-first"
+            },
+            "volatile": {
+              "containerLabels": [
+                "qits.platform.deployments.deployment"
+              ],
+              "environment": [
+                "OTEL_RESOURCE_ATTRIBUTES"
+              ]
+            },
+            "volumes": [
+              {
+                "name": "example-data",
+                "path": "/data"
+              }
+            ]
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "generators": {
+          "header": {
+            "Authorization": {
+              "expression": "${authorization}",
+              "type": "ProviderState"
+            }
+          }
+        },
+        "headers": {
+          "Authorization": [
+            "Bearer contract-qits-admin"
+          ],
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "header": {
+            "Authorization": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          }
+        },
+        "method": "POST",
+        "path": "/nodes/api/services/comparison"
+      },
+      "response": {
+        "body": {
+          "content": {
+            "changes": [
+              {
+                "change": "changed",
+                "field": "environment",
+                "name": "VERSION",
+                "replacesTasks": false
+              },
+              {
+                "change": "changed",
+                "field": "image",
+                "name": null,
+                "replacesTasks": true
+              },
+              {
+                "change": "added",
+                "field": "health.timeoutSeconds",
+                "name": null,
+                "replacesTasks": true
+              },
+              {
+                "change": "removed",
+                "field": "secrets",
+                "name": "OLD_TOKEN",
+                "replacesTasks": true
+              }
+            ],
+            "found": true,
+            "problem": null,
+            "problems": [
+              "the secret example-tls-1-key is not there, and the request has no content for it"
+            ],
+            "replacesTasks": true
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "body": {
+            "$.changes[0].change": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.changes[0].field": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.changes[0].name": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.changes[0].replacesTasks": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.changes[1].change": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.changes[1].field": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.changes[1].replacesTasks": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.changes[2].change": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.changes[2].field": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.changes[2].replacesTasks": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.changes[3].change": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.changes[3].field": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.changes[3].name": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.changes[3].replacesTasks": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.found": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.problems": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type",
+                  "max": 1,
+                  "min": 1
+                }
+              ]
+            },
+            "$.problems[*]": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.replacesTasks": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "header": {
+            "Content-Type": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "application/json.*"
+                }
+              ]
+            }
+          }
+        },
+        "status": 200
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    },
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "nodes-control-goservice",
             "operationId": "getService"
           },
           "qits-trigger": {

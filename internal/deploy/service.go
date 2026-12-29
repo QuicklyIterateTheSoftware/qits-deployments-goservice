@@ -1390,6 +1390,12 @@ func (e *Engine) executeDeploymentNow(ctx context.Context, depID, appName string
 			}
 			failWith(status, restored+failureText(conv.Detail), restored+failureText(conv.Event))
 		}
+		if !svcSpec.TakesOverPredecessor && e.Driver.ReplacesCopy(ctx, serviceName) {
+			if err := e.prepareSpec(ctx, depID, s, commitSha); err != nil {
+				fail("FAILED", "[what its hand-started copy is replaced with could not be stored: "+err.Error()+"; no service was changed]")
+				return
+			}
+		}
 		outcome, err := e.Driver.Apply(ctx, svcSpec)
 		if err != nil {
 			refused := "apply failed: " + err.Error()

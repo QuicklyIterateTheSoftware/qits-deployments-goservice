@@ -287,6 +287,7 @@ func (e *Engine) predecessorSpec(ctx context.Context, tier store.PdEnvironment, 
 	}
 	imageRef := fmt.Sprintf("registry.qits.%s/%s/%s:%s", e.PlatformDomain, e.ImageRepository, pred, r.version())
 	return swarm.ServiceSpec{
+		PutsBack:             true,
 		ServiceName:          r.service,
 		EnvironmentID:        tier.ID,
 		EnvironmentName:      tier.Name,

@@ -464,6 +464,7 @@ type harness struct {
 	nodes    *fakeNodes // no service is at home there unless a test puts it there
 	// newServices is the setting for the home of a service that docker does not have; "" as on a running platform.
 	newServices homes.State
+	newToken func(context.Context) error // nil for none
 	e           *Engine
 	env         store.PdEnvironment
 }

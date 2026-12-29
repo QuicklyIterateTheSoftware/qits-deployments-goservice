@@ -141,6 +141,9 @@ type ServiceSpec struct {
 	// TakesOverPredecessor is set when the renamed_from predecessor is live in this tier: a
 	// successor that exists without the predecessor's wire alias is recreated once to gain it.
 	TakesOverPredecessor bool
+	// PutsBack is set for a service that Docker had and that was removed for a successor which failed. It
+	// comes back where it was, also when nodes-control makes the services that Docker does not have.
+	PutsBack bool
 	// PrivateVolumeSources maps a private volume's target to the volume the deployment already
 	// resolved for it (ResolvePrivateVolumes); a target missing here is resolved by Apply.
 	PrivateVolumeSources map[string]string

@@ -45,6 +45,8 @@ type Home struct {
 	ChangedAt   time.Time
 	ChangedBy   string
 	MovingSince time.Time // zero while it does not move; Set keeps it through a move
+	// TakeoverKey is the value of the application label by which nodes-control finds the service while it takes it over.
+	TakeoverKey string
 }
 
 // Homes is the table, kept in memory as well: this process is the only one that writes it, and the answer
@@ -73,6 +75,9 @@ func Load(ctx context.Context, pool *db.Pool) (*Homes, error) {
 		}
 		if r.MovingSince != nil {
 			home.MovingSince = *r.MovingSince
+		}
+		if r.TakeoverKey != nil {
+			home.TakeoverKey = *r.TakeoverKey
 		}
 		h.of[r.Service] = home
 	}
@@ -111,6 +116,9 @@ func (h *Homes) All() []Home {
 // the way to nodes-control is not written by Docker, also when the database did not say that it has the row.
 func (h *Homes) Set(ctx context.Context, home Home) error {
 	home.ChangedAt = time.Now().UTC().Truncate(time.Microsecond)
+	if home.State != TakingOver {
+		home.TakeoverKey = ""
+	}
 	h.mu.Lock()
 	before, had := h.of[home.Service]
 	switch {
@@ -133,7 +141,7 @@ func (h *Homes) Set(ctx context.Context, home Home) error {
 		return store.New(tx).SetServiceHome(ctx, store.SetServiceHomeParams{
 			Service: home.Service, Application: home.Application, Home: string(home.State), NodesID: orNil(home.ID),
 			Problem: orNil(home.Problem), ChangedAt: home.ChangedAt, ChangedBy: home.ChangedBy,
-			MovingSince: movingSince,
+			MovingSince: movingSince, TakeoverKey: orNil(home.TakeoverKey),
 		})
 	})
 	h.mu.Lock()

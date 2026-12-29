@@ -76,7 +76,8 @@ func (d *Driver) MoveToNodes(ctx context.Context, s ServiceSpec, by string) erro
 	if id := labels[nodescontrol.LabelID]; id != "" {
 		return fmt.Errorf("%s has the label %s=%s, so nodes-control has it already: hand it back there first", live, nodescontrol.LabelID, id)
 	}
-	home := homes.Home{Service: live, Application: s.ApplicationID, State: homes.TakingOver, ID: ids.New().String(), ChangedBy: by}
+	home := homes.Home{Service: live, Application: s.ApplicationID, State: homes.TakingOver, ID: ids.New().String(), ChangedBy: by,
+		TakeoverKey: takeoverKey(labels, s.ApplicationID)}
 	if err := d.Nodes.Homes.Set(ctx, home); err != nil {
 		return err
 	}
@@ -135,6 +136,7 @@ func (d *Driver) FinishMoves(ctx context.Context) {
 			d.log().Info("a move that was broken off is finished", "service", home.Service, "was", home.State, "is", now.State)
 		}
 	}
+	d.finishReplacements(ctx, pace)
 }
 
 // finishTakeover asks for the takeover, again if need be, until it has a result. The same call changes nothing
@@ -144,7 +146,11 @@ func (d *Driver) finishTakeover(ctx context.Context, home homes.Home, pace Pace)
 	if err != nil {
 		return notKnown{err}
 	}
-	key := d.takeoverKey(ctx, home)
+	key := home.TakeoverKey
+	if key == "" { // a version before began this move
+		labels, _ := d.serviceLabels(ctx, home.Service)
+		key = takeoverKey(labels, home.Application)
+	}
 	err = d.ask(ctx, pace, func() error {
 		_, err := d.Nodes.Client.TakeOver(ctx, home.ID, swarmID, key)
 		return err

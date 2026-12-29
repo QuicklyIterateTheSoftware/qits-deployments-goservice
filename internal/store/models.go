@@ -212,6 +212,13 @@ type PdPendingVerdict struct {
 	Cleanup      []byte
 }
 
+type PdPreparedSpec struct {
+	DeploymentID string
+	CommitSha    string
+	Spec         []byte
+	StoredAt     time.Time
+}
+
 type PdProject struct {
 	Slug                 string
 	ProjectID            string
@@ -293,6 +300,7 @@ type PdServiceHome struct {
 	ChangedAt   time.Time
 	ChangedBy   string
 	MovingSince *time.Time
+	TakeoverKey *string
 }
 
 type PdServiceLink struct {

@@ -31,11 +31,12 @@ type Pace struct {
 	Overdue    time.Duration // for a result, beyond twice the timeout of the deployment
 	Removal    time.Duration
 	LabelsGone time.Duration // for Docker to show what nodes-control has confirmed
+	Drained    time.Duration // for the tasks of before, beyond their stop grace period
 }
 
 var usualPace = Pace{
 	Poll: 2 * time.Second, Patience: 15 * time.Second, Busy: 2 * time.Minute, Away: time.Minute,
-	Overdue: time.Minute, Removal: 3 * time.Minute, LabelsGone: 30 * time.Second,
+	Overdue: time.Minute, Removal: 3 * time.Minute, LabelsGone: 30 * time.Second, Drained: recreateDrainMargin,
 }
 
 // NodesHome is what the driver needs to have services written by nodes-control.
@@ -52,6 +53,9 @@ type NodesHome struct {
 	// KeepCopies are the applications whose hand-started copy is never replaced: without it the successor cannot
 	// be made.
 	KeepCopies []string
+	// NewToken gets a new token for Client, nil when it needs none. Without it a deployment that replaces
+	// qits-idp could be left with one that ends before the successor is requested.
+	NewToken func(context.Context) error
 	// Pace is the usual one when it is zero.
 	Pace Pace
 
@@ -61,6 +65,8 @@ type NodesHome struct {
 	// quiet is true from when nodes-control used up a patience until it answers again. Meanwhile nothing has
 	// patience with it, so that a silence holds the deploy worker once and not once for each service.
 	quiet atomic.Bool
+
+	replacing sync.Map // of replacement by service, see finishReplacements
 }
 
 // UseNodes gives services a second home, and guards those that have it from every docker command that this
@@ -198,11 +204,18 @@ func (d *Driver) applyNodes(ctx context.Context, s ServiceSpec, home homes.Home,
 		return "", err
 	}
 	if home.Service == s.ServiceName && d.newAtNodes() {
-		if err := d.removeCopy(ctx, s); err != nil {
+		if err := d.removeCopy(ctx, s, home, fresh, req); err != nil {
 			return "", err
 		}
 	}
-	if err := d.putNodes(ctx, home, fresh, req); err != nil {
+	// Who is busy with the version before is asked again beside the worker (ReadyAtNodes).
+	pace := d.Nodes.Pace
+	pace.Busy = pace.Patience
+	err = d.putNodes(ctx, s, home, fresh, req, pace)
+	if !errors.Is(err, ErrNotKnown) {
+		d.Nodes.replacing.Delete(s.ServiceName)
+	}
+	if err != nil {
 		return "", err
 	}
 	if isSelf {

@@ -33,6 +33,12 @@ const (
 	CodeUpdateRunning   = "update-running"
 	CodeEnded           = "ended"
 	CodeNoVersionBefore = "no-version-before"
+	CodeInvalidRequest  = "invalid-request"
+	CodeUnknownSwarm    = "unknown-swarm"
+	CodeTooLarge        = "too-large"
+	CodeNoSpace         = "no-space"
+	CodeNodeAway        = "node-away" // the manager that a comparison is asked of
+	CodeNoAnswer        = "no-answer" // it did not answer in time
 )
 
 // The outcomes of a result (16.2).
@@ -312,6 +318,27 @@ type Comparison struct {
 	Problem       *string  `json:"problem"`
 	Changes       []Change `json:"changes"`
 	Problems      []string `json:"problems"`
+	// Room is nil when nodes-control does not say, as one from before nodes-75.
+	Room *Room `json:"room"`
+}
+
+// Room is whether the allotments let the request in now. Else Code and Message are those of the refusal.
+type Room struct {
+	Free    bool    `json:"free"`
+	Code    *string `json:"code"`
+	Message *string `json:"message"`
+}
+
+// Why is what a refusal would say.
+func (r Room) Why() string {
+	why := "there is no room"
+	if r.Code != nil {
+		why = *r.Code
+	}
+	if r.Message != nil {
+		why += ": " + *r.Message
+	}
+	return why
 }
 
 func path(id string) string { return "/nodes/api/services/" + url.PathEscape(id) }
@@ -344,9 +371,14 @@ func (c *Client) Results(ctx context.Context, id, deployment string) (out []Resu
 	return out, err == nil, err
 }
 
-// Compare says what req would change. It changes nothing.
-func (c *Client) Compare(ctx context.Context, req Request) (out Comparison, err error) {
-	err = c.do(ctx, http.MethodPost, comparisonPath, nil, req, &out, http.StatusOK)
+// Compare says what req would change. It changes nothing. replaces are the services, by their names in Docker, that
+// go before req is requested: they take no room from it.
+func (c *Client) Compare(ctx context.Context, req Request, replaces ...string) (out Comparison, err error) {
+	q := url.Values{}
+	if len(replaces) > 0 {
+		q.Set("replaces", strings.Join(replaces, ","))
+	}
+	err = c.do(ctx, http.MethodPost, comparisonPath, q, req, &out, http.StatusOK)
 	return out, err
 }
 

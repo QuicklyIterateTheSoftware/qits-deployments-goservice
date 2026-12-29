@@ -250,26 +250,26 @@ func (d *Driver) apply(ctx context.Context, s ServiceSpec) (ApplyOutcome, error)
 }
 
 func (d *Driver) waitDrained(ctx context.Context, service string, s ServiceSpec) error {
+	oneWriter := slices.ContainsFunc(s.Volumes, func(v spec.VolumeSpec) bool { return v.Scope == spec.VolumePrivate })
+	return d.waitDrainedFor(ctx, service, s, recreateDrainMargin, oneWriter)
+}
+
+// waitDrainedFor waits until no task of service runs any more, for the stop grace period and margin. After that it
+// is an error only when it has to be so.
+func (d *Driver) waitDrainedFor(ctx context.Context, service string, s ServiceSpec, margin time.Duration, must bool) error {
 	grace := s.StopGracePeriod
 	if grace <= 0 {
 		grace = spec.DefaultStopGracePeriod
 	}
-	deadline := time.Now().Add(grace + recreateDrainMargin)
-	hasPrivateVol := false
-	for _, v := range s.Volumes {
-		if v.Scope == spec.VolumePrivate {
-			hasPrivateVol = true
-			break
-		}
-	}
+	deadline := time.Now().Add(grace + margin)
 	for {
 		res, err := d.docker(ctx, "ps", "--quiet", "--filter", "label=com.docker.swarm.service.name="+service)
 		if err == nil && res.ExitCode == 0 && strings.TrimSpace(res.Stdout) == "" {
 			return nil
 		}
 		if time.Now().After(deadline) {
-			if hasPrivateVol {
-				return fmt.Errorf("previous tasks of %s did not drain within %s; refusing to start second writer on private volume", service, grace+recreateDrainMargin)
+			if must {
+				return fmt.Errorf("previous tasks of %s did not drain within %s; refusing to start second writer on private volume", service, grace+margin)
 			}
 			return nil
 		}
