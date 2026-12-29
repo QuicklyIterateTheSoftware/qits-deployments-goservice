@@ -1264,7 +1264,7 @@ func (e *Engine) RetryRedeploys(ctx context.Context) {
 		if ctx.Err() != nil || time.Since(started) > redeployRetryBudget {
 			return
 		}
-		if job.nodes && !job.nodesReady {
+		if job.nodes && !job.nodesReady && !job.needsQueue {
 			continue // CheckNodes asks beside the worker
 		}
 		// A newer version that is still being watched has replaced nothing yet: its verdict comes first.

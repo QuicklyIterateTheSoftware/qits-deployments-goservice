@@ -130,7 +130,7 @@ func (d *Driver) FinishMoves(ctx context.Context) {
 		}
 		now := d.Nodes.Homes.Of(home.Service)
 		if err != nil {
-			d.log().Warn("a service that moves between Docker and nodes-control", "service", home.Service, "was", home.State, "is", now.State, "error", err)
+			d.log().Info("a service that moves between Docker and nodes-control", "service", home.Service, "was", home.State, "is", now.State, "error", err)
 		} else {
 			d.log().Info("a move that was broken off is finished", "service", home.Service, "was", home.State, "is", now.State)
 		}
