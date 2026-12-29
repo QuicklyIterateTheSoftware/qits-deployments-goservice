@@ -92,6 +92,15 @@ func (d *Driver) dropCopy(ctx context.Context, s ServiceSpec, twin string, home 
 		}
 	}
 	if state != homes.Removing {
+		if !d.serviceMissing(ctx, twin) {
+			twinMounts, read := d.inspectMounts(ctx, twin)
+			if !read {
+				return fmt.Errorf("the mounts of the live service %s could not be read; it was not changed", twin)
+			}
+			if err := d.refuseDroppedMounts(ctx, s, twin, twinMounts, requestedMounts(req)); err != nil {
+				return err
+			}
+		}
 		if err := d.wouldTake(ctx, home, req, twin); err != nil {
 			return err
 		}

@@ -394,12 +394,29 @@ func (e *Engine) Rollback(ctx context.Context, applicationID string, req *Rollba
 		if pErr != nil {
 			return RollbackResponse{}, domain.BadGateway(fmt.Sprintf("could not read %s of %s at %s to check its update order: %v", path, appName, targetVer, pErr))
 		}
+		service := cmp.Or(strings.TrimSpace(deref(active.ContainerName)), domain.WireAlias(tier.Name, appName))
+		if e.Driver != nil {
+			said, paths, mErr := e.Driver.DroppedMounts(ctx, swarm.ServiceSpec{
+				ApplicationName: appName,
+				Volumes:         parsed.Volumes,
+				Binds:           parsed.Binds,
+				RetiredMounts:   parsed.RetiredMounts,
+			}, service)
+			if mErr != nil {
+				return RollbackResponse{}, domain.BadGateway(fmt.Sprintf("could not check the live mounts of %s before rolling back: %v; nothing was changed", service, mErr))
+			}
+			if len(paths) > 0 {
+				return RollbackResponse{}, domain.Conflict(fmt.Sprintf(
+					"rolling back %s to %s would drop what %s mounts now: %s. Nothing was changed. Release a new version instead, either keeping those mounts or declaring `retired-mounts: %s` in its deployments.yml",
+					appName, targetVer, service, strings.Join(said, ", "), strings.Join(paths, ", "),
+				))
+			}
+		}
 		if parsed.UpdateOrder == spec.UpdateOrderStopFirst {
 			if req.AcceptDowntime == nil || !*req.AcceptDowntime {
 				return RollbackResponse{}, domain.Conflict(fmt.Sprintf("%s is stop-first at %s: a rollback would stop it before its successor starts; acceptDowntime: true in the request allows it", appName, targetVer))
 			}
 			// Docker is asked here: isDeployer says no for a name it does not know while docker is silent.
-			service := cmp.Or(strings.TrimSpace(deref(active.ContainerName)), domain.WireAlias(tier.Name, appName))
 			if err := e.refuseOwnService(ctx, service, fmt.Sprintf("%s is this deployer's own service (%s): a rollback would stop the process that has to carry it out", appName, service)); err != nil {
 				return RollbackResponse{}, err
 			}
@@ -1079,7 +1096,7 @@ func (e *Engine) redeployOne(ctx context.Context, job redeployJob) {
 		if err == nil && !found && job.reqRow.OwedID != nil && variant == "" {
 			sha, err = e.GitHost.Commit(ctx, repo, rev)
 		}
-		if err == nil && !s.Declared && (found || sha != "") && variant == "" {
+		if err == nil && !s.Declared && variant == "" {
 			unreadable, err = e.missesDefinition(ctx, repo, job.appName, job.depID)
 		}
 		switch {

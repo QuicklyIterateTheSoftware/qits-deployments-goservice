@@ -124,20 +124,33 @@ func (d *Driver) apply(ctx context.Context, s ServiceSpec) (ApplyOutcome, error)
 	// Non-self deployment: check if service exists.
 	exists := d.ServiceExists(ctx, target)
 	if !exists {
-		// The seed stack's twin of this service holds its wire alias and any host ports, so it
-		// goes before the successor is created.
-		if twin := "qits_" + target; d.ServiceExists(ctx, twin) {
+		if wantsDNS && upstreamMissing {
+			return "", fmt.Errorf("private service %s has resolver VIP but no upstream DNS servers; refusing to create", target)
+		}
+		twin := copyOf(target)
+		hasTwin := d.ServiceExists(ctx, twin)
+		var twinMounts map[string]string
+		if hasTwin {
+			var mountsRead bool
+			twinMounts, mountsRead = d.inspectMounts(ctx, twin)
+			if !mountsRead {
+				return "", fmt.Errorf("the mounts of the live service %s could not be read; it was not changed", twin)
+			}
+		}
+		sources, err := d.resolvePrivateVolumes(ctx, s, twinMounts)
+		if err != nil {
+			return "", err
+		}
+		if hasTwin {
+			if err := d.refuseDroppedMounts(ctx, s, twin, twinMounts, mountsOf(s, sources)); err != nil {
+				return "", err
+			}
+			// The seed stack's twin of this service holds its wire alias and any host ports, so it
+			// goes before the successor is created.
 			d.log().Info("removing the seed stack's twin before creating its successor", "twin", twin, "service", target)
 			if err := d.RemoveService(ctx, twin); err != nil {
 				return "", err
 			}
-		}
-		if wantsDNS && upstreamMissing {
-			return "", fmt.Errorf("private service %s has resolver VIP but no upstream DNS servers; refusing to create", target)
-		}
-		sources, err := d.resolvePrivateVolumes(ctx, s, nil)
-		if err != nil {
-			return "", err
 		}
 		// A recreate that was cut off after its removal is applied again as a create (qits-4722),
 		// and the removed service's tasks may still be stopping.
