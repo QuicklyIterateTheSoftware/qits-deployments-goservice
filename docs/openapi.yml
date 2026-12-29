@@ -1164,8 +1164,9 @@ paths:
       summary: Decline a deployment request held for manual deployment — nothing deploys
       description: "Settles the held request UNMET with declinedBy/declinedAt, together\
         \ with every other still-held deployment request of the same release request;\
-        \ nothing is queued. A decline is final: to ship the work again, push a branch\
-        \ made from the release's tag and open a new release request."
+        \ nothing is queued. The decline is final for this deployment request: the\
+        \ release request stays RELEASED until a later request of the repository\
+        \ supersedes it as OBSOLETE and carries its branches into that fold."
       operationId: declineDeploymentRequest
       x-qits-action:
         version: 1
@@ -1173,7 +1174,7 @@ paths:
         summary: "Decline a held deployment, so it will not deploy."
         notes:
         - "Manual deployment: agents, the desk or people choose when a held release deploys, to coordinate it with other work. It is not a review; that happens on the release request."
-        - "The decision is final: nothing un-declines it. The release request this version belongs to ends WITHDRAWN; to ship the work again, push a branch made from the release's tag and open a new release request."
+        - "The decision is final for this deployment request: nothing un-declines it. The release request stays RELEASED until a later request of the repository supersedes it as OBSOLETE and carries its branches into that fold."
         - "It prints the request's gate (UNMET once declined, with who declined it, when, and the note in the detail if one was given)."
         - "HTTP 404: no deployment request of that id. HTTP 409: the request is not held, its gate already settled, or a deployment request of the same release request was already approved. Each is exit 1, and nothing was declined."
         examples:
