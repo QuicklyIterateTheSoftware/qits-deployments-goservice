@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1232,6 +1233,31 @@ func TestContainerSQLListsDatabasesFromTheContainerOutput(t *testing.T) {
 	f.docker.logsErr, f.docker.waitOut = nil, "1"
 	if _, err := c.Databases(context.Background(), f.env); err == nil {
 		t.Fatal("psql failed")
+	}
+}
+
+// qits-5496: the image declares a volume, so each container has an unnamed one, which goes with it.
+func TestThePsqlContainerIsRemovedWithItsUnnamedVolume(t *testing.T) {
+	for name, waitOut := range map[string]string{"psql succeeds": "0", "psql fails": "3"} {
+		d := &fakeDocker{running: map[string]string{resources.ServerHost("dev"): "pg:18"}, waitOut: waitOut}
+		c := containerSQL{s: &Service{Driver: swarm.NewDriver(swarm.Config{}, d), AdminPassword: "admin-pw"}}
+		_ = c.Exec(context.Background(), "dev", []string{"SELECT 1;"})
+		_, _ = c.Databases(context.Background(), "dev")
+		runs, rms := d.verbs("run"), d.verbs("rm")
+		if len(runs) != 2 || len(rms) != 2 {
+			t.Fatalf("%s: run %v, rm %v", name, runs, rms)
+		}
+		for i, run := range runs {
+			if !slices.Equal(rms[i], []string{"rm", "-f", "-v", run[3]}) {
+				t.Errorf("%s: rm %v of %s", name, rms[i], run[3])
+			}
+			// It mounts no volume of anybody else.
+			for _, arg := range run {
+				if arg == "-v" || strings.HasPrefix(arg, "--volume") || strings.HasPrefix(arg, "--mount") {
+					t.Errorf("%s: argv %v", name, run)
+				}
+			}
+		}
 	}
 }
 

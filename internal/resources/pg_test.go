@@ -3,6 +3,7 @@ package resources
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -292,6 +293,27 @@ func TestAServerThatCannotBeReachedIsNoRefusal(t *testing.T) {
 		_, err := newPgAdmin(c.docker).EnsureDatabase(context.Background(), "dev", "d", "r", "p", nil)
 		if err == nil || domain.IsNotReached(err) == c.reached {
 			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// qits-5496: the image declares a volume, so each container has an unnamed one, which goes with it.
+func TestThePsqlContainerIsRemovedWithItsUnnamedVolume(t *testing.T) {
+	for name, d := range map[string]*fakeDocker{
+		"psql succeeds":        {image: "pg:18"},
+		"psql fails":           {image: "pg:18", waitOut: "3"},
+		"docker stops waiting": {image: "pg:18", waitErr: errors.New("timeout")},
+	} {
+		_, _ = newPgAdmin(d).EnsureDatabase(context.Background(), "dev", "qits_a", "qits_a", "f", nil)
+		run, rm := d.find("run"), d.find("rm")
+		if run == nil || rm == nil || !slices.Equal(rm.Args, []string{"rm", "-f", "-v", run.Args[3]}) {
+			t.Fatalf("%s: calls %+v", name, d.calls)
+		}
+		// It mounts no volume of anybody else.
+		for _, arg := range run.Args {
+			if arg == "-v" || strings.HasPrefix(arg, "--volume") || strings.HasPrefix(arg, "--mount") {
+				t.Fatalf("%s: argv %v", name, run.Args)
+			}
 		}
 	}
 }

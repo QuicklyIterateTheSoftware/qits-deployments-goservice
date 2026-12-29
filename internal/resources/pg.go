@@ -196,7 +196,9 @@ func (a *ContainerPgAdmin) runOneShot(ctx context.Context, pgHost, image, script
 	defer func() {
 		rmCtx, rmCancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer rmCancel()
-		_, _ = a.Driver.Runner.Run(rmCtx, a.Driver.Cfg.Credentials.ChildEnv(), "", a.Driver.Cfg.Binary, "rm", "-f", cname)
+		// -v: the image declares a volume, and docker makes an unnamed one for each container (qits-5496).
+		// Docker never removes a named volume with it.
+		_, _ = a.Driver.Runner.Run(rmCtx, a.Driver.Cfg.Credentials.ChildEnv(), "", a.Driver.Cfg.Binary, "rm", "-f", "-v", cname)
 	}()
 
 	waitRes, err := a.Driver.Runner.Run(ctx, a.Driver.Cfg.Credentials.ChildEnv(), "", a.Driver.Cfg.Binary, "wait", cname)

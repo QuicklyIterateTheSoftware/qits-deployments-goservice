@@ -568,7 +568,9 @@ func (s *Service) runScript(ctx context.Context, pgHost, image, purpose, script 
 	defer func() {
 		rmCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		_, _ = s.Driver.Runner.Run(rmCtx, s.Driver.Cfg.Credentials.ChildEnv(), "", s.Driver.Cfg.Binary, "rm", "-f", cname)
+		// -v: the image declares a volume, and docker makes an unnamed one for each container (qits-5496).
+		// Docker never removes a named volume with it.
+		_, _ = s.Driver.Runner.Run(rmCtx, s.Driver.Cfg.Credentials.ChildEnv(), "", s.Driver.Cfg.Binary, "rm", "-f", "-v", cname)
 	}()
 	wRes, err := s.Driver.Runner.Run(ctx, s.Driver.Cfg.Credentials.ChildEnv(), "", s.Driver.Cfg.Binary, "wait", cname)
 	if err != nil {
