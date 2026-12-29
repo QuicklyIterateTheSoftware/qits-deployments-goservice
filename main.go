@@ -27,6 +27,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/egress"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/endpoints"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/feed"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/homes"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/hostclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/ingress"
@@ -330,6 +331,7 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 		Names:        &names.Deployed{Pool: pool, Projects: engine.ProjectDirectory, Domain: cfg.Domain},
 		PublicNames:  publicIngress,
 		PublicEdge:   publicEdge,
+		Live:         feed.New(ctx, pool, engine.ProjectSlugs.SlugOf, log),
 		ReadPatience: api.ReadPatience{Deadline: cfg.DBRetryDeadline},
 		Log:          log,
 	}

@@ -21,6 +21,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/deploy"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/egress"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/endpoints"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/feed"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/hostclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/names"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/projects"
@@ -44,6 +45,7 @@ func TestOpenAPI(t *testing.T) {
 		Names:        &names.Deployed{},
 		PublicNames:  &publicingress.Service{},
 		PublicEdge:   &publicedge.Service{},
+		Live:         &feed.Feed{},
 	}
 	contracts.CheckOpenAPI(t, contracts.OpenAPIOptions{
 		File:     docs.OpenAPIFile,

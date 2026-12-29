@@ -20,6 +20,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/egress"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/endpoints"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/feed"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/homes"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/hostclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/names"
@@ -246,6 +247,7 @@ func newStateBackend(t testing.TB, validator *auth.Validator) *stateBackend {
 		Names:        &names.Deployed{Pool: pool, Projects: eng.ProjectDirectory, Domain: "wohlben.eu"},
 		PublicNames:  &publicingress.Service{Pool: pool, Projects: eng.ProjectDirectory, Domain: "wohlben.eu", Served: endpointsSvc.Served},
 		PublicEdge:   b.edge,
+		Live:         feed.New(t.Context(), pool, eng.ProjectSlugs.SlugOf, nil),
 	}
 	mux, _ := handlers.RouteSet()
 	if validator != nil {

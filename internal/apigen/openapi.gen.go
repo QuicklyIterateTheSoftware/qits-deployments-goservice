@@ -5,6 +5,7 @@ package apigen
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"time"
 
 	"qits.wohlben.eu/qits-integrations-golib/apicall"
@@ -3134,6 +3135,9 @@ func CheckHostClaims401() CheckHostClaimsAnswer { return CheckHostClaimsAnswer{a
 // CheckHostClaims403 answers 403. Not Allowed
 func CheckHostClaims403() CheckHostClaimsAnswer { return CheckHostClaimsAnswer{apicall.Empty(403)} }
 
+// OpStreamDeployments is the operation streamDeployments.
+var OpStreamDeployments = apicall.Operation{ID: "streamDeployments", Pattern: "GET /deployments/api/live"}
+
 // OpListPins is the operation listPins.
 var OpListPins = apicall.Operation{ID: "listPins", Pattern: "GET /deployments/api/pins"}
 
@@ -4153,6 +4157,20 @@ func RegisterPdHostClaimController(mux apicall.Mux, h PdHostClaimControllerEndpo
 		a, err := h.CheckHostClaims(ctx, CheckHostClaimsCall{c})
 		return a.isCheckHostClaimsAnswer, err
 	}, options...)))
+}
+
+// PdLiveControllerEndpoints are the operations of the tag Pd Live Controller.
+type PdLiveControllerEndpoints interface {
+	// StreamDeployments answers GET /deployments/api/live.
+	// Which deployments of a project changed, as it happens (Server-Sent Events)
+	// It is raw: a stream of events
+	StreamDeployments(w http.ResponseWriter, r *http.Request)
+}
+
+// RegisterPdLiveController registers them on mux, each behind gate. fail is the body of a 500.
+// options, one at most, say how calls are read and answers written.
+func RegisterPdLiveController(mux apicall.Mux, h PdLiveControllerEndpoints, gate apicall.Gate, fail apicall.Failure, options ...apicall.Options) {
+	mux.Handle(OpStreamDeployments.Pattern, gate(OpStreamDeployments, http.HandlerFunc(h.StreamDeployments)))
 }
 
 // PdPinControllerEndpoints are the operations of the tag Pd Pin Controller.

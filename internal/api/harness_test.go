@@ -22,6 +22,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/egress"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/endpoints"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/feed"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/hostclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/projects"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
@@ -80,12 +81,14 @@ func (f *fakeIdp) mint(t *testing.T, subject, audience string, groups ...string)
 	return f.mintAs(t, auth.Claims{RegisteredClaims: jwt.RegisteredClaims{Subject: subject, Audience: jwt.ClaimStrings{audience}}, Groups: groups})
 }
 
-// mintAs signs a token with these claims. The issuer and the times are its own.
+// mintAs signs a token with these claims. The issuer and the times are its own, but for an end that is given.
 func (f *fakeIdp) mintAs(t *testing.T, claims auth.Claims) string {
 	t.Helper()
 	claims.Issuer = f.issuer
 	claims.IssuedAt = jwt.NewNumericDate(time.Now())
-	claims.ExpiresAt = jwt.NewNumericDate(time.Now().Add(time.Hour))
+	if claims.ExpiresAt == nil {
+		claims.ExpiresAt = jwt.NewNumericDate(time.Now().Add(time.Hour))
+	}
 	tok := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
 	tok.Header["kid"] = "k1"
 	s, err := tok.SignedString(f.key)
@@ -214,6 +217,7 @@ func newHarness(t *testing.T, pool *db.Pool, validator *auth.Validator, disableA
 		Endpoints:    endpointsSvc,
 		PublicEdge:   &publicedge.Service{Declared: endpointsSvc.PlatformPaths},
 		Driver:       driver,
+		Live:         feed.New(t.Context(), pool, func(context.Context, string) string { return "" }, nil),
 	}
 	mux, _ := h.RouteSet()
 	return &harness{h: h, mux: mux, pool: pool, split: split, hosts: hosts, runner: runner}
