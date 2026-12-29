@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/homes"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/nodescontrol"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/topology"
 )
@@ -98,6 +100,8 @@ func DefaultConfig() Config {
 type Driver struct {
 	Cfg    Config
 	Runner Runner
+	// Nodes is the second home that services may have (home.go), nil for none. UseNodes sets it.
+	Nodes *NodesHome
 
 	mu                sync.Mutex
 	cachedUpstreams   []string
@@ -458,12 +462,23 @@ func (d *Driver) RevertTo(ctx context.Context, name, id string) bool {
 	if !d.CanRevertTo(ctx, name, id) {
 		return false
 	}
+	if home, away := d.away(name); away {
+		return d.leverNodes(ctx, home, "roll back", id, func(deployment string) error {
+			_, err := d.Nodes.Client.Rollback(ctx, home.ID, deployment)
+			return err
+		}) == nil
+	}
 	res, err := d.docker(ctx, "service", "rollback", "--detach", name)
 	return err == nil && res.ExitCode == 0
 }
 
 // CanRevertTo reports whether the spec swarm keeps from before the last update is deployment id's.
 func (d *Driver) CanRevertTo(ctx context.Context, name, id string) bool {
+	if home, away := d.away(name); away {
+		var svc nodescontrol.Service
+		err := d.ask(ctx, func() (err error) { svc, _, err = d.Nodes.Client.Get(ctx, home.ID); return err })
+		return err == nil && svc.VersionBefore != nil && svc.VersionBefore.Deployment != nil && *svc.VersionBefore.Deployment == id
+	}
 	res, err := d.docker(ctx, "service", "inspect", "--format",
 		"{{if .PreviousSpec}}{{index .PreviousSpec.Labels "+strconv.Quote(domain.LabelDeployment)+"}}{{end}}", name)
 	return err == nil && res.ExitCode == 0 && id != "" && strings.TrimSpace(res.Stdout) == id
@@ -525,6 +540,12 @@ func (d *Driver) Scale(ctx context.Context, name string, replicas int) error {
 			return err
 		}
 	}
+	if home, away := d.away(name); away {
+		return d.leverNodes(ctx, home, "scale", "", func(deployment string) error {
+			_, err := d.Nodes.Client.Scale(ctx, home.ID, replicas, deployment)
+			return err
+		})
+	}
 	res, err := d.docker(ctx, "service", "update", "--detach", "--replicas", strconv.Itoa(replicas), name)
 	if err != nil {
 		return err
@@ -540,6 +561,12 @@ func (d *Driver) Restart(ctx context.Context, name string) error {
 	if err := d.refuseSelf(ctx, "restart", name); err != nil {
 		return err
 	}
+	if home, away := d.away(name); away {
+		return d.leverNodes(ctx, home, "restart", "", func(deployment string) error {
+			_, err := d.Nodes.Client.Restart(ctx, home.ID, deployment)
+			return err
+		})
+	}
 	res, err := d.docker(ctx, "service", "update", "--detach", "--force", name)
 	if err != nil {
 		return err
@@ -554,6 +581,9 @@ func (d *Driver) Restart(ctx context.Context, name string) error {
 func (d *Driver) RemoveService(ctx context.Context, name string) error {
 	if err := d.refuseSelf(ctx, "remove", name); err != nil {
 		return err
+	}
+	if home := d.HomeOf(name); home.Service == name && home.State != homes.Docker {
+		return d.removeAtNodes(ctx, home)
 	}
 	res, err := d.docker(ctx, "service", "rm", name)
 	if err != nil {

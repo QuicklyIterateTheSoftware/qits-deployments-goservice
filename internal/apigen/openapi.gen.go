@@ -10,6 +10,158 @@ import (
 	"qits.wohlben.eu/qits-integrations-golib/apicall"
 )
 
+// HomeState: Who updates a service: docker, this deployer with the Docker command line;
+// nodes, nodes-control. The others are moves between the two that have not ended: neither
+// changes the service then.
+type HomeState struct{ isHomeState string }
+
+// The values of HomeState. There are no others: the zero HomeState is no value, and is not written.
+var (
+	HomeStateDocker      = HomeState{"docker"}
+	HomeStateTakingOver  = HomeState{"taking-over"}
+	HomeStateNodes       = HomeState{"nodes"}
+	HomeStateHandingBack = HomeState{"handing-back"}
+	HomeStateRemoving    = HomeState{"removing"}
+)
+
+// ParseHomeState is the HomeState that s names, or an *apicall.EnumError.
+func ParseHomeState(s string) (HomeState, error) {
+	switch s {
+	case "docker":
+		return HomeStateDocker, nil
+	case "taking-over":
+		return HomeStateTakingOver, nil
+	case "nodes":
+		return HomeStateNodes, nil
+	case "handing-back":
+		return HomeStateHandingBack, nil
+	case "removing":
+		return HomeStateRemoving, nil
+	}
+	return HomeState{}, &apicall.EnumError{Enum: "HomeState", Value: s}
+}
+
+// String is the value as the document writes it, "" for the zero HomeState.
+func (e HomeState) String() string { return e.isHomeState }
+
+// IsZero reports whether e is no value.
+func (e HomeState) IsZero() bool { return e == HomeState{} }
+
+// MarshalText refuses the zero HomeState.
+func (e HomeState) MarshalText() ([]byte, error) {
+	if e.IsZero() {
+		return nil, &apicall.EnumError{Enum: "HomeState"}
+	}
+	return []byte(e.isHomeState), nil
+}
+
+// UnmarshalText refuses a value the document lacks.
+func (e *HomeState) UnmarshalText(text []byte) (err error) {
+	*e, err = ParseHomeState(string(text))
+	return err
+}
+
+// ServiceHome is the document's schema.
+type ServiceHome struct {
+	// The service's name in Docker
+	Service         string    `json:"service"`
+	ApplicationName string    `json:"applicationName"`
+	EnvironmentName *string   `json:"environmentName"`
+	Home            HomeState `json:"home"`
+	// Its id at nodes-control
+	NodesID *string `json:"nodesId"`
+	// What became of the last move, when it did not go as planned
+	Problem *string `json:"problem"`
+	// Null for a service that never had another home than docker
+	ChangedAt *time.Time `json:"changedAt"`
+	ChangedBy *string    `json:"changedBy"`
+}
+
+// ServiceHomeList is the document's schema.
+type ServiceHomeList struct {
+	Services []ServiceHome `json:"services"`
+}
+
+// MoveHomeRequestHome: Where to: nodes, or back to docker
+type MoveHomeRequestHome struct{ isMoveHomeRequestHome string }
+
+// The values of MoveHomeRequestHome. There are no others: the zero MoveHomeRequestHome is no value, and is not written.
+var (
+	MoveHomeRequestHomeNodes  = MoveHomeRequestHome{"nodes"}
+	MoveHomeRequestHomeDocker = MoveHomeRequestHome{"docker"}
+)
+
+// ParseMoveHomeRequestHome is the MoveHomeRequestHome that s names, or an *apicall.EnumError.
+func ParseMoveHomeRequestHome(s string) (MoveHomeRequestHome, error) {
+	switch s {
+	case "nodes":
+		return MoveHomeRequestHomeNodes, nil
+	case "docker":
+		return MoveHomeRequestHomeDocker, nil
+	}
+	return MoveHomeRequestHome{}, &apicall.EnumError{Enum: "MoveHomeRequestHome", Value: s}
+}
+
+// String is the value as the document writes it, "" for the zero MoveHomeRequestHome.
+func (e MoveHomeRequestHome) String() string { return e.isMoveHomeRequestHome }
+
+// IsZero reports whether e is no value.
+func (e MoveHomeRequestHome) IsZero() bool { return e == MoveHomeRequestHome{} }
+
+// MarshalText refuses the zero MoveHomeRequestHome.
+func (e MoveHomeRequestHome) MarshalText() ([]byte, error) {
+	if e.IsZero() {
+		return nil, &apicall.EnumError{Enum: "MoveHomeRequestHome"}
+	}
+	return []byte(e.isMoveHomeRequestHome), nil
+}
+
+// UnmarshalText refuses a value the document lacks.
+func (e *MoveHomeRequestHome) UnmarshalText(text []byte) (err error) {
+	*e, err = ParseMoveHomeRequestHome(string(text))
+	return err
+}
+
+// MoveHomeRequest is the document's schema.
+type MoveHomeRequest struct {
+	// Where to: nodes, or back to docker
+	Home MoveHomeRequestHome `json:"home"`
+}
+
+// HomeChange is the document's schema.
+type HomeChange struct {
+	// As nodes-control names it. One that begins with docker. is something that the service has
+	// and would lose
+	Field string `json:"field"`
+	// Which entry of the field, such as the name of a variable
+	Name          *string `json:"name"`
+	Change        string  `json:"change"`
+	ReplacesTasks bool    `json:"replacesTasks"`
+}
+
+// HomeComparison is the document's schema.
+type HomeComparison struct {
+	ApplicationName string `json:"applicationName"`
+	EnvironmentName string `json:"environmentName"`
+	Service         string `json:"service"`
+	// Null when it is not known
+	Found *bool `json:"found"`
+	// Null when it is not known, which is not the same as false
+	ReplacesTasks *bool `json:"replacesTasks"`
+	// Why the service is not moved to nodes-control now. Null when it may be
+	Blocked *string `json:"blocked"`
+	// What would let the definition fail now
+	Problems []string     `json:"problems"`
+	Changes  []HomeChange `json:"changes"`
+}
+
+// HomeRefused is the document's schema.
+type HomeRefused struct {
+	Message string `json:"message"`
+	// What the move would change, when that is why
+	Comparison *HomeComparison `json:"comparison"`
+}
+
 // EndpointList is the document's schema.
 type EndpointList struct {
 	Endpoints    []DeclaredEndpoint    `json:"endpoints"`
@@ -1630,6 +1782,148 @@ func RestartApplication403() RestartApplicationAnswer {
 	return RestartApplicationAnswer{apicall.Empty(403)}
 }
 
+// OpMoveServiceHome is the operation moveServiceHome.
+var OpMoveServiceHome = apicall.Operation{ID: "moveServiceHome", Pattern: "PUT /deployments/api/applications/{applicationId}/home"}
+
+// MoveServiceHomeCall is a call of moveServiceHome.
+type MoveServiceHomeCall struct{ isMoveServiceHomeCall apicall.Call }
+
+// ApplicationID is the path parameter applicationId. The application's name, qits-ci,
+// together with the environment.
+func (c MoveServiceHomeCall) ApplicationID() string {
+	return c.isMoveServiceHomeCall.Text("path", "applicationId")
+}
+
+// Environment is the query parameter environment. The environment's name: dev. An
+// application's id, <environmentId>:<name>, is still taken in place of its name, and names
+// the environment itself.
+func (c MoveServiceHomeCall) Environment() string {
+	return c.isMoveServiceHomeCall.Text("query", "environment")
+}
+
+// HasEnvironment reports whether the call has the parameter environment, be it empty.
+func (c MoveServiceHomeCall) HasEnvironment() bool {
+	return c.isMoveServiceHomeCall.Given("query", "environment")
+}
+
+// Body is the call's body, of at most limit bytes.
+func (c MoveServiceHomeCall) Body(limit int64) (MoveHomeRequest, error) {
+	return apicall.Body[MoveHomeRequest](c.isMoveServiceHomeCall, limit)
+}
+
+// ContentType is the header of that name.
+func (c MoveServiceHomeCall) ContentType() string { return c.isMoveServiceHomeCall.ContentType() }
+
+// MoveServiceHomeAnswer is an answer of moveServiceHome. Only the functions below make one.
+type MoveServiceHomeAnswer struct{ isMoveServiceHomeAnswer apicall.Answer }
+
+// With is a with the header name set to value.
+func (a MoveServiceHomeAnswer) With(name, value string) MoveServiceHomeAnswer {
+	return MoveServiceHomeAnswer{a.isMoveServiceHomeAnswer.With(name, value)}
+}
+
+// MoveServiceHome202 answers 202. The service as it was before the move, which is queued; or
+// as it is, when it is there already
+func MoveServiceHome202(body ServiceHome) MoveServiceHomeAnswer {
+	return MoveServiceHomeAnswer{apicall.JSON(202, body)}
+}
+
+// MoveServiceHome400 answers 400. No such home, or a name without its environment
+func MoveServiceHome400(body Message) MoveServiceHomeAnswer {
+	return MoveServiceHomeAnswer{apicall.JSON(400, body)}
+}
+
+// MoveServiceHome404 answers 404. Nothing is deployed for this application there
+func MoveServiceHome404(body Message) MoveServiceHomeAnswer {
+	return MoveServiceHomeAnswer{apicall.JSON(404, body)}
+}
+
+// MoveServiceHome409 answers 409. Not moved: the comparison forbids it, or something else of
+// this service is under way
+func MoveServiceHome409(body HomeRefused) MoveServiceHomeAnswer {
+	return MoveServiceHomeAnswer{apicall.JSON(409, body)}
+}
+
+// MoveServiceHome502 answers 502. Docker or nodes-control did not answer; nothing was changed
+func MoveServiceHome502(body Message) MoveServiceHomeAnswer {
+	return MoveServiceHomeAnswer{apicall.JSON(502, body)}
+}
+
+// MoveServiceHome401 answers 401. Not Authorized
+func MoveServiceHome401() MoveServiceHomeAnswer { return MoveServiceHomeAnswer{apicall.Empty(401)} }
+
+// MoveServiceHome403 answers 403. Not Allowed
+func MoveServiceHome403() MoveServiceHomeAnswer { return MoveServiceHomeAnswer{apicall.Empty(403)} }
+
+// OpCompareServiceHome is the operation compareServiceHome.
+var OpCompareServiceHome = apicall.Operation{ID: "compareServiceHome", Pattern: "GET /deployments/api/applications/{applicationId}/home/comparison"}
+
+// CompareServiceHomeCall is a call of compareServiceHome.
+type CompareServiceHomeCall struct{ isCompareServiceHomeCall apicall.Call }
+
+// ApplicationID is the path parameter applicationId. The application's name, qits-ci,
+// together with the environment.
+func (c CompareServiceHomeCall) ApplicationID() string {
+	return c.isCompareServiceHomeCall.Text("path", "applicationId")
+}
+
+// Environment is the query parameter environment. The environment's name: dev. An
+// application's id, <environmentId>:<name>, is still taken in place of its name, and names
+// the environment itself.
+func (c CompareServiceHomeCall) Environment() string {
+	return c.isCompareServiceHomeCall.Text("query", "environment")
+}
+
+// HasEnvironment reports whether the call has the parameter environment, be it empty.
+func (c CompareServiceHomeCall) HasEnvironment() bool {
+	return c.isCompareServiceHomeCall.Given("query", "environment")
+}
+
+// CompareServiceHomeAnswer is an answer of compareServiceHome. Only the functions below make one.
+type CompareServiceHomeAnswer struct{ isCompareServiceHomeAnswer apicall.Answer }
+
+// With is a with the header name set to value.
+func (a CompareServiceHomeAnswer) With(name, value string) CompareServiceHomeAnswer {
+	return CompareServiceHomeAnswer{a.isCompareServiceHomeAnswer.With(name, value)}
+}
+
+// CompareServiceHome200 answers 200. The comparison, made now
+func CompareServiceHome200(body HomeComparison) CompareServiceHomeAnswer {
+	return CompareServiceHomeAnswer{apicall.JSON(200, body)}
+}
+
+// CompareServiceHome400 answers 400. Not an application's name, or a name without its
+// environment
+func CompareServiceHome400(body Message) CompareServiceHomeAnswer {
+	return CompareServiceHomeAnswer{apicall.JSON(400, body)}
+}
+
+// CompareServiceHome404 answers 404. Nothing is deployed for this application there
+func CompareServiceHome404(body Message) CompareServiceHomeAnswer {
+	return CompareServiceHomeAnswer{apicall.JSON(404, body)}
+}
+
+// CompareServiceHome409 answers 409. There is nothing live to compare, or it is not known how
+// it was deployed
+func CompareServiceHome409(body Message) CompareServiceHomeAnswer {
+	return CompareServiceHomeAnswer{apicall.JSON(409, body)}
+}
+
+// CompareServiceHome502 answers 502. Docker or nodes-control did not answer
+func CompareServiceHome502(body Message) CompareServiceHomeAnswer {
+	return CompareServiceHomeAnswer{apicall.JSON(502, body)}
+}
+
+// CompareServiceHome401 answers 401. Not Authorized
+func CompareServiceHome401() CompareServiceHomeAnswer {
+	return CompareServiceHomeAnswer{apicall.Empty(401)}
+}
+
+// CompareServiceHome403 answers 403. Not Allowed
+func CompareServiceHome403() CompareServiceHomeAnswer {
+	return CompareServiceHomeAnswer{apicall.Empty(403)}
+}
+
 // OpRetireApplication is the operation retireApplication.
 var OpRetireApplication = apicall.Operation{ID: "retireApplication", Pattern: "POST /deployments/api/applications/{applicationId}/retire"}
 
@@ -3074,6 +3368,36 @@ func AlignResolvers401() AlignResolversAnswer { return AlignResolversAnswer{apic
 // AlignResolvers403 answers 403. Not Allowed
 func AlignResolvers403() AlignResolversAnswer { return AlignResolversAnswer{apicall.Empty(403)} }
 
+// OpListServiceHomes is the operation listServiceHomes.
+var OpListServiceHomes = apicall.Operation{ID: "listServiceHomes", Pattern: "GET /deployments/api/service-homes"}
+
+// ListServiceHomesCall is a call of listServiceHomes.
+type ListServiceHomesCall struct{ isListServiceHomesCall apicall.Call }
+
+// ListServiceHomesAnswer is an answer of listServiceHomes. Only the functions below make one.
+type ListServiceHomesAnswer struct{ isListServiceHomesAnswer apicall.Answer }
+
+// With is a with the header name set to value.
+func (a ListServiceHomesAnswer) With(name, value string) ListServiceHomesAnswer {
+	return ListServiceHomesAnswer{a.isListServiceHomesAnswer.With(name, value)}
+}
+
+// ListServiceHomes200 answers 200. The services, by name
+func ListServiceHomes200(body ServiceHomeList) ListServiceHomesAnswer {
+	return ListServiceHomesAnswer{apicall.JSON(200, body)}
+}
+
+// ListServiceHomes502 answers 502. Docker did not list the services
+func ListServiceHomes502(body Message) ListServiceHomesAnswer {
+	return ListServiceHomesAnswer{apicall.JSON(502, body)}
+}
+
+// ListServiceHomes401 answers 401. Not Authorized
+func ListServiceHomes401() ListServiceHomesAnswer { return ListServiceHomesAnswer{apicall.Empty(401)} }
+
+// ListServiceHomes403 answers 403. Not Allowed
+func ListServiceHomes403() ListServiceHomesAnswer { return ListServiceHomesAnswer{apicall.Empty(403)} }
+
 // OpListServices is the operation listServices.
 var OpListServices = apicall.Operation{ID: "listServices", Pattern: "GET /deployments/api/services"}
 
@@ -3576,6 +3900,37 @@ func RegisterPdApplicationController(mux apicall.Mux, h PdApplicationControllerE
 	mux.Handle(OpStartApplication.Pattern, gate(OpStartApplication, apicall.Handler(fail, func(ctx context.Context, c apicall.Call) (apicall.Answer, error) {
 		a, err := h.StartApplication(ctx, StartApplicationCall{c})
 		return a.isStartApplicationAnswer, err
+	}, options...)))
+}
+
+// PdHomeControllerEndpoints are the operations of the tag Pd Home Controller.
+type PdHomeControllerEndpoints interface {
+	// MoveServiceHome answers PUT /deployments/api/applications/{applicationId}/home.
+	// Move an application's service to nodes-control, or back to Docker
+	MoveServiceHome(ctx context.Context, call MoveServiceHomeCall) (MoveServiceHomeAnswer, error)
+	// CompareServiceHome answers GET /deployments/api/applications/{applicationId}/home/comparison.
+	// What nodes-control would change on an application's service if it had it now
+	CompareServiceHome(ctx context.Context, call CompareServiceHomeCall) (CompareServiceHomeAnswer, error)
+	// ListServiceHomes answers GET /deployments/api/service-homes.
+	// Every service of the platform, and who updates it: this deployer with Docker, or
+	// nodes-control
+	ListServiceHomes(ctx context.Context, call ListServiceHomesCall) (ListServiceHomesAnswer, error)
+}
+
+// RegisterPdHomeController registers them on mux, each behind gate. fail is the body of a 500.
+// options, one at most, say how calls are read and answers written.
+func RegisterPdHomeController(mux apicall.Mux, h PdHomeControllerEndpoints, gate apicall.Gate, fail apicall.Failure, options ...apicall.Options) {
+	mux.Handle(OpMoveServiceHome.Pattern, gate(OpMoveServiceHome, apicall.Handler(fail, func(ctx context.Context, c apicall.Call) (apicall.Answer, error) {
+		a, err := h.MoveServiceHome(ctx, MoveServiceHomeCall{c})
+		return a.isMoveServiceHomeAnswer, err
+	}, options...)))
+	mux.Handle(OpCompareServiceHome.Pattern, gate(OpCompareServiceHome, apicall.Handler(fail, func(ctx context.Context, c apicall.Call) (apicall.Answer, error) {
+		a, err := h.CompareServiceHome(ctx, CompareServiceHomeCall{c})
+		return a.isCompareServiceHomeAnswer, err
+	}, options...)))
+	mux.Handle(OpListServiceHomes.Pattern, gate(OpListServiceHomes, apicall.Handler(fail, func(ctx context.Context, c apicall.Call) (apicall.Answer, error) {
+		a, err := h.ListServiceHomes(ctx, ListServiceHomesCall{c})
+		return a.isListServiceHomesAnswer, err
 	}, options...)))
 }
 

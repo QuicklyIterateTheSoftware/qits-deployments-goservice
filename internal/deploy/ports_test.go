@@ -50,13 +50,13 @@ func TestAReleaseThatAddsAPortOpensIt(t *testing.T) {
 	h.wantPorts("dev-one", tunnelPort)
 
 	// Another port beside it leaves it alone, and another container port moves it.
-	h.ships("one", "1.0.2", "proj-1", "publishes: 27812:51820/udp, 27813:1/tcp\n", "")
+	h.ships("one", "1.0.2", "proj-1", "update_order: stop-first\npublishes: 27812:51820/udp, 27813:1/tcp\n", "")
 	h.wantPorts("dev-one", tunnelPort, "27813:1/tcp/host")
 	last := h.applied("dev-one")
 	if argv := last[len(last)-1]; slices.Contains(argv, "--publish-rm") || argAfter(argv, "--publish-add") != "published=27813,target=1,protocol=tcp,mode=host" {
 		t.Fatalf("%v", argv)
 	}
-	h.ships("one", "1.0.3", "proj-1", "publishes: 27812:51821/udp\n", "")
+	h.ships("one", "1.0.3", "proj-1", "update_order: stop-first\npublishes: 27812:51821/udp\n", "")
 	h.wantPorts("dev-one", "27812:51821/udp/host")
 	h.ships("one", "1.0.4", "proj-1", "publishes: 27812:51821/udp\npublish_mode: ingress\n", "")
 	h.wantPorts("dev-one", "27812:51821/udp/ingress")
@@ -65,9 +65,9 @@ func TestAReleaseThatAddsAPortOpensIt(t *testing.T) {
 // docker removes a published port by its container port, so it cannot take one of two that share it.
 func TestOneOfTwoPortsOfAContainerPortIsClosed(t *testing.T) {
 	h := newHarness(t)
-	h.ships("one", "1.0.0", "proj-1", "publishes: 27812:1/tcp, 27813:1/tcp\n", "")
+	h.ships("one", "1.0.0", "proj-1", "update_order: stop-first\npublishes: 27812:1/tcp, 27813:1/tcp\n", "")
 	h.wantPorts("dev-one", "27812:1/tcp/host", "27813:1/tcp/host")
-	h.ships("one", "1.0.1", "proj-1", "publishes: 27813:1/tcp\n", "")
+	h.ships("one", "1.0.1", "proj-1", "update_order: stop-first\npublishes: 27813:1/tcp\n", "")
 	h.wantPorts("dev-one", "27813:1/tcp/host")
 }
 

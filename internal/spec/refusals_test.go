@@ -148,6 +148,8 @@ func TestReplicasMemoryAndStopGraceRefusals(t *testing.T) {
 	}
 	cases = append(cases,
 		r("stop_grace_period:\n", "stop_grace_period cannot be empty"),
+		r("publishes: 8080:8080\nupdate_order: start-first\n", "cannot be combined with update_order: start-first", "state update_order: stop-first"),
+		r("publishes: 8080:8080\npublish_mode: host\n", "cannot be combined with update_order: start-first"),
 		r("replicas: 2\npublishes: 8080:8080\n", "replicas > 1 cannot be combined with publishes"),
 		r("publishes: 8080:8080\nreplicas: 3\n", "publishes"),
 		r("replicas: 2\npublish_mode: host\n", "publish_mode: host"),
@@ -464,7 +466,7 @@ func TestCheckTLSRefusesOwnForTheConfiguredCertificatesApplication(t *testing.T)
 }
 
 func TestAPublishThatDemandsAnIPIsRefusedRatherThanWidened(t *testing.T) {
-	if err := CheckPublishes(mustParse(t, "publishes: 8080:8080, 0.0.0.0:8081:8080\n").Publishes); err != nil {
+	if err := CheckPublishes(mustParse(t, "update_order: stop-first\npublishes: 8080:8080, 0.0.0.0:8081:8080\n").Publishes); err != nil {
 		t.Fatal(err)
 	}
 	err := CheckPublishes(mustParse(t, "publish_mode: ingress\npublishes: 443:8443, 127.0.0.1:9000:9000\n").Publishes)

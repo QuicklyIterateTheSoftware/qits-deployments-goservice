@@ -86,6 +86,7 @@ func ownPacts(t *testing.T) []contracts.ConsumerPact {
 		}),
 		serviceClientsPact(t),
 		projectsPact(t),
+		nodesControlPact(t),
 		githostPact(t),
 		releasePact(t),
 		artifactsPact(t),

@@ -1,0 +1,5315 @@
+{
+  "consumer": {
+    "name": "qits-deployments-goservice"
+  },
+  "interactions": [
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "nodes-control-goservice",
+            "operationId": "getService"
+          },
+          "qits-trigger": {
+            "app": "qits-deployments-goservice",
+            "event": "SoftwareRelease",
+            "kind": "event"
+          }
+        }
+      },
+      "description": "SoftwareRelease: getService a healthy service, asked by an admin",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "a healthy service, asked by an admin",
+          "params": {
+            "authorization": "Bearer contract-qits-admin",
+            "node": "laptop",
+            "service": "00000000-0000-4000-8000-000000000001",
+            "swarm": "laptop"
+          }
+        }
+      ],
+      "request": {
+        "generators": {
+          "header": {
+            "Authorization": {
+              "expression": "${authorization}",
+              "type": "ProviderState"
+            }
+          },
+          "path": {
+            "expression": "/nodes/api/services/${service}",
+            "type": "ProviderState"
+          }
+        },
+        "headers": {
+          "Authorization": [
+            "Bearer contract-qits-admin"
+          ]
+        },
+        "matchingRules": {
+          "header": {
+            "Authorization": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "path": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "type"
+              }
+            ]
+          }
+        },
+        "method": "GET",
+        "path": "/nodes/api/services/00000000-0000-4000-8000-000000000001"
+      },
+      "response": {
+        "body": {
+          "content": {
+            "generation": 1,
+            "id": "00000000-0000-4000-8000-000000000001",
+            "problem": null,
+            "state": "running",
+            "versionBefore": null
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "body": {
+            "$.generation": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "number"
+                }
+              ]
+            },
+            "$.id": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+                }
+              ]
+            },
+            "$.state": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "header": {
+            "Content-Type": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "application/json.*"
+                }
+              ]
+            }
+          }
+        },
+        "status": 200
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    },
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "nodes-control-goservice",
+            "operationId": "getService"
+          },
+          "qits-trigger": {
+            "app": "qits-deployments-goservice",
+            "event": "SoftwareRelease",
+            "kind": "event"
+          }
+        }
+      },
+      "description": "SoftwareRelease: getService no such service, asked by an admin",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "no such service, asked by an admin",
+          "params": {
+            "authorization": "Bearer contract-qits-admin",
+            "node": "nowhere",
+            "service": "00000000-0000-4000-8000-000000000001",
+            "swarm": "laptop"
+          }
+        }
+      ],
+      "request": {
+        "generators": {
+          "header": {
+            "Authorization": {
+              "expression": "${authorization}",
+              "type": "ProviderState"
+            }
+          },
+          "path": {
+            "expression": "/nodes/api/services/${service}",
+            "type": "ProviderState"
+          }
+        },
+        "headers": {
+          "Authorization": [
+            "Bearer contract-qits-admin"
+          ]
+        },
+        "matchingRules": {
+          "header": {
+            "Authorization": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "path": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "type"
+              }
+            ]
+          }
+        },
+        "method": "GET",
+        "path": "/nodes/api/services/00000000-0000-4000-8000-000000000001"
+      },
+      "response": {
+        "body": {
+          "content": {
+            "code": "unknown-service",
+            "message": "no such service: nobody requested it, or it was removed or handed back and is gone"
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "body": {
+            "$.code": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.message": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "header": {
+            "Content-Type": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "application/json.*"
+                }
+              ]
+            }
+          }
+        },
+        "status": 404
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    },
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "nodes-control-goservice",
+            "operationId": "listServiceResults"
+          },
+          "qits-trigger": {
+            "app": "qits-deployments-goservice",
+            "event": "SoftwareRelease",
+            "kind": "event"
+          }
+        }
+      },
+      "description": "SoftwareRelease: listServiceResults a healthy service, asked by an admin",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "a healthy service, asked by an admin",
+          "params": {
+            "authorization": "Bearer contract-qits-admin",
+            "node": "laptop",
+            "service": "00000000-0000-4000-8000-000000000001",
+            "swarm": "laptop"
+          }
+        }
+      ],
+      "request": {
+        "generators": {
+          "header": {
+            "Authorization": {
+              "expression": "${authorization}",
+              "type": "ProviderState"
+            }
+          },
+          "path": {
+            "expression": "/nodes/api/services/${service}/results",
+            "type": "ProviderState"
+          }
+        },
+        "headers": {
+          "Authorization": [
+            "Bearer contract-qits-admin"
+          ]
+        },
+        "matchingRules": {
+          "header": {
+            "Authorization": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "path": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "type"
+              }
+            ]
+          }
+        },
+        "method": "GET",
+        "path": "/nodes/api/services/00000000-0000-4000-8000-000000000001/results"
+      },
+      "response": {
+        "body": {
+          "content": [
+            {
+              "deployment": "deployment-1",
+              "failedTasks": [],
+              "generation": 1,
+              "healthySince": "2026-01-01T00:00:00Z",
+              "kept": false,
+              "operation": "deploy",
+              "outcome": "healthy",
+              "problem": null,
+              "reason": null,
+              "requestedAt": "2026-01-01T00:00:00Z"
+            }
+          ],
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "body": {
+            "$[0].deployment": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$[0].generation": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "number"
+                }
+              ]
+            },
+            "$[0].healthySince": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2}(\\.\\d{1,9})?)?(Z|[+-]\\d{2}:?\\d{2})$"
+                }
+              ]
+            },
+            "$[0].kept": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$[0].operation": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$[0].requestedAt": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2}(\\.\\d{1,9})?)?(Z|[+-]\\d{2}:?\\d{2})$"
+                }
+              ]
+            }
+          },
+          "header": {
+            "Content-Type": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "application/json.*"
+                }
+              ]
+            }
+          }
+        },
+        "status": 200
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    },
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "nodes-control-goservice",
+            "operationId": "listServiceResults"
+          },
+          "qits-trigger": {
+            "app": "qits-deployments-goservice",
+            "event": "SoftwareRelease",
+            "kind": "event"
+          }
+        }
+      },
+      "description": "SoftwareRelease: listServiceResults a service that is being updated, asked by an admin",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "a service that is being updated, asked by an admin",
+          "params": {
+            "authorization": "Bearer contract-qits-admin",
+            "node": "laptop",
+            "service": "00000000-0000-4000-8000-000000000001",
+            "swarm": "laptop"
+          }
+        }
+      ],
+      "request": {
+        "generators": {
+          "header": {
+            "Authorization": {
+              "expression": "${authorization}",
+              "type": "ProviderState"
+            }
+          },
+          "path": {
+            "expression": "/nodes/api/services/${service}/results",
+            "type": "ProviderState"
+          }
+        },
+        "headers": {
+          "Authorization": [
+            "Bearer contract-qits-admin"
+          ]
+        },
+        "matchingRules": {
+          "header": {
+            "Authorization": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "path": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "type"
+              }
+            ]
+          }
+        },
+        "method": "GET",
+        "path": "/nodes/api/services/00000000-0000-4000-8000-000000000001/results"
+      },
+      "response": {
+        "body": {
+          "content": [
+            {
+              "deployment": "deployment-2",
+              "failedTasks": [],
+              "generation": 2,
+              "healthySince": null,
+              "kept": false,
+              "operation": "deploy",
+              "outcome": "pending",
+              "problem": null,
+              "reason": null,
+              "requestedAt": "2026-01-01T00:00:00Z"
+            },
+            {
+              "deployment": "deployment-1",
+              "failedTasks": [],
+              "generation": 1,
+              "healthySince": "2026-01-01T00:00:00Z",
+              "kept": false,
+              "operation": "deploy",
+              "outcome": "healthy",
+              "problem": null,
+              "reason": null,
+              "requestedAt": "2026-01-01T00:00:00Z"
+            }
+          ],
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "body": {
+            "$[0].deployment": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$[0].generation": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "number"
+                }
+              ]
+            },
+            "$[0].kept": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$[0].operation": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$[0].requestedAt": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2}(\\.\\d{1,9})?)?(Z|[+-]\\d{2}:?\\d{2})$"
+                }
+              ]
+            },
+            "$[1].deployment": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$[1].generation": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "number"
+                }
+              ]
+            },
+            "$[1].healthySince": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2}(\\.\\d{1,9})?)?(Z|[+-]\\d{2}:?\\d{2})$"
+                }
+              ]
+            },
+            "$[1].kept": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$[1].operation": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$[1].requestedAt": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2}(\\.\\d{1,9})?)?(Z|[+-]\\d{2}:?\\d{2})$"
+                }
+              ]
+            }
+          },
+          "header": {
+            "Content-Type": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "application/json.*"
+                }
+              ]
+            }
+          }
+        },
+        "status": 200
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    },
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "nodes-control-goservice",
+            "operationId": "listServiceResults"
+          },
+          "qits-trigger": {
+            "app": "qits-deployments-goservice",
+            "event": "SoftwareRelease",
+            "kind": "event"
+          }
+        }
+      },
+      "description": "SoftwareRelease: listServiceResults a service that is healthy and still watched, asked by an admin",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "a service that is healthy and still watched, asked by an admin",
+          "params": {
+            "authorization": "Bearer contract-qits-admin",
+            "node": "laptop",
+            "service": "00000000-0000-4000-8000-000000000001",
+            "swarm": "laptop"
+          }
+        }
+      ],
+      "request": {
+        "generators": {
+          "header": {
+            "Authorization": {
+              "expression": "${authorization}",
+              "type": "ProviderState"
+            }
+          },
+          "path": {
+            "expression": "/nodes/api/services/${service}/results",
+            "type": "ProviderState"
+          }
+        },
+        "headers": {
+          "Authorization": [
+            "Bearer contract-qits-admin"
+          ]
+        },
+        "matchingRules": {
+          "header": {
+            "Authorization": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "path": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "type"
+              }
+            ]
+          }
+        },
+        "method": "GET",
+        "path": "/nodes/api/services/00000000-0000-4000-8000-000000000001/results"
+      },
+      "response": {
+        "body": {
+          "content": [
+            {
+              "deployment": "deployment-2",
+              "failedTasks": [],
+              "generation": 2,
+              "healthySince": "2026-01-01T00:00:00Z",
+              "kept": false,
+              "operation": "deploy",
+              "outcome": "pending",
+              "problem": null,
+              "reason": null,
+              "requestedAt": "2026-01-01T00:00:00Z"
+            },
+            {
+              "deployment": "deployment-1",
+              "failedTasks": [],
+              "generation": 1,
+              "healthySince": "2026-01-01T00:00:00Z",
+              "kept": false,
+              "operation": "deploy",
+              "outcome": "healthy",
+              "problem": null,
+              "reason": null,
+              "requestedAt": "2026-01-01T00:00:00Z"
+            }
+          ],
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "body": {
+            "$[0].deployment": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$[0].generation": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "number"
+                }
+              ]
+            },
+            "$[0].healthySince": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2}(\\.\\d{1,9})?)?(Z|[+-]\\d{2}:?\\d{2})$"
+                }
+              ]
+            },
+            "$[0].kept": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$[0].operation": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$[0].requestedAt": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2}(\\.\\d{1,9})?)?(Z|[+-]\\d{2}:?\\d{2})$"
+                }
+              ]
+            },
+            "$[1].deployment": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$[1].generation": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "number"
+                }
+              ]
+            },
+            "$[1].healthySince": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2}(\\.\\d{1,9})?)?(Z|[+-]\\d{2}:?\\d{2})$"
+                }
+              ]
+            },
+            "$[1].kept": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$[1].operation": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$[1].requestedAt": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2}(\\.\\d{1,9})?)?(Z|[+-]\\d{2}:?\\d{2})$"
+                }
+              ]
+            }
+          },
+          "header": {
+            "Content-Type": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "application/json.*"
+                }
+              ]
+            }
+          }
+        },
+        "status": 200
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    },
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "nodes-control-goservice",
+            "operationId": "listServiceResults"
+          },
+          "qits-trigger": {
+            "app": "qits-deployments-goservice",
+            "event": "SoftwareRelease",
+            "kind": "event"
+          }
+        }
+      },
+      "description": "SoftwareRelease: listServiceResults a service that was rolled back, asked by an admin",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "a service that was rolled back, asked by an admin",
+          "params": {
+            "authorization": "Bearer contract-qits-admin",
+            "node": "laptop",
+            "service": "00000000-0000-4000-8000-000000000001",
+            "swarm": "laptop"
+          }
+        }
+      ],
+      "request": {
+        "generators": {
+          "header": {
+            "Authorization": {
+              "expression": "${authorization}",
+              "type": "ProviderState"
+            }
+          },
+          "path": {
+            "expression": "/nodes/api/services/${service}/results",
+            "type": "ProviderState"
+          }
+        },
+        "headers": {
+          "Authorization": [
+            "Bearer contract-qits-admin"
+          ]
+        },
+        "matchingRules": {
+          "header": {
+            "Authorization": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "path": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "type"
+              }
+            ]
+          }
+        },
+        "method": "GET",
+        "path": "/nodes/api/services/00000000-0000-4000-8000-000000000001/results",
+        "query": {
+          "deployment": [
+            "deployment-2"
+          ]
+        }
+      },
+      "response": {
+        "body": {
+          "content": [
+            {
+              "deployment": "deployment-2",
+              "failedTasks": [
+                {
+                  "error": "task: non-zero exit (1): dockerexec: unhealthy container",
+                  "exitCode": 1,
+                  "id": "t2k9m3c7r5b8n4d6f0ghw2x5y",
+                  "log": "reading the configuration\nno database at db:5432, giving up\n",
+                  "node": {
+                    "hostname": "laptop.example.org",
+                    "id": "l4p7t0p1k9m3c7r5b8n4d6f0g",
+                    "target": "laptop"
+                  },
+                  "state": "failed"
+                }
+              ],
+              "generation": 2,
+              "healthySince": null,
+              "kept": false,
+              "operation": "deploy",
+              "outcome": "rolled-back",
+              "problem": "a new task did not get healthy: task: non-zero exit (1): dockerexec: unhealthy container",
+              "reason": "unhealthy",
+              "requestedAt": "2026-01-01T00:00:00Z"
+            }
+          ],
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "body": {
+            "$[0].deployment": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$[0].failedTasks": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type",
+                  "max": 1,
+                  "min": 1
+                }
+              ]
+            },
+            "$[0].failedTasks[*].error": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$[0].failedTasks[*].exitCode": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "number"
+                }
+              ]
+            },
+            "$[0].failedTasks[*].id": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$[0].failedTasks[*].log": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$[0].failedTasks[*].node.hostname": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$[0].failedTasks[*].node.id": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$[0].failedTasks[*].node.target": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$[0].failedTasks[*].state": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$[0].generation": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "number"
+                }
+              ]
+            },
+            "$[0].kept": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$[0].operation": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$[0].problem": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$[0].reason": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$[0].requestedAt": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2}(\\.\\d{1,9})?)?(Z|[+-]\\d{2}:?\\d{2})$"
+                }
+              ]
+            }
+          },
+          "header": {
+            "Content-Type": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "application/json.*"
+                }
+              ]
+            }
+          }
+        },
+        "status": 200
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    },
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "nodes-control-goservice",
+            "operationId": "listServiceResults"
+          },
+          "qits-trigger": {
+            "app": "qits-deployments-goservice",
+            "event": "SoftwareRelease",
+            "kind": "event"
+          }
+        }
+      },
+      "description": "SoftwareRelease: listServiceResults a service whose image is missing, asked by an admin",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "a service whose image is missing, asked by an admin",
+          "params": {
+            "authorization": "Bearer contract-qits-admin",
+            "node": "laptop",
+            "service": "00000000-0000-4000-8000-000000000001",
+            "swarm": "laptop"
+          }
+        }
+      ],
+      "request": {
+        "generators": {
+          "header": {
+            "Authorization": {
+              "expression": "${authorization}",
+              "type": "ProviderState"
+            }
+          },
+          "path": {
+            "expression": "/nodes/api/services/${service}/results",
+            "type": "ProviderState"
+          }
+        },
+        "headers": {
+          "Authorization": [
+            "Bearer contract-qits-admin"
+          ]
+        },
+        "matchingRules": {
+          "header": {
+            "Authorization": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "path": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "type"
+              }
+            ]
+          }
+        },
+        "method": "GET",
+        "path": "/nodes/api/services/00000000-0000-4000-8000-000000000001/results",
+        "query": {
+          "deployment": [
+            "deployment-1"
+          ]
+        }
+      },
+      "response": {
+        "body": {
+          "content": [
+            {
+              "deployment": "deployment-1",
+              "failedTasks": [],
+              "generation": 1,
+              "healthySince": null,
+              "kept": false,
+              "operation": "deploy",
+              "outcome": "failed",
+              "problem": "the registry has no image registry.example.org/example:1: manifest unknown",
+              "reason": "image-missing",
+              "requestedAt": "2026-01-01T00:00:00Z"
+            }
+          ],
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "body": {
+            "$[0].deployment": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$[0].generation": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "number"
+                }
+              ]
+            },
+            "$[0].kept": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$[0].operation": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$[0].problem": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$[0].reason": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$[0].requestedAt": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2}(\\.\\d{1,9})?)?(Z|[+-]\\d{2}:?\\d{2})$"
+                }
+              ]
+            }
+          },
+          "header": {
+            "Content-Type": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "application/json.*"
+                }
+              ]
+            }
+          }
+        },
+        "status": 200
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    },
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "nodes-control-goservice",
+            "operationId": "listServiceResults"
+          },
+          "qits-trigger": {
+            "app": "qits-deployments-goservice",
+            "event": "SoftwareRelease",
+            "kind": "event"
+          }
+        }
+      },
+      "description": "SoftwareRelease: listServiceResults a service whose tasks were kept, asked by an admin",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "a service whose tasks were kept, asked by an admin",
+          "params": {
+            "authorization": "Bearer contract-qits-admin",
+            "node": "laptop",
+            "service": "00000000-0000-4000-8000-000000000001",
+            "swarm": "laptop"
+          }
+        }
+      ],
+      "request": {
+        "generators": {
+          "header": {
+            "Authorization": {
+              "expression": "${authorization}",
+              "type": "ProviderState"
+            }
+          },
+          "path": {
+            "expression": "/nodes/api/services/${service}/results",
+            "type": "ProviderState"
+          }
+        },
+        "headers": {
+          "Authorization": [
+            "Bearer contract-qits-admin"
+          ]
+        },
+        "matchingRules": {
+          "header": {
+            "Authorization": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "path": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "type"
+              }
+            ]
+          }
+        },
+        "method": "GET",
+        "path": "/nodes/api/services/00000000-0000-4000-8000-000000000001/results",
+        "query": {
+          "deployment": [
+            "deployment-2"
+          ]
+        }
+      },
+      "response": {
+        "body": {
+          "content": [
+            {
+              "deployment": "deployment-2",
+              "failedTasks": [],
+              "generation": 2,
+              "healthySince": "2026-01-01T00:00:00Z",
+              "kept": true,
+              "operation": "deploy",
+              "outcome": "healthy",
+              "problem": null,
+              "reason": null,
+              "requestedAt": "2026-01-01T00:00:00Z"
+            }
+          ],
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "body": {
+            "$[0].deployment": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$[0].generation": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "number"
+                }
+              ]
+            },
+            "$[0].healthySince": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2}(\\.\\d{1,9})?)?(Z|[+-]\\d{2}:?\\d{2})$"
+                }
+              ]
+            },
+            "$[0].kept": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$[0].operation": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$[0].requestedAt": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2}(\\.\\d{1,9})?)?(Z|[+-]\\d{2}:?\\d{2})$"
+                }
+              ]
+            }
+          },
+          "header": {
+            "Content-Type": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "application/json.*"
+                }
+              ]
+            }
+          }
+        },
+        "status": 200
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    },
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "nodes-control-goservice",
+            "operationId": "putService"
+          },
+          "qits-trigger": {
+            "app": "qits-deployments-goservice",
+            "event": "SoftwareRelease",
+            "kind": "event"
+          }
+        }
+      },
+      "description": "SoftwareRelease: putService a healthy service in a swarm that is away, asked by an admin",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "a healthy service in a swarm that is away, asked by an admin",
+          "params": {
+            "authorization": "Bearer contract-qits-admin",
+            "node": "laptop",
+            "service": "00000000-0000-4000-8000-000000000001",
+            "swarm": "laptop"
+          }
+        }
+      ],
+      "request": {
+        "body": {
+          "content": {
+            "binds": [
+              {
+                "path": "/etc/ssl/certs",
+                "readOnly": true,
+                "source": "/etc/ssl/certs"
+              }
+            ],
+            "capabilities": [
+              "NET_ADMIN"
+            ],
+            "consumer": "qits-deployments",
+            "containerLabels": {
+              "qits.platform.deployments.deployment": "deployment-2"
+            },
+            "deployment": "deployment-2",
+            "dns": {
+              "resolver": {
+                "network": "example-net",
+                "service": "dev-dns"
+              }
+            },
+            "environment": {
+              "OTEL_RESOURCE_ATTRIBUTES": "service.version=2",
+              "OTEL_SERVICE_NAME": "example"
+            },
+            "health": {
+              "command": "curl -fsS http://localhost:8080/ready || exit 1",
+              "intervalSeconds": 3,
+              "retries": 3,
+              "startPeriodSeconds": 60
+            },
+            "image": "registry.example.org/example:2",
+            "init": true,
+            "labels": {
+              "qits.platform.deployments.application": "dev:example"
+            },
+            "memoryMb": 256,
+            "name": "dev-example",
+            "networks": [
+              {
+                "aliases": [
+                  "example"
+                ],
+                "name": "example-net"
+              }
+            ],
+            "ports": [
+              {
+                "mode": "host",
+                "protocol": "tcp",
+                "published": 18080,
+                "target": 8080
+              }
+            ],
+            "registryLogin": {
+              "password": "not-a-real-password",
+              "username": "puller"
+            },
+            "replicas": 1,
+            "secretFiles": [
+              {
+                "content": "not-a-real-key",
+                "labels": {
+                  "app": "example"
+                },
+                "mode": 292,
+                "path": "tls.key",
+                "secret": "example-tls-1-key"
+              }
+            ],
+            "secrets": {
+              "TOKEN": "not-a-real-token"
+            },
+            "stopGraceSeconds": 10,
+            "swarm": "laptop",
+            "sysctls": {
+              "net.core.somaxconn": "1024"
+            },
+            "timeoutSeconds": 180,
+            "update": {
+              "monitorSeconds": 30,
+              "order": "stop-first"
+            },
+            "volatile": {
+              "containerLabels": [
+                "qits.platform.deployments.deployment"
+              ],
+              "environment": [
+                "OTEL_RESOURCE_ATTRIBUTES"
+              ]
+            },
+            "volumes": [
+              {
+                "name": "example-data",
+                "path": "/data"
+              }
+            ]
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "generators": {
+          "header": {
+            "Authorization": {
+              "expression": "${authorization}",
+              "type": "ProviderState"
+            }
+          },
+          "path": {
+            "expression": "/nodes/api/services/${service}",
+            "type": "ProviderState"
+          }
+        },
+        "headers": {
+          "Authorization": [
+            "Bearer contract-qits-admin"
+          ],
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "header": {
+            "Authorization": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "path": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "type"
+              }
+            ]
+          }
+        },
+        "method": "PUT",
+        "path": "/nodes/api/services/00000000-0000-4000-8000-000000000001"
+      },
+      "response": {
+        "body": {
+          "content": {
+            "generation": 2,
+            "id": "00000000-0000-4000-8000-000000000001",
+            "problem": null,
+            "state": "swarm-away",
+            "versionBefore": {
+              "deployment": "deployment-1",
+              "generation": 1,
+              "image": "registry.example.org/example:1"
+            }
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "body": {
+            "$.generation": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "number"
+                }
+              ]
+            },
+            "$.id": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+                }
+              ]
+            },
+            "$.state": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.versionBefore.deployment": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.versionBefore.generation": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "number"
+                }
+              ]
+            },
+            "$.versionBefore.image": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "header": {
+            "Content-Type": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "application/json.*"
+                }
+              ]
+            }
+          }
+        },
+        "status": 200
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    },
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "nodes-control-goservice",
+            "operationId": "putService"
+          },
+          "qits-trigger": {
+            "app": "qits-deployments-goservice",
+            "event": "SoftwareRelease",
+            "kind": "event"
+          }
+        }
+      },
+      "description": "SoftwareRelease: putService a healthy service, asked by an admin",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "a healthy service, asked by an admin",
+          "params": {
+            "authorization": "Bearer contract-qits-admin",
+            "node": "laptop",
+            "service": "00000000-0000-4000-8000-000000000001",
+            "swarm": "laptop"
+          }
+        }
+      ],
+      "request": {
+        "body": {
+          "content": {
+            "binds": [
+              {
+                "path": "/etc/ssl/certs",
+                "readOnly": true,
+                "source": "/etc/ssl/certs"
+              }
+            ],
+            "capabilities": [
+              "NET_ADMIN"
+            ],
+            "consumer": "qits-deployments",
+            "containerLabels": {
+              "qits.platform.deployments.deployment": "deployment-2"
+            },
+            "deployment": "deployment-2",
+            "dns": {
+              "resolver": {
+                "network": "example-net",
+                "service": "dev-dns"
+              }
+            },
+            "environment": {
+              "OTEL_RESOURCE_ATTRIBUTES": "service.version=2",
+              "OTEL_SERVICE_NAME": "example"
+            },
+            "health": {
+              "command": "curl -fsS http://localhost:8080/ready || exit 1",
+              "intervalSeconds": 3,
+              "retries": 3,
+              "startPeriodSeconds": 60
+            },
+            "image": "registry.example.org/example:2",
+            "init": true,
+            "labels": {
+              "qits.platform.deployments.application": "dev:example"
+            },
+            "memoryMb": 256,
+            "name": "dev-example",
+            "networks": [
+              {
+                "aliases": [
+                  "example"
+                ],
+                "name": "example-net"
+              }
+            ],
+            "ports": [
+              {
+                "mode": "host",
+                "protocol": "tcp",
+                "published": 18080,
+                "target": 8080
+              }
+            ],
+            "registryLogin": {
+              "password": "not-a-real-password",
+              "username": "puller"
+            },
+            "replicas": 1,
+            "secretFiles": [
+              {
+                "content": "not-a-real-key",
+                "labels": {
+                  "app": "example"
+                },
+                "mode": 292,
+                "path": "tls.key",
+                "secret": "example-tls-1-key"
+              }
+            ],
+            "secrets": {
+              "TOKEN": "not-a-real-token"
+            },
+            "stopGraceSeconds": 10,
+            "swarm": "laptop",
+            "sysctls": {
+              "net.core.somaxconn": "1024"
+            },
+            "timeoutSeconds": 180,
+            "update": {
+              "monitorSeconds": 30,
+              "order": "stop-first"
+            },
+            "volatile": {
+              "containerLabels": [
+                "qits.platform.deployments.deployment"
+              ],
+              "environment": [
+                "OTEL_RESOURCE_ATTRIBUTES"
+              ]
+            },
+            "volumes": [
+              {
+                "name": "example-data",
+                "path": "/data"
+              }
+            ]
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "generators": {
+          "header": {
+            "Authorization": {
+              "expression": "${authorization}",
+              "type": "ProviderState"
+            }
+          },
+          "path": {
+            "expression": "/nodes/api/services/${service}",
+            "type": "ProviderState"
+          }
+        },
+        "headers": {
+          "Authorization": [
+            "Bearer contract-qits-admin"
+          ],
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "header": {
+            "Authorization": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "path": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "type"
+              }
+            ]
+          }
+        },
+        "method": "PUT",
+        "path": "/nodes/api/services/00000000-0000-4000-8000-000000000001"
+      },
+      "response": {
+        "body": {
+          "content": {
+            "generation": 2,
+            "id": "00000000-0000-4000-8000-000000000001",
+            "problem": null,
+            "state": "waiting",
+            "versionBefore": {
+              "deployment": "deployment-1",
+              "generation": 1,
+              "image": "registry.example.org/example:1"
+            }
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "body": {
+            "$.generation": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "number"
+                }
+              ]
+            },
+            "$.id": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+                }
+              ]
+            },
+            "$.state": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.versionBefore.deployment": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.versionBefore.generation": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "number"
+                }
+              ]
+            },
+            "$.versionBefore.image": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "header": {
+            "Content-Type": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "application/json.*"
+                }
+              ]
+            }
+          }
+        },
+        "status": 200
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    },
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "nodes-control-goservice",
+            "operationId": "putService"
+          },
+          "qits-trigger": {
+            "app": "qits-deployments-goservice",
+            "event": "SoftwareRelease",
+            "kind": "event"
+          }
+        }
+      },
+      "description": "SoftwareRelease: putService a service that is being updated, asked by an admin",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "a service that is being updated, asked by an admin",
+          "params": {
+            "authorization": "Bearer contract-qits-admin",
+            "node": "laptop",
+            "service": "00000000-0000-4000-8000-000000000001",
+            "swarm": "laptop"
+          }
+        }
+      ],
+      "request": {
+        "body": {
+          "content": {
+            "binds": [
+              {
+                "path": "/etc/ssl/certs",
+                "readOnly": true,
+                "source": "/etc/ssl/certs"
+              }
+            ],
+            "capabilities": [
+              "NET_ADMIN"
+            ],
+            "consumer": "qits-deployments",
+            "containerLabels": {
+              "qits.platform.deployments.deployment": "deployment-2"
+            },
+            "deployment": "deployment-2",
+            "dns": {
+              "resolver": {
+                "network": "example-net",
+                "service": "dev-dns"
+              }
+            },
+            "environment": {
+              "OTEL_RESOURCE_ATTRIBUTES": "service.version=2",
+              "OTEL_SERVICE_NAME": "example"
+            },
+            "health": {
+              "command": "curl -fsS http://localhost:8080/ready || exit 1",
+              "intervalSeconds": 3,
+              "retries": 3,
+              "startPeriodSeconds": 60
+            },
+            "image": "registry.example.org/example:2",
+            "init": true,
+            "labels": {
+              "qits.platform.deployments.application": "dev:example"
+            },
+            "memoryMb": 256,
+            "name": "dev-example",
+            "networks": [
+              {
+                "aliases": [
+                  "example"
+                ],
+                "name": "example-net"
+              }
+            ],
+            "ports": [
+              {
+                "mode": "host",
+                "protocol": "tcp",
+                "published": 18080,
+                "target": 8080
+              }
+            ],
+            "registryLogin": {
+              "password": "not-a-real-password",
+              "username": "puller"
+            },
+            "replicas": 1,
+            "secretFiles": [
+              {
+                "content": "not-a-real-key",
+                "labels": {
+                  "app": "example"
+                },
+                "mode": 292,
+                "path": "tls.key",
+                "secret": "example-tls-1-key"
+              }
+            ],
+            "secrets": {
+              "TOKEN": "not-a-real-token"
+            },
+            "stopGraceSeconds": 10,
+            "swarm": "laptop",
+            "sysctls": {
+              "net.core.somaxconn": "1024"
+            },
+            "timeoutSeconds": 180,
+            "update": {
+              "monitorSeconds": 30,
+              "order": "stop-first"
+            },
+            "volatile": {
+              "containerLabels": [
+                "qits.platform.deployments.deployment"
+              ],
+              "environment": [
+                "OTEL_RESOURCE_ATTRIBUTES"
+              ]
+            },
+            "volumes": [
+              {
+                "name": "example-data",
+                "path": "/data"
+              }
+            ]
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "generators": {
+          "header": {
+            "Authorization": {
+              "expression": "${authorization}",
+              "type": "ProviderState"
+            }
+          },
+          "path": {
+            "expression": "/nodes/api/services/${service}",
+            "type": "ProviderState"
+          }
+        },
+        "headers": {
+          "Authorization": [
+            "Bearer contract-qits-admin"
+          ],
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "header": {
+            "Authorization": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "path": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "type"
+              }
+            ]
+          }
+        },
+        "method": "PUT",
+        "path": "/nodes/api/services/00000000-0000-4000-8000-000000000001"
+      },
+      "response": {
+        "body": {
+          "content": {
+            "code": "update-running",
+            "message": "the generation before has no result yet, and this cannot overtake it: ask again when it has"
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "body": {
+            "$.message": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "header": {
+            "Content-Type": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "application/json.*"
+                }
+              ]
+            }
+          }
+        },
+        "status": 409
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    },
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "nodes-control-goservice",
+            "operationId": "putService"
+          },
+          "qits-trigger": {
+            "app": "qits-deployments-goservice",
+            "event": "SoftwareRelease",
+            "kind": "event"
+          }
+        }
+      },
+      "description": "SoftwareRelease: putService a service that nobody requested, asked by an admin",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "a service that nobody requested, asked by an admin",
+          "params": {
+            "authorization": "Bearer contract-qits-admin",
+            "node": "laptop",
+            "orphan": "00000000-0000-4000-8000-000000000001",
+            "service": "00000000-0000-4000-8000-000000000001",
+            "swarm": "laptop"
+          }
+        }
+      ],
+      "request": {
+        "body": {
+          "content": {
+            "binds": [
+              {
+                "path": "/etc/ssl/certs",
+                "readOnly": true,
+                "source": "/etc/ssl/certs"
+              }
+            ],
+            "capabilities": [
+              "NET_ADMIN"
+            ],
+            "consumer": "qits-deployments",
+            "containerLabels": {
+              "qits.platform.deployments.deployment": "deployment-2"
+            },
+            "deployment": "deployment-2",
+            "dns": {
+              "resolver": {
+                "network": "example-net",
+                "service": "dev-dns"
+              }
+            },
+            "environment": {
+              "OTEL_RESOURCE_ATTRIBUTES": "service.version=2",
+              "OTEL_SERVICE_NAME": "example"
+            },
+            "health": {
+              "command": "curl -fsS http://localhost:8080/ready || exit 1",
+              "intervalSeconds": 3,
+              "retries": 3,
+              "startPeriodSeconds": 60
+            },
+            "image": "registry.example.org/example:2",
+            "init": true,
+            "labels": {
+              "qits.platform.deployments.application": "dev:example"
+            },
+            "memoryMb": 256,
+            "name": "dev-example",
+            "networks": [
+              {
+                "aliases": [
+                  "example"
+                ],
+                "name": "example-net"
+              }
+            ],
+            "ports": [
+              {
+                "mode": "host",
+                "protocol": "tcp",
+                "published": 18080,
+                "target": 8080
+              }
+            ],
+            "registryLogin": {
+              "password": "not-a-real-password",
+              "username": "puller"
+            },
+            "replicas": 1,
+            "secretFiles": [
+              {
+                "content": "not-a-real-key",
+                "labels": {
+                  "app": "example"
+                },
+                "mode": 292,
+                "path": "tls.key",
+                "secret": "example-tls-1-key"
+              }
+            ],
+            "secrets": {
+              "TOKEN": "not-a-real-token"
+            },
+            "stopGraceSeconds": 10,
+            "swarm": "laptop",
+            "sysctls": {
+              "net.core.somaxconn": "1024"
+            },
+            "timeoutSeconds": 180,
+            "update": {
+              "monitorSeconds": 30,
+              "order": "stop-first"
+            },
+            "volatile": {
+              "containerLabels": [
+                "qits.platform.deployments.deployment"
+              ],
+              "environment": [
+                "OTEL_RESOURCE_ATTRIBUTES"
+              ]
+            },
+            "volumes": [
+              {
+                "name": "example-data",
+                "path": "/data"
+              }
+            ]
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "generators": {
+          "header": {
+            "Authorization": {
+              "expression": "${authorization}",
+              "type": "ProviderState"
+            }
+          },
+          "path": {
+            "expression": "/nodes/api/services/${service}",
+            "type": "ProviderState"
+          }
+        },
+        "headers": {
+          "Authorization": [
+            "Bearer contract-qits-admin"
+          ],
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "header": {
+            "Authorization": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "path": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "type"
+              }
+            ]
+          }
+        },
+        "method": "PUT",
+        "path": "/nodes/api/services/00000000-0000-4000-8000-000000000001"
+      },
+      "response": {
+        "body": {
+          "content": {
+            "generation": 4,
+            "id": "00000000-0000-4000-8000-000000000001",
+            "problem": null,
+            "state": "waiting",
+            "versionBefore": null
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "body": {
+            "$.generation": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "number"
+                }
+              ]
+            },
+            "$.id": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+                }
+              ]
+            },
+            "$.state": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "header": {
+            "Content-Type": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "application/json.*"
+                }
+              ]
+            }
+          }
+        },
+        "status": 201
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    },
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "nodes-control-goservice",
+            "operationId": "rollBackService"
+          },
+          "qits-trigger": {
+            "app": "qits-deployments-goservice",
+            "event": "SoftwareRelease",
+            "kind": "event"
+          }
+        }
+      },
+      "description": "SoftwareRelease: rollBackService a healthy service, asked by an admin",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "a healthy service, asked by an admin",
+          "params": {
+            "authorization": "Bearer contract-qits-admin",
+            "node": "laptop",
+            "service": "00000000-0000-4000-8000-000000000001",
+            "swarm": "laptop"
+          }
+        }
+      ],
+      "request": {
+        "body": {
+          "content": {
+            "deployment": "rollback-1"
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "generators": {
+          "header": {
+            "Authorization": {
+              "expression": "${authorization}",
+              "type": "ProviderState"
+            }
+          },
+          "path": {
+            "expression": "/nodes/api/services/${service}/rollback",
+            "type": "ProviderState"
+          }
+        },
+        "headers": {
+          "Authorization": [
+            "Bearer contract-qits-admin"
+          ],
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "header": {
+            "Authorization": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "path": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "type"
+              }
+            ]
+          }
+        },
+        "method": "POST",
+        "path": "/nodes/api/services/00000000-0000-4000-8000-000000000001/rollback"
+      },
+      "response": {
+        "body": {
+          "content": {
+            "code": "no-version-before",
+            "message": "no definition of this service was healthy before the present one, or it was put back already"
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "body": {
+            "$.message": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "header": {
+            "Content-Type": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "application/json.*"
+                }
+              ]
+            }
+          }
+        },
+        "status": 409
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    },
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "nodes-control-goservice",
+            "operationId": "rollBackService"
+          },
+          "qits-trigger": {
+            "app": "qits-deployments-goservice",
+            "event": "SoftwareRelease",
+            "kind": "event"
+          }
+        }
+      },
+      "description": "SoftwareRelease: rollBackService a service that was updated, asked by an admin",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "a service that was updated, asked by an admin",
+          "params": {
+            "authorization": "Bearer contract-qits-admin",
+            "node": "laptop",
+            "service": "00000000-0000-4000-8000-000000000001",
+            "swarm": "laptop"
+          }
+        }
+      ],
+      "request": {
+        "body": {
+          "content": {
+            "deployment": "rollback-1"
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "generators": {
+          "header": {
+            "Authorization": {
+              "expression": "${authorization}",
+              "type": "ProviderState"
+            }
+          },
+          "path": {
+            "expression": "/nodes/api/services/${service}/rollback",
+            "type": "ProviderState"
+          }
+        },
+        "headers": {
+          "Authorization": [
+            "Bearer contract-qits-admin"
+          ],
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "header": {
+            "Authorization": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "path": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "type"
+              }
+            ]
+          }
+        },
+        "method": "POST",
+        "path": "/nodes/api/services/00000000-0000-4000-8000-000000000001/rollback"
+      },
+      "response": {
+        "body": {
+          "content": {
+            "generation": 3,
+            "id": "00000000-0000-4000-8000-000000000001",
+            "problem": null,
+            "state": "waiting",
+            "versionBefore": {
+              "deployment": "deployment-1",
+              "generation": 1,
+              "image": "registry.example.org/example:1"
+            }
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "body": {
+            "$.generation": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "number"
+                }
+              ]
+            },
+            "$.id": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+                }
+              ]
+            },
+            "$.state": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.versionBefore.deployment": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.versionBefore.generation": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "number"
+                }
+              ]
+            },
+            "$.versionBefore.image": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "header": {
+            "Content-Type": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "application/json.*"
+                }
+              ]
+            }
+          }
+        },
+        "status": 200
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    },
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "nodes-control-goservice",
+            "operationId": "compareService"
+          },
+          "qits-trigger": {
+            "app": "qits-deployments-goservice",
+            "kind": "operation",
+            "operationId": "compareServiceHome"
+          }
+        }
+      },
+      "description": "compareServiceHome: compareService a swarm whose manager answers what a definition would change, asked by an admin",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "a swarm whose manager answers what a definition would change, asked by an admin",
+          "params": {
+            "authorization": "Bearer contract-qits-admin",
+            "node": "laptop",
+            "service": "00000000-0000-4000-8000-000000000001",
+            "swarm": "laptop"
+          }
+        }
+      ],
+      "request": {
+        "body": {
+          "content": {
+            "binds": [
+              {
+                "path": "/etc/ssl/certs",
+                "readOnly": true,
+                "source": "/etc/ssl/certs"
+              }
+            ],
+            "capabilities": [
+              "NET_ADMIN"
+            ],
+            "consumer": "qits-deployments",
+            "containerLabels": {
+              "qits.platform.deployments.deployment": "deployment-2"
+            },
+            "deployment": "deployment-2",
+            "dns": {
+              "resolver": {
+                "network": "example-net",
+                "service": "dev-dns"
+              }
+            },
+            "environment": {
+              "OTEL_RESOURCE_ATTRIBUTES": "service.version=2",
+              "OTEL_SERVICE_NAME": "example"
+            },
+            "health": {
+              "command": "curl -fsS http://localhost:8080/ready || exit 1",
+              "intervalSeconds": 3,
+              "retries": 3,
+              "startPeriodSeconds": 60
+            },
+            "image": "registry.example.org/example:2",
+            "init": true,
+            "labels": {
+              "qits.platform.deployments.application": "dev:example"
+            },
+            "memoryMb": 256,
+            "name": "dev-example",
+            "networks": [
+              {
+                "aliases": [
+                  "example"
+                ],
+                "name": "example-net"
+              }
+            ],
+            "ports": [
+              {
+                "mode": "host",
+                "protocol": "tcp",
+                "published": 18080,
+                "target": 8080
+              }
+            ],
+            "registryLogin": {
+              "password": "not-a-real-password",
+              "username": "puller"
+            },
+            "replicas": 1,
+            "secretFiles": [
+              {
+                "content": "not-a-real-key",
+                "labels": {
+                  "app": "example"
+                },
+                "mode": 292,
+                "path": "tls.key",
+                "secret": "example-tls-1-key"
+              }
+            ],
+            "secrets": {
+              "TOKEN": "not-a-real-token"
+            },
+            "stopGraceSeconds": 10,
+            "swarm": "laptop",
+            "sysctls": {
+              "net.core.somaxconn": "1024"
+            },
+            "timeoutSeconds": 180,
+            "update": {
+              "monitorSeconds": 30,
+              "order": "stop-first"
+            },
+            "volatile": {
+              "containerLabels": [
+                "qits.platform.deployments.deployment"
+              ],
+              "environment": [
+                "OTEL_RESOURCE_ATTRIBUTES"
+              ]
+            },
+            "volumes": [
+              {
+                "name": "example-data",
+                "path": "/data"
+              }
+            ]
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "generators": {
+          "header": {
+            "Authorization": {
+              "expression": "${authorization}",
+              "type": "ProviderState"
+            }
+          }
+        },
+        "headers": {
+          "Authorization": [
+            "Bearer contract-qits-admin"
+          ],
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "header": {
+            "Authorization": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          }
+        },
+        "method": "POST",
+        "path": "/nodes/api/services/comparison"
+      },
+      "response": {
+        "body": {
+          "content": {
+            "changes": [
+              {
+                "change": "changed",
+                "field": "environment",
+                "name": "VERSION",
+                "replacesTasks": false
+              },
+              {
+                "change": "changed",
+                "field": "image",
+                "name": null,
+                "replacesTasks": true
+              },
+              {
+                "change": "added",
+                "field": "health.timeoutSeconds",
+                "name": null,
+                "replacesTasks": true
+              },
+              {
+                "change": "removed",
+                "field": "secrets",
+                "name": "OLD_TOKEN",
+                "replacesTasks": true
+              }
+            ],
+            "found": true,
+            "problem": null,
+            "problems": [
+              "the secret example-tls-1-key is not there, and the request has no content for it"
+            ],
+            "replacesTasks": true
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "body": {
+            "$.changes[0].change": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.changes[0].field": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.changes[0].name": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.changes[0].replacesTasks": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.changes[1].change": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.changes[1].field": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.changes[1].replacesTasks": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.changes[2].change": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.changes[2].field": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.changes[2].replacesTasks": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.changes[3].change": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.changes[3].field": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.changes[3].name": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.changes[3].replacesTasks": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.found": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.problems": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type",
+                  "max": 1,
+                  "min": 1
+                }
+              ]
+            },
+            "$.problems[*]": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.replacesTasks": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "header": {
+            "Content-Type": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "application/json.*"
+                }
+              ]
+            }
+          }
+        },
+        "status": 200
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    },
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "nodes-control-goservice",
+            "operationId": "compareService"
+          },
+          "qits-trigger": {
+            "app": "qits-deployments-goservice",
+            "kind": "operation",
+            "operationId": "moveServiceHome"
+          }
+        }
+      },
+      "description": "moveServiceHome: compareService a swarm whose manager answers what a definition would change, asked by an admin",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "a swarm whose manager answers what a definition would change, asked by an admin",
+          "params": {
+            "authorization": "Bearer contract-qits-admin",
+            "node": "laptop",
+            "service": "00000000-0000-4000-8000-000000000001",
+            "swarm": "laptop"
+          }
+        }
+      ],
+      "request": {
+        "body": {
+          "content": {
+            "binds": [
+              {
+                "path": "/etc/ssl/certs",
+                "readOnly": true,
+                "source": "/etc/ssl/certs"
+              }
+            ],
+            "capabilities": [
+              "NET_ADMIN"
+            ],
+            "consumer": "qits-deployments",
+            "containerLabels": {
+              "qits.platform.deployments.deployment": "deployment-2"
+            },
+            "deployment": "deployment-2",
+            "dns": {
+              "resolver": {
+                "network": "example-net",
+                "service": "dev-dns"
+              }
+            },
+            "environment": {
+              "OTEL_RESOURCE_ATTRIBUTES": "service.version=2",
+              "OTEL_SERVICE_NAME": "example"
+            },
+            "health": {
+              "command": "curl -fsS http://localhost:8080/ready || exit 1",
+              "intervalSeconds": 3,
+              "retries": 3,
+              "startPeriodSeconds": 60
+            },
+            "image": "registry.example.org/example:2",
+            "init": true,
+            "labels": {
+              "qits.platform.deployments.application": "dev:example"
+            },
+            "memoryMb": 256,
+            "name": "dev-example",
+            "networks": [
+              {
+                "aliases": [
+                  "example"
+                ],
+                "name": "example-net"
+              }
+            ],
+            "ports": [
+              {
+                "mode": "host",
+                "protocol": "tcp",
+                "published": 18080,
+                "target": 8080
+              }
+            ],
+            "registryLogin": {
+              "password": "not-a-real-password",
+              "username": "puller"
+            },
+            "replicas": 1,
+            "secretFiles": [
+              {
+                "content": "not-a-real-key",
+                "labels": {
+                  "app": "example"
+                },
+                "mode": 292,
+                "path": "tls.key",
+                "secret": "example-tls-1-key"
+              }
+            ],
+            "secrets": {
+              "TOKEN": "not-a-real-token"
+            },
+            "stopGraceSeconds": 10,
+            "swarm": "laptop",
+            "sysctls": {
+              "net.core.somaxconn": "1024"
+            },
+            "timeoutSeconds": 180,
+            "update": {
+              "monitorSeconds": 30,
+              "order": "stop-first"
+            },
+            "volatile": {
+              "containerLabels": [
+                "qits.platform.deployments.deployment"
+              ],
+              "environment": [
+                "OTEL_RESOURCE_ATTRIBUTES"
+              ]
+            },
+            "volumes": [
+              {
+                "name": "example-data",
+                "path": "/data"
+              }
+            ]
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "generators": {
+          "header": {
+            "Authorization": {
+              "expression": "${authorization}",
+              "type": "ProviderState"
+            }
+          }
+        },
+        "headers": {
+          "Authorization": [
+            "Bearer contract-qits-admin"
+          ],
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "header": {
+            "Authorization": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          }
+        },
+        "method": "POST",
+        "path": "/nodes/api/services/comparison"
+      },
+      "response": {
+        "body": {
+          "content": {
+            "changes": [
+              {
+                "change": "changed",
+                "field": "environment",
+                "name": "VERSION",
+                "replacesTasks": false
+              },
+              {
+                "change": "changed",
+                "field": "image",
+                "name": null,
+                "replacesTasks": true
+              },
+              {
+                "change": "added",
+                "field": "health.timeoutSeconds",
+                "name": null,
+                "replacesTasks": true
+              },
+              {
+                "change": "removed",
+                "field": "secrets",
+                "name": "OLD_TOKEN",
+                "replacesTasks": true
+              }
+            ],
+            "found": true,
+            "problem": null,
+            "problems": [
+              "the secret example-tls-1-key is not there, and the request has no content for it"
+            ],
+            "replacesTasks": true
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "body": {
+            "$.changes[0].change": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.changes[0].field": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.changes[0].name": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.changes[0].replacesTasks": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.changes[1].change": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.changes[1].field": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.changes[1].replacesTasks": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.changes[2].change": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.changes[2].field": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.changes[2].replacesTasks": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.changes[3].change": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.changes[3].field": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.changes[3].name": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.changes[3].replacesTasks": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.found": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.problems": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type",
+                  "max": 1,
+                  "min": 1
+                }
+              ]
+            },
+            "$.problems[*]": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.replacesTasks": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "header": {
+            "Content-Type": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "application/json.*"
+                }
+              ]
+            }
+          }
+        },
+        "status": 200
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    },
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "nodes-control-goservice",
+            "operationId": "handBackService"
+          },
+          "qits-trigger": {
+            "app": "qits-deployments-goservice",
+            "kind": "operation",
+            "operationId": "moveServiceHome"
+          }
+        }
+      },
+      "description": "moveServiceHome: handBackService a service that was taken over, asked by an admin",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "a service that was taken over, asked by an admin",
+          "params": {
+            "authorization": "Bearer contract-qits-admin",
+            "node": "laptop",
+            "service": "00000000-0000-4000-8000-000000000001",
+            "swarm": "laptop"
+          }
+        }
+      ],
+      "request": {
+        "generators": {
+          "header": {
+            "Authorization": {
+              "expression": "${authorization}",
+              "type": "ProviderState"
+            }
+          },
+          "path": {
+            "expression": "/nodes/api/services/${service}/handback",
+            "type": "ProviderState"
+          }
+        },
+        "headers": {
+          "Authorization": [
+            "Bearer contract-qits-admin"
+          ]
+        },
+        "matchingRules": {
+          "header": {
+            "Authorization": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "path": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "type"
+              }
+            ]
+          }
+        },
+        "method": "POST",
+        "path": "/nodes/api/services/00000000-0000-4000-8000-000000000001/handback"
+      },
+      "response": {
+        "status": 202
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    },
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "nodes-control-goservice",
+            "operationId": "handBackService"
+          },
+          "qits-trigger": {
+            "app": "qits-deployments-goservice",
+            "kind": "operation",
+            "operationId": "moveServiceHome"
+          }
+        }
+      },
+      "description": "moveServiceHome: handBackService a service whose takeover failed, asked by an admin",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "a service whose takeover failed, asked by an admin",
+          "params": {
+            "authorization": "Bearer contract-qits-admin",
+            "node": "laptop",
+            "service": "00000000-0000-4000-8000-000000000001",
+            "swarm": "laptop"
+          }
+        }
+      ],
+      "request": {
+        "generators": {
+          "header": {
+            "Authorization": {
+              "expression": "${authorization}",
+              "type": "ProviderState"
+            }
+          },
+          "path": {
+            "expression": "/nodes/api/services/${service}/handback",
+            "type": "ProviderState"
+          }
+        },
+        "headers": {
+          "Authorization": [
+            "Bearer contract-qits-admin"
+          ]
+        },
+        "matchingRules": {
+          "header": {
+            "Authorization": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "path": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "type"
+              }
+            ]
+          }
+        },
+        "method": "POST",
+        "path": "/nodes/api/services/00000000-0000-4000-8000-000000000001/handback"
+      },
+      "response": {
+        "status": 202
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    },
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "nodes-control-goservice",
+            "operationId": "handBackService"
+          },
+          "qits-trigger": {
+            "app": "qits-deployments-goservice",
+            "kind": "operation",
+            "operationId": "moveServiceHome"
+          }
+        }
+      },
+      "description": "moveServiceHome: handBackService no such service, asked by an admin",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "no such service, asked by an admin",
+          "params": {
+            "authorization": "Bearer contract-qits-admin",
+            "node": "nowhere",
+            "service": "00000000-0000-4000-8000-000000000001",
+            "swarm": "laptop"
+          }
+        }
+      ],
+      "request": {
+        "generators": {
+          "header": {
+            "Authorization": {
+              "expression": "${authorization}",
+              "type": "ProviderState"
+            }
+          },
+          "path": {
+            "expression": "/nodes/api/services/${service}/handback",
+            "type": "ProviderState"
+          }
+        },
+        "headers": {
+          "Authorization": [
+            "Bearer contract-qits-admin"
+          ]
+        },
+        "matchingRules": {
+          "header": {
+            "Authorization": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "path": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "type"
+              }
+            ]
+          }
+        },
+        "method": "POST",
+        "path": "/nodes/api/services/00000000-0000-4000-8000-000000000001/handback"
+      },
+      "response": {
+        "body": {
+          "content": {
+            "code": "unknown-service",
+            "message": "no such service: nobody requested it, or it was removed or handed back and is gone"
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "body": {
+            "$.code": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.message": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "header": {
+            "Content-Type": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "application/json.*"
+                }
+              ]
+            }
+          }
+        },
+        "status": 404
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    },
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "nodes-control-goservice",
+            "operationId": "listServiceResults"
+          },
+          "qits-trigger": {
+            "app": "qits-deployments-goservice",
+            "kind": "operation",
+            "operationId": "moveServiceHome"
+          }
+        }
+      },
+      "description": "moveServiceHome: listServiceResults a service that was taken over, asked by an admin",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "a service that was taken over, asked by an admin",
+          "params": {
+            "authorization": "Bearer contract-qits-admin",
+            "node": "laptop",
+            "service": "00000000-0000-4000-8000-000000000001",
+            "swarm": "laptop"
+          }
+        }
+      ],
+      "request": {
+        "generators": {
+          "header": {
+            "Authorization": {
+              "expression": "${authorization}",
+              "type": "ProviderState"
+            }
+          },
+          "path": {
+            "expression": "/nodes/api/services/${service}/results",
+            "type": "ProviderState"
+          }
+        },
+        "headers": {
+          "Authorization": [
+            "Bearer contract-qits-admin"
+          ]
+        },
+        "matchingRules": {
+          "header": {
+            "Authorization": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "path": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "type"
+              }
+            ]
+          }
+        },
+        "method": "GET",
+        "path": "/nodes/api/services/00000000-0000-4000-8000-000000000001/results"
+      },
+      "response": {
+        "body": {
+          "content": [
+            {
+              "deployment": null,
+              "failedTasks": [],
+              "generation": 1,
+              "healthySince": "2026-01-01T00:00:00Z",
+              "kept": false,
+              "operation": "takeover",
+              "outcome": "healthy",
+              "problem": null,
+              "reason": null,
+              "requestedAt": "2026-01-01T00:00:00Z"
+            }
+          ],
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "body": {
+            "$[0].generation": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "number"
+                }
+              ]
+            },
+            "$[0].healthySince": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2}(\\.\\d{1,9})?)?(Z|[+-]\\d{2}:?\\d{2})$"
+                }
+              ]
+            },
+            "$[0].kept": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$[0].operation": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$[0].requestedAt": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2}(\\.\\d{1,9})?)?(Z|[+-]\\d{2}:?\\d{2})$"
+                }
+              ]
+            }
+          },
+          "header": {
+            "Content-Type": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "application/json.*"
+                }
+              ]
+            }
+          }
+        },
+        "status": 200
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    },
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "nodes-control-goservice",
+            "operationId": "listServiceResults"
+          },
+          "qits-trigger": {
+            "app": "qits-deployments-goservice",
+            "kind": "operation",
+            "operationId": "moveServiceHome"
+          }
+        }
+      },
+      "description": "moveServiceHome: listServiceResults a service whose takeover failed, asked by an admin",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "a service whose takeover failed, asked by an admin",
+          "params": {
+            "authorization": "Bearer contract-qits-admin",
+            "node": "laptop",
+            "service": "00000000-0000-4000-8000-000000000001",
+            "swarm": "laptop"
+          }
+        }
+      ],
+      "request": {
+        "generators": {
+          "header": {
+            "Authorization": {
+              "expression": "${authorization}",
+              "type": "ProviderState"
+            }
+          },
+          "path": {
+            "expression": "/nodes/api/services/${service}/results",
+            "type": "ProviderState"
+          }
+        },
+        "headers": {
+          "Authorization": [
+            "Bearer contract-qits-admin"
+          ]
+        },
+        "matchingRules": {
+          "header": {
+            "Authorization": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "path": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "type"
+              }
+            ]
+          }
+        },
+        "method": "GET",
+        "path": "/nodes/api/services/00000000-0000-4000-8000-000000000001/results"
+      },
+      "response": {
+        "body": {
+          "content": [
+            {
+              "deployment": null,
+              "failedTasks": [],
+              "generation": 1,
+              "healthySince": null,
+              "kept": false,
+              "operation": "takeover",
+              "outcome": "failed",
+              "problem": "no service has the label qits.platform.deployments.application with the value dev:example",
+              "reason": "not-found",
+              "requestedAt": "2026-01-01T00:00:00Z"
+            }
+          ],
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "body": {
+            "$[0].generation": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "number"
+                }
+              ]
+            },
+            "$[0].kept": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$[0].operation": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$[0].problem": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$[0].reason": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$[0].requestedAt": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2}(\\.\\d{1,9})?)?(Z|[+-]\\d{2}:?\\d{2})$"
+                }
+              ]
+            }
+          },
+          "header": {
+            "Content-Type": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "application/json.*"
+                }
+              ]
+            }
+          }
+        },
+        "status": 200
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    },
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "nodes-control-goservice",
+            "operationId": "putService"
+          },
+          "qits-trigger": {
+            "app": "qits-deployments-goservice",
+            "kind": "operation",
+            "operationId": "moveServiceHome"
+          }
+        }
+      },
+      "description": "moveServiceHome: putService a service that was taken over, asked by an admin",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "a service that was taken over, asked by an admin",
+          "params": {
+            "authorization": "Bearer contract-qits-admin",
+            "node": "laptop",
+            "service": "00000000-0000-4000-8000-000000000001",
+            "swarm": "laptop"
+          }
+        }
+      ],
+      "request": {
+        "body": {
+          "content": {
+            "binds": [
+              {
+                "path": "/etc/ssl/certs",
+                "readOnly": true,
+                "source": "/etc/ssl/certs"
+              }
+            ],
+            "capabilities": [
+              "NET_ADMIN"
+            ],
+            "consumer": "qits-deployments",
+            "containerLabels": {
+              "qits.platform.deployments.deployment": "deployment-2"
+            },
+            "deployment": "deployment-2",
+            "dns": {
+              "resolver": {
+                "network": "example-net",
+                "service": "dev-dns"
+              }
+            },
+            "environment": {
+              "OTEL_RESOURCE_ATTRIBUTES": "service.version=2",
+              "OTEL_SERVICE_NAME": "example"
+            },
+            "health": {
+              "command": "curl -fsS http://localhost:8080/ready || exit 1",
+              "intervalSeconds": 3,
+              "retries": 3,
+              "startPeriodSeconds": 60
+            },
+            "image": "registry.example.org/example:2",
+            "init": true,
+            "labels": {
+              "qits.platform.deployments.application": "dev:example"
+            },
+            "memoryMb": 256,
+            "name": "dev-example",
+            "networks": [
+              {
+                "aliases": [
+                  "example"
+                ],
+                "name": "example-net"
+              }
+            ],
+            "ports": [
+              {
+                "mode": "host",
+                "protocol": "tcp",
+                "published": 18080,
+                "target": 8080
+              }
+            ],
+            "registryLogin": {
+              "password": "not-a-real-password",
+              "username": "puller"
+            },
+            "replicas": 1,
+            "secretFiles": [
+              {
+                "content": "not-a-real-key",
+                "labels": {
+                  "app": "example"
+                },
+                "mode": 292,
+                "path": "tls.key",
+                "secret": "example-tls-1-key"
+              }
+            ],
+            "secrets": {
+              "TOKEN": "not-a-real-token"
+            },
+            "stopGraceSeconds": 10,
+            "swarm": "laptop",
+            "sysctls": {
+              "net.core.somaxconn": "1024"
+            },
+            "timeoutSeconds": 180,
+            "update": {
+              "monitorSeconds": 30,
+              "order": "stop-first"
+            },
+            "volatile": {
+              "containerLabels": [
+                "qits.platform.deployments.deployment"
+              ],
+              "environment": [
+                "OTEL_RESOURCE_ATTRIBUTES"
+              ]
+            },
+            "volumes": [
+              {
+                "name": "example-data",
+                "path": "/data"
+              }
+            ]
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "generators": {
+          "header": {
+            "Authorization": {
+              "expression": "${authorization}",
+              "type": "ProviderState"
+            }
+          },
+          "path": {
+            "expression": "/nodes/api/services/${service}",
+            "type": "ProviderState"
+          }
+        },
+        "headers": {
+          "Authorization": [
+            "Bearer contract-qits-admin"
+          ],
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "header": {
+            "Authorization": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "path": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "type"
+              }
+            ]
+          }
+        },
+        "method": "PUT",
+        "path": "/nodes/api/services/00000000-0000-4000-8000-000000000001"
+      },
+      "response": {
+        "body": {
+          "content": {
+            "generation": 2,
+            "id": "00000000-0000-4000-8000-000000000001",
+            "problem": null,
+            "state": "waiting",
+            "versionBefore": null
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "body": {
+            "$.generation": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "number"
+                }
+              ]
+            },
+            "$.id": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+                }
+              ]
+            },
+            "$.state": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "header": {
+            "Content-Type": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "application/json.*"
+                }
+              ]
+            }
+          }
+        },
+        "status": 200
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    },
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "nodes-control-goservice",
+            "operationId": "takeOverService"
+          },
+          "qits-trigger": {
+            "app": "qits-deployments-goservice",
+            "kind": "operation",
+            "operationId": "moveServiceHome"
+          }
+        }
+      },
+      "description": "moveServiceHome: takeOverService a service that is being taken over, asked by an admin",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "a service that is being taken over, asked by an admin",
+          "params": {
+            "authorization": "Bearer contract-qits-admin",
+            "node": "laptop",
+            "service": "00000000-0000-4000-8000-000000000001",
+            "swarm": "laptop"
+          }
+        }
+      ],
+      "request": {
+        "body": {
+          "content": {
+            "application": "dev:example",
+            "consumer": "qits-deployments",
+            "swarm": "laptop"
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "generators": {
+          "header": {
+            "Authorization": {
+              "expression": "${authorization}",
+              "type": "ProviderState"
+            }
+          },
+          "path": {
+            "expression": "/nodes/api/services/${service}/takeover",
+            "type": "ProviderState"
+          }
+        },
+        "headers": {
+          "Authorization": [
+            "Bearer contract-qits-admin"
+          ],
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "header": {
+            "Authorization": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "path": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "type"
+              }
+            ]
+          }
+        },
+        "method": "POST",
+        "path": "/nodes/api/services/00000000-0000-4000-8000-000000000001/takeover"
+      },
+      "response": {
+        "body": {
+          "content": {
+            "generation": 1,
+            "id": "00000000-0000-4000-8000-000000000001",
+            "problem": null,
+            "state": "waiting",
+            "versionBefore": null
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "body": {
+            "$.generation": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "number"
+                }
+              ]
+            },
+            "$.id": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+                }
+              ]
+            },
+            "$.state": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "header": {
+            "Content-Type": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "application/json.*"
+                }
+              ]
+            }
+          }
+        },
+        "status": 200
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    },
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "nodes-control-goservice",
+            "operationId": "takeOverService"
+          },
+          "qits-trigger": {
+            "app": "qits-deployments-goservice",
+            "kind": "operation",
+            "operationId": "moveServiceHome"
+          }
+        }
+      },
+      "description": "moveServiceHome: takeOverService a service that nobody has taken over, asked by an admin",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "a service that nobody has taken over, asked by an admin",
+          "params": {
+            "authorization": "Bearer contract-qits-admin",
+            "node": "laptop",
+            "service": "00000000-0000-4000-8000-000000000001",
+            "swarm": "laptop"
+          }
+        }
+      ],
+      "request": {
+        "body": {
+          "content": {
+            "application": "dev:example",
+            "consumer": "qits-deployments",
+            "swarm": "laptop"
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "generators": {
+          "header": {
+            "Authorization": {
+              "expression": "${authorization}",
+              "type": "ProviderState"
+            }
+          },
+          "path": {
+            "expression": "/nodes/api/services/${service}/takeover",
+            "type": "ProviderState"
+          }
+        },
+        "headers": {
+          "Authorization": [
+            "Bearer contract-qits-admin"
+          ],
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "header": {
+            "Authorization": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "path": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "type"
+              }
+            ]
+          }
+        },
+        "method": "POST",
+        "path": "/nodes/api/services/00000000-0000-4000-8000-000000000001/takeover"
+      },
+      "response": {
+        "body": {
+          "content": {
+            "generation": 1,
+            "id": "00000000-0000-4000-8000-000000000001",
+            "problem": null,
+            "state": "waiting",
+            "versionBefore": null
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "body": {
+            "$.generation": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "number"
+                }
+              ]
+            },
+            "$.id": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+                }
+              ]
+            },
+            "$.state": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "header": {
+            "Content-Type": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "application/json.*"
+                }
+              ]
+            }
+          }
+        },
+        "status": 201
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    },
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "nodes-control-goservice",
+            "operationId": "takeOverService"
+          },
+          "qits-trigger": {
+            "app": "qits-deployments-goservice",
+            "kind": "operation",
+            "operationId": "moveServiceHome"
+          }
+        }
+      },
+      "description": "moveServiceHome: takeOverService a service that was taken over, asked by an admin",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "a service that was taken over, asked by an admin",
+          "params": {
+            "authorization": "Bearer contract-qits-admin",
+            "node": "laptop",
+            "service": "00000000-0000-4000-8000-000000000001",
+            "swarm": "laptop"
+          }
+        }
+      ],
+      "request": {
+        "body": {
+          "content": {
+            "application": "dev:example",
+            "consumer": "qits-deployments",
+            "swarm": "laptop"
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "generators": {
+          "header": {
+            "Authorization": {
+              "expression": "${authorization}",
+              "type": "ProviderState"
+            }
+          },
+          "path": {
+            "expression": "/nodes/api/services/${service}/takeover",
+            "type": "ProviderState"
+          }
+        },
+        "headers": {
+          "Authorization": [
+            "Bearer contract-qits-admin"
+          ],
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "header": {
+            "Authorization": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "path": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "type"
+              }
+            ]
+          }
+        },
+        "method": "POST",
+        "path": "/nodes/api/services/00000000-0000-4000-8000-000000000001/takeover"
+      },
+      "response": {
+        "body": {
+          "content": {
+            "generation": 1,
+            "id": "00000000-0000-4000-8000-000000000001",
+            "problem": null,
+            "state": "running",
+            "versionBefore": null
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "body": {
+            "$.generation": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "number"
+                }
+              ]
+            },
+            "$.id": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+                }
+              ]
+            },
+            "$.state": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "header": {
+            "Content-Type": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "application/json.*"
+                }
+              ]
+            }
+          }
+        },
+        "status": 200
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    },
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "nodes-control-goservice",
+            "operationId": "restartService"
+          },
+          "qits-trigger": {
+            "app": "qits-deployments-goservice",
+            "kind": "operation",
+            "operationId": "restartApplication"
+          }
+        }
+      },
+      "description": "restartApplication: restartService a healthy service, asked by an admin",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "a healthy service, asked by an admin",
+          "params": {
+            "authorization": "Bearer contract-qits-admin",
+            "node": "laptop",
+            "service": "00000000-0000-4000-8000-000000000001",
+            "swarm": "laptop"
+          }
+        }
+      ],
+      "request": {
+        "body": {
+          "content": {
+            "deployment": "restart-1"
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "generators": {
+          "header": {
+            "Authorization": {
+              "expression": "${authorization}",
+              "type": "ProviderState"
+            }
+          },
+          "path": {
+            "expression": "/nodes/api/services/${service}/restart",
+            "type": "ProviderState"
+          }
+        },
+        "headers": {
+          "Authorization": [
+            "Bearer contract-qits-admin"
+          ],
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "header": {
+            "Authorization": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "path": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "type"
+              }
+            ]
+          }
+        },
+        "method": "POST",
+        "path": "/nodes/api/services/00000000-0000-4000-8000-000000000001/restart"
+      },
+      "response": {
+        "body": {
+          "content": {
+            "generation": 2,
+            "id": "00000000-0000-4000-8000-000000000001",
+            "problem": null,
+            "state": "waiting",
+            "versionBefore": null
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "body": {
+            "$.generation": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "number"
+                }
+              ]
+            },
+            "$.id": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+                }
+              ]
+            },
+            "$.state": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "header": {
+            "Content-Type": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "application/json.*"
+                }
+              ]
+            }
+          }
+        },
+        "status": 200
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    },
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "nodes-control-goservice",
+            "operationId": "restartService"
+          },
+          "qits-trigger": {
+            "app": "qits-deployments-goservice",
+            "kind": "operation",
+            "operationId": "restartApplication"
+          }
+        }
+      },
+      "description": "restartApplication: restartService a service that is being updated, asked by an admin",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "a service that is being updated, asked by an admin",
+          "params": {
+            "authorization": "Bearer contract-qits-admin",
+            "node": "laptop",
+            "service": "00000000-0000-4000-8000-000000000001",
+            "swarm": "laptop"
+          }
+        }
+      ],
+      "request": {
+        "body": {
+          "content": {
+            "deployment": "restart-1"
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "generators": {
+          "header": {
+            "Authorization": {
+              "expression": "${authorization}",
+              "type": "ProviderState"
+            }
+          },
+          "path": {
+            "expression": "/nodes/api/services/${service}/restart",
+            "type": "ProviderState"
+          }
+        },
+        "headers": {
+          "Authorization": [
+            "Bearer contract-qits-admin"
+          ],
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "header": {
+            "Authorization": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "path": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "type"
+              }
+            ]
+          }
+        },
+        "method": "POST",
+        "path": "/nodes/api/services/00000000-0000-4000-8000-000000000001/restart"
+      },
+      "response": {
+        "body": {
+          "content": {
+            "code": "update-running",
+            "message": "the generation before has no result yet, and this cannot overtake it: ask again when it has"
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "body": {
+            "$.message": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "header": {
+            "Content-Type": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "application/json.*"
+                }
+              ]
+            }
+          }
+        },
+        "status": 409
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    },
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "nodes-control-goservice",
+            "operationId": "removeService"
+          },
+          "qits-trigger": {
+            "app": "qits-deployments-goservice",
+            "kind": "operation",
+            "operationId": "retireApplication"
+          }
+        }
+      },
+      "description": "retireApplication: removeService a healthy service, asked by an admin",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "a healthy service, asked by an admin",
+          "params": {
+            "authorization": "Bearer contract-qits-admin",
+            "node": "laptop",
+            "service": "00000000-0000-4000-8000-000000000001",
+            "swarm": "laptop"
+          }
+        }
+      ],
+      "request": {
+        "generators": {
+          "header": {
+            "Authorization": {
+              "expression": "${authorization}",
+              "type": "ProviderState"
+            }
+          },
+          "path": {
+            "expression": "/nodes/api/services/${service}",
+            "type": "ProviderState"
+          }
+        },
+        "headers": {
+          "Authorization": [
+            "Bearer contract-qits-admin"
+          ]
+        },
+        "matchingRules": {
+          "header": {
+            "Authorization": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "path": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "type"
+              }
+            ]
+          }
+        },
+        "method": "DELETE",
+        "path": "/nodes/api/services/00000000-0000-4000-8000-000000000001"
+      },
+      "response": {
+        "status": 202
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    },
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "nodes-control-goservice",
+            "operationId": "removeService"
+          },
+          "qits-trigger": {
+            "app": "qits-deployments-goservice",
+            "kind": "operation",
+            "operationId": "retireApplication"
+          }
+        }
+      },
+      "description": "retireApplication: removeService no such service, asked by an admin",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "no such service, asked by an admin",
+          "params": {
+            "authorization": "Bearer contract-qits-admin",
+            "node": "nowhere",
+            "service": "00000000-0000-4000-8000-000000000001",
+            "swarm": "laptop"
+          }
+        }
+      ],
+      "request": {
+        "generators": {
+          "header": {
+            "Authorization": {
+              "expression": "${authorization}",
+              "type": "ProviderState"
+            }
+          },
+          "path": {
+            "expression": "/nodes/api/services/${service}",
+            "type": "ProviderState"
+          }
+        },
+        "headers": {
+          "Authorization": [
+            "Bearer contract-qits-admin"
+          ]
+        },
+        "matchingRules": {
+          "header": {
+            "Authorization": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "path": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "type"
+              }
+            ]
+          }
+        },
+        "method": "DELETE",
+        "path": "/nodes/api/services/00000000-0000-4000-8000-000000000001"
+      },
+      "response": {
+        "body": {
+          "content": {
+            "code": "unknown-service",
+            "message": "no such service: nobody requested it, or it was removed or handed back and is gone"
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "body": {
+            "$.code": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.message": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "header": {
+            "Content-Type": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "application/json.*"
+                }
+              ]
+            }
+          }
+        },
+        "status": 404
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    },
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "nodes-control-goservice",
+            "operationId": "putServiceReplicas"
+          },
+          "qits-trigger": {
+            "app": "qits-deployments-goservice",
+            "kind": "operation",
+            "operationId": "scaleApplication"
+          }
+        }
+      },
+      "description": "scaleApplication: putServiceReplicas a healthy service, asked by an admin",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "a healthy service, asked by an admin",
+          "params": {
+            "authorization": "Bearer contract-qits-admin",
+            "node": "laptop",
+            "service": "00000000-0000-4000-8000-000000000001",
+            "swarm": "laptop"
+          }
+        }
+      ],
+      "request": {
+        "body": {
+          "content": {
+            "deployment": "scale-1",
+            "replicas": 0
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "generators": {
+          "header": {
+            "Authorization": {
+              "expression": "${authorization}",
+              "type": "ProviderState"
+            }
+          },
+          "path": {
+            "expression": "/nodes/api/services/${service}/replicas",
+            "type": "ProviderState"
+          }
+        },
+        "headers": {
+          "Authorization": [
+            "Bearer contract-qits-admin"
+          ],
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "header": {
+            "Authorization": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "path": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "type"
+              }
+            ]
+          }
+        },
+        "method": "PUT",
+        "path": "/nodes/api/services/00000000-0000-4000-8000-000000000001/replicas"
+      },
+      "response": {
+        "body": {
+          "content": {
+            "generation": 2,
+            "id": "00000000-0000-4000-8000-000000000001",
+            "problem": null,
+            "state": "waiting",
+            "versionBefore": null
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "body": {
+            "$.generation": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "number"
+                }
+              ]
+            },
+            "$.id": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+                }
+              ]
+            },
+            "$.state": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "header": {
+            "Content-Type": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "application/json.*"
+                }
+              ]
+            }
+          }
+        },
+        "status": 200
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    }
+  ],
+  "metadata": {
+    "pactSpecification": {
+      "version": "4.0"
+    }
+  },
+  "provider": {
+    "name": "nodes-control-goservice"
+  }
+}

@@ -85,6 +85,12 @@ func (e *Engine) sweepInFlight(ctx context.Context) leftRows {
 			continue
 		}
 		container := strings.TrimSpace(deref(r.ContainerName))
+		if container != "" {
+			if a, adopt := e.nodesKnow(ctx, r, container); adopt {
+				left.adopted = append(left.adopted, a)
+				continue
+			}
+		}
 		if r.Status != "STARTING" || container == "" {
 			left.again = append(left.again, r)
 			continue
@@ -356,7 +362,13 @@ func (e *Engine) rowSpec(ctx context.Context, r store.PdDeployment) adoptedRow {
 // the next version of the deployer, and a service that this process needs to become healthy.
 func (e *Engine) resumeAdopted(ctx context.Context, adopted []adoptedRow) {
 	wait := func(a adoptedRow) swarm.ConvergeResult {
-		return e.Driver.ResumeConverged(ctx, a.spec, e.resumeTimeout(ctx, a.spec.ServiceName))
+		for {
+			conv := e.Driver.ResumeConverged(ctx, a.spec, e.resumeTimeout(ctx, a.spec.ServiceName))
+			// The deployer's own update is asked for until nodes-control says: it is not requested again.
+			if conv.Status != swarm.ConvergeUnknown || !a.own || stopping(ctx) {
+				return conv
+			}
+		}
 	}
 	for _, a := range adopted {
 		if a.own {
@@ -381,6 +393,9 @@ func (e *Engine) settleAdopted(ctx context.Context, a adoptedRow, conv swarm.Con
 	service := *r.ContainerName
 	if stopping(ctx) {
 		return // stopped again: the row stays STARTING for the next start
+	}
+	if conv.Status == swarm.ConvergeUnknown && e.waitForNodes(ctx, r, a.tier, conv.Event) {
+		return
 	}
 	// This process is the deployment, so a verdict that never came does not make it a failure
 	// while swarm still runs it.

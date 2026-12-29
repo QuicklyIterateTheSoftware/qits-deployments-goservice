@@ -27,9 +27,11 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/egress"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/endpoints"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/homes"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/hostclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/ingress"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/names"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/nodescontrol"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicedge"
@@ -162,6 +164,16 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 	swarmCfg.Credentials = credFile
 	swarmCfg.Log = telemetry.Logger("swarm")
 	driver := swarm.NewDriver(swarmCfg, nil)
+	// Before anything can write a service. Without this table it is not known who may, so it is needed to start.
+	serviceHomes, err := homes.Load(ctx, pool)
+	if err != nil {
+		return err
+	}
+	_, pullUser, pullPassword := idpPair(cfg)
+	driver.UseNodes(&swarm.NodesHome{
+		Homes: serviceHomes, Client: nodescontrol.New(cfg.NodesURL, cfg.NodesAlias, tokens), Swarm: cfg.NodesSwarm,
+		Username: pullUser, Password: nodescontrol.Secret(pullPassword),
+	})
 
 	// Peer HTTP clients.
 	httpClient := httpx.NewClient(nil)

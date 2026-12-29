@@ -33,6 +33,8 @@ endpoints:
   from a service whose certificate states it for that host.
 - `port` is the published port with its protocol, `tcp` or `udp`. A port has one spelling, here and in
   `publishes:`: `0443` and `+443` are refused.
+- A port of the machine (`publish_mode: host`, the default) needs `update_order: stop-first`. Without it the file
+  is refused: two tasks cannot have one port (qits-5343).
 - An unknown key, version or form refuses the whole file. `endpoints: []` declares none.
 
 ## Who has an endpoint

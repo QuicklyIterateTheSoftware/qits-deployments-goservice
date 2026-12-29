@@ -1,0 +1,10 @@
+{
+  "service": "dev-contract-app",
+  "applicationName": "contract-app",
+  "environmentName": "dev",
+  "home": "docker",
+  "nodesId": null,
+  "problem": null,
+  "changedAt": null,
+  "changedBy": null
+}

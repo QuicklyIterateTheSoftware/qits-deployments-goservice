@@ -277,6 +277,9 @@ func (d *Driver) AlignResolvers(ctx context.Context) int {
 		if own != "" && (item.Service == own || "qits_"+item.Service == own) {
 			continue
 		}
+		if _, away := d.away(item.Service); away {
+			continue // its next deployment gives it the address, as the definition names the resolver
+		}
 		plan := PlanResolverMove(item.Live, drift.Wanted)
 		if plan.Kind != ResolverMoveRolling {
 			continue
@@ -290,6 +293,9 @@ func (d *Driver) AlignResolvers(ctx context.Context) int {
 
 // moveResolvers issues one rolling update that changes a service's DNS servers and nothing else.
 func (d *Driver) moveResolvers(ctx context.Context, service string, plan ResolverMovePlan) error {
+	if home, away := d.away(service); away {
+		return fmt.Errorf("%s: %w", home.Service, ErrOtherHome)
+	}
 	args := []string{"service", "update", "--detach"}
 	for _, rm := range plan.Removals {
 		args = append(args, "--dns-rm", rm)

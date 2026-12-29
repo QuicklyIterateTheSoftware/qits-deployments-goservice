@@ -623,6 +623,7 @@ func (h *Handlers) AlignResolvers(ctx context.Context, _ apigen.AlignResolversCa
 	if h.Deploy != nil {
 		h.Deploy.EnqueueAlone(func(wctx context.Context) {
 			h.Driver.AlignResolvers(wctx)
+			h.Deploy.AlignAtNodes(wctx, dto)
 		})
 	}
 	return apigen.AlignResolvers202(dto), nil

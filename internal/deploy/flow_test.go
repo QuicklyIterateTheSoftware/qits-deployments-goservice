@@ -697,7 +697,7 @@ func TestCertificates(t *testing.T) {
 
 func TestASpecThePlatformCannotHonourFailsBeforeAnythingIsPulled(t *testing.T) {
 	for _, c := range []struct{ app, spec, want string }{
-		{"qits-demo", "publishes: 127.0.0.1:9000:9000\n", "cannot publish 9000 on 127.0.0.1"},
+		{"qits-demo", "update_order: stop-first\npublishes: 127.0.0.1:9000:9000\n", "cannot publish 9000 on 127.0.0.1"},
 		// Its file names neither itself nor its predecessor, so only the deployer knows.
 		{"qits-certificates-goservice", "routes: /c\ntls: own\n", "tls: own cannot be declared by the certificates service"},
 		{"qits-certs-next", "routes: /c\ntls: own\n", "tls: own cannot be declared by the certificates service"},

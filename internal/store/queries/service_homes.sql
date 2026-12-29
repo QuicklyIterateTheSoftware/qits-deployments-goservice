@@ -1,0 +1,12 @@
+-- name: ListServiceHomes :many
+SELECT * FROM pd_service_home ORDER BY service;
+
+-- name: SetServiceHome :exec
+INSERT INTO pd_service_home (service, application, home, nodes_id, problem, changed_at, changed_by)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
+ON CONFLICT (service) DO UPDATE
+    SET application = excluded.application, home = excluded.home, nodes_id = excluded.nodes_id,
+        problem = excluded.problem, changed_at = excluded.changed_at, changed_by = excluded.changed_by;
+
+-- name: DeleteServiceHome :exec
+DELETE FROM pd_service_home WHERE service = $1;

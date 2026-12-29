@@ -262,6 +262,16 @@ type PdService struct {
 	CausationID    *string
 }
 
+type PdServiceHome struct {
+	Service     string
+	Application string
+	Home        string
+	NodesID     *string
+	Problem     *string
+	ChangedAt   time.Time
+	ChangedBy   string
+}
+
 type PdServiceLink struct {
 	ID            string
 	ServiceID     string

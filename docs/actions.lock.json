@@ -50,6 +50,48 @@
     },
     "deployments endpoints list": {},
     "deployments environments": {},
+    "deployments homes compare": {
+      "args": [
+        {
+          "names": [
+            "--application"
+          ],
+          "type": "string",
+          "required": true
+        },
+        {
+          "names": [
+            "--environment"
+          ],
+          "type": "string"
+        }
+      ]
+    },
+    "deployments homes list": {},
+    "deployments homes move": {
+      "args": [
+        {
+          "names": [
+            "--application"
+          ],
+          "type": "string",
+          "required": true
+        },
+        {
+          "names": [
+            "--environment"
+          ],
+          "type": "string"
+        },
+        {
+          "names": [
+            "--to"
+          ],
+          "type": "string",
+          "required": true
+        }
+      ]
+    },
     "deployments list": {
       "args": [
         {

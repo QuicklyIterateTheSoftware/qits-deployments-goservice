@@ -1,0 +1,24 @@
+{
+  "services": [
+    {
+      "service": "dev-contract-app",
+      "applicationName": "contract-app",
+      "environmentName": "dev",
+      "home": "docker",
+      "nodesId": null,
+      "problem": null,
+      "changedAt": null,
+      "changedBy": null
+    },
+    {
+      "service": "dev-contract-moved",
+      "applicationName": "contract-moved",
+      "environmentName": "dev",
+      "home": "nodes",
+      "nodesId": "00000000-0000-4000-8000-000000000002",
+      "problem": null,
+      "changedAt": "2026-01-01T00:00:00Z",
+      "changedBy": "an-operator"
+    }
+  ]
+}

@@ -247,7 +247,7 @@ func TestBindsAreHostPathsMountedAtTargets(t *testing.T) {
 }
 
 func TestPublishesAreRead(t *testing.T) {
-	s := mustParse(t, "publishes: 8080:8080, 443:8443/tcp, 0.0.0.0:5353:53/UDP\n")
+	s := mustParse(t, "update_order: stop-first\npublishes: 8080:8080, 443:8443/tcp, 0.0.0.0:5353:53/UDP\n")
 	deepEq(t, s.Publishes, []PublishSpec{
 		{Raw: "8080:8080", Published: "8080", Target: 8080, Protocol: "tcp"},
 		{Raw: "443:8443/tcp", Published: "443", Target: 8443, Protocol: "tcp"},
@@ -256,19 +256,19 @@ func TestPublishesAreRead(t *testing.T) {
 	if s.Publishes[2].PortKey() != "5353/udp" {
 		t.Errorf("port key = %q", s.Publishes[2].PortKey())
 	}
-	if got := mustParse(t, "publishes: 127.0.0.1:8080:8080\n").Publishes[0].IP; got != "127.0.0.1" {
+	if got := mustParse(t, "update_order: stop-first\npublishes: 127.0.0.1:8080:8080\n").Publishes[0].IP; got != "127.0.0.1" {
 		t.Errorf("ip = %q", got)
 	}
-	if n := len(mustParse(t, "publishes: 53:53/tcp, 53:53/udp\n").Publishes); n != 2 {
+	if n := len(mustParse(t, "update_order: stop-first\npublishes: 53:53/tcp, 53:53/udp\n").Publishes); n != 2 {
 		t.Errorf("publishes = %d", n)
 	}
-	if n := len(mustParse(t, "publishes: ${QITS_PORT}:53/tcp, ${QITS_PORT}:53/udp\n").Publishes); n != 2 {
+	if n := len(mustParse(t, "update_order: stop-first\npublishes: ${QITS_PORT}:53/tcp, ${QITS_PORT}:53/udp\n").Publishes); n != 2 {
 		t.Errorf("publishes = %d", n)
 	}
 }
 
 func TestTheHostPortMayBeTheInstallationsQitsPort(t *testing.T) {
-	s := mustParse(t, "publishes: ${QITS_PORT}:8080, 443:8443\n")
+	s := mustParse(t, "update_order: stop-first\npublishes: ${QITS_PORT}:8080, 443:8443\n")
 	if s.Publishes[0].Raw != "${QITS_PORT}:8080" || s.Publishes[0].Published != "${QITS_PORT}" {
 		t.Errorf("kept as written: %+v", s.Publishes[0])
 	}
@@ -280,7 +280,7 @@ func TestTheHostPortMayBeTheInstallationsQitsPort(t *testing.T) {
 		{Raw: "9080:8080", Published: "9080", Target: 8080, Protocol: "tcp"},
 		{Raw: "443:8443", Published: "443", Target: 8443, Protocol: "tcp"},
 	})
-	got, err = mustParse(t, "publishes: 0.0.0.0:${QITS_PORT}:8080/tcp\n").PublishesFor(80)
+	got, err = mustParse(t, "update_order: stop-first\npublishes: 0.0.0.0:${QITS_PORT}:8080/tcp\n").PublishesFor(80)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -291,7 +291,7 @@ func TestTheHostPortMayBeTheInstallationsQitsPort(t *testing.T) {
 }
 
 func TestAQitsPortThatLandsOnAnotherDeclaredPortIsRefusedOnceSubstituted(t *testing.T) {
-	s := mustParse(t, "publishes: ${QITS_PORT}:8080, 9090:9090\n")
+	s := mustParse(t, "update_order: stop-first\npublishes: ${QITS_PORT}:8080, 9090:9090\n")
 	if got, err := s.PublishesFor(8080); err != nil || len(got) != 2 {
 		t.Fatalf("8080: %v %v", got, err)
 	}
@@ -515,7 +515,7 @@ func TestTakesHostFrom(t *testing.T) {
 }
 
 const edgePrivateVariant = "application: qits-edge-private\nimage: qits-edge\nexposure: private\ncap_add: NET_ADMIN\npublish_mode: host\n" +
-	"publishes: 51820:51820/udp\n" +
+	"update_order: stop-first\npublishes: 51820:51820/udp\n" +
 	"volumes: private:wireguard:/work/.wireguard, shared:qits-edge-letsencrypt:/work/.letsencrypt:ro\n" +
 	"health_cmd: curl -fsS http://localhost:80/q/health/ready || exit 1\n" +
 	"resources: postgresql:edge:qits_edge_private, postgresql:eventstream:qits_edge_private_eventstream, idp:client\n"
@@ -542,7 +542,7 @@ func TestTheEdgesPrivateVariantParsesWithEveryKeyItNeeds(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	withSysctls := strings.Replace(edgePrivateVariant, "publishes: 51820:51820/udp\n",
+	withSysctls := strings.Replace(edgePrivateVariant, "update_order: stop-first\npublishes: 51820:51820/udp\n",
 		"update_order: stop-first\nsysctls: net.ipv4.ip_forward=0, net.ipv4.conf.all.forwarding=0, net.ipv6.conf.all.forwarding=0\npublishes: 47812:47812/udp\nstop_grace_period: 10m\n", 1)
 	s, err = Parse(withSysctls, variantSource)
 	if err != nil {

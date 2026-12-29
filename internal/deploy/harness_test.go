@@ -445,6 +445,7 @@ type harness struct {
 	artifact *peerServer
 	certSrv  *peerServer
 	pg       *fakePg
+	nodes    *fakeNodes // no service is at home there unless a test puts it there
 	e        *Engine
 	env      store.PdEnvironment
 }
@@ -466,6 +467,7 @@ func newHarness(t *testing.T) *harness {
 	cfg.HealthTimeout = time.Millisecond
 	cfg.Log = discardLog
 	h.driver = swarm.NewDriver(cfg, h.docker)
+	h.secondHome()
 	h.git = newFakeGitHost(t)
 	h.events = newEventsRecorder(t)
 	h.projects = newPeerServer(t)
@@ -527,6 +529,7 @@ func newHarness(t *testing.T) *harness {
 func (h *harness) runsAs(self string) {
 	h.docker.Self = self
 	h.driver = swarm.NewDriver(h.driver.Cfg, h.docker)
+	h.secondHome()
 	h.e.Driver = h.driver
 }
 
@@ -706,7 +709,7 @@ func (h *harness) seedDeployment(s depSeed) store.PdDeployment {
 		CreatedAt: created, Routes: strPtrOrNil(s.routes), NavigationEntries: strPtrOrNil(s.nav),
 		BrowserHost: strPtrOrNil(s.browserHost), ApiDocs: strPtrOrNil(s.apiDocs), UpstreamPort: port,
 		CommitSha: strPtrOrNil(s.commit), RunID: strPtrOrNil(s.runID), Interrupted: s.interrupted,
-		CausationID: strPtrOrNil(s.causation),
+		CausationID:   strPtrOrNil(s.causation),
 		RollbackFloor: strPtrOrNil(s.rollbackFloor), RollbackFloorReason: strPtrOrNil(s.rollbackFloorReason),
 	})
 	if err != nil {

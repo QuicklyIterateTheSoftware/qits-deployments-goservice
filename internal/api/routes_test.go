@@ -35,6 +35,10 @@ func TestEveryDoorMapsAFailingStoreTo500(t *testing.T) {
 		// The resolver doors read docker, not the store (the scripted runner answers).
 		"GET /deployments/api/resolver-drift":        http.StatusOK,
 		"POST /deployments/api/resolver-drift/align": http.StatusAccepted,
+		// Without an engine that has a runtime every service is at home in Docker.
+		"GET /deployments/api/service-homes":                        http.StatusOK,
+		"GET /deployments/api/applications/env:app/home/comparison": http.StatusConflict,
+		"PUT /deployments/api/applications/env:app/home":            http.StatusConflict,
 	}
 	for _, r := range routes() {
 		want, ok := notStore[r.method+" "+strings.SplitN(r.path, "?", 2)[0]]
@@ -72,6 +76,7 @@ func TestBodiesThatAreNotJSONAre400(t *testing.T) {
 		{"POST", "/deployments/api/deployment-requests/x/decline", true},
 		{"PUT", "/deployments/api/deployment-requests/x/auto-resolve", false},
 		{"POST", "/deployments/api/applications/env:app/scale", false},
+		{"PUT", "/deployments/api/applications/env:app/home", false},
 		{"POST", "/deployments/api/applications/env:app/rollback", false},
 		{"POST", "/deployments/api/applications/env:app/decommission", true},
 	}

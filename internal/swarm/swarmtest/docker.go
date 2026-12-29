@@ -149,6 +149,8 @@ func (f *Docker) Answer(args []string) swarm.CmdResult {
 	switch args[0] {
 	case "pull":
 		return okRes
+	case "info":
+		return Out("swarm-1\n")
 	case "inspect":
 		if ArgAfter(args, "--type") == "task" {
 			if strings.Contains(ArgAfter(args, "--format"), "json .Status") {
@@ -375,6 +377,8 @@ func (f *Docker) Answer(args []string) swarm.CmdResult {
 		case strings.Contains(format, domain.LabelSpecHash): // KeepRunning
 			return Out(svc.Image + "|" + svc.UpdateState + "|" + svc.DeploymentID + "|" +
 				svc.Labels[domain.LabelTaskDeployment] + "|" + svc.Labels[domain.LabelSpecHash])
+		case strings.Contains(format, "index .Spec.TaskTemplate.ContainerSpec.Labels"): // what nodes-control kept the tasks of
+			return Out(svc.DeploymentID + "|" + svc.TaskDep)
 		case strings.HasPrefix(format, "{{index .Spec.Labels"): // the deployment its tasks were kept for
 			return Out(svc.DeploymentID + "|" + svc.Labels[domain.LabelTaskDeployment])
 		case strings.Contains(format, "ContainerSpec.Image"):

@@ -838,6 +838,11 @@ func parseInternal(raw, source string, variantFile bool) (Spec, error) {
 		return Spec{}, fmt.Errorf("%s: rollback_floor_reason requires rollback_floor", source)
 	}
 
+	// The new task cannot have the port of the machine while the old one has it: start-first would fail each update.
+	if len(s.Publishes) > 0 && s.PublishMode == PublishModeHost && s.UpdateOrder == UpdateOrderStartFirst {
+		return Spec{}, fmt.Errorf("%s: publishes with publish_mode: host cannot be combined with update_order: start-first, which is the default: two tasks cannot have one port of the machine, so state update_order: stop-first", source)
+	}
+
 	if !variantFile {
 		for _, v := range s.Volumes {
 			if v.Scope != VolumeShared {

@@ -466,7 +466,9 @@ func TestScaleAndRestartWhileWatchedDeploymentSettlesUpdateTheWinningRow(t *test
 							t.Fatalf("new row detail: %q", deref(got.Detail))
 						}
 					} else {
-						waitFor(t, func() bool { return strings.HasPrefix(deref(h.deployment(newRow.ID).Detail), "[restarted by alice at ") })
+						waitFor(t, func() bool {
+							return strings.HasPrefix(deref(h.deployment(newRow.ID).Detail), "[restarted by alice at ")
+						})
 						if got := h.deployment(newRow.ID); got.Status != "ACTIVE" {
 							t.Fatalf("new row status: %s", got.Status)
 						}
@@ -481,7 +483,9 @@ func TestScaleAndRestartWhileWatchedDeploymentSettlesUpdateTheWinningRow(t *test
 							t.Fatalf("old row detail: %q", deref(got.Detail))
 						}
 					} else {
-						waitFor(t, func() bool { return strings.HasPrefix(deref(h.deployment(oldRow.ID).Detail), "[restarted by alice at ") })
+						waitFor(t, func() bool {
+							return strings.HasPrefix(deref(h.deployment(oldRow.ID).Detail), "[restarted by alice at ")
+						})
 						if got := h.deployment(oldRow.ID); got.Status != "ACTIVE" {
 							t.Fatalf("old row status: %s", got.Status)
 						}

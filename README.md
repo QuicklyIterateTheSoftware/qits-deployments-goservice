@@ -135,6 +135,58 @@ This service, the resolver, the service with the public name, and what others ne
 only when nothing is watched. So does an alignment of the resolver. When this service restarts in the middle,
 the new process settles what was watched before it deploys anything.
 
+## Where a service is at home
+
+Each swarm service has one writer (qits-5343): this service with the Docker command line, which is the home
+`docker`, or nodes-control, which is the home `nodes`. Every service is at home in `docker` until somebody moves
+it. `pd_service_home` has the services that are or were elsewhere.
+
+```bash
+qits deployments homes list
+qits deployments homes compare --application qits-stt-goservice --environment dev              # changes nothing
+qits deployments homes move --application qits-stt-goservice --environment dev --to nodes
+qits deployments homes move --application qits-stt-goservice --environment dev --to docker
+```
+
+- A move to `nodes` first asks nodes-control what it would change. It does not begin when a task would be
+  replaced, when something would fail, or when that is not known: the answer is a 409 with the comparison. It is
+  compared once more right before the takeover, and `homes list` has the `problem` if it then stops.
+- nodes-control takes the service over with its task, and then gets its complete definition, as the live
+  deployment made it. Without a definition it could not put the service back when it disappears.
+- The home and the id at nodes-control are stored before nodes-control is asked. During a move
+  (`taking-over`, `handing-back`, `removing`) nobody writes the service, and its deployments wait. This service
+  goes on with the move after a restart and with every observation. A takeover that fails is handed back; the
+  next one has a new id.
+- Of a service that is not at home in `docker` this service only reads. `internal/swarm/guard.go` refuses every
+  Docker command that would write it, whichever way it came.
+- While nodes-control does not answer, a deployment stays `QUEUED` with `[waiting for nodes-control …]`, without a
+  time limit, and is asked for again under the same id. It never falls back to Docker. Other services are
+  deployed meanwhile, nodes-control itself too.
+- A service that is renamed, before or after, has to be at home in `docker`.
+- After a move back the first deployment may replace the task although nothing else changed.
+
+### By hand
+
+When nodes-control is broken and a service has to go back now, on its machine:
+
+```bash
+docker service update --image <old image> <name>
+```
+
+Not `docker service rollback`: right after a takeover Docker's version before has the same image, so the rollback
+changes no image. What is changed by hand stays until the next deployment. So deploy the old version once
+nodes-control works again, or move the service to `docker`.
+
+If nodes-control has lost its database, a move back to `docker` ends with a `problem` that names the label to
+remove: `docker service update --label-rm qits.nodes.id <name>`.
+
+### Settings
+
+| Variable | Without it |
+| --- | --- |
+| `QITS_DEPLOYMENTS_NODES_URL` | `https://nodes.<QITS_DOMAIN>`, dialled at `<environment>-nodes-control:443` first |
+| `QITS_DEPLOYMENTS_NODES_SWARM` | Docker's own id of the swarm |
+
 ## Retired settings
 
 When a release stops reading a setting, it says so in `.config/qits/deployments.yml`, and the stored value
