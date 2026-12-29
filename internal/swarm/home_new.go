@@ -352,7 +352,17 @@ func (d *Driver) renew(ctx context.Context, home *homes.Home) error {
 // asked only when they are gone, also without a private volume: until then their memory counts there.
 func (d *Driver) putNodes(ctx context.Context, s ServiceSpec, home homes.Home, fresh bool, req nodescontrol.Request, pace Pace) error {
 	put := func() error {
-		err := d.ask(ctx, pace, func() error { _, err := d.Nodes.Client.Put(ctx, home.ID, req); return err })
+		err := d.ask(ctx, pace, func() error {
+			// Also before each further try: the one whose answer was lost may have arrived, and be decided. What is
+			// put back has the result of its own time, and is meant to be requested once more.
+			if !s.PutsBack {
+				if has, err := d.requested(ctx, home, s.DeploymentID); err != nil || has {
+					return err
+				}
+			}
+			_, err := d.Nodes.Client.Put(ctx, home.ID, req)
+			return err
+		})
 		if _, gone := d.Nodes.replacing.Load(s.ServiceName); gone && nodescontrol.Is(err, nodescontrol.CodeNoSpace) {
 			// Before the copy went there was room, and nothing serves now. Its memory may still count.
 			return notKnown{err}

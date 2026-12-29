@@ -87,8 +87,11 @@ func (e *Engine) sweepInFlight(ctx context.Context) leftRows {
 		}
 		container := strings.TrimSpace(deref(r.ContainerName))
 		if container != "" {
-			if a, adopt := e.nodesKnow(ctx, r, container); adopt {
+			a, adopt, waits := e.nodesKnow(ctx, r, container)
+			if adopt {
 				left.adopted = append(left.adopted, a)
+			}
+			if adopt || waits {
 				continue
 			}
 		}

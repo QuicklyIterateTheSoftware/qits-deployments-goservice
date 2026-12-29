@@ -490,26 +490,36 @@ func (e *Engine) waitForNodes(ctx context.Context, row store.PdDeployment, tier 
 }
 
 // nodesKnow is what a deployment that a restart interrupted is at nodes-control, for a service that is at
-// home there: true when it has a request of it, or does not answer and the service is the deployer's own,
-// whose request must not be decided without it.
-func (e *Engine) nodesKnow(ctx context.Context, r store.PdDeployment, container string) (a adoptedRow, adopt bool) {
+// home there: adopt when it has a request of it, or does not answer and the service is the deployer's own.
+// waits is that nothing is decided without its answer, and the row waits for that.
+func (e *Engine) nodesKnow(ctx context.Context, r store.PdDeployment, container string) (a adoptedRow, adopt, waits bool) {
 	if e.Driver.HomeOf(container).State != homes.Nodes {
-		return a, false
+		return a, false, false
+	}
+	wait := func(why string) (adoptedRow, bool, bool) {
+		if r.EnvironmentID == nil {
+			return a, false, false
+		}
+		tier, err := store.New(e.Pool).GetEnvironmentByID(ctx, *r.EnvironmentID)
+		return a, false, err == nil && e.waitForNodes(ctx, r, tier, why)
 	}
 	has, known := e.Driver.RequestedAtNodes(ctx, container, r.ID)
 	own, _ := e.isOwnService(ctx, container)
-	if !has && (known || !own) || stopping(ctx) {
-		return a, false
+	switch {
+	case stopping(ctx) || !has && known:
+		return a, false, false
+	case !has && !own:
+		return wait("it did not answer whether it has a request of this deployment")
 	}
 	if r.Status != "STARTING" {
 		if err := store.New(e.Pool).UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{ID: r.ID, Status: "STARTING"}); err != nil {
-			return a, false
+			return wait("it has a request of this deployment, and the tables did not answer: " + err.Error())
 		}
 		r.Status = "STARTING"
 	}
 	a = e.rowSpec(ctx, r)
 	a.spec.ServiceName, a.own = e.Driver.HomeOf(container).Service, own
-	return a, true
+	return a, true, false
 }
 
 // refuseMovedRename is why a rename cannot be cut over: a service that nodes-control has would have to be

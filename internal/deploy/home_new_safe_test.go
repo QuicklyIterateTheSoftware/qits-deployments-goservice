@@ -84,7 +84,7 @@ func TestARefusedTryKeepsTheIDThatNodesControlHas(t *testing.T) {
 	h.nodes.set(func() { h.nodes.down = true })
 	h.spec("1.0.3", plain)
 	h.announce(rel{app: "a", version: "1.0.3"})
-	h.isNow("a", "1.0.3 FAILED")
+	h.isNow("a", "1.0.3 QUEUED")
 	if h.homeOf("a").ID != id {
 		t.Fatal("the id is forgotten although nodes-control said nothing")
 	}
@@ -499,7 +499,7 @@ func TestTheSuccessorIsRequestedWithoutARetryOfItsDeployment(t *testing.T) {
 	h.driver.FinishMoves(h.ctx)
 	h.goOn()
 	h.isNow("a", "1.0.0 ACTIVE")
-	h.nodesCalled("POST takeover", "DELETE", "DELETE", "PUT", "PUT") // the same request again, which changes nothing
+	h.nodesCalled("POST takeover", "DELETE", "DELETE", "PUT")
 	if len(h.nodes.defined()) != 1 {
 		t.Fatalf("%d versions", len(h.nodes.defined()))
 	}

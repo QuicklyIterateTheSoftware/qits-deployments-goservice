@@ -183,8 +183,11 @@ qits deployments homes move --application qits-stt-goservice --environment dev -
 - Of a service that is not at home in `docker` this service only reads. `internal/swarm/guard.go` refuses every
   Docker command that would write it, whichever way it came.
 - While nodes-control does not answer, a deployment stays `QUEUED` with `[waiting for nodes-control …]`, without a
-  time limit, and is asked for again under the same id. It never falls back to Docker. Other services are
-  deployed meanwhile, nodes-control itself too.
+  time limit. It never falls back to Docker. Other services are deployed meanwhile, nodes-control itself too.
+- Before a definition is sent, also a second time, this service reads `results?deployment=<id>` (qits-5908). When
+  nodes-control has a request of the deployment, nothing is sent: a decided result is the verdict, and a pending one
+  is waited for. The newest result with the operation `deploy` counts. When the read is not answered, the deployment
+  waits, however old it is.
 - The deploy worker does not wait with them. The first call without an answer has 15 seconds of patience, and until
   nodes-control answers again nothing else has any. Every 10 seconds, beside the worker, this service asks whether
   what waits can go on: nodes-control answers, a manager of the swarm calls it, and no other request for the

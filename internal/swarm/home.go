@@ -5,7 +5,9 @@ package swarm
 // service at home in Docker takes the way it always took.
 //
 // nodes-control that does not answer has said nothing: what was asked for may be done, under way or lost. So
-// it is asked again, by the same words, which change nothing a second time, and Docker is never the way out.
+// it is asked again, and Docker is never the way out. A definition is not sent a second time unread: when
+// nodes-control has a request of the deployment, its result is the verdict (qits-5908). To nodes-control the same
+// definition can be a new one: once it has put the version before back, or when a field has changed since.
 
 import (
 	"context"
@@ -205,6 +207,20 @@ func (d *Driver) applyNodes(ctx context.Context, s ServiceSpec, home homes.Home,
 	if isSelf && s.RenamedFrom != "" {
 		return "", fmt.Errorf("cannot rename own service %s from %s in-place", home.Service, s.RenamedFrom)
 	}
+	if !fresh && !s.PutsBack {
+		// Before anything else: what follows compares with the live service, which may have been put back since.
+		requested := false
+		if err := d.ask(ctx, d.Nodes.Pace, func() (err error) { requested, err = d.requested(ctx, home, s.DeploymentID); return err }); err != nil {
+			return "", err
+		}
+		if requested {
+			d.replacementRequested(s)
+			if isSelf {
+				return ApplyHandedOff, nil
+			}
+			return ApplyApplied, nil
+		}
+	}
 	req, mounted, err := d.definitionOver(ctx, s, home.Service)
 	if err != nil {
 		return "", err
@@ -286,12 +302,15 @@ func (d *Driver) ReadyAtNodes(ctx context.Context, service string) bool {
 // home there. known is false while it does not say.
 func (d *Driver) RequestedAtNodes(ctx context.Context, service, deployment string) (has, known bool) {
 	home := d.HomeOf(service)
-	err := d.ask(ctx, d.Nodes.Pace, func() error {
-		results, _, err := d.Nodes.Client.Results(ctx, home.ID, deployment)
-		_, has = deployResult(results)
-		return err
-	})
+	err := d.ask(ctx, d.Nodes.Pace, func() (err error) { has, err = d.requested(ctx, home, deployment); return err })
 	return has, err == nil
+}
+
+// requested reports whether nodes-control has a definition of that deployment, decided or not.
+func (d *Driver) requested(ctx context.Context, home homes.Home, deployment string) (bool, error) {
+	results, _, err := d.Nodes.Client.Results(ctx, home.ID, deployment)
+	_, has := deployResult(results)
+	return has, err
 }
 
 // deployResult is the newest result of a definition.

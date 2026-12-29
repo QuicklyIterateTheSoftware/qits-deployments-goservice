@@ -311,7 +311,7 @@ func TestALostAnswerDoesNotRequestAVersionTwice(t *testing.T) {
 	if got := h.state("a"); got != "2.0.0 ACTIVE" {
 		t.Fatalf("a is %q", got)
 	}
-	h.nodesCalled("PUT", "PUT")
+	h.nodesCalled("PUT") // the result is read before a second one
 	if n := len(h.nodes.defined()); n != 1 {
 		t.Fatalf("%d generations", n)
 	}

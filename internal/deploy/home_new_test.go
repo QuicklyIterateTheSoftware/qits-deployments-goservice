@@ -421,7 +421,7 @@ func TestAServiceThatEndedAtNodesControlGetsANewID(t *testing.T) {
 			h.nodes.set(func() {
 				h.nodes.services[id].ending = true
 				h.nodes.before = func(int) {
-					if asked++; asked == 4 {
+					if asked++; asked == 6 {
 						delete(h.nodes.services, id) // the manager has confirmed it
 					}
 				}
