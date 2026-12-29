@@ -35,6 +35,8 @@ func TestEveryDoorMapsAFailingStoreTo500(t *testing.T) {
 		// The resolver doors read docker, not the store (the scripted runner answers).
 		"GET /deployments/api/resolver-drift":        http.StatusOK,
 		"POST /deployments/api/resolver-drift/align": http.StatusAccepted,
+		// It names no project; TestTheLiveStreamOfAFailingStore does.
+		"GET /deployments/api/live": http.StatusBadRequest,
 		// Without an engine that has a runtime every service is at home in Docker.
 		"GET /deployments/api/service-homes":                        http.StatusOK,
 		"GET /deployments/api/applications/env:app/home/comparison": http.StatusConflict,

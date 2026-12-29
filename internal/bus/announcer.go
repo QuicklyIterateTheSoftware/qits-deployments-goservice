@@ -4,6 +4,7 @@ package bus
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-eventstream-golib"
@@ -52,12 +53,13 @@ func NewAnnouncer(bus *eventstream.Bus) *Announcer {
 }
 
 func (a *Announcer) publish(ctx context.Context, name string, payload any) error {
-	return a.publishAs(ctx, "", name, payload)
+	return a.publishAt(ctx, "", time.Time{}, name, payload)
 }
 
-// publishAs publishes under the event id given, or under a new one when it is empty. A name
-// without an entry in keeps is an error and is not published.
-func (a *Announcer) publishAs(ctx context.Context, id, name string, payload any) error {
+// publishAt publishes under the event id given, or under a new one when it is empty, as having
+// happened at the time given, or now when it is zero. A name without an entry in keeps is an error
+// and is not published.
+func (a *Announcer) publishAt(ctx context.Context, id string, at time.Time, name string, payload any) error {
 	if a == nil || a.Bus == nil {
 		return nil
 	}
@@ -66,10 +68,11 @@ func (a *Announcer) publishAs(ctx context.Context, id, name string, payload any)
 		return fmt.Errorf("event %q has no declared retention", name)
 	}
 	_, err := a.Bus.Publish(ctx, eventstream.Event{
-		ID:      id,
-		Name:    name,
-		Payload: payload,
-		Keep:    keep,
+		ID:         id,
+		Name:       name,
+		OccurredAt: at,
+		Payload:    payload,
+		Keep:       keep,
 	})
 	return err
 }
@@ -95,15 +98,15 @@ func (a *Announcer) DeploymentStarted(ctx context.Context, ev domain.DeploymentS
 }
 
 func (a *Announcer) DeploymentActive(ctx context.Context, ev domain.DeploymentActiveEvent) error {
-	return a.publish(ctx, nameDeploymentActive, ev)
+	return a.publishAt(ctx, ev.EventID, ev.OccurredAt, nameDeploymentActive, ev)
 }
 
 func (a *Announcer) DeploymentFailed(ctx context.Context, ev domain.DeploymentFailedEvent) error {
-	return a.publish(ctx, nameDeploymentFailed, ev)
+	return a.publishAt(ctx, ev.EventID, ev.OccurredAt, nameDeploymentFailed, ev)
 }
 
 func (a *Announcer) DeploymentSkipped(ctx context.Context, ev domain.DeploymentSkippedEvent) error {
-	return a.publish(ctx, nameDeploymentSkipped, ev)
+	return a.publishAt(ctx, ev.EventID, ev.OccurredAt, nameDeploymentSkipped, ev)
 }
 
 func (a *Announcer) DeploymentRequestDeclined(ctx context.Context, ev domain.DeploymentRequestDeclinedEvent) error {
@@ -111,5 +114,5 @@ func (a *Announcer) DeploymentRequestDeclined(ctx context.Context, ev domain.Dep
 }
 
 func (a *Announcer) ApplicationRollbackRequested(ctx context.Context, ev domain.ApplicationRollbackRequestedEvent) error {
-	return a.publishAs(ctx, ev.EventID, nameApplicationRollbackRequested, ev)
+	return a.publishAt(ctx, ev.EventID, time.Time{}, nameApplicationRollbackRequested, ev)
 }

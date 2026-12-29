@@ -2,7 +2,6 @@ package deploy
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -90,17 +89,18 @@ func (o *Observer) ObserveOnce(ctx context.Context) {
 						continue
 					}
 				}
-				flipped := false
+				verdict := newVerdict(r.ID, r.CausationID, at, nil)
+				if announce {
+					verdict.event = o.Engine.adoptedEvent(ctx, r, access, at)
+				}
+				if r.EnvironmentID != nil {
+					verdict.cleanup = &cleanup{}
+				}
 				err := domain.InTx(ctx, o.Engine.Pool, func(tx pgx.Tx) error {
-					flipped = false
 					tq := store.New(tx)
 					cur, err := tq.GetDeploymentByID(ctx, r.ID)
 					if err != nil {
 						return err
-					}
-					if settledAt(cur, "ACTIVE", at) {
-						flipped = true
-						return nil
 					}
 					if cur.Status != "FAILED" && cur.Status != "GONE" && cur.Status != "SCALED_TO_ZERO" {
 						return nil
@@ -119,38 +119,19 @@ func (o *Observer) ObserveOnce(ctx context.Context) {
 							return err
 						}
 					}
-					flipped = true
-					return tq.UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
+					if err := tq.UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
 						ID: cur.ID, Status: "ACTIVE", Detail: &detail, FinishedAt: &at,
-					})
+					}); err != nil {
+						return err
+					}
+					return verdict.record(ctx, tq)
 				})
 				if err == nil {
 					recovered[domain.ApplicationKeyOf(r.EnvironmentID, r.ApplicationName)] = true
+					o.Engine.settleVerdicts(ctx)
 				}
-				follow := func(ctx context.Context) {
-					if announce {
-						o.Engine.AnnounceAdopted(ctx, r, access, at)
-					}
-					if r.EnvironmentID != nil {
-						if tier, err := q.GetEnvironmentByID(ctx, *r.EnvironmentID); err == nil {
-							o.Engine.deleteRetiredSettings(ctx, r.ID, r.ApplicationName, tier, nil)
-						}
-					}
-				}
-				if err == nil && flipped {
-					follow(ctx)
-				}
-				if err != nil && flipped {
-					// Postgres may have it although it did not say so, and then no later pass announces it.
-					// If it has not, the next pass observes the row again.
-					o.Engine.deferSettlement(r.ID, deref(r.EnvironmentID), r.ApplicationName, func(ctx context.Context) bool {
-						cur, err := q.GetDeploymentByID(ctx, r.ID)
-						if err == nil && settledAt(cur, "ACTIVE", at) {
-							follow(ctx)
-						}
-						return err == nil || errors.Is(err, pgx.ErrNoRows)
-					})
-				}
+				// Postgres may have it although it did not say so. The next pass then finds it recorded, and
+				// else observes the row again.
 			}
 
 		case "ACTIVE":

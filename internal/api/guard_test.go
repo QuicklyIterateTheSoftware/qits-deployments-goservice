@@ -54,6 +54,7 @@ func routes() []route {
 		{"POST", "/deployments/api/events/software-released", `{"repoId":"guard-repo","version":"2026.903.193059"}`, RolesSystemOnly, true},
 		{"GET", "/deployments/api/deployment-requests?environmentId=none", "", RolesOpsAgentSy, false},
 		{"GET", "/deployments/api/deployment-requests/none", "", RolesOpsAgentSy, false},
+		{"GET", "/deployments/api/live", "", RolesOpsAgentSy, false}, // no project: a 400, no stream
 		{"POST", "/deployments/api/deployment-requests/none/approve", "", RolesOpsAgent, false},
 		{"POST", "/deployments/api/deployment-requests/none/decline", "", RolesOpsAgent, false},
 		{"PUT", "/deployments/api/deployment-requests/none/auto-resolve", `{"toggle":"guard","value":true}`, RolesOpsAgent, false},
@@ -134,6 +135,7 @@ func TestOptionalDoorsAreOnlyRegisteredWithTheirDependency(t *testing.T) {
 		"GET /deployments/api/resolver-drift",
 		"GET /deployments/api/names",
 		"GET /deployments/api/public-names",
+		"GET /deployments/api/live",
 	} {
 		if implemented[p] {
 			t.Errorf("%s is registered without its dependency", p)

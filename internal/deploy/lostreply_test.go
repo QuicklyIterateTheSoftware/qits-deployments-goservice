@@ -176,20 +176,21 @@ func TestACutOverWhoseReplyWasLostLeavesARowThatMovedOn(t *testing.T) {
 			if got := h.deployment(id).Status; got != status {
 				t.Fatalf("the row became %s", got)
 			}
-			h.wantEvents("DeploymentActive", 0)
-			if h.e.hasPendingSettlements() {
+			// It did go live, which is said. Nothing is cleaned up for it any more.
+			h.wantEvents("DeploymentActive", 1)
+			if h.e.hasPendingSettlements() || h.pendingVerdicts() != 0 {
 				t.Fatal("it is tried again")
 			}
 		})
 	}
-	t.Run("ACTIVE by an observation, which announces it", func(t *testing.T) {
+	t.Run("ACTIVE by an observation, which announces it too", func(t *testing.T) {
 		h := lostCutOver(t)
 		h.becomesStatus(h.deployments("a")[0].ID, "GONE")
 		h.e.Observer.ObserveOnce(h.ctx)
 		h.wantIn(h.env, "a", "2.0.0 ACTIVE", "1.0.0 DECOMMISSIONED")
-		h.wantEvents("DeploymentActive", 1)
+		h.wantEvents("DeploymentActive", 2)
 		h.e.RetryRedeploys(h.ctx)
-		h.wantEvents("DeploymentActive", 1)
+		h.wantEvents("DeploymentActive", 2)
 	})
 }
 
@@ -224,7 +225,7 @@ func TestACutOverWhoseReplyWasLostAndANewerDeployment(t *testing.T) {
 			older := h.deployments("qits-x")[0]
 			newer := h.seedDeployment(depSeed{app: "qits-x", status: "STARTING", version: "2.0.1", container: "dev-qits-x"})
 			h.e.flushSettlements(h.ctx)
-			h.wantEvents("DeploymentActive", 0)
+			h.wantEvents("DeploymentActive", 1) // before anything is heard of the newer one
 			if got := h.idp.deletes(); len(got) != 0 {
 				t.Fatalf("deleted clients %v while the newer one starts", got)
 			}
@@ -233,18 +234,19 @@ func TestACutOverWhoseReplyWasLostAndANewerDeployment(t *testing.T) {
 				h.becomesStatus(older.ID, "DECOMMISSIONED")
 			}
 			h.e.flushSettlements(h.ctx)
-			h.wantEvents("DeploymentActive", want)
+			h.e.settleVerdicts(h.ctx)
+			h.wantEvents("DeploymentActive", 1)
 			if got := h.idp.deletes(); len(got) != want {
 				t.Fatalf("deleted clients %v, want %d", got, want)
 			}
-			if h.e.hasPendingSettlements() {
+			if h.e.hasPendingSettlements() || h.pendingVerdicts() != 0 {
 				t.Fatal("it is tried again")
 			}
 		})
 	}
 }
 
-// The next process does not know of it: the event is not said by it, and nothing is deployed twice.
+// The next process says the event, and deploys nothing twice.
 func TestACutOverWhoseReplyWasLostBeforeARestartIsNotDeployedAgain(t *testing.T) {
 	h := lostCutOver(t)
 	h.e.Pool = h.pool
@@ -257,6 +259,7 @@ func TestACutOverWhoseReplyWasLostBeforeARestartIsNotDeployedAgain(t *testing.T)
 		t.Fatalf("the service was touched %d times", n)
 	}
 	h.wantEvents("DeploymentFailed", 0)
+	h.wantEvents("DeploymentActive", 1)
 	h.assertLeverFree("a")
 }
 
@@ -298,7 +301,7 @@ func TestAnAdoptionWhoseReplyWasLostIsAnnouncedOnce(t *testing.T) {
 			l.wantLost(t)
 			h.becomesStatus(a.row.ID, status)
 			h.e.flushSettlements(h.ctx)
-			h.wantEvents("DeploymentActive", 0)
+			h.wantEvents("DeploymentActive", 1)
 			if got := h.deployment(a.row.ID).Status; got != status {
 				t.Fatalf("the row became %s", got)
 			}
@@ -346,7 +349,7 @@ func TestAFailureWhoseReplyWasLostIsAnnouncedOnce(t *testing.T) {
 			h, id := fails(t, "FAILED", io.ErrUnexpectedEOF)
 			h.becomesStatus(id, status)
 			h.e.flushSettlements(h.ctx)
-			h.wantEvents("DeploymentFailed", 0)
+			h.wantEvents("DeploymentFailed", 1)
 			if got := h.deployment(id).Status; got != status {
 				t.Fatalf("the row became %s", got)
 			}

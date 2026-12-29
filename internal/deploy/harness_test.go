@@ -328,6 +328,7 @@ type sentEvent struct {
 	Payload map[string]any
 	Parent  string
 	ID      string
+	Body    string // as it was sent
 }
 
 // eventsRecorder stands in for qits-events: it accepts every PUT and keeps the envelope.
@@ -336,6 +337,7 @@ type eventsRecorder struct {
 	mu     sync.Mutex
 	events []sentEvent
 	heard  func(sentEvent) // called with each event before it is answered
+	down   bool            // it answers 503 and keeps nothing
 }
 
 func newEventsRecorder(t *testing.T) *eventsRecorder {
@@ -346,8 +348,9 @@ func newEventsRecorder(t *testing.T) *eventsRecorder {
 			Payload  *string `json:"payload"`
 			ParentID *string `json:"parentId"`
 		}
-		_ = json.NewDecoder(r.Body).Decode(&env)
-		ev := sentEvent{Name: env.Name, Payload: map[string]any{}, ID: path.Base(r.URL.Path)}
+		body, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(body, &env)
+		ev := sentEvent{Body: string(body), Name: env.Name, Payload: map[string]any{}, ID: path.Base(r.URL.Path)}
 		if env.Payload != nil {
 			_ = json.Unmarshal([]byte(*env.Payload), &ev.Payload)
 		}
@@ -355,6 +358,11 @@ func newEventsRecorder(t *testing.T) *eventsRecorder {
 			ev.Parent = *env.ParentID
 		}
 		rec.mu.Lock()
+		if rec.down {
+			rec.mu.Unlock()
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		rec.events = append(rec.events, ev)
 		heard := rec.heard
 		rec.mu.Unlock()
@@ -389,6 +397,13 @@ func (r *eventsRecorder) names() []string {
 		out = append(out, e.Name)
 	}
 	return out
+}
+
+// isDown makes qits-events refuse everything. The harness has no outbox, so such an event is lost to the bus.
+func (r *eventsRecorder) isDown(down bool) {
+	r.mu.Lock()
+	r.down = down
+	r.mu.Unlock()
 }
 
 func (r *eventsRecorder) reset() {

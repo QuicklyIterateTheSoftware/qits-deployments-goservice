@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -175,28 +174,13 @@ func (e *Engine) refuseInTiers(ctx context.Context, in ReleaseInput, appName str
 	defer done()
 	recorded := true
 	for _, tier := range tiers {
-		depID, _, err := e.queueForTier(ctx, unheld, appName, tier, s, commitSha, variant, detail)
+		_, _, err := e.queueForTier(ctx, unheld, appName, tier, s, commitSha, variant, detail)
 		if err != nil {
 			recorded = false
 			continue
 		}
 		in.state.finished(place{variant, tier.ID})
-		if e.Announcer != nil {
-			envName, envID := tier.Name, tier.ID
-			_ = e.Announcer.DeploymentFailed(causedBy(ctx, in.CausationID), domain.DeploymentFailedEvent{
-				ApplicationName: appName,
-				CommitSha:       strPtrOrNil(commitSha),
-				DeploymentID:    &depID,
-				Detail:          &detail,
-				EnvironmentID:   &envID,
-				EnvironmentName: &envName,
-				FinishedAt:      time.Now().UTC(),
-				RunID:           in.RunID,
-				Status:          "FAILED",
-				Variant:         strPtrOrNil(variant),
-				Version:         in.Version,
-			})
-		}
 	}
+	e.settleVerdicts(ctx)
 	return recorded
 }

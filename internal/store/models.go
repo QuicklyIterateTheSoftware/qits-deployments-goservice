@@ -201,6 +201,17 @@ type PdOwedRelease struct {
 	Door                      string
 }
 
+type PdPendingVerdict struct {
+	ID           string
+	Seq          *int64
+	DeploymentID *string
+	EventName    *string
+	Payload      []byte
+	CausationID  *string
+	OccurredAt   time.Time
+	Cleanup      []byte
+}
+
 type PdProject struct {
 	Slug                 string
 	ProjectID            string

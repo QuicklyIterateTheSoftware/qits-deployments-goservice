@@ -1855,6 +1855,59 @@ paths:
         - qits:desk
         - qits:agent
         - qits:system
+  /deployments/api/live:
+    get:
+      summary: "Which deployments of a project changed, as it happens (Server-Sent Events)"
+      description: |-
+        First {"kind":"ready"}, then {"kind":"deployments","ids":[...]} at most once a second, with the
+        names of the applications of which a deployment or a deployment request changed: queued, started,
+        ended, held, approved or declined. It does not say what changed: listDeploymentRequests,
+        getDeploymentRequest and listDeployments answer that. {"kind":"ping"} comes every 25 seconds.
+        There is no replay: read everything after each ready. A project that no release brought here has a
+        quiet stream. The stream ends when the caller's token expires and with a deployment of the service;
+        dial again then. Ignore a kind you do not know.
+      operationId: streamDeployments
+      x-qits-raw: "a stream of events"
+      parameters:
+      - name: project
+        description: "The project's slug, qits, or its id."
+        in: query
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          description: The stream. It stays open.
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        "400":
+          description: No project is named
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+        "503":
+          description: "Too many streams are open, or the service is stopping"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
+      tags:
+      - Pd Live Controller
+      security:
+      - SecurityScheme:
+        - qits:admin
+        - qits:admin-agent
+        - qits:desk-admin
+        - qits:desk
+        - qits:agent
+        - qits:system
   /deployments/api/pins:
     get:
       summary: "The image shas deployments pin: what serves, and what a rollback restores"

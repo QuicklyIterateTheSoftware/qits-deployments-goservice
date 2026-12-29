@@ -19,6 +19,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/egress"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/endpoints"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/feed"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/hostclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/names"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
@@ -73,6 +74,8 @@ type Handlers struct {
 	Names        *names.Deployed
 	PublicNames  *publicingress.Service
 	PublicEdge   *publicedge.Service
+	// Live is the live stream of the deployments that changed (qits-5603).
+	Live *feed.Feed
 	// ReadPatience bounds how long a GET route repeats a read that lost its database connection.
 	ReadPatience ReadPatience
 	Log          *slog.Logger
@@ -117,6 +120,7 @@ func (h *Handlers) Register(mux RouteMux) map[string]bool {
 	apigen.RegisterPdHomeController(mux, h, gate, h.failed)
 	apigen.RegisterPdHostClaimController(mux, h, gate, h.failed)
 	apigen.RegisterPdIdpClientClaimController(mux, h, gate, h.failed)
+	apigen.RegisterPdLiveController(mux, h, gate, h.failed)
 	apigen.RegisterPdPinController(mux, h, gate, h.failed)
 	apigen.RegisterPdPublicClaimController(mux, h, gate, h.failed)
 	apigen.RegisterPdPublicEdgeController(mux, h, gate, h.failed)
@@ -149,6 +153,8 @@ func (h *Handlers) lacks(op apicall.Operation) bool {
 		return h.PublicClaims == nil
 	case apigen.OpGetPublicEdge:
 		return h.PublicEdge == nil
+	case apigen.OpStreamDeployments:
+		return h.Live == nil
 	case apigen.OpListEndpoints:
 		return h.Endpoints == nil
 	case apigen.OpGetResolverDrift, apigen.OpAlignResolvers:
@@ -199,9 +205,11 @@ var rules = map[apicall.Operation]rule{
 	apigen.OpCheckHostClaims:                {roles: RolesOpsAgentSy},
 	apigen.OpGetSplitCheck:                  {roles: RolesOpsAgent},
 
-	apigen.OpSoftwareReleased:         {roles: RolesSystemOnly, machine: true},
-	apigen.OpListDeploymentRequests:   {roles: RolesOpsAgentSy},
-	apigen.OpGetDeploymentRequest:     {roles: RolesOpsAgentSy},
+	apigen.OpSoftwareReleased:       {roles: RolesSystemOnly, machine: true},
+	apigen.OpListDeploymentRequests: {roles: RolesOpsAgentSy},
+	apigen.OpGetDeploymentRequest:   {roles: RolesOpsAgentSy},
+	// As listDeploymentRequests, which shows the requests of any project.
+	apigen.OpStreamDeployments:        {roles: RolesOpsAgentSy},
 	apigen.OpApproveDeploymentRequest: {roles: RolesOpsAgent},
 	apigen.OpDeclineDeploymentRequest: {roles: RolesOpsAgent},
 	apigen.OpSetAutoResolve:           {roles: RolesOpsAgent},

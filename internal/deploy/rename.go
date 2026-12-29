@@ -336,12 +336,12 @@ func (r retirement) key() string { return r.tier.ID + " " + r.predecessor }
 // again on the next observation. A restart loses that intention, so the successor's next
 // deployment reads it back off the tables: it runs not only on a cutover but whenever the
 // predecessor's row is DECOMMISSIONED and something of it is still left.
-func (e *Engine) retireAfterCutover(ctx context.Context, tier store.PdEnvironment, appName, predecessor, successorService string, rename *renameCutover) {
+func (e *Engine) retireAfterCutover(ctx context.Context, tier store.PdEnvironment, appName, predecessor, successorService string, renamed bool) {
 	if predecessor == "" {
 		return
 	}
 	r := retirement{predecessor: predecessor, successor: appName, successorService: successorService, tier: tier}
-	if rename == nil && !e.retirementOwed(ctx, r) {
+	if !renamed && !e.retirementOwed(ctx, r) {
 		return
 	}
 	e.retireMu.Lock()

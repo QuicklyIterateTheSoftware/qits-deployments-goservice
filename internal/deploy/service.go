@@ -335,6 +335,8 @@ func (e *Engine) Run(ctx context.Context) {
 		if e.Driver != nil {
 			e.Driver.FinishMoves(wctx) // a deployment of such a service waits for that
 		}
+		// First, as whatever follows is newer.
+		e.settleVerdicts(wctx)
 		left := e.sweepInFlight(wctx)
 		// Not before: the sweep lists what is QUEUED to deploy it again, so a deployment that a
 		// criterion had queued until then would be deployed twice. Nor after the rest, which is slow.
@@ -802,6 +804,19 @@ func (e *Engine) queueForTier(ctx context.Context, in ReleaseInput, appName stri
 	holdWhy := in.state.holds[place{variant, tier.ID}]
 	hold := in.DeployHold || holdWhy != "" && refused == ""
 
+	verdict := newVerdict(depID, in.CausationID, now, domain.DeploymentFailedEvent{
+		ApplicationName: appName,
+		CommitSha:       strPtrOrNil(commitSha),
+		DeploymentID:    &depID,
+		Detail:          detail,
+		EnvironmentID:   &tier.ID,
+		EnvironmentName: &tier.Name,
+		FinishedAt:      now,
+		RunID:           in.RunID,
+		Status:          status,
+		Variant:         strPtrOrNil(variant),
+		Version:         in.Version,
+	})
 	err := domain.InTx(ctx, e.Pool, func(tx pgx.Tx) error {
 		q := store.New(tx)
 		queued = false
@@ -810,7 +825,14 @@ func (e *Engine) queueForTier(ctx context.Context, in ReleaseInput, appName stri
 			earlier, err := q.GetDeploymentRequestByID(ctx, o.requestID)
 			if err == nil {
 				if queued = deref(earlier.DeploymentID) == depID; queued && refused != "" {
-					return q.UpdateDeploymentStatus(ctx, fail)
+					cur, err := q.GetDeploymentByID(ctx, depID)
+					if err != nil || cur.Status == status {
+						return err // refused by the earlier try, whose answer was lost
+					}
+					if err := q.UpdateDeploymentStatus(ctx, fail); err != nil {
+						return err
+					}
+					return verdict.record(ctx, q)
 				}
 				return nil
 			}
@@ -933,7 +955,10 @@ func (e *Engine) queueForTier(ctx context.Context, in ReleaseInput, appName stri
 			RepoName:                  strPtrOrNil(in.Repo.RepoName),
 			CommitSha:                 strPtrOrNil(commitSha),
 		})
-		return err
+		if err != nil || refused == "" {
+			return err
+		}
+		return verdict.record(ctx, q)
 	})
 	if err != nil {
 		e.unstored(in, appName, err)
@@ -1413,6 +1438,25 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 	// 6. Cutover to ACTIVE!
 	cutOver := func() {
 		fin := settlingTime()
+		var verdicts []pendingVerdict
+		if s.RenamedFrom != "" {
+			verdicts = append(verdicts, newVerdict(depID, row.CausationID, fin, domain.DeploymentActiveEvent{
+				ApplicationName: s.RenamedFrom,
+				DeploymentID:    depID,
+				Endpoints:       []domain.DeploymentEndpointEvent{},
+				EnvironmentID:   &tier.ID,
+				EnvironmentName: &tier.Name,
+				Exposure:        string(s.Exposure),
+				FinishedAt:      fin,
+				Navigation:      []domain.NavigationEntryEvent{},
+			}))
+		}
+		live := newVerdict(depID, row.CausationID, fin, activeEvent(depID, appName, tier, s, version, commitSha, variant, serviceName, row.RunID, fin))
+		live.cleanup = &cleanup{
+			LeavesOwnCert: s.TLS != spec.TLSOwn, ReplacesOwnCert: replacesOwn, RetireIdpClient: !declaresIdpClient(resolved),
+			Predecessor: predecessor, Renamed: rename != nil, Endpoints: true, RetiredSettings: append([]string{}, s.RetiredSettings...),
+		}
+		verdicts = append(verdicts, live)
 		again := false
 		try := func(tctx context.Context) bool {
 			if stopping(tctx) {
@@ -1430,20 +1474,14 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 				if err != nil {
 					return err
 				}
-				ours := settledAt(cur, "ACTIVE", fin)
-				if cur.Status != "STARTING" && !ours {
-					return nil
+				if cur.Status != "STARTING" {
+					return nil // perhaps by an earlier try whose answer was lost (qits-5682)
 				}
-				// What follows would take from a newer deployment that is under way what only that one
-				// declares, such as its idp client. Its verdict comes first.
+				// The verdict on a newer deployment that is under way comes first.
 				if again {
 					if tooEarly, err = newerStartingForPlace(wctx, tq, cur); err != nil || tooEarly {
 						return err
 					}
-				}
-				if ours {
-					activated = true
-					return nil
 				}
 				if newer, err := newerSettledForPlace(wctx, tq, cur); err != nil {
 					return err
@@ -1478,6 +1516,11 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 				}); err != nil {
 					return err
 				}
+				for _, v := range verdicts {
+					if err := v.record(wctx, tq); err != nil {
+						return err
+					}
+				}
 				activated = true
 				return nil
 			})
@@ -1489,43 +1532,10 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 			if tooEarly {
 				return false
 			}
-			if !activated {
-				return true
+			if activated {
+				containerNameRecorded, settled = true, true
 			}
-			containerNameRecorded = true
-			tEvCtx := causedBy(tctx, row.CausationID)
-			if e.Announcer != nil {
-				envName := tier.Name
-				envID := tier.ID
-				if s.RenamedFrom != "" {
-					_ = e.Announcer.DeploymentActive(tEvCtx, domain.DeploymentActiveEvent{
-						ApplicationName: s.RenamedFrom,
-						DeploymentID:    depID,
-						Endpoints:       []domain.DeploymentEndpointEvent{},
-						EnvironmentID:   &envID,
-						EnvironmentName: &envName,
-						Exposure:        string(s.Exposure),
-						FinishedAt:      fin,
-						Navigation:      []domain.NavigationEntryEvent{},
-					})
-				}
-				e.announceActive(tEvCtx, depID, appName, tier, s, version, commitSha, variant, serviceName, row.RunID, fin)
-			}
-			if e.Certs != nil && s.TLS != spec.TLSOwn {
-				e.Certs.AfterDeploy(tctx, appName, serviceName, replacesOwn)
-			}
-			// Only now, once live: a rollback to the previous version must still find its client.
-			if e.Resources != nil && !declaresIdpClient(resolved) {
-				e.retireUndeclaredIdpClient(tctx, appName, tier.Name)
-			}
-			// ...and then the predecessor itself, every step after the frames.
-			e.retireAfterCutover(tctx, tier, appName, predecessor, serviceName, rename)
-			e.deleteRetiredSettings(tctx, depID, appName, tier, &s)
-			e.settleEndpoints(tctx)
-			settled = true
-			if e.Egress != nil {
-				e.Egress.Reconcile(tctx)
-			}
+			e.settleVerdicts(tctx)
 			return true
 		}
 		if !try(ctx) {
@@ -1662,7 +1672,7 @@ func trustAnchors() (pem, digest string) {
 	return pem, digest
 }
 
-func (e *Engine) announceActive(ctx context.Context, depID, appName string, tier store.PdEnvironment, s spec.Spec, version, commitSha, variant, serviceName string, runID *string, fin time.Time) {
+func activeEvent(depID, appName string, tier store.PdEnvironment, s spec.Spec, version, commitSha, variant, serviceName string, runID *string, fin time.Time) domain.DeploymentActiveEvent {
 	port := s.UpstreamPort
 	if port <= 0 {
 		port = domain.DefaultUpstreamPort
@@ -1689,8 +1699,7 @@ func (e *Engine) announceActive(ctx context.Context, depID, appName string, tier
 		t := true
 		pubPtr = &t
 	}
-	envID, envName := tier.ID, tier.Name
-	_ = e.Announcer.DeploymentActive(ctx, domain.DeploymentActiveEvent{
+	return domain.DeploymentActiveEvent{
 		ApiDocsPath:     strPtrOrNil(s.ApiDocs),
 		ApplicationName: appName,
 		BrowserHost:     strPtrOrNil(browserHostOf(appName, s)),
@@ -1698,8 +1707,8 @@ func (e *Engine) announceActive(ctx context.Context, depID, appName string, tier
 		ContainerName:   serviceName,
 		DeploymentID:    depID,
 		Endpoints:       endpoints,
-		EnvironmentID:   &envID,
-		EnvironmentName: &envName,
+		EnvironmentID:   &tier.ID,
+		EnvironmentName: &tier.Name,
 		Exposure:        string(s.Exposure),
 		FinishedAt:      fin,
 		Ingress:         ingressPtr,
@@ -1708,7 +1717,7 @@ func (e *Engine) announceActive(ctx context.Context, depID, appName string, tier
 		RunID:           runID,
 		Variant:         strPtrOrNil(variant),
 		Version:         strPtrOrNil(version),
-	})
+	}
 }
 
 // SweepHeldSpecReads settles orphaned SPEC_UNREADABLE rows at startup. The row of a release that is
@@ -1852,11 +1861,11 @@ func (e *Engine) RecordMissingAccess(ctx context.Context) {
 	}
 }
 
-// AnnounceAdopted emits DeploymentActive from a deployment row's stored routing snapshot and the
-// access read off its live service.
-func (e *Engine) AnnounceAdopted(ctx context.Context, row store.PdDeployment, access liveAccess, at time.Time) {
-	if e.Announcer == nil || row.UpstreamPort == nil || row.ContainerName == nil {
-		return
+// adoptedEvent is the DeploymentActive of a deployment row's stored routing snapshot and the access read
+// off its live service, nil for a row without a snapshot.
+func (e *Engine) adoptedEvent(ctx context.Context, row store.PdDeployment, access liveAccess, at time.Time) any {
+	if row.UpstreamPort == nil || row.ContainerName == nil {
+		return nil
 	}
 	var envName *string
 	if row.EnvironmentID != nil {
@@ -1883,7 +1892,7 @@ func (e *Engine) AnnounceAdopted(ctx context.Context, row store.PdDeployment, ac
 			})
 		}
 	}
-	_ = e.Announcer.DeploymentActive(causedBy(ctx, row.CausationID), domain.DeploymentActiveEvent{
+	return domain.DeploymentActiveEvent{
 		ApiDocsPath:     row.ApiDocs,
 		ApplicationName: row.ApplicationName,
 		BrowserHost:     row.BrowserHost,
@@ -1899,8 +1908,9 @@ func (e *Engine) AnnounceAdopted(ctx context.Context, row store.PdDeployment, ac
 		Navigation:      nav,
 		PublicName:      access.publicName,
 		RunID:           row.RunID,
+		Variant:         strPtrOrNil(e.variantOf(ctx, row)),
 		Version:         row.Version,
-	})
+	}
 }
 
 // --- Deployment Request REST Operations ---
@@ -2500,6 +2510,11 @@ func (e *Engine) refuseRelease(ctx context.Context, in ReleaseInput, waited *spe
 		if announce {
 			request.RefusalAnnouncedAt = &now
 		}
+		verdict := newVerdict("", in.CausationID, now, domain.DeploymentFailedEvent{
+			ApplicationName: appName, Detail: &reason, EnvironmentID: strPtrOrNil(tier.ID), EnvironmentName: strPtrOrNil(tier.Name),
+			FinishedAt: now, ProjectID: strPtrOrNil(in.Repo.ProjectID), RunID: in.RunID,
+			Status: "DECLARATION_REFUSED", Version: in.Version,
+		})
 		if err := domain.InTx(ctx, e.Pool, func(tx pgx.Tx) error {
 			q := store.New(tx)
 			if o.tried {
@@ -2508,21 +2523,17 @@ func (e *Engine) refuseRelease(ctx context.Context, in ReleaseInput, waited *spe
 				}
 			}
 			o.tried = true
-			_, err := q.InsertDeploymentRequest(ctx, request)
-			return err
+			if _, err := q.InsertDeploymentRequest(ctx, request); err != nil || !announce {
+				return err
+			}
+			return verdict.record(ctx, q)
 		}); err != nil {
 			e.unstored(in, appName, err)
 			e.wait(worker, in, waited, requestNotStored)
 			return
 		}
 		in.state.finished(p)
-		if announce && e.Announcer != nil {
-			_ = e.Announcer.DeploymentFailed(causedBy(ctx, in.CausationID), domain.DeploymentFailedEvent{
-				ApplicationName: appName, Detail: &reason, EnvironmentID: strPtrOrNil(tier.ID), EnvironmentName: strPtrOrNil(tier.Name),
-				FinishedAt: now, ProjectID: strPtrOrNil(in.Repo.ProjectID), RunID: in.RunID,
-				Status: "DECLARATION_REFUSED", Version: in.Version,
-			})
-		}
+		e.settleVerdicts(ctx)
 	}
 	if len(left) > 0 {
 		// Only now, so that a refusal that is stored at a later try is said once.

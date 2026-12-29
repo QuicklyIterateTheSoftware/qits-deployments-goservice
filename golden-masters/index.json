@@ -1030,6 +1030,19 @@
       "dependsOn": [],
       "operations": [
         {
+          "operationId": "streamDeployments",
+          "method": "GET",
+          "path": "/deployments/api/live",
+          "status": 400,
+          "file": "a-project-with-no-deployment-requests/streamDeployments.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
           "operationId": "listDeploymentRequests",
           "method": "GET",
           "path": "/deployments/api/deployment-requests",

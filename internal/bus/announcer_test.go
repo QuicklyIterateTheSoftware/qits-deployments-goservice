@@ -481,3 +481,32 @@ func everyMethod(ctx context.Context, a *Announcer) []error {
 		a.ApplicationRollbackRequested(ctx, aRollback()),
 	}
 }
+
+// A verdict that a restart sends again must be the same event to qits-events (qits-5758).
+func TestAVerdictGoesOutUnderItsOwnIDAndTime(t *testing.T) {
+	ctx := context.Background()
+	a, stub := newAnnouncer(t, nil)
+	const id = "0198c0de-0000-7000-8000-000000000001"
+	at := time.Date(2026, 8, 12, 9, 0, 42, 123456000, time.UTC)
+	active, failed, skipped := anActive(), aFailed(), aSkipped()
+	active.EventID, active.OccurredAt = id, at
+	failed.EventID, failed.OccurredAt = id, at
+	skipped.EventID, skipped.OccurredAt = id, at
+	for name, publish := range map[string]func() error{
+		"active":  func() error { return a.DeploymentActive(ctx, active) },
+		"failed":  func() error { return a.DeploymentFailed(ctx, failed) },
+		"skipped": func() error { return a.DeploymentSkipped(ctx, skipped) },
+	} {
+		stub.reset()
+		if err := publish(); err != nil {
+			t.Fatal(err)
+		}
+		env := stub.only(t)
+		if env.OccurredAt != "2026-08-12T09:00:42.123456Z" || !strings.HasSuffix(stub.paths[0], "/"+id) {
+			t.Fatalf("%s: %s at %s", name, stub.paths[0], env.OccurredAt)
+		}
+		if strings.Contains(strings.ToLower(env.Payload), "eventid") || strings.Contains(strings.ToLower(env.Payload), "occurredat") {
+			t.Fatalf("%s: the payload has them too: %s", name, env.Payload)
+		}
+	}
+}
