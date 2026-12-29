@@ -162,6 +162,14 @@ qits deployments homes move --application qits-stt-goservice --environment dev -
 - While nodes-control does not answer, a deployment stays `QUEUED` with `[waiting for nodes-control …]`, without a
   time limit, and is asked for again under the same id. It never falls back to Docker. Other services are
   deployed meanwhile, nodes-control itself too.
+- The deploy worker does not wait with them. The first call without an answer has 15 seconds of patience, and until
+  nodes-control answers again nothing else has any. Every 10 seconds, beside the worker, this service asks whether
+  what waits can go on: nodes-control answers, a manager of the swarm calls it, and no other request for the
+  service is under way.
+- A deployment that has waited for more than 15 minutes, or a move that has not ended after 15, is told of once: a
+  WARN in the log, and an issue in the project of the application, as a held deployment has one. It names
+  the service, since when, and what to do, and is resolved when the wait is over. `pd_nodes_wait` keeps
+  this, so a restart neither counts anew nor tells twice.
 - A service that is renamed, before or after, has to be at home in `docker`.
 - After a move back the first deployment may replace the task although nothing else changed.
 

@@ -29,12 +29,13 @@ func (pactToken) Token(context.Context) (string, error) { return "a-token", nil 
 
 // What makes the calls to the peers.
 var (
-	egressPoll  = contracts.OnSchedule("egress.Service.RefreshProjectsIfDue")
-	nameCompare = contracts.OnSchedule("repositorynames.Service.Compare")
-	renamed     = contracts.OnEvent("RepositoryRenamed")
-	holdSweep   = contracts.OnSchedule("deploy.HoldIssues.Sweep")
-	appReleased = contracts.OnEvent("SoftwareRelease")
-	settling    = contracts.OnSchedule("deploy.Engine.settleStatements")
+	egressPoll     = contracts.OnSchedule("egress.Service.RefreshProjectsIfDue")
+	nameCompare    = contracts.OnSchedule("repositorynames.Service.Compare")
+	renamed        = contracts.OnEvent("RepositoryRenamed")
+	holdSweep      = contracts.OnSchedule("deploy.HoldIssues.Sweep")
+	nodesWaitCheck = contracts.OnSchedule("deploy.Engine.TellOfNodesWaits")
+	appReleased    = contracts.OnEvent("SoftwareRelease")
+	settling       = contracts.OnSchedule("deploy.Engine.settleStatements")
 )
 
 // serviceClientsPact is how the service states at qits-idp what a service may publish, and reads what is
@@ -164,6 +165,20 @@ func projectsPact(t *testing.T) contracts.ConsumerPact {
 				id, err := client(base).OpenHoldIssue(ctx, op.Params["projectId"], ask.Title, ask.Description, op.Params["qualifiedId"])
 				if err == nil && id == "" {
 					err = errors.New("the issue has no id")
+				}
+				return err
+			},
+		},
+		contracts.GoldenRow{
+			Trigger:     nodesWaitCheck,
+			State:       "two projects with open issues",
+			OperationID: "listWork",
+			Client:      "internal/peers.ProjectsClient.get",
+			Consumes:    []string{"entities[].title", "entities[].qualifiedId"},
+			Call: func(ctx context.Context, base string, _ contracts.Operation) error {
+				id, err := client(base).FindOpenIssue(ctx, "Decide the retention of the logs")
+				if err == nil && id == "" {
+					err = errors.New("the issue is not found by its title")
 				}
 				return err
 			},

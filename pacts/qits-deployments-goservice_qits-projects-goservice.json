@@ -364,6 +364,117 @@
         "references": {
           "qits-call": {
             "app": "qits-projects-goservice",
+            "operationId": "listWork"
+          },
+          "qits-trigger": {
+            "app": "qits-deployments-goservice",
+            "kind": "schedule",
+            "schedule": "deploy.Engine.TellOfNodesWaits"
+          }
+        }
+      },
+      "description": "deploy.Engine.TellOfNodesWaits: listWork",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "two projects with open issues",
+          "params": {
+            "projectId": "00000000-0000-4000-8000-000000000001",
+            "secondProjectId": "00000000-0000-4000-8000-000000000002"
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "path": "/projects/api/work",
+        "query": {
+          "archetype": [
+            "ISSUE"
+          ],
+          "status": [
+            "OPEN"
+          ]
+        }
+      },
+      "response": {
+        "body": {
+          "content": {
+            "entities": [
+              {
+                "qualifiedId": "contract-00000001-1",
+                "title": "Decide the retention of the logs"
+              },
+              {
+                "qualifiedId": "contract-00000001-1",
+                "title": "Decide the retention of the logs"
+              }
+            ]
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "body": {
+            "$.entities": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type",
+                  "max": 2,
+                  "min": 2
+                }
+              ]
+            },
+            "$.entities[*].qualifiedId": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                },
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.entities[*].title": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                },
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "header": {
+            "Content-Type": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "application/json.*"
+                }
+              ]
+            }
+          }
+        },
+        "status": 200
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    },
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "qits-projects-goservice",
             "operationId": "createWork"
           },
           "qits-trigger": {

@@ -284,11 +284,13 @@ func TestADeploymentWaitsWhileNodesControlIsAwayAndNeverFallsBack(t *testing.T) 
 		t.Fatal(err)
 	}
 	h.e.started = time.Now().Add(-48 * time.Hour)
+	h.e.CheckNodes(h.ctx)
 	h.e.RetryRedeploys(h.ctx)
 	if got := h.state("a"); got != "2.0.0 QUEUED" {
 		t.Fatalf("a is %q: %s", got, deref(h.deployments("a")[0].Detail))
 	}
 	h.nodes.set(func() { h.nodes.down = false })
+	h.e.CheckNodes(h.ctx)
 	h.e.RetryRedeploys(h.ctx)
 	h.drain()
 	if got := h.state("a"); got != "2.0.0 ACTIVE" {
@@ -540,6 +542,7 @@ func TestAMoveThatBreaksOffHasOneWriterAndEnds(t *testing.T) {
 			if home := h.homeOf("a"); home.State != c.ends {
 				t.Fatalf("%+v, want %s", home, c.ends)
 			}
+			h.e.CheckNodes(h.ctx)
 			h.e.RetryRedeploys(h.ctx)
 			h.drain()
 			if got := h.state("a"); got != "2.0.0 ACTIVE" {

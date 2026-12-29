@@ -288,8 +288,7 @@ func (d *Driver) awaitNodes(ctx context.Context, s ServiceSpec, home homes.Home,
 		timeout = d.Cfg.HealthTimeout
 	}
 	overdue := time.Now().Add(2*(timeout+d.RollingTime(s.Replicas)) + d.Nodes.Pace.Overdue)
-	heard := time.Now() // of the service by nodes-control, and of nodes-control by this process
-	away := false
+	heard := time.Now() // of nodes-control
 	for i := 1; ; i++ {
 		results, found, err := d.Nodes.Client.Results(ctx, home.ID, s.DeploymentID)
 		if ctx.Err() != nil {
@@ -323,14 +322,11 @@ func (d *Driver) awaitNodes(ctx context.Context, s ServiceSpec, home homes.Home,
 				healthy()
 				healthy = nil
 			}
-			if i%10 == 0 {
-				svc, _, err := d.Nodes.Client.Get(ctx, home.ID)
-				away = err == nil && svc.State == nodescontrol.StateSwarmAway
-			}
-			if away {
-				why = "no manager of the swarm calls nodes-control"
-			} else {
-				heard = time.Now()
+			heard = time.Now()
+			if i%10 == 1 {
+				if svc, _, err := d.Nodes.Client.Get(ctx, home.ID); err == nil && svc.State == nodescontrol.StateSwarmAway {
+					return unknown("no manager of the swarm has called nodes-control for a minute")
+				}
 			}
 		}
 		if why != "" && (time.Since(heard) > d.Nodes.Pace.Away || nodescontrol.Silent(err) && d.Nodes.quiet.Load()) {

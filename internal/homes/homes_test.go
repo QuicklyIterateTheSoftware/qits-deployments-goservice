@@ -59,7 +59,7 @@ func TestAHomeOutlivesTheProcess(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := again.Of("dev-a")
-	want.ChangedAt = got.ChangedAt
+	want.ChangedAt, want.MovingSince = got.ChangedAt, got.ChangedAt
 	if got.ChangedAt.IsZero() || got != want || len(again.All()) != 2 || len(again.Away()) != 1 || again.Of("qits_dev-a").State != Docker {
 		t.Fatalf("%+v", again.All())
 	}

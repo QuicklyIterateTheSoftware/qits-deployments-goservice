@@ -35,11 +35,13 @@ type fakeNodes struct {
 	calls    []string // method and path, of those that ask for a change
 	bodies   []nodescontrol.Request
 	down     bool
+	asked    int // every call, also those that got no answer
 	// lose answers nothing to the next change, after it was made.
 	lose bool
 	// outcome is what the next generations end with; healthy by default, "pending" for no end.
 	outcome    string
 	failed     []nodescontrol.FailedTask
+	swarmAway  bool // no manager calls
 	keeps      bool // the tasks, whatever is defined
 	comparison *nodescontrol.Comparison
 }
@@ -135,6 +137,7 @@ func (n *fakeNodes) serve(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(status)
 		_ = json.NewEncoder(w).Encode(map[string]string{"code": code, "message": "said " + code})
 	}
+	n.asked++
 	if n.down {
 		refuse(http.StatusServiceUnavailable, "")
 		return
@@ -182,6 +185,12 @@ func (n *fakeNodes) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	show := func() map[string]any {
 		out := map[string]any{"id": id, "name": s.name, "state": "running", "wanted": "running", "generation": len(s.results)}
+		if n.swarmAway {
+			out["state"] = nodescontrol.StateSwarmAway
+		}
+		if len(s.results) > 0 {
+			out["result"] = s.results[0]
+		}
 		healthy := 0
 		for _, res := range s.results {
 			if res.Operation == "deploy" && res.Outcome == "healthy" {
