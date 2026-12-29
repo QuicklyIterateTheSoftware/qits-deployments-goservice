@@ -377,7 +377,7 @@ func TestClashAPublicNameWithoutRoutesMayNotTakeARoutedHost(t *testing.T) {
 	assertRefused(t, got, "both qits-rt-held and qits-rt-newname")
 }
 
-func TestClashAlreadyThereIsAWarnNotARefusal(t *testing.T) {
+func TestClashAlreadyThereIsAnInfoNotARefusal(t *testing.T) {
 	pool := openPool(t)
 	envID := createEnvironment(t, pool, "dev", false)
 	// qits-rt-m and qits-rt-n already share the host; redeploying qits-rt-n (not its own alias)
@@ -390,8 +390,12 @@ func TestClashAlreadyThereIsAWarnNotARefusal(t *testing.T) {
 	if !ok || refusals == nil || len(refusals) != 0 {
 		t.Fatalf("refusals = %#v, %v", refusals, ok)
 	}
-	if !strings.Contains(buf.String(), "host problem already existed") {
-		t.Errorf("log = %s", buf.String())
+	logged := buf.String()
+	if !strings.Contains(logged, "level=INFO") || !strings.Contains(logged, "host problem already existed") {
+		t.Errorf("log = %s", logged)
+	}
+	if strings.Contains(logged, "level=WARN") {
+		t.Errorf("unexpected WARN in log = %s", logged)
 	}
 }
 

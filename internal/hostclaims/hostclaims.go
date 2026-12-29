@@ -136,7 +136,7 @@ func (c *Checker) Refusals(ctx context.Context, deploying Deploying) ([]string, 
 	var refusals []string
 	for _, p := range added {
 		if alreadySet[p] {
-			c.log().Warn("host problem already existed without this deployment", "problem", p, "service", deploying.Service)
+			c.log().Info("host problem already existed without this deployment", "problem", p, "service", deploying.Service)
 			continue
 		}
 		refusals = append(refusals, p)
