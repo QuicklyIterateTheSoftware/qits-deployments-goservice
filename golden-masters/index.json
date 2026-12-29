@@ -1611,6 +1611,46 @@
       ]
     },
     {
+      "name": "a service whose move to nodes-control would replace its tasks",
+      "slug": "a-service-whose-move-to-nodes-control-would-replace-its-tasks",
+      "params": {
+        "applicationId": "00000000-0000-4000-8000-000000000001:contract-app",
+        "environmentId": "00000000-0000-4000-8000-000000000001"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "compareServiceHome",
+          "method": "GET",
+          "path": "/deployments/api/applications/{applicationId}/home/comparison",
+          "status": 200,
+          "file": "a-service-whose-move-to-nodes-control-would-replace-its-tasks/compareServiceHome.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "moveServiceHome",
+          "method": "PUT",
+          "path": "/deployments/api/applications/{applicationId}/home",
+          "body": {
+            "home": "nodes"
+          },
+          "status": 409,
+          "file": "a-service-whose-move-to-nodes-control-would-replace-its-tasks/moveServiceHome.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
       "name": "a toggle a held deployment waits for",
       "slug": "a-toggle-a-held-deployment-waits-for",
       "params": {},
@@ -2790,6 +2830,63 @@
           },
           "status": 404,
           "file": "no-project-of-that-slug/listNames.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "services at home in Docker and at nodes-control",
+      "slug": "services-at-home-in-docker-and-at-nodes-control",
+      "params": {
+        "applicationId": "00000000-0000-4000-8000-000000000001:contract-app",
+        "environmentId": "00000000-0000-4000-8000-000000000001"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "compareServiceHome",
+          "method": "GET",
+          "path": "/deployments/api/applications/{applicationId}/home/comparison",
+          "status": 200,
+          "file": "services-at-home-in-docker-and-at-nodes-control/compareServiceHome.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "listServiceHomes",
+          "method": "GET",
+          "path": "/deployments/api/service-homes",
+          "status": 200,
+          "file": "services-at-home-in-docker-and-at-nodes-control/listServiceHomes.json",
+          "frozen": {
+            "ids": [
+              "$.services[*].nodesId"
+            ],
+            "instants": [
+              "$.services[*].changedAt"
+            ],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "moveServiceHome",
+          "method": "PUT",
+          "path": "/deployments/api/applications/{applicationId}/home",
+          "body": {
+            "home": "nodes"
+          },
+          "status": 202,
+          "file": "services-at-home-in-docker-and-at-nodes-control/moveServiceHome.json",
           "frozen": {
             "ids": [],
             "instants": [],

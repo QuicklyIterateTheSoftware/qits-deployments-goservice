@@ -20,8 +20,10 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/egress"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/endpoints"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/homes"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/hostclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/names"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/nodescontrol"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicedge"
@@ -51,6 +53,7 @@ type mockSwarmRunner struct {
 	runningImg map[string]string
 	attached   map[string][]string
 	liveEnv    map[string][]string
+	runs       map[string]string // service -> the deployment it runs
 }
 
 func (m *mockSwarmRunner) Run(_ context.Context, _ []string, _ string, _ string, args ...string) (swarm.CmdResult, error) {
@@ -106,9 +109,11 @@ func (m *mockSwarmRunner) Run(_ context.Context, _ []string, _ string, _ string,
 	case strings.Contains(joined, "ContainerSpec.Image"):
 		svc := args[len(args)-1]
 		if img, ok := m.runningImg[svc]; ok {
-			return swarm.CmdResult{Stdout: img + "||\n"}, nil
+			return swarm.CmdResult{Stdout: img + "|||" + m.runs[svc] + "\n"}, nil
 		}
 		return swarm.CmdResult{ExitCode: 1}, nil
+	case args[0] == "info":
+		return swarm.CmdResult{Stdout: "contract-swarm\n"}, nil
 	case strings.Contains(joined, "TaskTemplate.Networks"):
 		svc := args[len(args)-1]
 		return swarm.CmdResult{Stdout: strings.Join(m.attached[svc], "\n") + "\n"}, nil
@@ -154,7 +159,7 @@ func newStateBackend(t testing.TB, validator *auth.Validator) *stateBackend {
 		pd_service_link, pd_service, pd_environment, pd_deployment, pd_deployment_request,
 		pd_owed_release, pd_setting, pd_resource, pd_decommission,
 		pd_egress_declaration, pd_egress_grant_table, pd_publish_owner,
-		pd_public_declaration, pd_public_claim_table, pd_project, pd_endpoint_declaration CASCADE`); err != nil {
+		pd_public_declaration, pd_public_claim_table, pd_project, pd_endpoint_declaration, pd_service_home CASCADE`); err != nil {
 		t.Fatal(err)
 	}
 
@@ -292,6 +297,8 @@ func allStateNames() map[string]bool {
 		"a bridged service":                                                      true,
 		"a clean split":                                                          true,
 		"a private service whose resolvers drift":                                true,
+		"services at home in Docker and at nodes-control":                        true,
+		"a service whose move to nodes-control would replace its tasks":          true,
 		"an egress grant table with one route":                                   true,
 		"an egress grant table with a project route":                             true,
 		"an empty egress grant table":                                            true,
@@ -908,6 +915,39 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 		b.runner.dnsBySvc["dev-contract-drift"] = []string{"10.231.0.5", "185.12.64.1"}
 		b.runner.dnsBySvc["dev-contract-match"] = []string{"10.231.0.9", "185.12.64.1"}
 		return map[string]string{}, false
+
+	case "services at home in Docker and at nodes-control", "a service whose move to nodes-control would replace its tasks":
+		blocked := state == "a service whose move to nodes-control would replace its tasks"
+		envID := seedEnv("dev", true)
+		depID, _ := seedActiveApp(envID, "dev", "contract-app", "contract-repo-id", "contract-app", "2026.1.1")
+		b.blobs[".config/qits/deployments.yml"] = "routes: /contract-app\n"
+		label := func(app string) domain.LabelledService {
+			return domain.LabelledService{Service: "dev-" + app, Labels: map[string]string{
+				domain.LabelEnvironment: envID, domain.LabelAppName: app, domain.LabelApplication: envID + ":" + app}}
+		}
+		b.runner.labelled = []domain.LabelledService{label("contract-app"), label("contract-moved")}
+		b.runner.runningImg["dev-contract-app"] = "registry.qits.wohlben.eu/qits/contract-app:2026.1.1"
+		b.runner.runs = map[string]string{"dev-contract-app": depID}
+		// Of nodes-control only the comparison is asked: the worker, which moves the service, does not run.
+		nodes := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/nodes/api/services/comparison" {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_, _ = fmt.Fprintf(w, `{"swarm":"contract-swarm","name":"dev-contract-app","service":null,"found":true,"problem":null,"problems":[],"replacesTasks":%v,`+
+				`"changes":[{"field":"labels","name":"qits.platform.deployments.spec-hash","change":"changed","replacesTasks":false},`+
+				`{"field":"environment","name":"LOG_LEVEL","change":"changed","replacesTasks":%v}]}`, blocked, blocked)
+		}))
+		t.Cleanup(nodes.Close)
+		loaded, err := homes.Load(ctx, b.pool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := loaded.Set(ctx, homes.Home{Service: "dev-contract-moved", Application: envID + ":contract-moved", State: homes.Nodes, ID: ids.New().String(), ChangedBy: "an-operator"}); err != nil {
+			t.Fatal(err)
+		}
+		b.driver.UseNodes(&swarm.NodesHome{Homes: loaded, Client: nodescontrol.New(nodes.URL, "", staticToken("tok"))})
+		return map[string]string{"applicationId": envID + ":contract-app", "environmentId": envID}, false
 
 	case "an egress grant table with one route":
 		envID := seedEnv("dev", true)

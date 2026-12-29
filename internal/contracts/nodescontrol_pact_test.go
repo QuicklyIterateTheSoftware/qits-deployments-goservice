@@ -1,0 +1,221 @@
+package contracts_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+
+	"qits.wohlben.eu/qits-integrations-golib/contracts"
+
+	nodescontrolgm "qits.wohlben.eu/qits-deployments-goservice/internal/contracts/foreign/nodescontrol"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/nodescontrol"
+)
+
+// stateBearer is a provider state's Authorization value as the client's token source.
+type stateBearer string
+
+func (b stateBearer) Token(context.Context) (string, error) {
+	return strings.TrimPrefix(string(b), "Bearer "), nil
+}
+
+// nodesRequest has every field that a definition of this service can have, as internal/swarm/definition.go
+// makes it.
+func nodesRequest(swarm, name string) nodescontrol.Request {
+	key := nodescontrol.Secret("not-a-real-key")
+	return nodescontrol.Request{
+		Consumer: nodescontrol.Consumer, Swarm: swarm, Name: name, Deployment: "deployment-2", Replicas: 1,
+		Image:         "registry.example.org/example:2",
+		RegistryLogin: &nodescontrol.RegistryLogin{Username: "puller", Password: "not-a-real-password"},
+		MemoryMb:      256, Init: true,
+		Environment:     map[string]string{"OTEL_SERVICE_NAME": "example", "OTEL_RESOURCE_ATTRIBUTES": "service.version=2"},
+		Secrets:         map[string]nodescontrol.Secret{"TOKEN": "not-a-real-token"},
+		Labels:          map[string]string{"qits.platform.deployments.application": "dev:example"},
+		ContainerLabels: map[string]string{"qits.platform.deployments.deployment": "deployment-2"},
+		Capabilities:    []string{"NET_ADMIN"}, Sysctls: map[string]string{"net.core.somaxconn": "1024"},
+		Networks:    []nodescontrol.Network{{Name: "example-net", Aliases: []string{"example"}}},
+		DNS:         &nodescontrol.DNS{Resolver: nodescontrol.Resolver{Service: "dev-dns", Network: "example-net"}},
+		Ports:       []nodescontrol.Port{{Target: 8080, Published: 18080, Protocol: "tcp", Mode: "host"}},
+		Volumes:     []nodescontrol.Volume{{Name: "example-data", Path: "/data"}},
+		Binds:       []nodescontrol.Bind{{Source: "/etc/ssl/certs", Path: "/etc/ssl/certs", ReadOnly: true}},
+		SecretFiles: []nodescontrol.SecretFile{{Secret: "example-tls-1-key", Path: "tls.key", Content: &key, Mode: 0o444, Labels: map[string]string{"app": "example"}}},
+		Health:      &nodescontrol.Health{Command: "curl -fsS http://localhost:8080/ready || exit 1", IntervalSeconds: 3, Retries: 3, StartPeriodSeconds: 60},
+		Update:      nodescontrol.Update{Order: "stop-first", MonitorSeconds: 30}, StopGraceSeconds: 10, TimeoutSeconds: 180,
+		Volatile: nodescontrol.Volatile{Environment: []string{"OTEL_RESOURCE_ATTRIBUTES"}, ContainerLabels: []string{"qits.platform.deployments.deployment"}},
+	}
+}
+
+// nodesControlPact is how the service has nodes-control run a service (qits-5343). Its states are asked by
+// an admin; this service comes with qits:system, which passes the same routes.
+func nodesControlPact(t *testing.T) contracts.ConsumerPact {
+	gm := contracts.MustReadGoldenMasters(t, nodescontrolgm.FS, "nodes-control-goservice")
+	const (
+		by            = ", asked by an admin"
+		healthy       = "a healthy service" + by
+		updating      = "a service that is being updated" + by
+		watched       = "a service that is healthy and still watched" + by
+		updated       = "a service that was updated" + by
+		unknown       = "no such service" + by
+		compareAnswer = "a swarm whose manager answers what a definition would change" + by
+	)
+	var (
+		move    = contracts.OnOperation("moveServiceHome")
+		compare = contracts.OnOperation("compareServiceHome")
+		restart = contracts.OnOperation("restartApplication")
+		scale   = contracts.OnOperation("scaleApplication")
+		retire  = contracts.OnOperation("retireApplication")
+		refused = []string{"code", "message"}
+		service = []string{"id", "generation", "state", "problem", "versionBefore"}
+		results = []string{"[].generation", "[].operation", "[].deployment", "[].outcome", "[].kept", "[].problem", "[].reason", "[].failedTasks", "[].requestedAt", "[].healthySince"}
+	)
+	raw := func(v any) []byte {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	// row is a call whose answer is a refusal with code, or none when it is "".
+	row := func(trigger contracts.Trigger, state, operation, code string, body any, reads []string, call func(context.Context, *nodescontrol.Client, map[string]string) error) contracts.GoldenRow {
+		r := contracts.GoldenRow{Trigger: trigger, State: state, OperationID: operation, Variant: state,
+			Client: "internal/nodescontrol.Client.do", RequestHeaders: map[string]string{"Authorization": "{authorization}"}, Consumes: reads}
+		if code != "" {
+			r.Consumes, r.Exact = refused, []string{"code"}
+		}
+		if body != nil {
+			r.Body, r.BodyType = raw(body), "application/json"
+		}
+		r.Call = func(ctx context.Context, base string, op contracts.Operation) error {
+			err := call(ctx, nodescontrol.New(base, "", stateBearer(op.Params["authorization"])), op.Params)
+			switch {
+			case code == "" || err != nil && !nodescontrol.Is(err, code):
+				return err
+			case err == nil:
+				return fmt.Errorf("it was not refused with %s", code)
+			}
+			return nil
+		}
+		return r
+	}
+	put := func(trigger contracts.Trigger, state, code string) contracts.GoldenRow {
+		req := nodesRequest("laptop", "dev-example")
+		return row(trigger, state, "putService", code, req, service, func(ctx context.Context, c *nodescontrol.Client, p map[string]string) error {
+			_, err := c.Put(ctx, p["service"], req)
+			return err
+		})
+	}
+	get := func(trigger contracts.Trigger, state string, known bool) contracts.GoldenRow {
+		reads := service
+		if !known {
+			reads = refused
+		}
+		return row(trigger, state, "getService", "", nil, reads, func(ctx context.Context, c *nodescontrol.Client, p map[string]string) error {
+			_, found, err := c.Get(ctx, p["service"])
+			if err == nil && found != known {
+				err = fmt.Errorf("the service was found: %v", found)
+			}
+			return err
+		})
+	}
+	outcome := func(trigger contracts.Trigger, state, deployment, want string) contracts.GoldenRow {
+		r := row(trigger, state, "listServiceResults", "", nil, results, func(ctx context.Context, c *nodescontrol.Client, p map[string]string) error {
+			got, _, err := c.Results(ctx, p["service"], deployment)
+			if err == nil && (len(got) == 0 || got[0].Outcome != want) {
+				err = fmt.Errorf("the results read %+v", got)
+			}
+			return err
+		})
+		r.Exact = []string{"[].outcome"}
+		r.KeepsElements = []string{"$"}
+		return r
+	}
+	comparison := func(trigger contracts.Trigger, state, code string) contracts.GoldenRow {
+		req := nodesRequest("laptop", "dev-example")
+		r := row(trigger, state, "compareService", code, req, []string{"found", "replacesTasks", "problem", "changes[].field", "changes[].name", "changes[].change", "changes[].replacesTasks", "problems"},
+			func(ctx context.Context, c *nodescontrol.Client, _ map[string]string) error {
+				got, err := c.Compare(ctx, req)
+				if err == nil && (got.Found == nil || got.ReplacesTasks == nil || len(got.Changes) == 0) {
+					err = fmt.Errorf("the comparison reads %+v", got)
+				}
+				return err
+			})
+		r.KeepsElements = []string{"$.changes"} // not every change has a name
+		return r
+	}
+	takeOver := func(state, code string) contracts.GoldenRow {
+		return row(move, state, "takeOverService", code, map[string]string{"consumer": nodescontrol.Consumer, "swarm": "laptop", "application": "dev:example"}, service,
+			func(ctx context.Context, c *nodescontrol.Client, p map[string]string) error {
+				_, err := c.TakeOver(ctx, p["service"], "laptop", "dev:example")
+				return err
+			})
+	}
+	end := func(trigger contracts.Trigger, state, operation string, known bool) contracts.GoldenRow {
+		var reads []string
+		if !known {
+			reads = refused
+		}
+		return row(trigger, state, operation, "", nil, reads, func(ctx context.Context, c *nodescontrol.Client, p map[string]string) error {
+			do := c.Remove
+			if operation == "handBackService" {
+				do = c.HandBack
+			}
+			found, err := do(ctx, p["service"])
+			if err == nil && found != known {
+				err = fmt.Errorf("the service was found: %v", found)
+			}
+			return err
+		})
+	}
+	bounce := func(state, code string) contracts.GoldenRow {
+		return row(restart, state, "restartService", code, map[string]string{"deployment": "restart-1"}, service,
+			func(ctx context.Context, c *nodescontrol.Client, p map[string]string) error {
+				_, err := c.Restart(ctx, p["service"], "restart-1")
+				return err
+			})
+	}
+	return gm.Pact(t, pactConsumer, nil,
+		put(appReleased, "a service that nobody requested"+by, ""),
+		put(appReleased, healthy, ""),
+		put(appReleased, updating, nodescontrol.CodeUpdateRunning),
+		put(move, "a service that was taken over"+by, ""),
+		put(appReleased, "a healthy service in a swarm that is away"+by, ""),
+		get(appReleased, healthy, true),
+		get(appReleased, unknown, false),
+		outcome(appReleased, healthy, "", nodescontrol.OutcomeHealthy),
+		outcome(appReleased, updating, "", nodescontrol.OutcomePending),
+		outcome(appReleased, watched, "", nodescontrol.OutcomePending),
+		outcome(appReleased, "a service whose tasks were kept"+by, "deployment-2", nodescontrol.OutcomeHealthy),
+		outcome(appReleased, "a service that was rolled back"+by, "deployment-2", nodescontrol.OutcomeRolledBack),
+		outcome(appReleased, "a service whose image is missing"+by, "deployment-1", nodescontrol.OutcomeFailed),
+		outcome(move, "a service that was taken over"+by, "", nodescontrol.OutcomeHealthy),
+		outcome(move, "a service whose takeover failed"+by, "", nodescontrol.OutcomeFailed),
+		row(appReleased, updated, "rollBackService", "", map[string]string{"deployment": "rollback-1"}, service,
+			func(ctx context.Context, c *nodescontrol.Client, p map[string]string) error {
+				_, err := c.Rollback(ctx, p["service"], "rollback-1")
+				return err
+			}),
+		row(appReleased, healthy, "rollBackService", nodescontrol.CodeNoVersionBefore, map[string]string{"deployment": "rollback-1"}, nil,
+			func(ctx context.Context, c *nodescontrol.Client, p map[string]string) error {
+				_, err := c.Rollback(ctx, p["service"], "rollback-1")
+				return err
+			}),
+		bounce(healthy, ""),
+		bounce(updating, nodescontrol.CodeUpdateRunning),
+		row(scale, healthy, "putServiceReplicas", "", map[string]any{"replicas": 0, "deployment": "scale-1"}, service,
+			func(ctx context.Context, c *nodescontrol.Client, p map[string]string) error {
+				_, err := c.Scale(ctx, p["service"], 0, "scale-1")
+				return err
+			}),
+		comparison(compare, compareAnswer, ""),
+		comparison(move, compareAnswer, ""),
+		takeOver("a service that nobody has taken over"+by, ""),
+		takeOver("a service that is being taken over"+by, ""),
+		takeOver("a service that was taken over"+by, ""),
+		end(move, "a service that was taken over"+by, "handBackService", true),
+		end(move, "a service whose takeover failed"+by, "handBackService", true),
+		end(move, unknown, "handBackService", false),
+		end(retire, healthy, "removeService", true),
+		end(retire, unknown, "removeService", false),
+	)
+}

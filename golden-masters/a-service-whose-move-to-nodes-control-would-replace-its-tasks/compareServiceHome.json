@@ -1,0 +1,23 @@
+{
+  "applicationName": "contract-app",
+  "environmentName": "dev",
+  "service": "dev-contract-app",
+  "found": true,
+  "replacesTasks": true,
+  "blocked": "the move would replace the tasks: environment LOG_LEVEL changed",
+  "problems": [],
+  "changes": [
+    {
+      "field": "labels",
+      "name": "qits.platform.deployments.spec-hash",
+      "change": "changed",
+      "replacesTasks": false
+    },
+    {
+      "field": "environment",
+      "name": "LOG_LEVEL",
+      "change": "changed",
+      "replacesTasks": true
+    }
+  ]
+}

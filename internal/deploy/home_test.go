@@ -62,9 +62,12 @@ func TestNoWayWritesAServiceOfNodesControlWithDocker(t *testing.T) {
 			version(h, "2.0.0 ROLLED_BACK")
 		}, []string{"PUT"}},
 		{"a release that needs a recreate with docker", func(h *harness) {
-			h.spec("2.0.0", plain+"volumes: [data:/data]\nexposure: private\n")
+			h.spec("2.0.0", plain+"volumes: private:data:/data\nupdate_order: stop-first\n")
 			h.announce(rel{app: "a", version: "2.0.0"})
 			version(h, "2.0.0 ACTIVE")
+			if got := h.nodes.defined()[0].Volumes; len(got) != 1 || got[0].Path != "/data" {
+				h.t.Fatalf("%+v", got)
+			}
 		}, []string{"PUT"}},
 		{"a redeploy", func(h *harness) {
 			h.spec("1.0.0", plain)
@@ -210,6 +213,7 @@ func TestANewResolverAddressReachesAServiceOfNodesControlByADeployment(t *testin
 
 func TestWhatNodesControlIsTold(t *testing.T) {
 	h := newHarness(t)
+	h.driver.Cfg.PlatformDomain = "wohlben.eu"
 	h.atNodes("a")
 	h.spec("2.0.0", plain+"memory: 128m\nupdate_order: stop-first\n")
 	h.announce(rel{app: "a", version: "2.0.0"})
@@ -219,7 +223,7 @@ func TestWhatNodesControlIsTold(t *testing.T) {
 	}
 	r, dep := got[0], h.deployments("a")[0].ID
 	if r.Consumer != "qits-deployments" || r.Swarm != "swarm-1" || r.Name != "dev-a" || r.Deployment != dep || r.Replicas != 1 ||
-		r.MemoryMb != 128 || !r.Init || r.Update.Order != "stop-first" || r.Update.MonitorSeconds != 30 || r.StopGraceSeconds != 10 {
+		r.MemoryMb != 128 || !r.Init || r.Update.Order != "stop-first" || r.Update.MonitorSeconds != 30 || r.StopGraceSeconds != 30 {
 		t.Fatalf("%+v", r)
 	}
 	if r.Labels[domain.LabelDeployment] != dep || r.ContainerLabels[domain.LabelDeployment] != dep || r.Labels[domain.LabelSpecHash] == "" ||
