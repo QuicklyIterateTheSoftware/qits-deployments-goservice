@@ -1402,8 +1402,14 @@ type Route struct {
 	Secret          *string  `json:"secret"`
 	Inject          *string  `json:"inject"`
 	Methods         []string `json:"methods"`
-	// The slug of the project that the grant is for. Null when it is an application's
+	// The slug of the project that declared the grant (including project routes scoped with for:
+	// application:<app>). Null when it is an application's own route
 	ProjectSlug *string `json:"projectSlug"`
+	// Optional relative path probed against the route's target to verify its secret. Null when
+	// omitted
+	Probe *string `json:"probe"`
+	// Optional token-creation metadata declared alongside the route. Null when omitted
+	Token *TokenMetadata `json:"token"`
 }
 
 // ScaleRequest is the document's schema.
@@ -1440,6 +1446,18 @@ type SplitCheckDto struct {
 	Bridged     []Bridged    `json:"bridged"`
 	Misplaced   []Misplaced  `json:"misplaced"`
 	PrivateApps []PrivateApp `json:"privateApps"`
+}
+
+// TokenMetadata is the document's schema.
+type TokenMetadata struct {
+	Provider    *string  `json:"provider"`
+	Owner       *string  `json:"owner"`
+	Name        *string  `json:"name"`
+	Description *string  `json:"description"`
+	ExpiresIn   *int32   `json:"expiresIn"`
+	Permissions []string `json:"permissions"`
+	URL         *string  `json:"url"`
+	Note        *string  `json:"note"`
 }
 
 // UpdateEnvironmentRequest is the document's schema.

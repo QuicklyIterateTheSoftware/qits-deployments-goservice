@@ -39,10 +39,9 @@ type ShownTable struct {
 	RefusedText *string `json:"refusedText"`
 }
 
-// ShownRoute is a route with the slug of the project that its principal is.
+// ShownRoute is a route in the GET /egress-grants response.
 type ShownRoute struct {
 	GrantRoute
-	ProjectSlug *string `json:"projectSlug"`
 }
 
 // ShownRefused is a refused declaration with the slug of the project that its principal is.
@@ -53,15 +52,18 @@ type ShownRefused struct {
 
 // GrantRoute is one effective egress route in the table.
 type GrantRoute struct {
-	Principal       string   `json:"principal"`
-	Application     *string  `json:"application"`
-	Environment     *string  `json:"environment"`
-	DeployedVersion *string  `json:"deployedVersion"`
-	Name            string   `json:"name"`
-	Target          string   `json:"target"`
-	Secret          *string  `json:"secret"`
-	Inject          *string  `json:"inject"`
-	Methods         []string `json:"methods"`
+	Principal       string         `json:"principal"`
+	Application     *string        `json:"application"`
+	Environment     *string        `json:"environment"`
+	DeployedVersion *string        `json:"deployedVersion"`
+	Name            string         `json:"name"`
+	Target          string         `json:"target"`
+	Secret          *string        `json:"secret"`
+	Inject          *string        `json:"inject"`
+	Methods         []string       `json:"methods"`
+	ProjectSlug     *string        `json:"projectSlug,omitempty"`
+	Probe           *string        `json:"probe,omitempty"`
+	Token           *TokenMetadata `json:"token,omitempty"`
 }
 
 // Refused is one declaration that failed parsing/validation.
@@ -402,6 +404,8 @@ func (s *Service) Current(ctx context.Context) (GrantTableDTO, error) {
 				Secret:          r.Secret,
 				Inject:          r.Inject,
 				Methods:         r.Methods,
+				Probe:           r.Probe,
+				Token:           r.Token,
 			})
 		}
 	}
@@ -423,6 +427,11 @@ func (s *Service) Current(ctx context.Context) (GrantTableDTO, error) {
 			})
 			continue
 		}
+		var projSlugPtr *string
+		if pg.Slug != "" {
+			sc := pg.Slug
+			projSlugPtr = &sc
+		}
 		for _, r := range pg.Routes {
 			if r.ForApplication != nil && *r.ForApplication != "" {
 				fa := *r.ForApplication
@@ -436,6 +445,9 @@ func (s *Service) Current(ctx context.Context) (GrantTableDTO, error) {
 					Secret:          r.Secret,
 					Inject:          r.Inject,
 					Methods:         r.Methods,
+					ProjectSlug:     projSlugPtr,
+					Probe:           r.Probe,
+					Token:           r.Token,
 				})
 			} else {
 				routes = append(routes, GrantRoute{
@@ -448,6 +460,9 @@ func (s *Service) Current(ctx context.Context) (GrantTableDTO, error) {
 					Secret:          r.Secret,
 					Inject:          r.Inject,
 					Methods:         r.Methods,
+					ProjectSlug:     projSlugPtr,
+					Probe:           r.Probe,
+					Token:           r.Token,
 				})
 			}
 		}
@@ -532,7 +547,10 @@ func (s *Service) Shown(ctx context.Context, principal string) (ShownTable, erro
 	}
 	for _, r := range table.Routes {
 		if principal == "" || r.Principal == principal {
-			out.Routes = append(out.Routes, ShownRoute{GrantRoute: r, ProjectSlug: slugOf(r.Principal)})
+			if r.ProjectSlug == nil {
+				r.ProjectSlug = slugOf(r.Principal)
+			}
+			out.Routes = append(out.Routes, ShownRoute{GrantRoute: r})
 		}
 	}
 	for _, r := range table.Refused {

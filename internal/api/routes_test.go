@@ -340,6 +340,45 @@ func TestTheTableDoorsAndThePublicClaimsETag(t *testing.T) {
 	}
 }
 
+func TestGetEgressGrantsReturnsProbeAndTokenMetadata(t *testing.T) {
+	hh := newHarness(t, migratedPool(t), nil, true)
+	ctx := context.Background()
+	envRec := call(t, hh.mux, "POST", "/deployments/api/environments", []byte(`{"name":"dev"}`), nil)
+	if envRec.Code != http.StatusCreated {
+		t.Fatalf("create env = %d %s", envRec.Code, envRec.Body)
+	}
+	envID := createdEnvironment(t, hh.pool, envRec)
+	ver := "2026.1228.100000"
+	now := time.Now().UTC()
+	if err := store.New(hh.pool).UpsertEgressDeclaration(ctx, store.UpsertEgressDeclarationParams{
+		ID: "qits-dns@" + ver, ApplicationName: "qits-dns", Version: ver, ReadAt: now,
+		Routes: []byte(`[{"name":"hetzner","target":"https://api.hetzner.cloud","secret":"HETZNER_DNS","inject":"bearer","methods":["GET"],"probe":"/v1/zones?per_page=1","token":{"provider":"hetzner","description":"DNS","url":"https://console.hetzner.cloud/"}}]`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.New(hh.pool).InsertDeployment(ctx, store.InsertDeploymentParams{
+		ID: ids.New().String(), ApplicationName: "qits-dns", EnvironmentID: &envID, Version: &ver, Status: "ACTIVE", CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rec := call(t, hh.mux, "GET", "/deployments/api/egress-grants", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("egress = %d %s", rec.Code, rec.Body)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{
+		`"probe":"/v1/zones?per_page=1"`,
+		`"provider":"hetzner"`,
+		`"description":"DNS"`,
+		`"url":"https://console.hetzner.cloud/"`,
+		`"projectSlug":null`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("response %s lacks %s", body, want)
+		}
+	}
+}
+
 // --- the intake, requests and levers --------------------------------------------------------------
 
 // PdCausationTest: the cause the caller acted under travels from the header into the rows the

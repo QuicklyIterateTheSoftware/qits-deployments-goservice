@@ -388,11 +388,13 @@ routes:
 		DeployedVersion: vp("0f1e2d3c4b5a"), Name: "project-" + projectA + "-github-mirror",
 		Target: "https://github.com/org/repo.git", Secret: vp("PROJECT_QITS_GITHUB_MIRROR"),
 		Inject: vp("basic:x-access-token"), Methods: []string{"GET", "POST"},
+		ProjectSlug: vp("qits"),
 	}
 	wantProject := GrantRoute{
 		Principal: "project:" + projectA, DeployedVersion: vp("0f1e2d3c4b5a"), Name: "github",
 		Target: "https://api.github.com", Secret: vp("PROJECT_QITS_GITHUB_READ"), Inject: vp("bearer"),
 		Methods: []string{"GET", "HEAD"},
+		ProjectSlug: vp("qits"),
 	}
 	if !reflect.DeepEqual(table.Routes[0], wantFor) || !reflect.DeepEqual(table.Routes[1], wantProject) {
 		t.Fatalf("routes %+v", table.Routes)
@@ -547,6 +549,7 @@ func TestAWrappersFileGrantsItsProjectTheRoutesInTheProjectsNamespace(t *testing
 		Principal: "project:" + projectA, DeployedVersion: vp(commit[:12]), Name: "github",
 		Target: "https://api.github.com", Secret: vp("PROJECT_QITS_GITHUB_READ"), Inject: vp("bearer"),
 		Methods: []string{"CONNECT", "GET", "HEAD"},
+		ProjectSlug: vp("qits"),
 	}
 	if !reflect.DeepEqual(table.Routes[0], want) {
 		t.Fatalf("route %+v", table.Routes[0])
@@ -901,11 +904,160 @@ routes:
 		DeployedVersion: vp(commit[:12]), Name: "project-" + projectA + "-github-mirror",
 		Target: "https://github.com/org/repo.git", Secret: vp("PROJECT_QITS_GITHUB_MIRROR"),
 		Inject: vp("basic:x-access-token"), Methods: []string{"GET", "POST"},
+		ProjectSlug: vp("qits"),
 	}
 	if len(table.Routes) != 2 || !reflect.DeepEqual(table.Routes[0], want) ||
 		table.Routes[1].Principal != "project:"+projectA || table.Routes[1].Application != nil ||
-		table.Routes[1].Name != "github" || *table.Routes[1].Secret != "PROJECT_QITS_GITHUB_READ" || len(table.Refused) != 0 {
+		table.Routes[1].Name != "github" || *table.Routes[1].Secret != "PROJECT_QITS_GITHUB_READ" ||
+		table.Routes[1].ProjectSlug == nil || *table.Routes[1].ProjectSlug != "qits" || len(table.Refused) != 0 {
 		t.Fatalf("table %+v", table)
+	}
+}
+
+func TestGrantTableCarriesProjectSlugProbeAndTokenOnPushAndShown(t *testing.T) {
+	ctx := context.Background()
+	r := newProjectRig(t)
+	e := newFakeEgress(t)
+	r.s.Egress = &peers.EgressClient{BaseURL: e.srv.URL, Tokens: staticTokens{}}
+
+	envID := insertEnv(t, r.s.Pool, "dev")
+	app, ver := "qits-dns", "2026.1228.100000"
+	r.g.blob(tagBlob(app, ver, ".config/qits/egress.yml"), fakeBlob{body: `version: 1
+routes:
+  - name: hetzner
+    target: https://api.hetzner.cloud
+    secret: HETZNER_DNS
+    inject: bearer
+    methods: [GET, POST]
+    probe: /v1/zones?per_page=1
+    token:
+      provider: hetzner
+      description: DNS records via Hetzner Cloud API
+      url: https://console.hetzner.cloud/
+  - name: plain
+    target: platform:projects
+    methods: [GET]
+`})
+	r.s.Record(ctx, peers.RepositoryRef{RepoID: app}, app, ver, "")
+	insertDeployment(t, r.s.Pool, app, &envID, vp(ver), "ACTIVE", time.Now().UTC())
+
+	r.lists(t, "qits", projectA)
+	r.g.project("qits", wrapper)
+	r.g.blob(mainBlob("qits", wrapper), fakeBlob{sha: commit, body: `version: 1
+routes:
+  - name: backup-api
+    target: https://api.github.com/repos/QuicklyIterateTheSoftware
+    secret: GITHUB_BACKUP
+    inject: bearer
+    methods: [GET, PATCH]
+    for: application:qits-githost-goservice
+    probe: /rate_limit
+    token:
+      provider: github
+      owner: QuicklyIterateTheSoftware
+      name: qits-backup-QuicklyIterateTheSoftware
+      description: Backup push and rename
+      expires_in: 365
+      permissions: [contents:write, administration:write]
+  - name: reader
+    target: https://api.github.com
+    secret: GITHUB_READ
+    inject: bearer
+    methods: [GET]
+`})
+
+	r.s.Reconcile(ctx)
+	if len(e.pushes) != 1 {
+		t.Fatalf("pushes %d", len(e.pushes))
+	}
+
+	var pushed GrantTableDTO
+	if err := json.Unmarshal(e.pushes[0], &pushed); err != nil {
+		t.Fatalf("unmarshal pushed: %v", err)
+	}
+	if len(pushed.Routes) != 4 || len(pushed.Refused) != 0 {
+		t.Fatalf("pushed %+v", pushed)
+	}
+
+	byName := map[string]GrantRoute{}
+	for _, rt := range pushed.Routes {
+		byName[rt.Name] = rt
+	}
+
+	// 1. Project for: application route carries projectSlug, probe, and token.
+	backup := byName["project-"+projectA+"-backup-api"]
+	if backup.Principal != "application:qits-githost-goservice" ||
+		backup.ProjectSlug == nil || *backup.ProjectSlug != "qits" ||
+		backup.Probe == nil || *backup.Probe != "/rate_limit" ||
+		backup.Token == nil || backup.Token.Provider == nil || *backup.Token.Provider != "github" ||
+		backup.Token.Owner == nil || *backup.Token.Owner != "QuicklyIterateTheSoftware" ||
+		backup.Token.ExpiresIn == nil || *backup.Token.ExpiresIn != 365 ||
+		!reflect.DeepEqual(backup.Token.Permissions, []string{"administration:write", "contents:write"}) {
+		t.Fatalf("backup route %+v", backup)
+	}
+
+	// 2. Ordinary project route without probe/token still carries projectSlug and omits probe/token.
+	reader := byName["reader"]
+	if reader.Principal != "project:"+projectA || reader.ProjectSlug == nil || *reader.ProjectSlug != "qits" ||
+		reader.Probe != nil || reader.Token != nil {
+		t.Fatalf("reader route %+v", reader)
+	}
+
+	// 3. Application route with probe/token carries them and has nil projectSlug.
+	hetzner := byName["hetzner"]
+	if hetzner.Principal != "application:qits-dns" || hetzner.ProjectSlug != nil ||
+		hetzner.Probe == nil || *hetzner.Probe != "/v1/zones?per_page=1" ||
+		hetzner.Token == nil || hetzner.Token.Provider == nil || *hetzner.Token.Provider != "hetzner" ||
+		hetzner.Token.URL == nil || *hetzner.Token.URL != "https://console.hetzner.cloud/" {
+		t.Fatalf("hetzner route %+v", hetzner)
+	}
+
+	// 4. Platform route carries nil projectSlug, probe, and token.
+	plain := byName["plain"]
+	if plain.ProjectSlug != nil || plain.Probe != nil || plain.Token != nil {
+		t.Fatalf("plain route %+v", plain)
+	}
+
+	// 5. Shown() filtered to the target application still carries projectSlug, probe, and token.
+	shownApp, err := r.s.Shown(ctx, "application:qits-githost-goservice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(shownApp.Routes) != 1 || shownApp.Routes[0].ProjectSlug == nil || *shownApp.Routes[0].ProjectSlug != "qits" ||
+		shownApp.Routes[0].Probe == nil || *shownApp.Routes[0].Probe != "/rate_limit" || shownApp.Routes[0].Token == nil {
+		t.Fatalf("shownApp %+v", shownApp)
+	}
+
+	// 6. Changing probe or token metadata moves the table version and pushes again.
+	v1 := pushed.Version
+	r.g.blob(mainBlob("qits", wrapper), fakeBlob{sha: commit, body: `version: 1
+routes:
+  - name: backup-api
+    target: https://api.github.com/repos/QuicklyIterateTheSoftware
+    secret: GITHUB_BACKUP
+    inject: bearer
+    methods: [GET, PATCH]
+    for: application:qits-githost-goservice
+    probe: /user
+    token:
+      provider: github
+      owner: QuicklyIterateTheSoftware
+      expires_in: 90
+      permissions: [contents:write]
+  - name: reader
+    target: https://api.github.com
+    secret: GITHUB_READ
+    inject: bearer
+    methods: [GET]
+`})
+	r.s.Reconcile(ctx)
+	if len(e.pushes) != 2 {
+		t.Fatalf("expected second push after probe/token change, got %d", len(e.pushes))
+	}
+	var pushed2 GrantTableDTO
+	_ = json.Unmarshal(e.pushes[1], &pushed2)
+	if pushed2.Version <= v1 {
+		t.Fatalf("version did not advance: %d -> %d", v1, pushed2.Version)
 	}
 }
 
