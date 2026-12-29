@@ -51,7 +51,7 @@ func TestADefinitionIsComplete(t *testing.T) {
 		req.TimeoutSeconds < 270 || !slices.Equal(req.Capabilities, []string{"NET_ADMIN"}) || req.Sysctls["net.ipv4.ip_forward"] != "0" {
 		t.Errorf("%+v", req)
 	}
-	if req.DNS == nil || req.DNS.Resolver != (nodescontrol.Resolver{Service: "dev-qits-dns", Network: "qits-private"}) {
+	if req.DNS == nil || req.DNS.Resolver == nil || *req.DNS.Resolver != (nodescontrol.Resolver{Service: "dev-qits-dns", Network: "qits-private"}) {
 		t.Errorf("DNS %+v", req.DNS)
 	}
 	if len(req.Ports) != 1 || req.Ports[0] != (nodescontrol.Port{Target: 47812, Published: 47812, Protocol: "udp", Mode: "host"}) {
@@ -98,4 +98,91 @@ func TestMemoryInMebibytes(t *testing.T) {
 	if _, err := memoryMb("much"); err == nil {
 		t.Error("an unreadable limit is accepted")
 	}
+}
+
+// What a create would write and an update never adds is no part of the definition of a service that runs
+// without it, or its tasks would be replaced by the move. The cases are services as they were found on the
+// platform: the deployer before 2026-12-21 gave a service no alias of its own name, and one that became
+// isolated kept its DNS servers.
+func TestADefinitionKeepsWhatAnUpdateLeavesOfTheNetworkAndTheDNSServers(t *testing.T) {
+	const live, own = "dev-qits-web", "dev-qits-web"
+	servers := []string{"10.231.0.110", "185.12.64.1", "2a01:4ff:ff00::add:1", "2a01:4ff:ff00::add:2"}
+	dns := `{"Nameservers":["` + strings.Join(servers, `","`) + `"]}`
+	for name, c := range map[string]struct {
+		networks, aliases string // of the live service
+		change            func(s *ServiceSpec)
+		want              []string
+	}{
+		"created without an alias": {networks: "net1\n", want: nil},
+		"created with its name":    {networks: "net1\n", aliases: own + "\n", want: []string{own}},
+		"renamed, the old address only": {networks: "net1\n", aliases: "dev-web\n",
+			change: func(s *ServiceSpec) { s.RenamedFrom = "web" }, want: []string{"dev-web"}},
+		"a declared alias, and another order": {networks: "net1\n", aliases: "web.internal\n" + own + "\n",
+			change: func(s *ServiceSpec) { s.Aliases = append(s.Aliases, "web.internal") }, want: []string{"web.internal", own}},
+		"a declared alias that is missing": {networks: "net1\n",
+			change: func(s *ServiceSpec) { s.Aliases = append(s.Aliases, "web.internal") }, want: []string{own, "web.internal"}},
+		"in another network": {networks: "net2\n", aliases: "x\n", want: []string{own}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := ServiceSpec{ServiceName: live, EnvironmentName: "dev", ApplicationName: "qits-web", DeploymentID: "d2", ImageRef: "r/web:2",
+				Exposure: spec.ExposurePrivate, PlacementNetwork: "qits-private", Aliases: []string{own}}
+			if c.change != nil {
+				c.change(&s)
+			}
+			req, err := newTestDriver(t, definedFrom(live, c.networks, c.aliases, dns)).definition(context.Background(), s, live)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(req.Networks) != 1 || req.Networks[0].Name != "qits-private" || !slices.Equal(req.Networks[0].Aliases, c.want) {
+				t.Errorf("networks %+v, want the aliases %q", req.Networks, c.want)
+			}
+			if req.DNS == nil || req.DNS.Resolver == nil || req.DNS.Servers != nil {
+				t.Errorf("a private service asks the resolver, not %+v", req.DNS)
+			}
+		})
+	}
+
+	isolated := ServiceSpec{ServiceName: live, EnvironmentName: "dev", ApplicationName: "qits-web", DeploymentID: "d2", ImageRef: "r/web:2",
+		Exposure: spec.ExposureIsolated, Aliases: []string{own}}
+	req, err := newTestDriver(t, definedFrom(live, "", "", dns)).definition(context.Background(), isolated, live)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.Networks != nil || req.DNS == nil || req.DNS.Resolver != nil || !slices.Equal(req.DNS.Servers, servers) {
+		t.Errorf("isolated: networks %+v, DNS %+v", req.Networks, req.DNS)
+	}
+	if req, err = newTestDriver(t, definedFrom(live, "", "", "null")).definition(context.Background(), isolated, live); err != nil || req.DNS != nil {
+		t.Errorf("isolated without servers: DNS %+v, %v", req.DNS, err)
+	}
+
+	// What cannot be read is not guessed.
+	private := isolated
+	private.Exposure, private.PlacementNetwork = spec.ExposurePrivate, "qits-private"
+	for query, s := range map[string]ServiceSpec{
+		"service inspect --format {{range .Spec.TaskTemplate.Networks}}{{.Target}}": private,
+		aliasQuery: private,
+		"service inspect --format {{json .Spec.TaskTemplate.ContainerSpec.DNSConfig}}": isolated,
+	} {
+		r := definedFrom(live, "net1\n", "", dns)
+		r.rules = append([]*scriptRule{{prefix: query, results: []scriptResult{fail("no answer")}}}, r.rules...)
+		if _, err := newTestDriver(t, r).definition(context.Background(), s, live); err == nil {
+			t.Errorf("a definition without an answer to %q", query)
+		}
+	}
+}
+
+// definedFrom is a docker with the service live, as far as a definition reads it.
+func definedFrom(live, networks, aliases, dns string) *scriptRunner {
+	return newScript().
+		on("info ", ok("swarm-1\n")).
+		on("service ls --filter label="+domain.LabelAppName+"=", ok("dev-qits-dns\n")).
+		on("service ls -q", ok("id1\n")).
+		on("service inspect --format {{.Spec.Name}}", ok(live+"\t{}\n")).
+		on("service inspect --format {{.ID}} "+live, ok("id1\n")).
+		on("service inspect --format {{range .Spec.TaskTemplate.ContainerSpec.", ok("")).
+		on("service inspect --format {{range .Spec.TaskTemplate.Networks}}{{.Target}}", ok(networks)).
+		on(aliasQuery, ok(aliases)).
+		on("network inspect --format {{.Name}} net1", ok("qits-private\n")).
+		on("network inspect --format {{.Name}} net2", ok("qits-net\n")).
+		on("service inspect --format {{json .Spec.TaskTemplate.ContainerSpec.DNSConfig}}", ok(dns+"\n"))
 }

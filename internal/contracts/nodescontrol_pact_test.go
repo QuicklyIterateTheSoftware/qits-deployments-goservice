@@ -35,7 +35,7 @@ func nodesRequest(swarm, name string) nodescontrol.Request {
 		ContainerLabels: map[string]string{"qits.platform.deployments.deployment": "deployment-2"},
 		Capabilities:    []string{"NET_ADMIN"}, Sysctls: map[string]string{"net.core.somaxconn": "1024"},
 		Networks:    []nodescontrol.Network{{Name: "example-net", Aliases: []string{"example"}}},
-		DNS:         &nodescontrol.DNS{Resolver: nodescontrol.Resolver{Service: "dev-dns", Network: "example-net"}},
+		DNS:         &nodescontrol.DNS{Resolver: &nodescontrol.Resolver{Service: "dev-dns", Network: "example-net"}},
 		Ports:       []nodescontrol.Port{{Target: 8080, Published: 18080, Protocol: "tcp", Mode: "host"}},
 		Volumes:     []nodescontrol.Volume{{Name: "example-data", Path: "/data"}},
 		Binds:       []nodescontrol.Bind{{Source: "/etc/ssl/certs", Path: "/etc/ssl/certs", ReadOnly: true}},

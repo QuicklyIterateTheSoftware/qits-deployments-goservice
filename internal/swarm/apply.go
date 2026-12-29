@@ -1004,12 +1004,9 @@ func networkAliases(s ServiceSpec) []string {
 	return out
 }
 
-// missingAlias reports whether the live service lacks an alias it must answer to: one the spec
-// declares, or the predecessor's wire alias when it takes over a live predecessor. Only a
-// declared alias that is missing counts; an alias the live service carries that nothing declares
-// is no reason to recreate. A service that declares none is not asked, and an inspect that
-// cannot answer recreates nothing.
-func (d *Driver) missingAlias(ctx context.Context, target string, s ServiceSpec) bool {
+// neededAliases are those that the service target has to have: without one it is created again. Its own
+// name is none of them, as Swarm answers to that without an alias.
+func neededAliases(s ServiceSpec, target string) []string {
 	var wanted []string
 	for _, a := range s.Aliases {
 		if a != s.ServiceName && a != target {
@@ -1019,21 +1016,34 @@ func (d *Driver) missingAlias(ctx context.Context, target string, s ServiceSpec)
 	if pred := renamedPredecessor(s); pred != "" && s.TakesOverPredecessor && s.EnvironmentName != "" {
 		wanted = append(wanted, domain.WireAlias(s.EnvironmentName, pred))
 	}
+	return wanted
+}
+
+// liveAliases are the aliases that a service has in its networks. False when docker does not say.
+func (d *Driver) liveAliases(ctx context.Context, service string) ([]string, bool) {
+	res, err := d.docker(ctx, "service", "inspect", "--format", aliasesQuery, service)
+	if err != nil || res.ExitCode != 0 {
+		return nil, false
+	}
+	return strings.Fields(res.Stdout), true
+}
+
+// missingAlias reports whether the live service lacks an alias it must answer to: one the spec
+// declares, or the predecessor's wire alias when it takes over a live predecessor. Only a
+// declared alias that is missing counts; an alias the live service carries that nothing declares
+// is no reason to recreate. A service that declares none is not asked, and an inspect that
+// cannot answer recreates nothing.
+func (d *Driver) missingAlias(ctx context.Context, target string, s ServiceSpec) bool {
+	wanted := neededAliases(s, target)
 	if len(wanted) == 0 {
 		return false
 	}
-	res, err := d.docker(ctx, "service", "inspect", "--format", aliasesQuery, target)
-	if err != nil || res.ExitCode != 0 {
+	live, ok := d.liveAliases(ctx, target)
+	if !ok {
 		return false
 	}
-	live := map[string]bool{}
-	for _, line := range strings.Split(res.Stdout, "\n") {
-		if a := strings.TrimSpace(line); a != "" {
-			live[a] = true
-		}
-	}
 	for _, a := range wanted {
-		if !live[a] {
+		if !slices.Contains(live, a) {
 			d.log().Info("the live service lacks a declared alias, so it is recreated to gain it", "service", target, "alias", a)
 			return true
 		}

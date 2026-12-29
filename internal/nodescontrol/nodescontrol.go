@@ -155,9 +155,11 @@ type Network struct {
 	Aliases []string `json:"aliases,omitempty"`
 }
 
-// DNS names the service whose address in a network is the first DNS server; those of the machine follow.
+// DNS is one of the two: Resolver names the service whose address in a network is the first DNS server, and
+// those of the machine follow; Servers are addresses, in this order.
 type DNS struct {
-	Resolver Resolver `json:"resolver"`
+	Resolver *Resolver `json:"resolver,omitempty"`
+	Servers  []string  `json:"servers,omitempty"`
 }
 
 // Resolver is a service in a network.

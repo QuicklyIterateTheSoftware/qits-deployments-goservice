@@ -102,10 +102,25 @@ func (d *Driver) definition(ctx context.Context, s ServiceSpec, live string) (no
 	req.Environment, req.Secrets = d.definedEnv(s, hasCert, liveEnv)
 
 	if s.Exposure != spec.ExposureIsolated && s.PlacementNetwork != "" {
-		req.Networks = []nodescontrol.Network{{Name: s.PlacementNetwork, Aliases: networkAliases(s)}}
+		aliases := networkAliases(s)
+		if exists {
+			if aliases, err = d.keptAliases(ctx, live, s); err != nil {
+				return none, err
+			}
+		}
+		req.Networks = []nodescontrol.Network{{Name: s.PlacementNetwork, Aliases: aliases}}
 	}
 	if wantsDNS {
-		req.DNS = &nodescontrol.DNS{Resolver: nodescontrol.Resolver{Service: d.resolverService(ctx, s), Network: d.Cfg.PrivateNetwork}}
+		req.DNS = &nodescontrol.DNS{Resolver: &nodescontrol.Resolver{Service: d.resolverService(ctx, s), Network: d.Cfg.PrivateNetwork}}
+	} else if exists {
+		// An update leaves the servers of a service that is to have none, such as one that was private once.
+		servers, read := d.InspectDNS(ctx, live)
+		if !read {
+			return none, fmt.Errorf("the DNS servers of the live service %s could not be read; it was not changed", live)
+		}
+		if len(servers) > 0 {
+			req.DNS = &nodescontrol.DNS{Servers: servers}
+		}
 	}
 	for _, p := range ports {
 		req.Ports = append(req.Ports, nodescontrol.Port{Target: p.target, Published: p.published, Protocol: strings.ToLower(p.protocol), Mode: p.mode})
@@ -146,6 +161,28 @@ func (d *Driver) definition(ctx context.Context, s ServiceSpec, live string) (no
 	}
 	req.TimeoutSeconds = seconds(timeout)
 	return req, nil
+}
+
+// keptAliases are the aliases of s in its network when the service live runs already. An update leaves those
+// that it has, and Apply creates it again only for a declared one that is missing (missingAlias). So a
+// service from before every create wrote its own name as an alias goes on without: Swarm answers to the name
+// of a service anyway, and to add it would replace the tasks.
+func (d *Driver) keptAliases(ctx context.Context, live string, s ServiceSpec) ([]string, error) {
+	nets, read := d.AttachedNetworks(ctx, []string{live})[live]
+	if !read {
+		return nil, fmt.Errorf("the networks of the live service %s could not be read; it was not changed", live)
+	}
+	if len(nets) != 1 || !nets[s.PlacementNetwork] {
+		return networkAliases(s), nil
+	}
+	has, read := d.liveAliases(ctx, live)
+	if !read {
+		return nil, fmt.Errorf("the network aliases of the live service %s could not be read; it was not changed", live)
+	}
+	if slices.ContainsFunc(neededAliases(s, live), func(a string) bool { return !slices.Contains(has, a) }) {
+		return networkAliases(s), nil
+	}
+	return has, nil
 }
 
 // definedEnv is the environment of s, and of it what is secret.
