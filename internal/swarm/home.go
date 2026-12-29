@@ -47,6 +47,11 @@ type NodesHome struct {
 	// Username and Password are what a node pulls an image of the platform's registry with.
 	Username string
 	Password nodescontrol.Secret
+	// NewServices is the home of a service that Docker does not have yet. Empty is Docker.
+	NewServices homes.State
+	// KeepCopies are the applications whose hand-started copy is never replaced: without it the successor cannot
+	// be made.
+	KeepCopies []string
 	// Pace is the usual one when it is zero.
 	Pace Pace
 
@@ -176,8 +181,8 @@ func (d *Driver) swarmID(ctx context.Context) (string, error) {
 	return id, nil
 }
 
-// applyNodes requests s as the service's next version.
-func (d *Driver) applyNodes(ctx context.Context, s ServiceSpec, home homes.Home) (ApplyOutcome, error) {
+// applyNodes requests s as the service's next version. fresh is a home that was stored just now.
+func (d *Driver) applyNodes(ctx context.Context, s ServiceSpec, home homes.Home, fresh bool) (ApplyOutcome, error) {
 	if home.State != homes.Nodes {
 		return "", moving(home)
 	}
@@ -192,26 +197,12 @@ func (d *Driver) applyNodes(ctx context.Context, s ServiceSpec, home homes.Home)
 	if err != nil {
 		return "", err
 	}
-	put := func() error {
-		_, err := d.Nodes.Client.Put(ctx, home.ID, req)
-		return err
-	}
-	// Who is busy with the version before is asked again beside the worker (ReadyAtNodes).
-	pace := d.Nodes.Pace
-	pace.Busy = pace.Patience
-	err = d.ask(ctx, pace, put)
-	if nodescontrol.Is(err, nodescontrol.CodeEnded) {
-		// Somebody ended it there. A service that is gone is requested anew, under a new id.
-		if !d.ServiceGone(ctx, home.Service) {
-			return "", fmt.Errorf("%s was removed or handed back at nodes-control, and Docker still has it: move its home to docker, and to nodes again if that is wanted", home.Service)
-		}
-		home.ID, home.Problem, home.ChangedBy = ids.New().String(), "", "qits-deployments"
-		if err := d.Nodes.Homes.Set(ctx, home); err != nil {
+	if home.Service == s.ServiceName && d.newAtNodes() {
+		if err := d.removeCopy(ctx, s); err != nil {
 			return "", err
 		}
-		err = d.ask(ctx, pace, put)
 	}
-	if err != nil {
+	if err := d.putNodes(ctx, home, fresh, req); err != nil {
 		return "", err
 	}
 	if isSelf {
@@ -251,7 +242,7 @@ func (d *Driver) ReadyAtNodes(ctx context.Context, service string) bool {
 		}
 		return false
 	}
-	return !found || svc.State != nodescontrol.StateSwarmAway && (svc.Result == nil || svc.Result.Outcome != nodescontrol.OutcomePending)
+	return !found || svc.State != nodescontrol.StateSwarmAway && svc.State != nodescontrol.StateEnding && (svc.Result == nil || svc.Result.Outcome != nodescontrol.OutcomePending)
 }
 
 // RequestedAtNodes reports whether nodes-control has a request for that deployment of a service that is at

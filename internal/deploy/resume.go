@@ -117,6 +117,10 @@ func (e *Engine) sweepInFlight(ctx context.Context) leftRows {
 			left.again = append(left.again, r)
 			continue
 		}
+		if info.DeploymentID == "" && e.Driver.StillHandStarted(container) {
+			left.again = append(left.again, r) // also when its image is of the version: it was started without a definition
+			continue
+		}
 		// While docker does not say which service is the own one, the name this process was started
 		// under does. Only a deployer started without its name is then taken for another service: its
 		// row is waited for on the worker, and swarm.Driver.Apply does not touch it.

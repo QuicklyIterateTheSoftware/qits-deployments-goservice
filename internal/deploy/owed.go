@@ -738,7 +738,7 @@ func (e *Engine) unsettledDeployment(ctx context.Context, in ReleaseInput, tiers
 			return silent
 		}
 		if info.DeploymentID == "" {
-			if !imageCarriesTag(info.Image, in.Version) {
+			if !imageCarriesTag(info.Image, in.Version) || e.Driver.StillHandStarted(domain.WireAlias(tiers[i].Name, r.ApplicationName)) {
 				continue
 			}
 		} else if row, err := store.New(e.Pool).GetDeploymentByID(ctx, info.DeploymentID); errors.Is(err, pgx.ErrNoRows) {

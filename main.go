@@ -178,9 +178,15 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 		return err
 	}
 	_, pullUser, pullPassword := idpPair(cfg)
+	newServices := homes.Docker
+	if cfg.NewServicesAtNodes {
+		newServices = homes.Nodes
+	}
 	driver.UseNodes(&swarm.NodesHome{
 		Homes: serviceHomes, Client: nodescontrol.New(cfg.NodesURL, cfg.NodesAlias, tokens), Swarm: cfg.NodesSwarm,
-		Username: pullUser, Password: nodescontrol.Secret(pullPassword),
+		Username: pullUser, Password: nodescontrol.Secret(pullPassword), NewServices: newServices,
+		// Both are needed while a copy is removed: the homes are stored in the one, and the other removes it.
+		KeepCopies: []string{resources.PrivatePostgresApp, "nodes-control"},
 	})
 
 	// Peer HTTP clients.

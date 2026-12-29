@@ -53,6 +53,9 @@ const (
 // StateSwarmAway is the state of a service whose manager has not called for a minute.
 const StateSwarmAway = "swarm-away"
 
+// StateEnding is the state of a service that is being removed or handed back. Its id is not taken again.
+const StateEnding = "ending"
+
 // Client calls nodes-control.
 type Client struct {
 	// BaseURL is its origin, https://nodes.<domain>.

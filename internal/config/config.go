@@ -2,6 +2,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -29,15 +30,17 @@ type Config struct {
 	// NodesAlias is the host and port under which Docker knows it in the private network.
 	NodesAlias string
 	// NodesSwarm is how nodes-control knows this swarm. Empty is Docker's own id of it.
-	NodesSwarm        string
-	ObserveInterval   time.Duration
-	OwedSweepInterval time.Duration
-	HoldSweepInterval time.Duration
-	ContainerRuntime  string
-	RegistryAuth      bool
-	ImageRepository   string
-	PostgresAdminUser string
-	PostgresAdminPass string
+	NodesSwarm string
+	// NewServicesAtNodes has nodes-control make the services that Docker does not have yet.
+	NewServicesAtNodes bool
+	ObserveInterval    time.Duration
+	OwedSweepInterval  time.Duration
+	HoldSweepInterval  time.Duration
+	ContainerRuntime   string
+	RegistryAuth       bool
+	ImageRepository    string
+	PostgresAdminUser  string
+	PostgresAdminPass  string
 	// DatabaseDropHold names databases the retired-database sweep never drops.
 	DatabaseDropHold []string
 	// DatabaseDropSweepInterval is how often the retired-database sweep runs.
@@ -83,6 +86,17 @@ func Load() (Config, error) {
 		nodesURL, nodesAlias = "https://nodes."+domain, envName+"-nodes-control:443"
 	}
 
+	newAtNodes := false
+	switch home := strings.TrimSpace(os.Getenv("QITS_DEPLOYMENTS_NEW_SERVICE_HOME")); home {
+	case "", "docker":
+	case "nodes":
+		if newAtNodes = true; nodesURL == "" {
+			return Config{}, errors.New("QITS_DEPLOYMENTS_NEW_SERVICE_HOME is nodes, but there is no address of nodes-control: set QITS_DOMAIN or QITS_DEPLOYMENTS_NODES_URL")
+		}
+	default:
+		return Config{}, fmt.Errorf("QITS_DEPLOYMENTS_NEW_SERVICE_HOME must be docker or nodes, not %q", home)
+	}
+
 	dbRetry, err := parseDurationEnv("QITS_DEPLOYMENTS_DB_RETRY_DEADLINE", "QITS_PLATFORM_DEPLOYMENTS_DB_RETRY_DEADLINE", 15*time.Second)
 	if err != nil {
 		return Config{}, err
@@ -115,6 +129,7 @@ func Load() (Config, error) {
 		NodesURL:                  strings.TrimRight(nodesURL, "/"),
 		NodesAlias:                nodesAlias,
 		NodesSwarm:                strings.TrimSpace(os.Getenv("QITS_DEPLOYMENTS_NODES_SWARM")),
+		NewServicesAtNodes:        newAtNodes,
 		ObserveInterval:           secondsEnv("QITS_DEPLOYMENTS_OBSERVE_INTERVAL_SECONDS", "QITS_PLATFORM_DEPLOYMENTS_OBSERVE_INTERVAL_SECONDS", 30),
 		OwedSweepInterval:         secondsEnv("QITS_DEPLOYMENTS_OWED_RELEASE_SWEEP_SECONDS", "QITS_PLATFORM_DEPLOYMENTS_OWED_RELEASE_SWEEP_SECONDS", 60),
 		HoldSweepInterval:         secondsEnv("QITS_DEPLOYMENTS_HOLD_ISSUE_SWEEP_SECONDS", "QITS_PLATFORM_DEPLOYMENTS_HOLD_ISSUE_SWEEP_SECONDS", 300),

@@ -31,9 +31,16 @@ var (
 func (d *Driver) Apply(ctx context.Context, s ServiceSpec) (ApplyOutcome, error) {
 	var outcome ApplyOutcome
 	var err error
-	if home, away := d.away(s.ServiceName); away {
-		outcome, err = d.applyNodes(ctx, s, home)
-	} else {
+	home, away := d.away(s.ServiceName)
+	fresh := false
+	if !away {
+		home, fresh, err = d.firstHome(ctx, s)
+	}
+	switch {
+	case err != nil:
+	case away || fresh:
+		outcome, err = d.applyNodes(ctx, s, home, fresh)
+	default:
 		outcome, err = d.apply(ctx, s)
 	}
 	if err != nil {

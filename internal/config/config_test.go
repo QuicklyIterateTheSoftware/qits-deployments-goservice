@@ -256,3 +256,24 @@ func TestTheAddressOfNodesControl(t *testing.T) {
 		t.Fatalf("%q %q %q", cfg.NodesURL, cfg.NodesAlias, cfg.NodesSwarm)
 	}
 }
+
+func TestTheHomeOfNewServices(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("QITS_DEPLOYMENTS_NODES_URL", "")
+	t.Setenv("QITS_DOMAIN", "example.test")
+	for value, want := range map[string]bool{"": false, "docker": false, " nodes ": true} {
+		t.Setenv("QITS_DEPLOYMENTS_NEW_SERVICE_HOME", value)
+		if cfg := mustLoad(t); cfg.NewServicesAtNodes != want {
+			t.Errorf("%q: %v", value, cfg.NewServicesAtNodes)
+		}
+	}
+	t.Setenv("QITS_DEPLOYMENTS_NEW_SERVICE_HOME", "node")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), `docker or nodes, not "node"`) {
+		t.Errorf("another value refuses to start: %v", err)
+	}
+	t.Setenv("QITS_DOMAIN", "")
+	t.Setenv("QITS_DEPLOYMENTS_NEW_SERVICE_HOME", "nodes")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "no address of nodes-control") {
+		t.Errorf("without nodes-control it refuses to start: %v", err)
+	}
+}

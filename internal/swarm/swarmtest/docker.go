@@ -353,7 +353,12 @@ func (f *Docker) Answer(args []string) swarm.CmdResult {
 					gone.WriteString("no such service: " + n + "\n")
 					continue
 				}
-				raw, _ := json.Marshal(svc.Labels)
+				labels := map[string]string{}
+				maps.Copy(labels, svc.Labels)
+				if svc.DeploymentID != "" {
+					labels[domain.LabelDeployment] = svc.DeploymentID // docker has it in one place
+				}
+				raw, _ := json.Marshal(labels)
 				b.WriteString(n + "\t" + string(raw) + "\n")
 			}
 			if gone.Len() > 0 {

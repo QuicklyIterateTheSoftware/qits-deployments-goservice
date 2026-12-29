@@ -1846,7 +1846,8 @@ func MoveServiceHome400(body Message) MoveServiceHomeAnswer {
 	return MoveServiceHomeAnswer{apicall.JSON(400, body)}
 }
 
-// MoveServiceHome404 answers 404. Nothing is deployed for this application there
+// MoveServiceHome404 answers 404. Nothing is deployed for this application there, and nothing
+// was started by hand
 func MoveServiceHome404(body Message) MoveServiceHomeAnswer {
 	return MoveServiceHomeAnswer{apicall.JSON(404, body)}
 }

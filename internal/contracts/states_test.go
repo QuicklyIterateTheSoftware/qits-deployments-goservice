@@ -928,6 +928,7 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 				domain.LabelEnvironment: envID, domain.LabelAppName: app, domain.LabelApplication: envID + ":" + app}}
 		}
 		b.runner.labelled = []domain.LabelledService{label("contract-app"), label("contract-moved")}
+		b.runner.labelled[0].Labels[domain.LabelDeployment] = depID
 		b.runner.runningImg["dev-contract-app"] = "registry.qits.wohlben.eu/qits/contract-app:2026.1.1"
 		b.runner.runs = map[string]string{"dev-contract-app": depID}
 		// Of nodes-control only the comparison is asked: the worker, which moves the service, does not run.

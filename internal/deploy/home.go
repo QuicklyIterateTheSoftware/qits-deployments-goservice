@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"qits.wohlben.eu/qits-deployments-goservice/internal/apigen"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/homes"
@@ -154,6 +156,21 @@ func (e *Engine) MoveHome(ctx context.Context, applicationID string, to homes.St
 		return homeDTO(home, envs), nil
 	}
 
+	if s, found, err := e.handStarted(ctx, applicationID); err != nil {
+		return apigen.ServiceHome{}, err
+	} else if found {
+		home, already, err := e.handStartedHome(ctx, s)
+		if err != nil {
+			return apigen.ServiceHome{}, err
+		}
+		if !already {
+			if err := e.EnqueueLeverAlone(func(wctx context.Context) { e.moveToNodes(wctx, applicationID, actor) }); err != nil {
+				return apigen.ServiceHome{}, err
+			}
+		}
+		home.Application = applicationID
+		return homeDTO(home, envs), nil
+	}
 	s, app, tier, err := e.runningSpec(ctx, applicationID)
 	if err != nil {
 		return apigen.ServiceHome{}, err
@@ -196,6 +213,99 @@ func (e *Engine) serviceAtHome(ctx context.Context, applicationID string) (strin
 	return e.Driver.LiveName(ctx, *row.ContainerName), nil
 }
 
+// handStarted is the live service of an application that no deployment made, but the bootstrap of the platform
+// by hand (qits-5767). found is false for every other, and when docker does not say.
+func (e *Engine) handStarted(ctx context.Context, applicationID string) (s swarm.ServiceSpec, found bool, err error) {
+	envID, app, err := parseApplicationID(applicationID, false)
+	if err != nil || envID == nil {
+		return s, false, err
+	}
+	q := store.New(e.Pool)
+	tier, err := q.GetEnvironmentByID(ctx, *envID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return s, false, nil
+	}
+	if err != nil {
+		return s, false, err
+	}
+	live, _ := e.Driver.LabelledServices(ctx)
+	name := domain.WireAlias(tier.Name, app)
+	i := slices.IndexFunc(live, func(l domain.LabelledService) bool { return l.Service == name })
+	if i < 0 {
+		i = slices.IndexFunc(live, func(l domain.LabelledService) bool { return l.Service == "qits_"+name })
+	}
+	if i < 0 || live[i].Label(domain.LabelDeployment) != "" {
+		return s, false, nil
+	}
+	if err := swarm.HandStarted(live[i].Labels, applicationID, tier.Name, app); err != nil {
+		return s, false, domain.Conflict(live[i].Service + " cannot be moved: " + err.Error())
+	}
+	for j, l := range live {
+		if j != i && swarm.HandStarted(map[string]string{domain.LabelApplication: l.Label(domain.LabelApplication)}, applicationID, tier.Name, app) == nil {
+			return s, false, domain.Conflict(fmt.Sprintf("%s and %s both belong to %s, so which one to move is not clear", live[i].Service, l.Service, applicationID))
+		}
+	}
+	deps, err := q.ListDeploymentsForPlaceDesc(ctx, store.ListDeploymentsForPlaceDescParams{ApplicationName: app, EnvironmentID: envID})
+	if err != nil {
+		return s, false, err
+	}
+	for _, d := range deps {
+		if d.Status == "QUEUED" || d.Status == "STARTING" {
+			return s, false, domain.Conflict(fmt.Sprintf("deployment %s of %s is %s: it decides what runs, so a move waits for it", d.ID, applicationID, d.Status))
+		}
+	}
+	return swarm.ServiceSpec{ServiceName: name, ApplicationID: applicationID, ApplicationName: app, EnvironmentName: tier.Name, EnvironmentID: tier.ID}, true, nil
+}
+
+// handStartedHome is the home of such a service, and whether it is or will be at nodes-control without a move.
+// A home from an earlier life of the platform is not this service's: nodes-control's label is not on it.
+func (e *Engine) handStartedHome(ctx context.Context, s swarm.ServiceSpec) (home homes.Home, already bool, err error) {
+	home = e.Driver.HomeOf(s.ServiceName)
+	switch home.State {
+	case homes.Docker:
+		return home, false, nil
+	case homes.TakingOver:
+		return home, true, nil
+	case homes.Nodes:
+	default:
+		return home, false, domain.Conflict(fmt.Sprintf("%s is %s: that ends first, by itself", home.Service, home.State))
+	}
+	has, known := e.Driver.AtNodes(ctx, s.ServiceName)
+	if !known {
+		return home, false, domain.BadGateway("docker did not say which labels " + s.ServiceName + " has; try again")
+	}
+	if has {
+		return home, true, nil
+	}
+	if err := e.Driver.Forgotten(ctx, home); err != nil {
+		if errors.Is(err, swarm.ErrNotKnown) {
+			return home, false, domain.BadGateway("nothing was changed: " + err.Error())
+		}
+		return home, false, domain.Conflict(err.Error())
+	}
+	return home, false, nil
+}
+
+// takeOverHandStarted is the move of such a service on the worker. Only labels are written. It has no
+// definition until its first deployment brings one, so there is nothing to compare.
+func (e *Engine) takeOverHandStarted(ctx context.Context, s swarm.ServiceSpec, actor string) {
+	if _, already, err := e.handStartedHome(ctx, s); already {
+		return // asked for twice
+	} else if err == nil {
+		err = e.Driver.Retake(ctx, s, actor)
+		if err == nil {
+			e.log().Info("nodes-control has a service now that was started by hand", "service", s.ServiceName, "by", actor)
+			return
+		}
+		if stopping(ctx) {
+			return
+		}
+		e.log().Warn("a service was not taken over by nodes-control", "service", s.ServiceName, "is", e.Driver.HomeOf(s.ServiceName).State, "error", err)
+	} else if !stopping(ctx) {
+		e.log().Warn("a service was not moved to nodes-control", "service", s.ServiceName, "why", err)
+	}
+}
+
 // moveToNodes is the move on the worker: compared again, taken over, and then defined as it runs, so that
 // nodes-control can put the service back when it disappears.
 func (e *Engine) moveToNodes(ctx context.Context, applicationID, actor string) {
@@ -214,6 +324,13 @@ func (e *Engine) moveToNodes(ctx context.Context, applicationID, actor string) {
 				e.log().Warn("why a service was not moved could not be stored", "service", service, "error", err)
 			}
 		}
+	}
+	if s, found, err := e.handStarted(ctx, applicationID); err != nil {
+		refuse("", err.Error())
+		return
+	} else if found {
+		e.takeOverHandStarted(ctx, s, actor)
+		return
 	}
 	s, app, tier, err := e.runningSpec(ctx, applicationID)
 	if err != nil {

@@ -28,6 +28,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/egress"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/endpoints"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/homes"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/hostclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
@@ -461,8 +462,10 @@ type harness struct {
 	certSrv  *peerServer
 	pg       *fakePg
 	nodes    *fakeNodes // no service is at home there unless a test puts it there
-	e        *Engine
-	env      store.PdEnvironment
+	// newServices is the setting for the home of a service that docker does not have; "" as on a running platform.
+	newServices homes.State
+	e           *Engine
+	env         store.PdEnvironment
 }
 
 // newHarness seeds one designated tier "dev" and wires an Engine with every

@@ -44,7 +44,11 @@ func (d *Driver) definition(ctx context.Context, s ServiceSpec, live string) (no
 		return none, err
 	}
 	exists := d.ServiceExists(ctx, live)
-	if !exists && !d.ServiceGone(ctx, live) {
+	gone := d.ServiceGone
+	if d.newAtNodes() {
+		gone = d.serviceMissing // a hand-started copy goes before the service is made
+	}
+	if !exists && !gone(ctx, live) {
 		return none, fmt.Errorf("docker did not say whether the service %s is there; nothing was changed", live)
 	}
 	liveLabels, liveEnv := map[string]string{}, map[string]string{}

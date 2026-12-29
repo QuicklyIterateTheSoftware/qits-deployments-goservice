@@ -188,7 +188,7 @@ func (o *Observer) serves(ctx context.Context, row store.PdDeployment, service s
 		return false
 	}
 	if info.DeploymentID == "" {
-		return true
+		return !o.Engine.Driver.StillHandStarted(service)
 	}
 	return info.DeploymentID == row.ID && o.Engine.Driver.ServesDeployment(ctx, swarm.ServiceSpec{
 		ServiceName: o.Engine.Driver.LiveName(ctx, service), DeploymentID: row.ID,

@@ -16,6 +16,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/homes"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/nodescontrol"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/resources"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
 	"qits.wohlben.eu/qits-integrations-golib/ids"
 )
@@ -24,6 +25,7 @@ type nodeService struct {
 	name, application string
 	last              string // the body of the last definition
 	results           []nodescontrol.Result
+	ending            bool // it is removed, and no manager has confirmed that
 }
 
 type fakeNodes struct {
@@ -44,6 +46,9 @@ type fakeNodes struct {
 	swarmAway  bool // no manager calls
 	keeps      bool // the tasks, whatever is defined
 	comparison *nodescontrol.Comparison
+	// before and after are called with the number of each call, before it is taken up and before it is answered.
+	before, after func(call int)
+	beside        []string // the services that were made while their hand-started copy was there
 }
 
 func newFakeNodes(t *testing.T, docker *fakeDocker) *fakeNodes {
@@ -64,6 +69,7 @@ func (h *harness) secondHome() {
 		h.t.Fatal(err)
 	}
 	h.driver.UseNodes(&swarm.NodesHome{
+		NewServices: h.newServices, KeepCopies: []string{resources.PrivatePostgresApp, "nodes-control"},
 		Homes: loaded, Client: nodescontrol.New(h.nodes.URL, "", staticTokens{}), Username: "deployer", Password: "pull-secret",
 		Pace: swarm.Pace{Poll: time.Millisecond, Patience: 10 * time.Millisecond, Busy: 50 * time.Millisecond, Away: 10 * time.Millisecond,
 			Overdue: 100 * time.Millisecond, Removal: 50 * time.Millisecond, LabelsGone: 10 * time.Millisecond},
@@ -138,6 +144,12 @@ func (n *fakeNodes) serve(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"code": code, "message": "said " + code})
 	}
 	n.asked++
+	if n.before != nil {
+		n.before(n.asked)
+	}
+	if n.after != nil {
+		defer n.after(n.asked)
+	}
 	if n.down {
 		refuse(http.StatusServiceUnavailable, "")
 		return
@@ -185,6 +197,9 @@ func (n *fakeNodes) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	show := func() map[string]any {
 		out := map[string]any{"id": id, "name": s.name, "state": "running", "wanted": "running", "generation": len(s.results)}
+		if s.ending {
+			out["state"] = nodescontrol.StateEnding
+		}
 		if n.swarmAway {
 			out["state"] = nodescontrol.StateSwarmAway
 		}
@@ -215,13 +230,27 @@ func (n *fakeNodes) serve(w http.ResponseWriter, r *http.Request) {
 	_ = json.Unmarshal(raw, &lever)
 	repeated := s != nil && len(s.results) > 0 && deref(s.results[0].Deployment) == lever.Deployment
 	busy := s != nil && len(s.results) > 0 && s.results[0].Outcome == nodescontrol.OutcomePending
+	hasName := func(name string) bool {
+		for other, svc := range n.services {
+			if other != id && svc.name == name {
+				return true
+			}
+		}
+		return false
+	}
 	switch {
+	case s != nil && s.ending && r.Method != http.MethodGet && r.Method != http.MethodDelete:
+		refuse(http.StatusConflict, nodescontrol.CodeEnded)
 	case sub == "takeover":
 		if s == nil {
 			s = &nodeService{application: lever.Application}
 			n.docker.Mu.Lock()
 			for name, svc := range n.docker.Services {
 				if svc.Labels[domain.LabelApplication] == lever.Application {
+					if s.name != "" {
+						s.name = ""
+						break
+					}
 					s.name = name
 				}
 			}
@@ -240,6 +269,13 @@ func (n *fakeNodes) serve(w http.ResponseWriter, r *http.Request) {
 	case s == nil && r.Method == http.MethodPut && sub == "":
 		var req nodescontrol.Request
 		_ = json.Unmarshal(raw, &req)
+		if hasName(req.Name) {
+			refuse(http.StatusConflict, "name-taken")
+			return
+		}
+		if n.docker.Service("qits_"+req.Name) != nil {
+			n.beside = append(n.beside, req.Name)
+		}
 		s = &nodeService{name: req.Name}
 		n.services[id] = s
 		fallthrough

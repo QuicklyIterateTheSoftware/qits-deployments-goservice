@@ -118,6 +118,18 @@ func nodesControlPact(t *testing.T) contracts.ConsumerPact {
 			return err
 		})
 	}
+	// ending is a service whose id is taken again only once nobody knows it any more.
+	ending := func(trigger contracts.Trigger, state string) contracts.GoldenRow {
+		r := row(trigger, state, "getService", "", nil, []string{"id", "generation", "state"}, func(ctx context.Context, c *nodescontrol.Client, p map[string]string) error {
+			s, found, err := c.Get(ctx, p["service"])
+			if err == nil && (!found || s.State != nodescontrol.StateEnding) {
+				err = fmt.Errorf("found %v, and it is %q", found, s.State)
+			}
+			return err
+		})
+		r.Exact = []string{"state"}
+		return r
+	}
 	outcome := func(trigger contracts.Trigger, state, deployment, want string) contracts.GoldenRow {
 		r := row(trigger, state, "listServiceResults", "", nil, results, func(ctx context.Context, c *nodescontrol.Client, p map[string]string) error {
 			got, _, err := c.Results(ctx, p["service"], deployment)
@@ -178,10 +190,13 @@ func nodesControlPact(t *testing.T) contracts.ConsumerPact {
 		put(appReleased, "a service that nobody requested"+by, ""),
 		put(appReleased, healthy, ""),
 		put(appReleased, updating, nodescontrol.CodeUpdateRunning),
+		put(appReleased, "a service that was removed"+by, nodescontrol.CodeEnded),
 		put(move, "a service that was taken over"+by, ""),
 		put(appReleased, "a healthy service in a swarm that is away"+by, ""),
 		get(appReleased, healthy, true),
 		get(appReleased, unknown, false),
+		ending(appReleased, "a service that was removed"+by),
+		ending(move, "a service that was handed back"+by),
 		outcome(appReleased, healthy, "", nodescontrol.OutcomeHealthy),
 		outcome(appReleased, updating, "", nodescontrol.OutcomePending),
 		outcome(appReleased, watched, "", nodescontrol.OutcomePending),

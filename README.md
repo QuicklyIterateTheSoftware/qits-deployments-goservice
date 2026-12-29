@@ -161,7 +161,8 @@ the new process settles what was watched before it deploys anything.
 
 Each swarm service has one writer (qits-5343): this service with the Docker command line, which is the home
 `docker`, or nodes-control, which is the home `nodes`. Every service is at home in `docker` until somebody moves
-it. `pd_service_home` has the services that are or were elsewhere.
+it, but for new services with the setting `QITS_DEPLOYMENTS_NEW_SERVICE_HOME`. `pd_service_home` has the services
+that are or were elsewhere.
 
 ```bash
 qits deployments homes list
@@ -192,8 +193,52 @@ qits deployments homes move --application qits-stt-goservice --environment dev -
   WARN in the log, and an issue in the project of the application, as a held deployment has one. It names
   the service, since when, and what to do, and is resolved when the wait is over. `pd_nodes_wait` keeps
   this, so a restart neither counts anew nor tells twice.
+- A service that ended at nodes-control, or that neither of the two has any more, gets a new id with its next
+  deployment, which waits until the old one has ended. One that Docker still has under its id keeps it, as after
+  nodes-control lost its database.
 - A service that is renamed, before or after, has to be at home in `docker`.
 - After a move back the first deployment may replace the task although nothing else changed.
+
+### On a new platform
+
+The bootstrap starts some services by hand, as `qits_<environment>-<application>`, then nodes-control and an agent, and
+only then this service deploys (qits-5767). With `QITS_DEPLOYMENTS_NEW_SERVICE_HOME=nodes` nodes-control makes each
+service that Docker does not have under the name `<environment>-<application>`. A service that is there keeps its
+home, and so does this service itself. A first deployment
+
+1. stores nodes-control as the home of the service, under a new id;
+2. has nodes-control take over the hand-started copy, when there is one, and remove it, and waits until it is gone;
+3. requests the service.
+
+It goes on where it was after a restart, and while nodes-control is away it waits. When the copy cannot be taken
+over, it stays as it is, and the deployment fails. A hand-started copy never counts as a deployment, also when its
+image is of the same version.
+
+What the bootstrap has to do, in this order:
+
+1. **Every service that it starts by hand gets the service label**
+   `qits.platform.deployments.application=<environment>:<application>`, such as `dev:qits-idp-service`, with the name of the
+   environment and not its id, which does not exist yet. The value has to be on one service only. The label
+   `qits.platform.deployments.deployment` stays away: it says that a deployment made the service.
+2. **The hand-started copy of this service gets `QITS_DEPLOYMENTS_NEW_SERVICE_HOME=nodes`, and so do its stored
+   settings,** before its first deployment, which else ends the setting:
+   `PUT /deployments/api/settings/qits-deployments-goservice/<environment>/QITS_DEPLOYMENTS_NEW_SERVICE_HOME`.
+3. When nodes-control answers and its agent is the manager of the swarm, **nodes-control, Postgres and this service move**,
+   one after the other. They keep their service and its name, and only get labels:
+   `PUT /deployments/api/applications/<application>/home?environment=<environment>` with `{"home":"nodes"}`, for `nodes-control`,
+   `qits-oci-postgresql-private` and `qits-deployments-goservice`. The role `qits:system` may do it. The answer is a 202 before
+   anything is done. `GET /deployments/api/service-homes` says how far it is: go on when the service is `nodes`; when it
+   is `docker` with a `problem`, that is why it was not moved. The same call again is right at any time.
+   Without the move the first deployment of Postgres or of nodes-control fails if there is only its copy, since
+   it cannot be replaced without itself.
+4. Then the first deployments, as before: nodes-control first, the others after it.
+5. In a second run, no service with the label `qits.nodes.id` may be in the stack: `docker stack deploy` would write
+   over the labels of nodes-control.
+6. When the platform is set up again with its volumes, nodes-control still has the services of before. Those that
+   Docker does not have are removed there (`DELETE /nodes/api/services/<id>`) before the agent joins, and none may be
+   `ending` before step 3. The homes stored here need no change: a move or a deployment gives the service a new id.
+
+At the end every service in `GET /deployments/api/service-homes` has the home `nodes`.
 
 ### By hand
 
@@ -216,6 +261,7 @@ remove: `docker service update --label-rm qits.nodes.id <name>`.
 | --- | --- |
 | `QITS_DEPLOYMENTS_NODES_URL` | `https://nodes.<QITS_DOMAIN>`, dialled at `<environment>-nodes-control:443` first |
 | `QITS_DEPLOYMENTS_NODES_SWARM` | Docker's own id of the swarm |
+| `QITS_DEPLOYMENTS_NEW_SERVICE_HOME` | `docker`: this service makes those that Docker does not have yet. `nodes`: nodes-control does. Another value, or `nodes` without an address of nodes-control, ends the start |
 
 ## Retired settings
 

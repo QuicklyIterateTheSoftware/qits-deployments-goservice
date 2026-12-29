@@ -144,8 +144,9 @@ func (d *Driver) finishTakeover(ctx context.Context, home homes.Home, pace Pace)
 	if err != nil {
 		return notKnown{err}
 	}
+	key := d.takeoverKey(ctx, home)
 	err = d.ask(ctx, pace, func() error {
-		_, err := d.Nodes.Client.TakeOver(ctx, home.ID, swarmID, home.Application)
+		_, err := d.Nodes.Client.TakeOver(ctx, home.ID, swarmID, key)
 		return err
 	})
 	if errors.Is(err, ErrNotKnown) || ctx.Err() != nil {
