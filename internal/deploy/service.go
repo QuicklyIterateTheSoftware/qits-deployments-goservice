@@ -187,7 +187,11 @@ type Engine struct {
 	CrashCheckEvery time.Duration
 	// NodesCheckEvery is how often what waits for nodes-control is looked at (nodes_wait.go); zero never.
 	NodesCheckEvery time.Duration
-	Log             *slog.Logger
+	// OwnUpdateMaxDefer bounds how long an own-service update waits behind queued work before
+	// refusing new unpersisted levers, draining accepted ones, and updating itself anyway; zero
+	// uses DefaultOwnUpdateMaxDefer.
+	OwnUpdateMaxDefer time.Duration
+	Log               *slog.Logger
 
 	Tips       *ReleaseTips
 	Observer   *Observer
@@ -240,6 +244,22 @@ type Engine struct {
 	watches []*watch
 	// ended has every deployment that docker gave its verdict on, for the worker to settle.
 	ended chan *watch
+
+	// Own-service update deferral and lever gating (own_update.go).
+	ownMu         sync.Mutex
+	runCtx        context.Context
+	workerActive  bool
+	stopped       bool
+	ownDraining   bool
+	pendingLevers int
+	leverNotify   chan struct{}
+
+	// Worker-only state for own-service deferral and draining.
+	drainingForOwn  bool
+	ownWaitingSince time.Time
+	ownDeferredLog  bool
+	ownTasks        []func(context.Context)
+	postOwnWork     []func(context.Context)
 }
 
 // NewEngine wires defaults and internal sub-components.
@@ -248,6 +268,7 @@ func NewEngine(e *Engine) *Engine {
 	e.workCh = make(chan func(context.Context), 256)
 	e.workerDone = make(chan struct{})
 	e.ended = make(chan *watch, maxWatched+1) // the watched ones and the one that starts, so that no sender waits
+	e.leverNotify = make(chan struct{}, 1)
 	e.specRetries = map[string]*specRetry{}
 	e.heldRedeploys = map[string]redeployJob{}
 	e.pendingSettlements = map[string]pendingSettlement{}
@@ -310,25 +331,19 @@ func (e *Engine) Run(ctx context.Context) {
 	e.started = time.Now()
 	e.AutoResolve.holdBack()
 
+	e.ownMu.Lock()
+	e.runCtx = ctx
+	e.workerActive = true
+	e.stopped = ctx.Err() != nil
+	e.ownMu.Unlock()
+	context.AfterFunc(ctx, func() {
+		e.ownMu.Lock()
+		e.stopped = true
+		e.ownMu.Unlock()
+	})
+
 	// Worker goroutine.
-	go func() {
-		defer close(e.workerDone)
-		for {
-			e.settleEnded() // before the queue, which can be long
-			select {
-			case <-ctx.Done():
-				return
-			case w := <-e.ended:
-				e.settleWatch(w)
-			case fn := <-e.workCh:
-				// Both can be ready at once, and a stopped process begins nothing.
-				if stopping(ctx) {
-					return
-				}
-				fn(ctx)
-			}
-		}
-	}()
+	go e.runWorker(ctx)
 
 	// Startup sweeps.
 	e.Enqueue(func(wctx context.Context) {
@@ -456,8 +471,20 @@ func (e *Engine) Run(ctx context.Context) {
 	}
 }
 
-// Enqueue submits an operation onto the single deploy worker.
+// Enqueue submits an operation onto the single deploy worker. While the worker is draining
+// already-accepted levers ahead of an own-service update, non-lever operations wait in postOwnWork
+// instead of jumping ahead of the self-update.
 func (e *Engine) Enqueue(fn func(context.Context)) {
+	e.enqueueRaw(func(ctx context.Context) {
+		if e.drainingForOwn {
+			e.postOwnWork = append(e.postOwnWork, fn)
+			return
+		}
+		fn(ctx)
+	})
+}
+
+func (e *Engine) enqueueRaw(fn func(context.Context)) {
 	select {
 	case e.workCh <- fn:
 	default:
@@ -994,11 +1021,40 @@ func causedBy(ctx context.Context, cause *string) context.Context {
 	return httpx.WithCausation(ctx, deref(cause))
 }
 
-// executeDeployment deploys one row. While docker watches the new version it returns, and the row is
-// settled later on the worker (watch.go). projectNamed is the project its release names, by id or slug. It
-// reports whether the deployment began, now or before; else the tables did not answer, nothing was
-// changed, and the row is still QUEUED.
+// executeDeployment deploys one row. An own-service deployment is deferred behind queued work when
+// Run's worker loop is active (own_update.go). While docker watches the new version it returns, and
+// the row is settled later on the worker (watch.go). projectNamed is the project its release names,
+// by id or slug. It reports whether the deployment began, now or before; else the tables did not
+// answer, nothing was changed, and the row is still QUEUED.
 func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, tier store.PdEnvironment, projectNamed, repoID string, s spec.Spec, version, commitSha, variant string) (began bool) {
+	serviceName := domain.WireAlias(tier.Name, appName)
+	if own, _ := e.isOwnService(ctx, serviceName); own {
+		if e.isWorkerRunning() {
+			e.deferOwnDeployment(func(wctx context.Context) {
+				if !e.executeDeploymentNow(wctx, depID, appName, tier, projectNamed, repoID, s, version, commitSha, variant) && !stopping(wctx) {
+					e.holdRedeploy(redeployJob{
+						depID: depID, appName: appName, version: version, commit: commitSha,
+						tier: tier, firstAt: time.Now().UTC(), replacesUnknown: true,
+					})
+				}
+			})
+			return true
+		}
+		e.ownMu.Lock()
+		e.ownDraining = true
+		e.ownMu.Unlock()
+		defer func() {
+			e.ownMu.Lock()
+			if !e.isStoppingLocked() {
+				e.ownDraining = false
+			}
+			e.ownMu.Unlock()
+		}()
+	}
+	return e.executeDeploymentNow(ctx, depID, appName, tier, projectNamed, repoID, s, version, commitSha, variant)
+}
+
+func (e *Engine) executeDeploymentNow(ctx context.Context, depID, appName string, tier store.PdEnvironment, projectNamed, repoID string, s spec.Spec, version, commitSha, variant string) (began bool) {
 	e.makeWay(ctx, appName, tier, projectNamed, version, s)
 	q := store.New(e.Pool)
 	row, err := q.GetDeploymentByID(ctx, depID)

@@ -1,1 +1,0 @@
-manual-deploy: "restarts the deployer itself (stop-first); start alone when no deploys are in flight"

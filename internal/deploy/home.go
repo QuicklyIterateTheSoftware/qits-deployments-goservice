@@ -112,6 +112,9 @@ func (e *Engine) compare(ctx context.Context, s swarm.ServiceSpec, app string, t
 // MoveHome begins the move of an application's service to nodes-control or back to Docker. A move to
 // nodes-control that would replace the tasks, or whose effect is not known, is HomeBlocked.
 func (e *Engine) MoveHome(ctx context.Context, applicationID string, to homes.State, actor string) (apigen.ServiceHome, error) {
+	if err := e.requireAcceptingLevers(); err != nil {
+		return apigen.ServiceHome{}, err
+	}
 	if to != homes.Nodes && to != homes.Docker {
 		return apigen.ServiceHome{}, domain.BadRequest("home must be nodes or docker")
 	}
@@ -139,13 +142,15 @@ func (e *Engine) MoveHome(ctx context.Context, applicationID string, to homes.St
 		default:
 			return apigen.ServiceHome{}, domain.Conflict(fmt.Sprintf("%s is %s: that ends first, by itself", home.Service, home.State))
 		}
-		e.EnqueueAlone(func(wctx context.Context) {
+		if err := e.EnqueueLeverAlone(func(wctx context.Context) {
 			if err := e.Driver.MoveToDocker(wctx, home.Service, actor); err != nil && !stopping(wctx) {
 				e.log().Warn("a service is not back at home in Docker yet; it is tried again until it is", "service", home.Service, "error", err)
 				return
 			}
 			e.log().Info("a service is at home in Docker again", "service", home.Service, "by", actor)
-		})
+		}); err != nil {
+			return apigen.ServiceHome{}, err
+		}
 		return homeDTO(home, envs), nil
 	}
 
@@ -165,7 +170,9 @@ func (e *Engine) MoveHome(ctx context.Context, applicationID string, to homes.St
 	if compared.Blocked != nil {
 		return apigen.ServiceHome{}, HomeBlocked{Why: s.ServiceName + " was not moved, since " + *compared.Blocked, Comparison: compared}
 	}
-	e.EnqueueAlone(func(wctx context.Context) { e.moveToNodes(wctx, applicationID, actor) })
+	if err := e.EnqueueLeverAlone(func(wctx context.Context) { e.moveToNodes(wctx, applicationID, actor) }); err != nil {
+		return apigen.ServiceHome{}, err
+	}
 	home := e.Driver.HomeOf(s.ServiceName)
 	home.Application = s.ApplicationID
 	return homeDTO(home, envs), nil

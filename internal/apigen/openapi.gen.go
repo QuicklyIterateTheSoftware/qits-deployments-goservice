@@ -1703,6 +1703,12 @@ func RedeployApplication409(body Message) RedeployApplicationAnswer {
 	return RedeployApplicationAnswer{apicall.JSON(409, body)}
 }
 
+// RedeployApplication503 answers 503. The deployer is restarting for its own update; nothing
+// was queued, try again in a moment
+func RedeployApplication503(body Message) RedeployApplicationAnswer {
+	return RedeployApplicationAnswer{apicall.JSON(503, body)}
+}
+
 // RedeployApplication401 answers 401. Not Authorized
 func RedeployApplication401() RedeployApplicationAnswer {
 	return RedeployApplicationAnswer{apicall.Empty(401)}
@@ -1771,6 +1777,12 @@ func RestartApplication409(body Message) RestartApplicationAnswer {
 // and it may be this one; nothing was done
 func RestartApplication502(body Message) RestartApplicationAnswer {
 	return RestartApplicationAnswer{apicall.JSON(502, body)}
+}
+
+// RestartApplication503 answers 503. The deployer is restarting for its own update; nothing
+// was queued, try again in a moment
+func RestartApplication503(body Message) RestartApplicationAnswer {
+	return RestartApplicationAnswer{apicall.JSON(503, body)}
 }
 
 // RestartApplication401 answers 401. Not Authorized
@@ -1848,6 +1860,12 @@ func MoveServiceHome409(body HomeRefused) MoveServiceHomeAnswer {
 // MoveServiceHome502 answers 502. Docker or nodes-control did not answer; nothing was changed
 func MoveServiceHome502(body Message) MoveServiceHomeAnswer {
 	return MoveServiceHomeAnswer{apicall.JSON(502, body)}
+}
+
+// MoveServiceHome503 answers 503. The deployer is restarting for its own update; nothing was
+// queued, try again in a moment
+func MoveServiceHome503(body Message) MoveServiceHomeAnswer {
+	return MoveServiceHomeAnswer{apicall.JSON(503, body)}
 }
 
 // MoveServiceHome401 answers 401. Not Authorized
@@ -1995,6 +2013,12 @@ func RetireApplication502(body Message) RetireApplicationAnswer {
 	return RetireApplicationAnswer{apicall.JSON(502, body)}
 }
 
+// RetireApplication503 answers 503. The deployer is restarting for its own update; nothing
+// was queued, try again in a moment
+func RetireApplication503(body Message) RetireApplicationAnswer {
+	return RetireApplicationAnswer{apicall.JSON(503, body)}
+}
+
 // RetireApplication401 answers 401. Not Authorized
 func RetireApplication401() RetireApplicationAnswer {
 	return RetireApplicationAnswer{apicall.Empty(401)}
@@ -2080,6 +2104,12 @@ func RollbackApplication502(body Message) RollbackApplicationAnswer {
 	return RollbackApplicationAnswer{apicall.JSON(502, body)}
 }
 
+// RollbackApplication503 answers 503. The deployer is restarting for its own update; nothing
+// was queued, try again in a moment
+func RollbackApplication503(body Message) RollbackApplicationAnswer {
+	return RollbackApplicationAnswer{apicall.JSON(503, body)}
+}
+
 // RollbackApplication401 answers 401. Not Authorized
 func RollbackApplication401() RollbackApplicationAnswer {
 	return RollbackApplicationAnswer{apicall.Empty(401)}
@@ -2156,6 +2186,12 @@ func ScaleApplication409(body Message) ScaleApplicationAnswer {
 // and it may be this one; nothing was done
 func ScaleApplication502(body Message) ScaleApplicationAnswer {
 	return ScaleApplicationAnswer{apicall.JSON(502, body)}
+}
+
+// ScaleApplication503 answers 503. The deployer is restarting for its own update; nothing was
+// queued, try again in a moment
+func ScaleApplication503(body Message) ScaleApplicationAnswer {
+	return ScaleApplicationAnswer{apicall.JSON(503, body)}
 }
 
 // ScaleApplication401 answers 401. Not Authorized

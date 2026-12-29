@@ -167,9 +167,11 @@ func TestTheHandOverDeploysWhatWaitedOnceAndOnlyFromTheNewDeployer(t *testing.T)
 	h.spec("2.0.2", plain)
 	stopOld := h.works()
 	h.takeRelease(selfApp, vNew)
+	// qits-5865: releases queued before the self-update starts drain first; releases arriving once
+	// the self-update has begun wait in the tables for the new deployer.
+	h.begins(selfApp, 1)
 	h.takeRelease("b", "2.0.1")
 	h.takeRelease("a", "2.0.2")
-	h.begins(selfApp, 1)
 	h.staysBack("b", 0)
 	stopOld()
 	if got := h.order(); !slices.Equal(got, []string{selfApp}) {

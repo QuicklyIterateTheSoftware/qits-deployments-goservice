@@ -429,7 +429,7 @@ func (h *Handlers) RemoveAutoResolve(ctx context.Context, call apigen.RemoveAuto
 }
 
 func (h *Handlers) ScaleApplication(ctx context.Context, call apigen.ScaleApplicationCall) (apigen.ScaleApplicationAnswer, error) {
-	refused := refusals[apigen.ScaleApplicationAnswer]{400: apigen.ScaleApplication400, 404: apigen.ScaleApplication404, 409: apigen.ScaleApplication409, 502: apigen.ScaleApplication502}
+	refused := refusals[apigen.ScaleApplicationAnswer]{400: apigen.ScaleApplication400, 404: apigen.ScaleApplication404, 409: apigen.ScaleApplication409, 502: apigen.ScaleApplication502, 503: apigen.ScaleApplication503}
 	req, err := call.Body(maxBody)
 	if err != nil {
 		return apigen.ScaleApplication400(apigen.Message{Message: "replicas is required"}), nil
@@ -451,7 +451,7 @@ func (h *Handlers) ScaleApplication(ctx context.Context, call apigen.ScaleApplic
 }
 
 func (h *Handlers) RestartApplication(ctx context.Context, call apigen.RestartApplicationCall) (apigen.RestartApplicationAnswer, error) {
-	refused := refusals[apigen.RestartApplicationAnswer]{400: apigen.RestartApplication400, 404: apigen.RestartApplication404, 409: apigen.RestartApplication409, 502: apigen.RestartApplication502}
+	refused := refusals[apigen.RestartApplicationAnswer]{400: apigen.RestartApplication400, 404: apigen.RestartApplication404, 409: apigen.RestartApplication409, 502: apigen.RestartApplication502, 503: apigen.RestartApplication503}
 	id, err := h.applicationID(ctx, call.ApplicationID())
 	if err != nil {
 		return refuse(err, refused)
@@ -477,7 +477,7 @@ func (h *Handlers) StartApplication(ctx context.Context, call apigen.StartApplic
 }
 
 func (h *Handlers) RedeployApplication(ctx context.Context, call apigen.RedeployApplicationCall) (apigen.RedeployApplicationAnswer, error) {
-	refused := refusals[apigen.RedeployApplicationAnswer]{400: apigen.RedeployApplication400, 404: apigen.RedeployApplication404, 409: apigen.RedeployApplication409}
+	refused := refusals[apigen.RedeployApplicationAnswer]{400: apigen.RedeployApplication400, 404: apigen.RedeployApplication404, 409: apigen.RedeployApplication409, 503: apigen.RedeployApplication503}
 	id, err := h.applicationID(ctx, call.ApplicationID())
 	if err != nil {
 		return refuse(err, refused)
@@ -490,7 +490,7 @@ func (h *Handlers) RedeployApplication(ctx context.Context, call apigen.Redeploy
 }
 
 func (h *Handlers) RollbackApplication(ctx context.Context, call apigen.RollbackApplicationCall) (apigen.RollbackApplicationAnswer, error) {
-	refused := refusals[apigen.RollbackApplicationAnswer]{400: apigen.RollbackApplication400, 404: apigen.RollbackApplication404, 409: apigen.RollbackApplication409, 502: apigen.RollbackApplication502}
+	refused := refusals[apigen.RollbackApplicationAnswer]{400: apigen.RollbackApplication400, 404: apigen.RollbackApplication404, 409: apigen.RollbackApplication409, 502: apigen.RollbackApplication502, 503: apigen.RollbackApplication503}
 	req, err := call.Body(maxBody)
 	if err != nil {
 		return apigen.RollbackApplication400(apigen.Message{Message: `the rollback body must be {"version":"<version>","reason":"<why>"}`}), nil
@@ -507,7 +507,7 @@ func (h *Handlers) RollbackApplication(ctx context.Context, call apigen.Rollback
 }
 
 func (h *Handlers) RetireApplication(ctx context.Context, call apigen.RetireApplicationCall) (apigen.RetireApplicationAnswer, error) {
-	refused := refusals[apigen.RetireApplicationAnswer]{400: apigen.RetireApplication400, 404: apigen.RetireApplication404, 409: apigen.RetireApplication409, 502: apigen.RetireApplication502}
+	refused := refusals[apigen.RetireApplicationAnswer]{400: apigen.RetireApplication400, 404: apigen.RetireApplication404, 409: apigen.RetireApplication409, 502: apigen.RetireApplication502, 503: apigen.RetireApplication503}
 	req, err := call.Body(maxBody)
 	if err != nil {
 		return apigen.RetireApplication400(apigen.Message{Message: `the retire body must be {"keepDatabase":true|false} or absent: ` + unreadable(err, `struct { KeepDatabase *bool "json:\"keepDatabase\"" }`).Error()}), nil
@@ -621,10 +621,12 @@ func (h *Handlers) AlignResolvers(ctx context.Context, _ apigen.AlignResolversCa
 		return apigen.AlignResolvers502(apigen.Message{Message: "One of the services may be this deployer's own, so none is aligned: " + err.Error() + "; try again"}), nil
 	}
 	if h.Deploy != nil {
-		h.Deploy.EnqueueAlone(func(wctx context.Context) {
+		if err := h.Deploy.EnqueueLeverAlone(func(wctx context.Context) {
 			h.Driver.AlignResolvers(wctx)
 			h.Deploy.AlignAtNodes(wctx, dto)
-		})
+		}); err != nil {
+			return refuse(err, refusals[apigen.AlignResolversAnswer]{503: apigen.AlignResolvers503})
+		}
 	}
 	return apigen.AlignResolvers202(dto), nil
 }

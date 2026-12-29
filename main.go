@@ -67,8 +67,6 @@ var (
 	credentialDir = swarm.DefaultCredentialDir
 	// databaseServer is where an environment's Postgres listens; nil is its wire alias.
 	databaseServer func(envName string) (host string, port uint16)
-	// secureShutdownDelay is how long the TLS listener keeps serving after a stop; zero is tlsserve's default.
-	secureShutdownDelay time.Duration
 )
 
 func main() { os.Exit(start(nil)) }
@@ -359,7 +357,7 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 			plain.Close()
 			return err
 		}
-		opts.Source, opts.TLSListener, opts.ShutdownDelay, secure = certHolder, tl, secureShutdownDelay, tl.Addr()
+		opts.Source, opts.TLSListener, secure = certHolder, tl, tl.Addr()
 	}
 	log.Info("qits-deployments-goservice listening",
 		"addr", plain.Addr().String(),

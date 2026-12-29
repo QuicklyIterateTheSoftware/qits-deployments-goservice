@@ -274,6 +274,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Message"
+        "503":
+          description: "The deployer is restarting for its own update; nothing was queued, try again in a moment"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "401":
           description: Not Authorized
         "403":
@@ -328,6 +334,12 @@ paths:
         "502":
           description: Docker did not say which service this deployer runs as, and it
             may be this one; nothing was done
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
+        "503":
+          description: "The deployer is restarting for its own update; nothing was queued, try again in a moment"
           content:
             application/json:
               schema:
@@ -415,6 +427,12 @@ paths:
                 $ref: "#/components/schemas/HomeRefused"
         "502":
           description: "Docker or nodes-control did not answer; nothing was changed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
+        "503":
+          description: "The deployer is restarting for its own update; nothing was queued, try again in a moment"
           content:
             application/json:
               schema:
@@ -589,6 +607,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Message"
+        "503":
+          description: "The deployer is restarting for its own update; nothing was queued, try again in a moment"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "401":
           description: Not Authorized
         "403":
@@ -679,6 +703,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Message"
+        "503":
+          description: "The deployer is restarting for its own update; nothing was queued, try again in a moment"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
         "401":
           description: Not Authorized
         "403":
@@ -739,6 +769,12 @@ paths:
         "502":
           description: Docker did not say which service this deployer runs as, and it
             may be this one; nothing was done
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
+        "503":
+          description: "The deployer is restarting for its own update; nothing was queued, try again in a moment"
           content:
             application/json:
               schema:

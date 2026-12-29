@@ -81,6 +81,9 @@ func (e *Engine) environmentName(ctx context.Context, envID *string) *string {
 
 // Scale implements POST /deployments/api/applications/{applicationId}/scale.
 func (e *Engine) Scale(ctx context.Context, applicationID string, replicas *int, actor string) (OperationResponse, error) {
+	if err := e.requireAcceptingLevers(); err != nil {
+		return OperationResponse{}, err
+	}
 	if replicas == nil {
 		return OperationResponse{}, domain.BadRequest("replicas is required")
 	}
@@ -109,7 +112,7 @@ func (e *Engine) Scale(ctx context.Context, applicationID string, replicas *int,
 	}
 	n := *replicas
 	depID := newest.ID
-	e.Enqueue(func(wctx context.Context) {
+	if err := e.enqueueLever(func(wctx context.Context) {
 		e.settlePlace(wctx, deref(envID), appName)
 		if e.Driver != nil {
 			if err := e.Driver.Scale(wctx, svcName, n); err != nil {
@@ -139,7 +142,9 @@ func (e *Engine) Scale(ctx context.Context, applicationID string, replicas *int,
 				ID: cur.ID, Detail: &detail,
 			})
 		}
-	})
+	}); err != nil {
+		return OperationResponse{}, err
+	}
 	shown := int32(n) // 0 or 1
 	return OperationResponse{
 		ApplicationName: appName,
@@ -152,6 +157,9 @@ func (e *Engine) Scale(ctx context.Context, applicationID string, replicas *int,
 
 // Restart implements POST /deployments/api/applications/{applicationId}/restart.
 func (e *Engine) Restart(ctx context.Context, applicationID, actor string) (OperationResponse, error) {
+	if err := e.requireAcceptingLevers(); err != nil {
+		return OperationResponse{}, err
+	}
 	envID, appName, err := parseApplicationID(applicationID, false)
 	if err != nil {
 		return OperationResponse{}, err
@@ -168,7 +176,7 @@ func (e *Engine) Restart(ctx context.Context, applicationID, actor string) (Oper
 		actor = "an operator"
 	}
 	depID := newest.ID
-	e.Enqueue(func(wctx context.Context) {
+	if err := e.enqueueLever(func(wctx context.Context) {
 		e.settlePlace(wctx, deref(envID), appName)
 		if e.Driver != nil {
 			if err := e.Driver.Restart(wctx, svcName); err != nil {
@@ -184,7 +192,9 @@ func (e *Engine) Restart(ctx context.Context, applicationID, actor string) (Oper
 				ID: cur.ID, Detail: &detail,
 			})
 		}
-	})
+	}); err != nil {
+		return OperationResponse{}, err
+	}
 	return OperationResponse{
 		ApplicationName: appName,
 		EnvironmentName: e.environmentName(ctx, envID),
@@ -238,6 +248,9 @@ func (e *Engine) selfNote(ctx context.Context, appName string, envID *string, de
 
 // Redeploy implements POST /deployments/api/applications/{applicationId}/redeploy.
 func (e *Engine) Redeploy(ctx context.Context, applicationID string) (RedeployResponse, error) {
+	if err := e.requireAcceptingLevers(); err != nil {
+		return RedeployResponse{}, err
+	}
 	envID, appName, err := parseApplicationID(applicationID, false)
 	if err != nil {
 		return RedeployResponse{}, err
@@ -251,11 +264,13 @@ func (e *Engine) Redeploy(ctx context.Context, applicationID string) (RedeployRe
 	}
 	ver := deref(active.Version)
 	newDepID := ids.New().String()
-	e.Enqueue(func(wctx context.Context) {
+	if err := e.enqueueLever(func(wctx context.Context) {
 		e.redeployOne(wctx, redeployJob{
 			depID: newDepID, appName: appName, tier: tier, reqRow: reqRow, version: ver, causationID: nil, replaces: active.ID,
 		})
-	})
+	}); err != nil {
+		return RedeployResponse{}, err
+	}
 	return RedeployResponse{
 		ApplicationName:       appName,
 		EnvironmentName:       &tier.Name,
@@ -269,6 +284,9 @@ func (e *Engine) Redeploy(ctx context.Context, applicationID string) (RedeployRe
 
 // Rollback implements POST /deployments/api/applications/{applicationId}/rollback.
 func (e *Engine) Rollback(ctx context.Context, applicationID string, req *RollbackRequest, actor string) (RollbackResponse, error) {
+	if err := e.requireAcceptingLevers(); err != nil {
+		return RollbackResponse{}, err
+	}
 	if req == nil {
 		return RollbackResponse{}, domain.BadRequest(`the rollback body must be {"version":"<version>","reason":"<why>"}`)
 	}
@@ -367,11 +385,13 @@ func (e *Engine) Rollback(ctx context.Context, applicationID string, req *Rollba
 	}
 	eventID := ids.New().String()
 	newDepID := ids.New().String()
-	e.Enqueue(func(wctx context.Context) {
+	if err := e.enqueueLever(func(wctx context.Context) {
 		e.redeployOne(wctx, redeployJob{
 			depID: newDepID, appName: appName, tier: tier, reqRow: reqRow, version: targetVer, causationID: &eventID, replaces: active.ID,
 		})
-	})
+	}); err != nil {
+		return RollbackResponse{}, err
+	}
 	if e.Announcer != nil {
 		_ = e.Announcer.ApplicationRollbackRequested(ctx, domain.ApplicationRollbackRequestedEvent{
 			ApplicationName: appName,
@@ -455,6 +475,9 @@ func effectiveRollbackFloor(deps []store.PdDeployment, retiredAt time.Time) (str
 // Retire implements POST /deployments/api/applications/{applicationId}/retire. keepDatabase true
 // holds the databases, false ends such a hold, and nil leaves it as it is.
 func (e *Engine) Retire(ctx context.Context, applicationID string, keepDatabase *bool, actor string) (RetireResponse, error) {
+	if err := e.requireAcceptingLevers(); err != nil {
+		return RetireResponse{}, err
+	}
 	envID, appName, err := parseApplicationID(applicationID, true)
 	if err != nil {
 		return RetireResponse{}, err
@@ -507,6 +530,13 @@ func (e *Engine) Retire(ctx context.Context, applicationID string, keepDatabase 
 	if strings.TrimSpace(actor) == "" {
 		actor = "an operator"
 	}
+	// Reserve the lever slot before mutating drop dates so a concurrent drain/stop refuses before
+	// markDatabases writes anything, and an accepted Retire finishes before any self-update runs.
+	commit, abort, err := e.reserveLever()
+	if err != nil {
+		return RetireResponse{}, err
+	}
+	defer abort()
 	// Dates and holds are written here and not by the queued work, so that the answer says what is on
 	// record and the newest request wins. If the retirement then fails, the sweep takes the dates away
 	// again, before it drops anything; a hold stays.
@@ -516,10 +546,12 @@ func (e *Engine) Retire(ctx context.Context, applicationID string, keepDatabase 
 	}
 	prevStatus := newest.Status
 	depID := newest.ID
-	e.Enqueue(func(wctx context.Context) {
+	if err := commit(func(wctx context.Context) {
 		e.settlePlace(wctx, tier.ID, appName)
 		e.executeRetire(wctx, appName, tier, svcName, depID, actor, access)
-	})
+	}); err != nil {
+		return RetireResponse{}, err
+	}
 	return RetireResponse{
 		ApplicationName: appName,
 		EnvironmentName: &tier.Name,

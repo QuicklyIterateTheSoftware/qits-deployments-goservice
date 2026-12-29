@@ -446,8 +446,6 @@ func TestRunWithTheGateOnTheTLSPort(t *testing.T) {
 	t.Setenv("QITS_TLS_KEY_FILE", keyFile)
 	t.Setenv("QITS_SERVED_HOSTS", "deployments.qits.example.test")
 	t.Setenv("QITS_CERTIFICATES_CLIENT_URL", "https://127.0.0.1:1/certificates/api/public-certificate")
-	secureShutdownDelay = time.Nanosecond
-	t.Cleanup(func() { secureShutdownDelay = 0 })
 
 	s := launch(t)
 	if s.secure == nil {
