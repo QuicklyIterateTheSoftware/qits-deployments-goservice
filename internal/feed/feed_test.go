@@ -179,3 +179,58 @@ func TestAProjectHearsNothingOfAnother(t *testing.T) {
 	case <-time.After(300 * time.Millisecond):
 	}
 }
+
+// A qits-projects that does not answer holds nobody up for longer than askFor, is asked once, and what
+// it says later counts.
+func TestASlowQitsProjectsHoldsNoPageUp(t *testing.T) {
+	f := setup(t)
+	answer, calls := make(chan struct{}), make(chan string, 16)
+	f.feed = newFeed(t.Context(), f.pool, func(_ context.Context, project string) string {
+		calls <- project
+		<-answer
+		return "slow"
+	}, nil, 50*time.Millisecond)
+	f.sql(`insert into pd_project (slug, project_id, present, supports_environments, event_id, occurred_at) values ('known', gen_random_uuid(), true, false, gen_random_uuid(), now())`)
+	s := f.open("known")
+	f.request("r", "of-slow", "id-of-slow", 0, false)
+	if asked := <-calls; asked != "id-of-slow" {
+		t.Fatal(asked)
+	}
+	// Its look waits now.
+	began := time.Now()
+	f.request("k", "of-known", "known", 0, false)
+	other := f.open("known")
+	if took := time.Since(began); took > askFor/2 {
+		t.Fatalf("a page waited %s for another project's slug", took)
+	}
+	f.hears(s, "while one look waits", "of-known")
+
+	close(answer)
+	slow := f.open("slow")
+	f.sql(`update pd_deployment_request set approved_by = 'me' where id in ('r', 'k')`)
+	f.hears(slow, "under the slug said late", "of-slow")
+	f.hears(other, "its own", "of-known")
+	for len(calls) > 0 {
+		if asked := <-calls; asked == "id-of-slow" {
+			t.Fatal("asked again while the first answer was on its way")
+		}
+	}
+}
+
+// Two looks may cross: the one that read first does not undo what the later one told.
+func TestAnOlderReadingIsDropped(t *testing.T) {
+	f := setup(t)
+	f.request("r", "app", "qits", 0, false)
+	if err := f.feed.look(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	newest := f.feed.prints
+	f.feed.stored += 5
+	f.sql(`update pd_deployment_request set approved_by = 'me' where id = 'r'`)
+	if err := f.feed.look(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if f.feed.prints["r/r"] != newest["r/r"] {
+		t.Fatal("an older reading replaced a newer one")
+	}
+}
