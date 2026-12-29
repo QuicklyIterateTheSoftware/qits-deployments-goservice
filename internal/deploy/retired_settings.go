@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 )
 
@@ -39,15 +38,16 @@ func withholdRetired(stored map[string]string, retired []string) (handed, withhe
 }
 
 // deleteRetiredSettings deletes the stored settings that the deployment depID, just recorded as
-// ACTIVE, retires and that no version which may be put back reads. s is its deployments.yml, nil when
-// it was not read yet. It fails nothing: what cannot be told now is left to the next deployment.
-func (e *Engine) deleteRetiredSettings(ctx context.Context, depID, appName string, tier store.PdEnvironment, s *spec.Spec) {
-	if e.Settings == nil || tier.Name == "" || (s != nil && len(s.RetiredSettings) == 0) {
+// ACTIVE, retires and that no version which may be put back reads. retires are those that its
+// deployments.yml names, nil when that was not read yet. It fails nothing: what cannot be told now is
+// left to the next deployment.
+func (e *Engine) deleteRetiredSettings(ctx context.Context, depID, appName string, tier store.PdEnvironment, retires []string) {
+	if e.Settings == nil || tier.Name == "" || (retires != nil && len(retires) == 0) {
 		return
 	}
 	readCtx, cancel := context.WithTimeout(ctx, retiredSettingsTimeout)
 	defer cancel()
-	unread, err := e.unreadSettings(readCtx, depID, appName, tier, s, time.Now().UTC())
+	unread, err := e.unreadSettings(readCtx, depID, appName, tier, retires, time.Now().UTC())
 	if err != nil {
 		e.log().Warn("whether the retired settings of an application can be deleted is unknown, so they are kept; its next deployment tries again",
 			"application", appName, "environment", tier.Name, "error", err)
@@ -84,7 +84,7 @@ func (e *Engine) deleteRetiredSettings(ctx context.Context, depID, appName strin
 // retires them, and so does the version that served before it and every other one that served in the
 // last retiredSettingKeepsFor. One that may have been set after its retirement began is not among them,
 // since somebody wants it. An error says that this is not known.
-func (e *Engine) unreadSettings(ctx context.Context, depID, appName string, tier store.PdEnvironment, s *spec.Spec, now time.Time) ([]store.PdSetting, error) {
+func (e *Engine) unreadSettings(ctx context.Context, depID, appName string, tier store.PdEnvironment, retires []string, now time.Time) ([]store.PdSetting, error) {
 	q := store.New(e.Pool)
 	stored, err := q.ListSettings(ctx, store.ListSettingsParams{Column1: appName, Column2: tier.Name})
 	if err != nil || len(stored) == 0 {
@@ -93,8 +93,8 @@ func (e *Engine) unreadSettings(ctx context.Context, depID, appName string, tier
 	onlyThose := func(retired []string) {
 		stored = slices.DeleteFunc(stored, func(r store.PdSetting) bool { return !slices.Contains(retired, r.SettingKey) })
 	}
-	if s != nil {
-		if onlyThose(s.RetiredSettings); len(stored) == 0 {
+	if retires != nil {
+		if onlyThose(retires); len(stored) == 0 {
 			return nil, nil
 		}
 	}
@@ -113,8 +113,8 @@ func (e *Engine) unreadSettings(ctx context.Context, depID, appName string, tier
 
 	// What each version retires, by version.
 	read := map[string][]string{}
-	if s != nil {
-		read[*active.Version] = s.RetiredSettings
+	if retires != nil {
+		read[*active.Version] = retires
 	}
 	retiredBy := func(d store.PdDeployment) ([]string, error) {
 		version := deref(d.Version)

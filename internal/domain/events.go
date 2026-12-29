@@ -83,6 +83,11 @@ type DeploymentActiveEvent struct {
 	RunID           *string                   `json:"runId,omitempty"`
 	Variant         *string                   `json:"variant,omitempty"`
 	Version         *string                   `json:"version,omitempty"`
+
+	// EventID and OccurredAt are the event's own, for one that may be sent twice. They are not part of the
+	// payload.
+	EventID    string    `json:"-"`
+	OccurredAt time.Time `json:"-"`
 }
 
 type DeploymentFailedEvent struct {
@@ -98,6 +103,11 @@ type DeploymentFailedEvent struct {
 	Status          string    `json:"status"`
 	Variant         *string   `json:"variant,omitempty"`
 	Version         string    `json:"version"`
+
+	// EventID and OccurredAt are the event's own, for one that may be sent twice. They are not part of the
+	// payload.
+	EventID    string    `json:"-"`
+	OccurredAt time.Time `json:"-"`
 }
 
 // DeploymentSkippedEvent is a release that was not deployed on purpose. Detail is the reason.
@@ -113,6 +123,11 @@ type DeploymentSkippedEvent struct {
 	RunID           *string   `json:"runId,omitempty"`
 	Variant         *string   `json:"variant,omitempty"`
 	Version         string    `json:"version"`
+
+	// EventID and OccurredAt are the event's own, for one that may be sent twice. They are not part of the
+	// payload.
+	EventID    string    `json:"-"`
+	OccurredAt time.Time `json:"-"`
 }
 
 type DeploymentRequestDeclinedEvent struct {

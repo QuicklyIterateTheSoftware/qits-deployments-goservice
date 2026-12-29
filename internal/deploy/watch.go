@@ -92,6 +92,7 @@ func (e *Engine) settlePlace(ctx context.Context, environmentID, app string) {
 		return p.environmentID == environmentID && p.app == app
 	})
 	e.settleWatches(func(w *watch) bool { return w.environmentID == environmentID && w.app == app })
+	e.settleVerdicts(ctx)
 }
 
 func (e *Engine) watched(environmentID, app string) bool {
@@ -103,6 +104,7 @@ func (e *Engine) EnqueueAlone(fn func(context.Context)) {
 	e.Enqueue(func(ctx context.Context) {
 		e.flushSettlements(ctx)
 		e.settleWatches(func(*watch) bool { return true })
+		e.settleVerdicts(ctx)
 		if !stopping(ctx) {
 			fn(ctx)
 		}
@@ -116,10 +118,13 @@ func (e *Engine) EnqueueAlone(fn func(context.Context)) {
 //     stops something that others need, for which docker would roll a watched one back; and when it holds
 //     the public name, since it is handed what the others claim there;
 //   - any, while there are more than maxWatched.
+//
+// It also announces what is still to be announced, so that nothing older is heard after this deployment.
 func (e *Engine) makeWay(ctx context.Context, app string, tier store.PdEnvironment, projectNamed, version string, s spec.Spec) {
+	defer e.settleVerdicts(ctx)
 	if !e.hasPendingSettlements() {
 		e.settleEnded()
-		if len(e.watches) == 0 {
+		if len(e.watches) == 0 && !e.hasPendingSettlements() {
 			return
 		}
 	}
@@ -143,13 +148,15 @@ func (e *Engine) makeWay(ctx context.Context, app string, tier store.PdEnvironme
 		return targetApp == app || targetApp == s.RenamedFrom || targetApp == s.TakesHostFrom ||
 			public && e.hasEndpoints(ctx, tier.ID, targetApp, "", spec.Spec{})
 	}
-	e.flushSettlementsWhere(ctx, func(p pendingSettlement) bool {
-		return matches(p.environmentID, p.app)
-	})
+	flush := func() {
+		e.flushSettlementsWhere(ctx, func(p pendingSettlement) bool { return matches(p.environmentID, p.app) })
+	}
+	flush()
 	e.settleEnded()
 	e.settleWatches(func(w *watch) bool {
 		return len(e.watches) > maxWatched || matches(w.environmentID, w.app)
 	})
+	flush() // postgres may not have answered for one that was settled just now
 }
 
 func (e *Engine) isResolver(app string, s spec.Spec) bool {

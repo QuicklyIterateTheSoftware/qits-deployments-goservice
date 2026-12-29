@@ -130,6 +130,12 @@ func (e *Engine) recordSkipped(ctx context.Context, in ReleaseInput, appName str
 	if err != nil {
 		return err
 	}
+	verdict := newVerdict(o.deploymentID, in.CausationID, now, domain.DeploymentSkippedEvent{
+		ApplicationName: appName, CommitSha: strPtrOrNil(commitSha), DeploymentID: o.deploymentID,
+		Detail:        "the application " + appName + " is retired, and nobody asked for this release",
+		EnvironmentID: &tier.ID, EnvironmentName: &tier.Name, FinishedAt: now,
+		ProjectID: strPtrOrNil(in.Repo.ProjectID), RunID: in.RunID, Variant: strPtrOrNil(variant), Version: in.Version,
+	})
 	if err := domain.InTx(ctx, e.Pool, func(tx pgx.Tx) error {
 		q := store.New(tx)
 		if o.tried {
@@ -155,27 +161,22 @@ func (e *Engine) recordSkipped(ctx context.Context, in ReleaseInput, appName str
 		}
 		// Like a refused request it names no deployment: its readers then show the reason, and not
 		// that a newer deployment replaced it.
-		_, err := q.InsertDeploymentRequest(ctx, store.InsertDeploymentRequestParams{
+		if _, err := q.InsertDeploymentRequest(ctx, store.InsertDeploymentRequestParams{
 			ID: o.requestID, CausationID: in.CausationID, OwedID: in.askID(), ApplicationName: appName, Version: in.Version,
 			EnvironmentID: &tier.ID, PackageName: in.PackageName, RepoID: strPtrOrNil(in.Repo.RepoID),
 			ProjectID: project, QualityGate: "UNMET", GateDetail: &reason, CreatedAt: now, GateSettledAt: &now,
 			Priority: in.Priority, Variant: strPtrOrNil(variant), DeclaredVariants: declared,
 			ReleaseRequestQualifiedID: in.ReleaseRequestQualifiedID, RepoName: strPtrOrNil(in.Repo.RepoName),
-		})
-		return err
+		}); err != nil {
+			return err
+		}
+		return verdict.record(ctx, q)
 	}); err != nil {
 		e.unstored(in, appName, err)
 		return err
 	}
 	in.state.finished(p)
 	e.log().Info(fmt.Sprintf("%s@%s is not deployed in %s", appName, in.Version, tier.Name), "why", reason)
-	if e.Announcer != nil {
-		_ = e.Announcer.DeploymentSkipped(causedBy(ctx, in.CausationID), domain.DeploymentSkippedEvent{
-			ApplicationName: appName, CommitSha: strPtrOrNil(commitSha), DeploymentID: o.deploymentID,
-			Detail:        "the application " + appName + " is retired, and nobody asked for this release",
-			EnvironmentID: &tier.ID, EnvironmentName: &tier.Name, FinishedAt: now,
-			ProjectID: strPtrOrNil(in.Repo.ProjectID), RunID: in.RunID, Variant: strPtrOrNil(variant), Version: in.Version,
-		})
-	}
+	e.settleVerdicts(ctx)
 	return nil
 }
