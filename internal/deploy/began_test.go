@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/homes"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm/swarmtest"
 )
 
 const withData = "routes: /a\nvolumes: private:data:/data\nupdate_order: stop-first\n"
@@ -152,20 +154,29 @@ func TestAMissingDefinitionFailsAServiceThatHadOne(t *testing.T) {
 				mustContain(t, deref(h.requests("b")[0].GateDetail), had)
 			})
 			t.Run(name+": resumed, with nothing stored", func(t *testing.T) {
-				h := serves(t)
-				owed := "ask:1"
-				row := h.seedDeployment(depSeed{app: "a", status: "QUEUED", version: "2.0.0"})
-				h.seedRequest(reqSeed{app: "a", version: "2.0.0", repo: "repo-a", settled: true, depID: row.ID})
-				if _, err := h.pool.Exec(h.ctx, "UPDATE pd_deployment_request SET owed_id = $1 WHERE deployment_id = $2", owed, row.ID); err != nil {
-					t.Fatal(err)
+				for _, withOwed := range []bool{true, false} {
+					sub := "with owed_id"
+					if !withOwed {
+						sub = "without owed_id"
+					}
+					t.Run(sub, func(t *testing.T) {
+						h := serves(t)
+						row := h.seedDeployment(depSeed{app: "a", status: "QUEUED", version: "2.0.0"})
+						h.seedRequest(reqSeed{app: "a", version: "2.0.0", repo: "repo-a", settled: true, depID: row.ID})
+						if withOwed {
+							if _, err := h.pool.Exec(h.ctx, "UPDATE pd_deployment_request SET owed_id = $1 WHERE deployment_id = $2", "ask:1", row.ID); err != nil {
+								t.Fatal(err)
+							}
+						}
+						h.e.SweepInFlight(h.ctx)
+						h.drain()
+						if d := h.deployment(row.ID); d.Status != "FAILED" {
+							t.Fatalf("%+v", d)
+						}
+						mustContain(t, deref(h.deployment(row.ID).Detail), had)
+						untouched(t, h)
+					})
 				}
-				h.e.SweepInFlight(h.ctx)
-				h.drain()
-				if d := h.deployment(row.ID); d.Status != "FAILED" {
-					t.Fatalf("%+v", d)
-				}
-				mustContain(t, deref(h.deployment(row.ID).Detail), had)
-				untouched(t, h)
 			})
 			t.Run(name+": approved", func(t *testing.T) {
 				h := serves(t)
@@ -233,6 +244,136 @@ func TestAnUpdateAtNodesControlDropsNoMount(t *testing.T) {
 		h.retire("a")
 		if h.docker.Service("dev-a") != nil {
 			t.Fatal("it runs on")
+		}
+	})
+}
+
+// A hand-started copy with a writable volume is not removed by a release that drops that volume, at
+// either home (qits-5910).
+func TestAHandStartedCopyKeepsItsWritableMounts(t *testing.T) {
+	for _, atNodes := range []bool{false, true} {
+		homeName := "docker"
+		if atNodes {
+			homeName = "nodes-control"
+		}
+		for name, c := range map[string]struct {
+			file     string
+			readOnly []string
+			refused  string
+		}{
+			"dropped":         {file: "routes: /a\n", refused: "a-data at /data"},
+			"retired":         {file: "routes: /a\nretired-mounts: /data\n"},
+			"declared":        {file: withData},
+			"read-only mount": {file: "routes: /a\n", readOnly: []string{"/data"}},
+		} {
+			t.Run(homeName+": "+name, func(t *testing.T) {
+				h := newHarness(t)
+				if atNodes {
+					h.newAtNodes()
+				}
+				copyName := h.byHand("a")
+				h.docker.Service(copyName).Mounts = []string{"a-data|/data"}
+				h.docker.Service(copyName).ReadOnly = c.readOnly
+				h.spec("1.0.0", c.file)
+				h.announce(rel{app: "a", version: "1.0.0"})
+				if c.refused == "" {
+					h.isNow("a", "1.0.0 ACTIVE")
+					if h.docker.Service(copyName) != nil || h.docker.Service("dev-a") == nil {
+						t.Fatalf("copy %v, successor %v", h.docker.Service(copyName), h.docker.Service("dev-a"))
+					}
+					return
+				}
+				h.isNow("a", "1.0.0 FAILED")
+				mustContain(t, deref(h.deployments("a")[0].Detail), c.refused)
+				mustContain(t, deref(h.deployments("a")[0].Detail), "retired-mounts: /data")
+				if h.docker.Service(copyName) == nil {
+					t.Fatal("the hand-started copy was removed")
+				}
+				if h.docker.Service("dev-a") != nil {
+					t.Fatal("the successor was created")
+				}
+				if atNodes {
+					if len(h.nodes.defined()) != 0 {
+						t.Fatalf("nodes-control was asked: %+v", h.nodes.defined())
+					}
+					if h.homeOf("a").State != homes.Docker || len(h.rows()) != 0 {
+						t.Fatalf("fresh nodes home was not forgotten: %q", h.rows())
+					}
+				}
+			})
+		}
+	}
+}
+
+// Rolling back to a version from before a volume existed is refused synchronously with 409 and tells
+// the operator to release a new version instead (qits-5910).
+func TestARollbackThatWouldDropAMountIsRefusedAtOnce(t *testing.T) {
+	for _, atNodes := range []bool{false, true} {
+		homeName := "docker"
+		if atNodes {
+			homeName = "nodes-control"
+		}
+		t.Run(homeName, func(t *testing.T) {
+			h := newHarness(t)
+			if atNodes {
+				h.secondHome()
+				h.atNodes("a")
+				h.spec("1.0.0", "routes: /a\n")
+			} else {
+				h.spec("1.0.0", "routes: /a\n")
+				h.announce(rel{app: "a", version: "1.0.0"})
+				h.isNow("a", "1.0.0 ACTIVE")
+			}
+			h.spec("2.0.0", withData)
+			h.announce(rel{app: "a", version: "2.0.0"})
+			h.isNow("a", "2.0.0 ACTIVE")
+			h.docker.Service("dev-a").Mounts = []string{"a-data|/data"}
+			h.docker.ResetCalls()
+			definedBefore := 0
+			if atNodes {
+				definedBefore = len(h.nodes.defined())
+			}
+
+			_, err := h.e.Rollback(h.ctx, h.appID("a"), &RollbackRequest{Version: "1.0.0", Reason: "regression"}, "alice")
+			if statusOf(t, err) != http.StatusConflict {
+				t.Fatalf("status %d, err %v", statusOf(t, err), err)
+			}
+			mustContain(t, err.Error(), "a-data at /data")
+			mustContain(t, err.Error(), "Release a new version instead")
+			mustContain(t, err.Error(), "retired-mounts: /data")
+			h.drain()
+			if len(h.deployments("a")) != 2 {
+				t.Fatalf("rollback queued a deployment row: %+v", h.deployments("a"))
+			}
+			if got := h.dockerWrites("dev-a"); len(got) != 0 {
+				t.Fatalf("live service was touched: %q", got)
+			}
+			if atNodes && len(h.nodes.defined()) != definedBefore {
+				t.Fatalf("nodes-control was asked: %+v", h.nodes.defined())
+			}
+		})
+	}
+	t.Run("docker unreadable returns 502", func(t *testing.T) {
+		h := newHarness(t)
+		h.spec("1.0.0", "routes: /a\n")
+		h.announce(rel{app: "a", version: "1.0.0"})
+		h.isNow("a", "1.0.0 ACTIVE")
+		h.spec("2.0.0", withData)
+		h.announce(rel{app: "a", version: "2.0.0"})
+		h.isNow("a", "2.0.0 ACTIVE")
+		h.docker.SetScript(func(args []string) (swarm.CmdResult, bool) {
+			if len(args) >= 2 && args[0] == "service" && args[1] == "inspect" {
+				return swarmtest.Fail("daemon unavailable"), true
+			}
+			return swarm.CmdResult{}, false
+		})
+
+		_, err := h.e.Rollback(h.ctx, h.appID("a"), &RollbackRequest{Version: "1.0.0", Reason: "regression"}, "alice")
+		if statusOf(t, err) != http.StatusBadGateway {
+			t.Fatalf("status %d, err %v", statusOf(t, err), err)
+		}
+		if len(h.deployments("a")) != 2 {
+			t.Fatalf("rollback queued a deployment row: %+v", h.deployments("a"))
 		}
 	})
 }

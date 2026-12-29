@@ -80,3 +80,72 @@ func TestAnUpdateTakesOnlyARetiredMount(t *testing.T) {
 		}
 	}
 }
+
+// A first deployment in Docker that replaces a hand-started copy keeps its writable mounts, or leaves
+// the copy untouched (qits-5910).
+func TestAReleaseOverAHandStartedCopyKeepsItsWritableMounts(t *testing.T) {
+	const target = "dev-qits-gateway"
+	const twin = "qits_" + target
+	const mounts = "qits-gateway-state|/state\n"
+	state := []spec.VolumeSpec{{Scope: spec.VolumePrivate, Name: "state", Target: "/state"}}
+	for name, c := range map[string]struct {
+		change      func(s *ServiceSpec)
+		written     string
+		inspectFail bool
+		refused     string
+	}{
+		"writable volume dropped": {
+			change:  func(*ServiceSpec) {},
+			written: "/state\n",
+			refused: "say `retired-mounts: /state`",
+		},
+		"writable volume retired": {
+			change:  func(s *ServiceSpec) { s.RetiredMounts = []string{"/state"} },
+			written: "/state\n",
+		},
+		"read-only mount dropped": {
+			change:  func(*ServiceSpec) {},
+			written: "",
+		},
+		"writable volume declared": {
+			change:  func(s *ServiceSpec) { s.Volumes = state },
+			written: "/state\n",
+		},
+		"copy mounts unreadable": {
+			change:      func(*ServiceSpec) {},
+			written:     "/state\n",
+			inspectFail: true,
+			refused:     "the mounts of the live service " + twin + " could not be read",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := baseSpec()
+			c.change(&s)
+			r := newScript().
+				on("service inspect --format {{.ID}} "+target, fail("no such service: "+target)).
+				on("service inspect --format {{.ID}} "+twin, ok("id-twin\n")).
+				on("service inspect --format {{range .Spec.TaskTemplate.ContainerSpec.Mounts}}{{if not .ReadOnly}}", ok(c.written)).
+				on("service ls -q", ok("id-twin\n")).
+				on("service inspect --format {{.Spec.Name}}", ok(twin+"\t{}\n")).
+				on("ps --quiet", ok(""))
+			if c.inspectFail {
+				r.on("service inspect --format {{range .Spec.TaskTemplate.ContainerSpec.Mounts}}{{.Source}}|{{.Target}}", fail("daemon unavailable"))
+			} else {
+				r.on("service inspect --format {{range .Spec.TaskTemplate.ContainerSpec.Mounts}}{{.Source}}|{{.Target}}", ok(mounts))
+			}
+			_, err := newTestDriver(t, r).Apply(context.Background(), s)
+			if c.refused == "" {
+				if err != nil || r.count("service rm") != 1 || r.count("service create") != 1 {
+					t.Fatalf("%v: %v", err, r.joined())
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), c.refused) {
+				t.Fatalf("%v, want %q", err, c.refused)
+			}
+			if r.count("service rm")+r.count("service create")+r.count("service update") != 0 {
+				t.Fatalf("the copy was changed: %v", r.joined())
+			}
+		})
+	}
+}

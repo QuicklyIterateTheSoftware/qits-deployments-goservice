@@ -1230,6 +1230,19 @@ func (e *Engine) executeDeploymentNow(ctx context.Context, depID, appName string
 			return
 		}
 	}
+	if rename != nil && e.Driver != nil && rename.service != serviceName {
+		if err := e.Driver.RefuseDroppedPredecessorMounts(ctx, swarm.ServiceSpec{
+			ApplicationName:      appName,
+			RenamedFrom:          predecessor,
+			Volumes:              s.Volumes,
+			Binds:                s.Binds,
+			RetiredMounts:        s.RetiredMounts,
+			PrivateVolumeSources: volumeSources,
+		}, rename.service); err != nil {
+			fail("FAILED", "["+err.Error()+"]")
+			return
+		}
+	}
 	// A rename's first deployment takes the predecessor's settings, in the claim transfer's
 	// transaction. A successor deployed before has been configured since, so it takes none.
 	var settingsCopy func(pgx.Tx) error

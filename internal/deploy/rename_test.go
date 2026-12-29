@@ -831,3 +831,73 @@ func TestAPredecessorThatNeverRanIsIgnored(t *testing.T) {
 		}
 	}
 }
+
+// A rename that leaves a predecessor's volume or bind behind is refused before cutover, unless
+// retired-mounts names it (qits-5910).
+func TestARenameRefusesToDropAPredecessorsMount(t *testing.T) {
+	const predSpec = "volumes: private:data:/data\nbinds: /var/run/docker.sock:/var/run/docker.sock\nupdate_order: stop-first\n"
+	setup := func(t *testing.T) (*renameHarness, store.PdDeployment) {
+		t.Helper()
+		h := newRenameHarness(t)
+		live := h.deployPredecessor(predSpec)
+		h.docker.Service(oldSvc).Mounts = []string{oldApp + "-data|/data", "/var/run/docker.sock|/var/run/docker.sock"}
+		h.docker.SetScript(volumes(oldApp + "-data"))
+		h.put(oldApp, "GREETING", "hello", false)
+		h.docker.ResetCalls()
+		return h, live
+	}
+
+	t.Run("drops volume", func(t *testing.T) {
+		h, live := setup(t)
+		d := h.deploySuccessor(newVer, "binds: /var/run/docker.sock:/var/run/docker.sock\n")
+		if d.Status != "FAILED" {
+			t.Fatalf("successor %+v", d)
+		}
+		mustContain(t, deref(d.Detail), oldApp+"-data at /data")
+		mustContain(t, deref(d.Detail), "retired-mounts: /data")
+		if h.deployment(live.ID).Status != "ACTIVE" || h.docker.Service(oldSvc) == nil {
+			t.Fatal("predecessor was touched")
+		}
+		if len(h.creates(newSvc)) != 0 || len(h.settingsOf(newApp)) != 0 {
+			t.Fatal("cutover began despite dropped volume")
+		}
+	})
+
+	t.Run("drops bind", func(t *testing.T) {
+		h, live := setup(t)
+		d := h.deploySuccessor(newVer, "volumes: private:data:/data\nupdate_order: stop-first\n")
+		if d.Status != "FAILED" {
+			t.Fatalf("successor %+v", d)
+		}
+		mustContain(t, deref(d.Detail), "/var/run/docker.sock at /var/run/docker.sock")
+		mustContain(t, deref(d.Detail), "retired-mounts: /var/run/docker.sock")
+		if h.deployment(live.ID).Status != "ACTIVE" || h.docker.Service(oldSvc) == nil {
+			t.Fatal("predecessor was touched")
+		}
+		if len(h.creates(newSvc)) != 0 || len(h.settingsOf(newApp)) != 0 {
+			t.Fatal("cutover began despite dropped bind")
+		}
+	})
+
+	t.Run("retires mounts", func(t *testing.T) {
+		h, live := setup(t)
+		d := h.deploySuccessor(newVer, "retired-mounts: /data, /var/run/docker.sock\n")
+		if d.Status != "ACTIVE" {
+			t.Fatalf("successor %+v", d)
+		}
+		if h.deployment(live.ID).Status != "DECOMMISSIONED" || h.docker.Service(oldSvc) != nil {
+			t.Fatal("predecessor was not retired")
+		}
+	})
+
+	t.Run("keeps mounts", func(t *testing.T) {
+		h, live := setup(t)
+		d := h.deploySuccessor(newVer, predSpec)
+		if d.Status != "ACTIVE" {
+			t.Fatalf("successor %+v", d)
+		}
+		if h.deployment(live.ID).Status != "DECOMMISSIONED" || h.docker.Service(oldSvc) != nil {
+			t.Fatal("predecessor was not retired")
+		}
+	})
+}
