@@ -37,7 +37,9 @@ type fakeNodes struct {
 	calls    []string // method and path, of those that ask for a change
 	bodies   []nodescontrol.Request
 	down     bool
-	asked    int // every call, also those that got no answer
+	asked    int  // every call, also those that got no answer
+	foreign  int  // so many next calls are answered by something else, with a 404
+	allOf    bool // it answers the results of every deployment, whichever was asked for
 	// lose answers nothing to the next change, after it was made.
 	lose bool
 	// outcome is what the next generations end with; healthy by default, "pending" for no end.
@@ -165,6 +167,11 @@ func (n *fakeNodes) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if n.down {
 		refuse(http.StatusServiceUnavailable, "")
+		return
+	}
+	if n.foreign > 0 {
+		n.foreign--
+		http.NotFound(w, r)
 		return
 	}
 	if r.Header.Get("Authorization") != "Bearer test-token" {
@@ -340,7 +347,7 @@ func (n *fakeNodes) serve(w http.ResponseWriter, r *http.Request) {
 	case sub == "results":
 		out := []nodescontrol.Result{}
 		for _, res := range s.results {
-			if want := r.URL.Query().Get("deployment"); want == "" || want == deref(res.Deployment) {
+			if want := r.URL.Query().Get("deployment"); want == "" || n.allOf || want == deref(res.Deployment) {
 				out = append(out, res)
 			}
 		}

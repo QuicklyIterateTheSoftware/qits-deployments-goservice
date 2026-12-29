@@ -309,14 +309,15 @@ func (d *Driver) RequestedAtNodes(ctx context.Context, service, deployment strin
 // requested reports whether nodes-control has a definition of that deployment, decided or not.
 func (d *Driver) requested(ctx context.Context, home homes.Home, deployment string) (bool, error) {
 	results, _, err := d.Nodes.Client.Results(ctx, home.ID, deployment)
-	_, has := deployResult(results)
+	_, has := deployResult(results, deployment)
 	return has, err
 }
 
-// deployResult is the newest result of a definition.
-func deployResult(results []nodescontrol.Result) (nodescontrol.Result, bool) {
+// deployResult is the newest result of the definition of that deployment. Those of others are left out here too,
+// whatever nodes-control was asked for.
+func deployResult(results []nodescontrol.Result, deployment string) (nodescontrol.Result, bool) {
 	for _, r := range results {
-		if r.Operation == nodescontrol.OperationDeploy {
+		if r.Operation == nodescontrol.OperationDeploy && r.Deployment != nil && *r.Deployment == deployment {
 			return r, true
 		}
 	}
@@ -351,7 +352,7 @@ func (d *Driver) awaitNodes(ctx context.Context, s ServiceSpec, home homes.Home,
 		case !found:
 			return unknown("nodes-control does not know the service " + home.Service + " any more; it is requested again")
 		default:
-			r, has := deployResult(results)
+			r, has := deployResult(results, s.DeploymentID)
 			if !has {
 				why := "nodes-control has no request of this deployment"
 				return ConvergeResult{Status: ConvergeFailed, Detail: why, Event: why}

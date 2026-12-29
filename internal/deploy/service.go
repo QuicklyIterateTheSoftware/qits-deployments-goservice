@@ -24,6 +24,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/egress"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/endpoints"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/homes"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/hostclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/projects"
@@ -174,6 +175,7 @@ type Engine struct {
 	// Toggles reads the toggles that held deployments wait for; without it none can be read.
 	Toggles         ToggleReader
 	PlatformDomain  string
+	NodesControl    domain.Called // where this deployer calls nodes-control
 	ImageRepository string
 	// PullRetryDelays are the waits between the attempts of an image pull that failed with an
 	// error (Java qits.deployments.pull-retry-delays, qits-3261): three waits, four attempts. A
@@ -1121,6 +1123,21 @@ func (e *Engine) executeDeploymentNow(ctx context.Context, depID, appName string
 	if err != nil {
 		fail("FAILED", "["+err.Error()+"; nothing was changed]")
 		return
+	}
+
+	if err := e.NodesControl.Keep(serviceName, project, tier.Name, browserHostOf(appName, s), e.PlatformDomain); err != nil {
+		// It may have been requested before the project changed: then its result is the verdict.
+		requested, known := false, true
+		if row.ContainerName != nil && e.Driver != nil && e.Driver.HomeOf(serviceName).State == homes.Nodes {
+			requested, known = e.Driver.RequestedAtNodes(ctx, serviceName, depID)
+		}
+		if !known && e.waitForNodes(ctx, row, tier, "it did not answer whether it has a request of this deployment") {
+			return
+		}
+		if !requested {
+			fail("FAILED", "[not deployed: "+err.Error()+"; then deploy it again. Nothing was changed]")
+			return
+		}
 	}
 
 	if err := e.checkPublicIngress(ctx, row, tier, project, s); err != nil {

@@ -184,6 +184,11 @@ qits deployments homes move --application qits-stt-goservice --environment dev -
   Docker command that would write it, whichever way it came.
 - While nodes-control does not answer, a deployment stays `QUEUED` with `[waiting for nodes-control …]`, without a
   time limit. It never falls back to Docker. Other services are deployed meanwhile, nodes-control itself too.
+- A deployment of nodes-control, the service `<environment>-nodes-control`, is refused before anything is changed when
+  it would serve another host than `nodes.<QITS_DOMAIN>`, where this service calls it (qits-5916). The usual cause is
+  that the `project.yml` of its project does not say `supports_environments: false`. A project event changes no
+  running service, but the names that this service lists: while they would take that host from nodes-control, the list
+  is answered with `unavailable`, and qits-dns keeps the one before. With `QITS_DEPLOYMENTS_NODES_URL` nothing is checked.
 - Before a definition is sent, also a second time, this service reads `results?deployment=<id>` (qits-5908). When
   nodes-control has a request of the deployment, nothing is sent: a decided result is the verdict, and a pending one
   is waited for. The newest result with the operation `deploy` counts. When the read is not answered, the deployment

@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 )
 
 // Config holds every runtime setting of qits-deployments-goservice.
@@ -56,6 +58,16 @@ type Ingress struct {
 	TLS  bool
 	Gate bool
 	CORS bool
+}
+
+// NodesControl is the service that is called as nodes-control, and at which host. There is none with a stated
+// NodesURL, which may be any address.
+func (c Config) NodesControl() domain.Called {
+	service, _, dialled := strings.Cut(c.NodesAlias, ":")
+	if !dialled {
+		return domain.Called{}
+	}
+	return domain.Called{Service: service, Host: strings.TrimPrefix(c.NodesURL, "https://")}
 }
 
 // Load reads Config from environment variables and validates required origins.

@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 )
 
 // clear blanks every variable Load reads, so a test starts from nothing.
@@ -250,10 +252,16 @@ func TestTheAddressOfNodesControl(t *testing.T) {
 	if cfg := mustLoad(t); cfg.NodesURL != "https://nodes.example.test" || cfg.NodesAlias != "dev-nodes-control:443" || cfg.NodesSwarm != "" {
 		t.Fatalf("%q %q %q", cfg.NodesURL, cfg.NodesAlias, cfg.NodesSwarm)
 	}
+	if got := mustLoad(t).NodesControl(); got != (domain.Called{Service: "dev-nodes-control", Host: "nodes.example.test"}) {
+		t.Fatalf("%+v", got)
+	}
 	t.Setenv("QITS_DEPLOYMENTS_NODES_URL", "http://127.0.0.1:8080/")
 	t.Setenv("QITS_DEPLOYMENTS_NODES_SWARM", "home")
 	if cfg := mustLoad(t); cfg.NodesURL != "http://127.0.0.1:8080" || cfg.NodesAlias != "" || cfg.NodesSwarm != "home" {
 		t.Fatalf("%q %q %q", cfg.NodesURL, cfg.NodesAlias, cfg.NodesSwarm)
+	}
+	if got := mustLoad(t).NodesControl(); got != (domain.Called{}) {
+		t.Fatalf("%+v", got)
 	}
 }
 

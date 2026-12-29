@@ -37,6 +37,8 @@ func TestWhatAnAnswerMeans(t *testing.T) {
 		{400, `{"code":"bad","message":"m"}`, false},
 		{401, ``, true},
 		{403, ``, false},
+		{404, `404 page not found`, true},
+		{404, `{"code":"unknown-service","message":"m"}`, false},
 		{409, `{"code":"update-running","message":"m"}`, false},
 		{429, ``, true},
 		{500, ``, true},

@@ -28,6 +28,8 @@ type Deployed struct {
 	Projects *projects.Directory
 	// Domain is the platform domain.
 	Domain string
+	// NodesControl is where this deployer calls nodes-control.
+	NodesControl domain.Called
 }
 
 // List is every name of the project with this slug. An *Error says that there is no list; any other
@@ -76,6 +78,10 @@ func (d *Deployed) List(ctx context.Context, slug string) (List, error) {
 		}
 		if deref(r.Routes) == "" && !*r.PublicName {
 			continue // nothing is reached there
+		}
+		if err := d.NodesControl.Keep(strings.TrimPrefix(deref(r.ContainerName), "qits_"), project, r.EnvironmentName, host, d.Domain); err != nil {
+			// It still serves its host of before, so qits-dns keeps the list of before.
+			return List{}, &Error{apigen.NameSourceErrorCodeUnavailable, "the names of " + slug + " stay as they were: " + err.Error()}
 		}
 		n := Name{Name: project.Name(r.EnvironmentName, host)}
 		if strings.EqualFold(*r.Exposure, apigen.SourcedNameExposurePrivate.String()) && !*r.PublicName {

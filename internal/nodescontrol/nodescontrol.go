@@ -128,11 +128,12 @@ func Is(err error, code string) bool {
 
 // Silent tells whether err says nothing about what was asked for: nodes-control was not reached, or what
 // answered is not able to now. A 401 is among them: the token or the keys to check it were not to be had.
+// So is a 404 without a code, which nodes-control itself never answers: something in between did, for the moment.
 // What was asked for may have been done all the same.
 func Silent(err error) bool {
 	var p *Problem
 	if errors.As(err, &p) {
-		return p.Status == http.StatusUnauthorized || p.Status == http.StatusTooManyRequests || p.Status >= 500
+		return p.Status == http.StatusNotFound && p.Code == "" || p.Status == http.StatusUnauthorized || p.Status == http.StatusTooManyRequests || p.Status >= 500
 	}
 	return err != nil
 }
