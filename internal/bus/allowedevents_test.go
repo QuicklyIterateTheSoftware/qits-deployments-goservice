@@ -22,6 +22,6 @@ func TestWhatMayGoOnQitsEvents(t *testing.T) {
 		nameDeploymentFailed:             {Kind: eventrule.Outcome, ActedOnBy: "qits-release, which tells the request; the web app"},
 		nameDeploymentSkipped:            {Kind: eventrule.Outcome, ActedOnBy: "qits-release, which ends the request; the web app"},
 		nameDeploymentRequestDeclined:    {Kind: eventrule.Outcome, ActedOnBy: "the web app: the request needs no answer any more"},
-		nameApplicationRollbackRequested: {Kind: eventrule.Change, ActedOnBy: "nobody found: the rollback itself ends in a deployment's own event"},
+		nameApplicationRollbackRequested: {Kind: eventrule.Change, ActedOnBy: "no code, and it stays (qits-5603): only it says who rolled back and why, and the events of the rollback's deployment name it as their cause"},
 	})
 }
