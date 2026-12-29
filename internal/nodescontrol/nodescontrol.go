@@ -77,6 +77,7 @@ func New(base, alias string, tokens httpx.TokenSource) *Client {
 				own = net.JoinHostPort(u.Hostname(), "443")
 			}
 		}
+		transport.Proxy = nil // it is in the private network
 		transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
 			if address == own {
 				if c, err := dialer.DialContext(ctx, network, alias); err == nil {

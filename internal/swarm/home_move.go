@@ -108,7 +108,10 @@ func (d *Driver) FinishMoves(ctx context.Context) {
 		var err error
 		switch home.State {
 		case homes.TakingOver:
-			err = d.finishTakeover(ctx, home)
+			// The database may have failed when the move began, and no call goes out for an id that is not stored.
+			if err = d.Nodes.Homes.Set(ctx, home); err == nil {
+				err = d.finishTakeover(ctx, home)
+			}
 		case homes.HandingBack:
 			err = d.finishHandback(ctx, home, home.Problem)
 		case homes.Removing:

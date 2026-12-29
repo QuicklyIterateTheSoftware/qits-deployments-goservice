@@ -237,3 +237,22 @@ func TestPullRetryDelaysAreReadFromEitherNameAndNoneTurnsThemOff(t *testing.T) {
 		t.Fatalf("an unreadable delay refuses to start, naming it: %v", err)
 	}
 }
+
+func TestTheAddressOfNodesControl(t *testing.T) {
+	clearEnv(t)
+	for _, k := range []string{"QITS_DEPLOYMENTS_NODES_URL", "QITS_DEPLOYMENTS_NODES_SWARM"} {
+		t.Setenv(k, "")
+	}
+	if cfg := mustLoad(t); cfg.NodesURL != "" {
+		t.Fatalf("an address without a domain: %q", cfg.NodesURL)
+	}
+	t.Setenv("QITS_DOMAIN", "example.test")
+	if cfg := mustLoad(t); cfg.NodesURL != "https://nodes.example.test" || cfg.NodesAlias != "dev-nodes-control:443" || cfg.NodesSwarm != "" {
+		t.Fatalf("%q %q %q", cfg.NodesURL, cfg.NodesAlias, cfg.NodesSwarm)
+	}
+	t.Setenv("QITS_DEPLOYMENTS_NODES_URL", "http://127.0.0.1:8080/")
+	t.Setenv("QITS_DEPLOYMENTS_NODES_SWARM", "home")
+	if cfg := mustLoad(t); cfg.NodesURL != "http://127.0.0.1:8080" || cfg.NodesAlias != "" || cfg.NodesSwarm != "home" {
+		t.Fatalf("%q %q %q", cfg.NodesURL, cfg.NodesAlias, cfg.NodesSwarm)
+	}
+}
