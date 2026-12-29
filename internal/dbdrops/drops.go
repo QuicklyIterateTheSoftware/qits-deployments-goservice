@@ -321,6 +321,11 @@ func (s *Service) dropOne(ctx context.Context, exec ServerSQL, q *store.Queries,
 		"database", database, "role", role, "resourceId", d.ID, "dropAfter", d.DropAfter.UTC(), "dropReason", d.Reason)
 
 	if database != "" && s.dropHeld(database) {
+		if d.Reason == DropReasonDropping {
+			if err := q.UnclaimResourceDrop(ctx, store.UnclaimResourceDropParams{ResourceID: d.ID, Reason: DropReasonRetired}); err != nil {
+				log.Warn("retired-database sweep: could not unclaim held database", "error", err)
+			}
+		}
 		log.Info("retired-database sweep: database is held by QITS_DEPLOYMENTS_DATABASE_DROP_HOLD, kept with its row")
 		return
 	}
@@ -408,10 +413,13 @@ func (s *Service) dropOne(ctx context.Context, exec ServerSQL, q *store.Queries,
 	s.deleteRow(ctx, q, log, d.ID, reason)
 }
 
-// unclaim lets the database be held again after a failed drop, if it is known to be whole: nothing ran,
-// or the server refused and still lists it. Otherwise the row stays claimed, and the next sweep finishes
-// the drop.
+// unclaim lets the database be held again after a failed drop, if it is known to be whole: it was not
+// already dropping from an earlier sweep, and nothing ran or the server refused and still lists it.
+// Otherwise the row stays claimed, and the next sweep finishes the drop.
 func (s *Service) unclaim(ctx context.Context, exec ServerSQL, q *store.Queries, log *slog.Logger, d store.ListDueResourceDropsRow, envName, database string, failed error) {
+	if d.Reason == DropReasonDropping {
+		return
+	}
 	if !errors.Is(failed, errNothingRan) {
 		if mayHaveDropped(failed) {
 			return
@@ -421,11 +429,7 @@ func (s *Service) unclaim(ctx context.Context, exec ServerSQL, q *store.Queries,
 			return
 		}
 	}
-	reason := d.Reason
-	if reason == DropReasonDropping {
-		reason = DropReasonRetired
-	}
-	if err := q.UnclaimResourceDrop(ctx, store.UnclaimResourceDropParams{ResourceID: d.ID, Reason: reason}); err != nil {
+	if err := q.UnclaimResourceDrop(ctx, store.UnclaimResourceDropParams{ResourceID: d.ID, Reason: d.Reason}); err != nil {
 		log.Warn("retired-database sweep: could not give the row back, so its database cannot be held", "error", err)
 	}
 }

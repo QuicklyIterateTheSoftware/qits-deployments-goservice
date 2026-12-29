@@ -849,6 +849,108 @@ func TestADropThatRanNothingCanStillBeHeld(t *testing.T) {
 	}
 }
 
+// qits-5779: a database stuck in dropping is unclaimed when added to QITS_DEPLOYMENTS_DATABASE_DROP_HOLD,
+// unblocking deployment approvals and holds while keeping the database and resource row.
+func TestADropHoldUnclaimsAStuckDroppingRow(t *testing.T) {
+	d := newDropFixture(t)
+	ctx, yes := context.Background(), true
+	server, proxy := d.ownServer("qits_stuck")
+	d.retire("stuck")
+	id := d.claim("stuck", d.env, "db", "qits_stuck")
+	d.due(id)
+
+	// Sweep 1: lose the connection on DROP DATABASE so the row stays in dropping.
+	proxy.On(func(st string) pgservertest.What {
+		if strings.HasPrefix(st, "DROP DATABASE") {
+			return pgservertest.Lose
+		}
+		return pgservertest.Pass
+	})
+	d.svc.SweepRetiredDatabases(ctx)
+
+	before, ok := d.dropDate(id)
+	if !ok || before.Reason != DropReasonDropping {
+		t.Fatalf("expected dropping after unclear failure: %+v %v", before, ok)
+	}
+	if err := d.svc.MarkRetired(ctx, "stuck", d.env, &yes); !errors.Is(err, ErrDropping) {
+		t.Fatalf("expected ErrDropping before DropHold: %v", err)
+	}
+	tx, err := d.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = KeepForDeployment(ctx, store.New(tx), "stuck", d.env)
+	_ = tx.Rollback(ctx)
+	if !errors.Is(err, ErrDropping) {
+		t.Fatalf("expected KeepForDeployment ErrDropping before DropHold: %v", err)
+	}
+
+	// Operator adds the database to QITS_DEPLOYMENTS_DATABASE_DROP_HOLD; next sweep unclaims it.
+	proxy.On(nil)
+	d.svc.DropHold = []string{"qits_stuck"}
+	d.svc.SweepRetiredDatabases(ctx)
+
+	after, ok := d.dropDate(id)
+	if !ok || after.Reason != DropReasonRetired || !after.DropAfter.Equal(before.DropAfter) {
+		t.Fatalf("expected unclaimed to retired with same drop_after: %+v (was %+v) %v", after, before, ok)
+	}
+	if dbExists, roleExists := has(server, "qits_stuck"); !dbExists || !roleExists || !d.rowExists(id) {
+		t.Fatalf("database, role and row must stay: db=%v role=%v row=%v", dbExists, roleExists, d.rowExists(id))
+	}
+
+	// Deployment approval (KeepForDeployment) now succeeds (tested in a rolled-back tx).
+	tx, err = d.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = KeepForDeployment(ctx, store.New(tx), "stuck", d.env)
+	_ = tx.Rollback(ctx)
+	if err != nil {
+		t.Fatalf("KeepForDeployment after DropHold sweep: %v", err)
+	}
+
+	// MarkRetired(..., keep=true) also succeeds now.
+	if err := d.svc.MarkRetired(ctx, "stuck", d.env, &yes); err != nil {
+		t.Fatalf("MarkRetired(keep=true) after DropHold sweep: %v", err)
+	}
+	if r, ok := d.dropDate(id); !ok || r.Reason != DropReasonHeld {
+		t.Fatalf("expected held: %+v %v", r, ok)
+	}
+}
+
+// qits-5779: once a prior sweep leaves a row in dropping (e.g. database deleted, role drop failed),
+// a subsequent sweep where nothing runs must never unclaim it back to retired.
+func TestARowAlreadyDroppingIsNeverUnclaimedOnLaterFailure(t *testing.T) {
+	d := newDropFixture(t)
+	ctx, yes := context.Background(), true
+	server, _ := d.ownServer("qits_gone_db")
+	// Give the role another database so DROP DATABASE succeeds on qits_gone_db but DROP ROLE fails.
+	server.Exec("postgres", "CREATE DATABASE qits_role_blocker OWNER qits_gone_db")
+	d.retire("half")
+	id := d.claim("half", d.env, "db", "qits_gone_db")
+	d.due(id)
+
+	// Sweep 1: database is deleted, role drop fails -> row stays in dropping.
+	d.svc.SweepRetiredDatabases(ctx)
+	if dbExists, roleExists := has(server, "qits_gone_db"); dbExists || !roleExists {
+		t.Fatalf("expected db gone and role still present: db=%v role=%v", dbExists, roleExists)
+	}
+	if r, ok := d.dropDate(id); !ok || r.Reason != DropReasonDropping {
+		t.Fatalf("expected dropping after sweep 1: %+v %v", r, ok)
+	}
+
+	// Sweep 2: server stops after Databases() so Exec fails with errNothingRan.
+	d.svc.ServerSQL = beforeExec{directSQL{d.svc.Server}, sync.OnceFunc(server.Stop)}
+	d.svc.SweepRetiredDatabases(ctx)
+
+	if r, ok := d.dropDate(id); !ok || r.Reason != DropReasonDropping {
+		t.Fatalf("row must remain dropping after sweep 2 errNothingRan: %+v %v", r, ok)
+	}
+	if err := d.svc.MarkRetired(ctx, "half", d.env, &yes); !errors.Is(err, ErrDropping) {
+		t.Fatalf("MarkRetired(keep=true) must still return ErrDropping: %v", err)
+	}
+}
+
 // beforeExec runs before once the list is read.
 type beforeExec struct {
 	directSQL
