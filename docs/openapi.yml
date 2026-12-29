@@ -3774,7 +3774,7 @@ components:
     Route:
       type: object
       required: [application, environment, deployedVersion, name, target, secret, inject,
-        methods, projectSlug]
+        methods, projectSlug, probe, token]
       properties:
         application:
           type: [string, "null"]
@@ -3796,8 +3796,16 @@ components:
           items:
             type: string
         projectSlug:
-          description: "The slug of the project that the grant is for. Null when it is an application's"
+          description: "The slug of the project that declared the grant (including project routes scoped with for: application:<app>). Null when it is an application's own route"
           type: [string, "null"]
+        probe:
+          description: "Optional relative path probed against the route's target to verify its secret. Null when omitted"
+          type: [string, "null"]
+        token:
+          description: "Optional token-creation metadata declared alongside the route. Null when omitted"
+          oneOf:
+          - $ref: "#/components/schemas/TokenMetadata"
+          - type: "null"
     ScaleRequest:
       type: object
       properties:
@@ -3857,6 +3865,28 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/PrivateApp"
+    TokenMetadata:
+      type: object
+      properties:
+        provider:
+          type: [string, "null"]
+        owner:
+          type: [string, "null"]
+        name:
+          type: [string, "null"]
+        description:
+          type: [string, "null"]
+        expiresIn:
+          type: [integer, "null"]
+          format: int32
+        permissions:
+          type: [array, "null"]
+          items:
+            type: string
+        url:
+          type: [string, "null"]
+        note:
+          type: [string, "null"]
     UpdateEnvironmentRequest:
       type: object
       properties:

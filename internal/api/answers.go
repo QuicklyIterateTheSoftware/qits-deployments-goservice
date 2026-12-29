@@ -115,9 +115,23 @@ func retirementOf(d deploy.DecommissionResponse) apigen.RetirementResponse {
 
 func egressTableOf(t egress.ShownTable) apigen.EgressGrantTableDto {
 	routes, _ := each(t.Routes, func(r egress.ShownRoute) (apigen.Route, error) {
+		var tok *apigen.TokenMetadata
+		if r.Token != nil {
+			tok = &apigen.TokenMetadata{
+				Provider:    r.Token.Provider,
+				Owner:       r.Token.Owner,
+				Name:        r.Token.Name,
+				Description: r.Token.Description,
+				ExpiresIn:   r.Token.ExpiresIn,
+				Permissions: r.Token.Permissions,
+				URL:         r.Token.URL,
+				Note:        r.Token.Note,
+			}
+		}
 		return apigen.Route{
 			Application: r.Application, Environment: r.Environment, DeployedVersion: r.DeployedVersion,
-			Name: r.Name, Target: r.Target, Secret: r.Secret, Inject: r.Inject, Methods: r.Methods, ProjectSlug: r.ProjectSlug,
+			Name: r.Name, Target: r.Target, Secret: r.Secret, Inject: r.Inject, Methods: r.Methods,
+			ProjectSlug: r.ProjectSlug, Probe: r.Probe, Token: tok,
 		}, nil
 	})
 	refused, _ := each(t.Refused, func(r egress.ShownRefused) (apigen.Refused, error) {

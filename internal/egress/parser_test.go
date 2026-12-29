@@ -366,21 +366,267 @@ routes:
 func TestRouteJSONOmitsForApplicationWhenNullAndReadsLegacyFiveFieldJSON(t *testing.T) {
 	ordinary := Route{Name: "hetzner", Target: "https://api.hetzner.cloud", Secret: strp("HETZNER_DNS"), Inject: strp("bearer"), Methods: []string{"GET"}}
 	raw, _ := json.Marshal(ordinary)
-	if strings.Contains(string(raw), "forApplication") {
+	if strings.Contains(string(raw), "forApplication") || strings.Contains(string(raw), "probe") || strings.Contains(string(raw), "token") {
 		t.Fatalf("written %s", raw)
 	}
 	var back Route
 	if err := json.Unmarshal(raw, &back); err != nil || !reflect.DeepEqual(back, ordinary) {
 		t.Fatalf("round trip %+v %v", back, err)
 	}
+	exp := int32(365)
 	scoped := ordinary
 	scoped.ForApplication = strp("qits-githost-goservice")
+	scoped.Probe = strp("/v1/zones?per_page=1")
+	scoped.Token = &TokenMetadata{
+		Provider:    strp("github"),
+		Owner:       strp("QuicklyIterateTheSoftware"),
+		Name:        strp("qits-backup"),
+		Description: strp("backup token"),
+		ExpiresIn:   &exp,
+		Permissions: []string{"administration:write", "contents:write"},
+		URL:         strp("https://github.com/settings/personal-access-tokens/new"),
+		Note:        strp("Choose All repositories."),
+	}
 	raw, _ = json.Marshal(scoped)
-	if !strings.Contains(string(raw), `"forApplication":"qits-githost-goservice"`) {
-		t.Fatalf("written %s", raw)
+	for _, want := range []string{
+		`"forApplication":"qits-githost-goservice"`,
+		`"probe":"/v1/zones?per_page=1"`,
+		`"expiresIn":365`,
+		`"permissions":["administration:write","contents:write"]`,
+	} {
+		if !strings.Contains(string(raw), want) {
+			t.Fatalf("written %s lacks %s", raw, want)
+		}
 	}
 	back = Route{}
 	if err := json.Unmarshal(raw, &back); err != nil || !reflect.DeepEqual(back, scoped) {
 		t.Fatalf("round trip %+v %v", back, err)
+	}
+}
+
+func int32p(v int32) *int32 { return &v }
+
+func TestProbeAndTokenMetadataAcceptedOnExternalRoutes(t *testing.T) {
+	t.Run("application route with probe and hetzner token metadata", func(t *testing.T) {
+		routes := mustParse(t, `version: 1
+routes:
+  - name: hetzner
+    target: https://api.hetzner.cloud
+    secret: HETZNER_DNS
+    inject: bearer
+    methods: [GET, POST, PUT, DELETE]
+    probe: /v1/zones?per_page=1
+    token:
+      provider: hetzner
+      description: DNS records and ACME TLS certificates via Hetzner Cloud API
+      url: https://console.hetzner.cloud/
+      note: Create a Read & Write API token in the Hetzner Cloud Console.
+`)
+		want := []Route{{
+			Name:    "hetzner",
+			Target:  "https://api.hetzner.cloud",
+			Secret:  strp("HETZNER_DNS"),
+			Inject:  strp("bearer"),
+			Methods: []string{"DELETE", "GET", "POST", "PUT"},
+			Probe:   strp("/v1/zones?per_page=1"),
+			Token: &TokenMetadata{
+				Provider:    strp("hetzner"),
+				Description: strp("DNS records and ACME TLS certificates via Hetzner Cloud API"),
+				URL:         strp("https://console.hetzner.cloud/"),
+				Note:        strp("Create a Read & Write API token in the Hetzner Cloud Console."),
+			},
+		}}
+		if !reflect.DeepEqual(routes, want) {
+			t.Fatalf("got %+v, want %+v", routes, want)
+		}
+	})
+
+	t.Run("project routes with inline and block token permissions and for: application", func(t *testing.T) {
+		routes, err := ParseProject(`version: 1
+routes:
+  - name: backup-git
+    target: https://github.com/QuicklyIterateTheSoftware
+    secret: GITHUB_BACKUP
+    inject: basic:x-access-token
+    methods: [GET, POST]
+    for: application:qits-githost-goservice
+    token:
+      provider: github
+      owner: QuicklyIterateTheSoftware
+      name: qits-backup-QuicklyIterateTheSoftware
+      description: qits-egress backup git push and archive twin rename for project qits
+      expires_in: 365
+      permissions: [contents:write, administration:write]
+  - name: backup-api
+    target: https://api.github.com/repos/QuicklyIterateTheSoftware
+    secret: GITHUB_BACKUP
+    inject: bearer
+    probe: /rate_limit
+    token:
+      provider: github
+      permissions:
+        - metadata:read
+        - contents:write
+      owner: QuicklyIterateTheSoftware
+      expires_in: 366
+    methods: [GET, PATCH]
+    for: application:qits-githost-goservice
+`, egressSource, "qits")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(routes) != 2 {
+			t.Fatalf("got %d routes", len(routes))
+		}
+		want0 := Route{
+			Name:           "backup-git",
+			Target:         "https://github.com/QuicklyIterateTheSoftware",
+			Secret:         strp("PROJECT_QITS_GITHUB_BACKUP"),
+			Inject:         strp("basic:x-access-token"),
+			Methods:        []string{"GET", "POST"},
+			ForApplication: strp("qits-githost-goservice"),
+			Token: &TokenMetadata{
+				Provider:    strp("github"),
+				Owner:       strp("QuicklyIterateTheSoftware"),
+				Name:        strp("qits-backup-QuicklyIterateTheSoftware"),
+				Description: strp("qits-egress backup git push and archive twin rename for project qits"),
+				ExpiresIn:   int32p(365),
+				Permissions: []string{"administration:write", "contents:write"},
+			},
+		}
+		if !reflect.DeepEqual(routes[0], want0) {
+			t.Fatalf("route[0] got %+v, want %+v", routes[0], want0)
+		}
+		want1 := Route{
+			Name:           "backup-api",
+			Target:         "https://api.github.com/repos/QuicklyIterateTheSoftware",
+			Secret:         strp("PROJECT_QITS_GITHUB_BACKUP"),
+			Inject:         strp("bearer"),
+			Methods:        []string{"GET", "PATCH"},
+			ForApplication: strp("qits-githost-goservice"),
+			Probe:          strp("/rate_limit"),
+			Token: &TokenMetadata{
+				Provider:    strp("github"),
+				Owner:       strp("QuicklyIterateTheSoftware"),
+				ExpiresIn:   int32p(366),
+				Permissions: []string{"contents:write", "metadata:read"},
+			},
+		}
+		if !reflect.DeepEqual(routes[1], want1) {
+			t.Fatalf("route[1] got %+v, want %+v", routes[1], want1)
+		}
+	})
+
+	t.Run("other provider and boundary expires_in=1 and root probe", func(t *testing.T) {
+		r := mustParse(t, oneRoute(
+			httpsTarget, "secret: S", "inject: bearer", "methods: [GET]",
+			"probe: /",
+			"token:",
+			"  provider: other",
+			"  expires_in: 1",
+			"  permissions: [zone_dns:admin]",
+			"  url: https://example.com:8443/tokens?scope=dns",
+		))[0]
+		if r.Probe == nil || *r.Probe != "/" || r.Token == nil || *r.Token.Provider != "other" || *r.Token.ExpiresIn != 1 ||
+			!reflect.DeepEqual(r.Token.Permissions, []string{"zone_dns:admin"}) {
+			t.Fatalf("got %+v", r)
+		}
+	})
+}
+
+func TestProbeAndTokenRefusals(t *testing.T) {
+	baseHTTPS := func(extra ...string) string {
+		lines := append([]string{httpsTarget, "secret: S", "inject: bearer", "methods: [GET]"}, extra...)
+		return oneRoute(lines...)
+	}
+
+	cases := []struct {
+		name string
+		yaml string
+		want string
+	}{
+		{"platform with probe", oneRoute("target: platform:projects", "methods: [GET]", "probe: /health"), "must not declare probe or token"},
+		{"platform with empty probe", oneRoute("target: platform:projects", "methods: [GET]", "probe:"), "must not declare probe or token"},
+		{"platform with token", oneRoute("target: platform:projects", "methods: [GET]", "token:", "  provider: github"), "must not declare probe or token"},
+		{"platform with empty token", oneRoute("target: platform:projects", "methods: [GET]", "token:"), "must not declare probe or token"},
+
+		{"empty probe", baseHTTPS("probe:"), "invalid probe path"},
+		{"probe without leading slash", baseHTTPS("probe: rate_limit"), "invalid probe path"},
+		{"probe with scheme", baseHTTPS("probe: https://api.github.com/rate_limit"), "invalid probe path"},
+		{"probe protocol-relative", baseHTTPS("probe: //evil.example/rate_limit"), "invalid probe path"},
+		{"probe with dot-dot", baseHTTPS("probe: /v1/../secret"), "invalid probe path"},
+		{"probe with trailing dot-dot", baseHTTPS("probe: /v1/.."), "invalid probe path"},
+		{"probe with encoded dot-dot", baseHTTPS("probe: /%2e%2e/secret"), "invalid probe path"},
+		{"probe with encoded single dot", baseHTTPS("probe: /%2E/secret"), "invalid probe path"},
+		{"probe with single dot segment", baseHTTPS("probe: /v1/./zones"), "invalid probe path"},
+		{"probe with embedded dot-dot", baseHTTPS("probe: /v1/a..b"), "invalid probe path"},
+		{"probe with backslash", baseHTTPS(`probe: /v1\zones`), "invalid probe path"},
+		{"probe with fragment", baseHTTPS("probe: /v1/zones#frag"), "invalid probe path"},
+		{"probe with space", baseHTTPS("probe: /v1/zones foo"), "invalid probe path"},
+		{"probe with control char", baseHTTPS("probe: /v1/zones\x01"), "invalid probe path"},
+		{"probe with DEL char", baseHTTPS("probe: /v1/zones\x7f"), "invalid probe path"},
+		{"probe with bad percent escape", baseHTTPS("probe: /%zz"), "invalid probe path"},
+		{"probe too long", baseHTTPS("probe: /" + strings.Repeat("a", 512)), "invalid probe path"},
+		{"duplicate probe", baseHTTPS("probe: /a", "probe: /b"), "duplicate route key \"probe\""},
+
+		{"token scalar value", baseHTTPS("token: github"), "`token` must be a nested mapping"},
+		{"token flow mapping", baseHTTPS("token: {provider: github}"), "`token` must be a nested mapping"},
+		{"empty token block", baseHTTPS("token:"), "at least one field"},
+		{"duplicate token block", baseHTTPS("token:", "  provider: github", "token:", "  provider: hetzner"), "duplicate route key `token`"},
+		{"unknown token key", baseHTTPS("token:", "  scope: repo"), "unknown token key"},
+		{"duplicate token key", baseHTTPS("token:", "  provider: github", "  provider: hetzner"), "duplicate token key"},
+		{"duplicate token permissions", baseHTTPS("token:", "  permissions: [contents:read]", "  permissions: [contents:write]"), "duplicate token key `permissions`"},
+		{"token key without colon", baseHTTPS("token:", "  oops"), "expected key: value under `token:`"},
+		{"token list directly under token", baseHTTPS("token:", "  - provider: github"), "expected key: value under `token:`"},
+		{"token over-indented key", baseHTTPS("token:", "  provider: github", "    owner: org"), "unexpected indentation"},
+		{"token under-indented key", baseHTTPS("token:", "    provider: github", "  owner: org"), "unexpected indentation"},
+		{"token permissions non-list indented item", baseHTTPS("token:", "  permissions:", "    foo: bar"), "expected `- ` list item under `token.permissions`"},
+
+		{"invalid token provider", baseHTTPS("token:", "  provider: GitHub"), "invalid token provider"},
+		{"unknown token provider", baseHTTPS("token:", "  provider: aws"), "invalid token provider"},
+		{"empty token provider", baseHTTPS("token:", "  provider:"), "invalid token provider"},
+		{"invalid token owner empty", baseHTTPS("token:", "  owner:"), "invalid token owner"},
+		{"invalid token owner slash", baseHTTPS("token:", "  owner: org/repo"), "invalid token owner"},
+		{"invalid token owner leading dash", baseHTTPS("token:", "  owner: -org"), "invalid token owner"},
+		{"invalid token owner space", baseHTTPS("token:", "  owner: my org"), "invalid token owner"},
+		{"invalid token name empty", baseHTTPS("token:", "  name:"), "invalid token name"},
+		{"invalid token name control char", baseHTTPS("token:", "  name: bad\x07name"), "invalid token name"},
+		{"invalid token name too long", baseHTTPS("token:", "  name: "+strings.Repeat("a", 129)), "invalid token name"},
+		{"invalid token description empty", baseHTTPS("token:", "  description:"), "invalid token description"},
+		{"invalid token description control char", baseHTTPS("token:", "  description: bad\x1bdesc"), "invalid token description"},
+		{"invalid token description too long", baseHTTPS("token:", "  description: "+strings.Repeat("a", 257)), "invalid token description"},
+		{"invalid token expires_in zero", baseHTTPS("token:", "  expires_in: 0"), "invalid token expires_in"},
+		{"invalid token expires_in negative", baseHTTPS("token:", "  expires_in: -5"), "invalid token expires_in"},
+		{"invalid token expires_in too high", baseHTTPS("token:", "  expires_in: 367"), "invalid token expires_in"},
+		{"invalid token expires_in leading zero", baseHTTPS("token:", "  expires_in: 030"), "invalid token expires_in"},
+		{"invalid token expires_in plus sign", baseHTTPS("token:", "  expires_in: +30"), "invalid token expires_in"},
+		{"invalid token expires_in non-number", baseHTTPS("token:", "  expires_in: forever"), "invalid token expires_in"},
+		{"empty token permissions flow", baseHTTPS("token:", "  permissions: []"), "requires at least one permission"},
+		{"empty token permissions block", baseHTTPS("token:", "  permissions:"), "requires at least one permission"},
+		{"token permissions not a list", baseHTTPS("token:", "  permissions: contents:read"), "invalid token permissions list"},
+		{"invalid token permission level", baseHTTPS("token:", "  permissions: [contents:delete]"), "invalid token permission"},
+		{"invalid token permission uppercase", baseHTTPS("token:", "  permissions: [Contents:read]"), "invalid token permission"},
+		{"invalid token permission hyphen", baseHTTPS("token:", "  permissions: [pull-requests:write]"), "invalid token permission"},
+		{"invalid token permission no colon", baseHTTPS("token:", "  permissions: [contents]"), "invalid token permission"},
+		{"duplicate token permission exact", baseHTTPS("token:", "  permissions: [contents:read, contents:read]"), "duplicate token permission"},
+		{"duplicate token permission scope", baseHTTPS("token:", "  permissions: [contents:read, contents:write]"), "duplicate token permission"},
+		{"invalid token url http", baseHTTPS("token:", "  url: http://console.hetzner.cloud/"), "invalid token url"},
+		{"invalid token url userinfo", baseHTTPS("token:", "  url: https://user:pass@console.hetzner.cloud/"), "invalid token url"},
+		{"invalid token url no host", baseHTTPS("token:", "  url: https://"), "invalid token url"},
+		{"invalid token url bad port", baseHTTPS("token:", "  url: https://console.hetzner.cloud:99999/"), "invalid token url"},
+		{"invalid token url javascript", baseHTTPS("token:", "  url: javascript:alert(1)"), "invalid token url"},
+		{"invalid token url space", baseHTTPS("token:", "  url: https://console.hetzner.cloud/bad path"), "invalid token url"},
+		{"invalid token note empty", baseHTTPS("token:", "  note:"), "invalid token note"},
+		{"invalid token note control char", baseHTTPS("token:", "  note: bad\x01note"), "invalid token note"},
+		{"invalid token note too long", baseHTTPS("token:", "  note: "+strings.Repeat("a", 257)), "invalid token note"},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			msg := refusal(t, c.yaml)
+			if c.want != "" && !strings.Contains(msg, c.want) {
+				t.Fatalf("message %q does not contain %q", msg, c.want)
+			}
+		})
 	}
 }

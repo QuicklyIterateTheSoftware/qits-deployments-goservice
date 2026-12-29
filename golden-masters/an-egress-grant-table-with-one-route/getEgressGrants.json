@@ -15,7 +15,9 @@
         "POST",
         "PUT"
       ],
-      "projectSlug": null
+      "projectSlug": null,
+      "probe": null,
+      "token": null
     }
   ],
   "refused": [],

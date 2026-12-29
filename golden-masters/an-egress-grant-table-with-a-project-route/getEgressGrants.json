@@ -13,7 +13,9 @@
         "GET",
         "HEAD"
       ],
-      "projectSlug": "contract-project"
+      "projectSlug": "contract-project",
+      "probe": null,
+      "token": null
     },
     {
       "application": "qits-edge",
@@ -29,7 +31,9 @@
         "POST",
         "PUT"
       ],
-      "projectSlug": null
+      "projectSlug": null,
+      "probe": null,
+      "token": null
     }
   ],
   "refused": [],
