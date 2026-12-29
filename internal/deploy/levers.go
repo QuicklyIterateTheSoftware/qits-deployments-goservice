@@ -584,34 +584,44 @@ func (e *Engine) executeRetire(ctx context.Context, appName string, tier store.P
 	}
 	now := time.Now().UTC()
 	q := store.New(e.Pool)
-	deps, _ := q.ListDeploymentsForPlaceDesc(ctx, store.ListDeploymentsForPlaceDescParams{
-		ApplicationName: appName, EnvironmentID: &tier.ID,
-	})
 	stamp := fmt.Sprintf("[decommissioned by %s at %s: this application is retired — nothing deploys under this name any more, and the rows below are what it did while it existed]", actor, now.Format(time.RFC3339))
-	deployed := deployedRows(deps)
-	for i, d := range deps {
-		if (i == 0 && d.Status != "DECOMMISSIONED") || d.Status == "SPEC_UNREADABLE" || deployed[d.ID] {
-			detail := replaceLeadingStamp(deref(d.Detail), stamp)
-			_ = q.UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
-				ID: d.ID, Status: "DECOMMISSIONED", Detail: &detail, FinishedAt: &now,
-			})
-		}
-	}
-	if e.Announcer != nil {
-		envID, envName := tier.ID, tier.Name
-		_ = e.Announcer.DeploymentActive(ctx, domain.DeploymentActiveEvent{
-			ApplicationName: appName,
-			DeploymentID:    newestDepID,
-			Endpoints:       []domain.DeploymentEndpointEvent{},
-			EnvironmentID:   &envID,
-			EnvironmentName: &envName,
-			Exposure:        access.exposure,
-			FinishedAt:      now,
-			Ingress:         access.ingress,
-			Navigation:      []domain.NavigationEntryEvent{},
-			PublicName:      access.publicName,
+	verdict := newVerdict(newestDepID, nil, now, domain.DeploymentActiveEvent{
+		ApplicationName: appName,
+		DeploymentID:    newestDepID,
+		Endpoints:       []domain.DeploymentEndpointEvent{},
+		EnvironmentID:   &tier.ID,
+		EnvironmentName: &tier.Name,
+		Exposure:        access.exposure,
+		FinishedAt:      now,
+		Ingress:         access.ingress,
+		Navigation:      []domain.NavigationEntryEvent{},
+		PublicName:      access.publicName,
+	})
+	if err := domain.InTx(ctx, e.Pool, func(tx pgx.Tx) error {
+		tq := store.New(tx)
+		deps, err := tq.ListDeploymentsForPlaceDesc(ctx, store.ListDeploymentsForPlaceDescParams{
+			ApplicationName: appName, EnvironmentID: &tier.ID,
 		})
+		if err != nil {
+			return err
+		}
+		deployed := deployedRows(deps)
+		for i, d := range deps {
+			if (i == 0 && d.Status != "DECOMMISSIONED") || d.Status == "SPEC_UNREADABLE" || deployed[d.ID] {
+				detail := replaceLeadingStamp(deref(d.Detail), stamp)
+				if err := tq.UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
+					ID: d.ID, Status: "DECOMMISSIONED", Detail: &detail, FinishedAt: &now,
+				}); err != nil {
+					return err
+				}
+			}
+		}
+		return verdict.record(ctx, tq)
+	}); err != nil {
+		e.log().Error("a retirement could not be recorded, so only the services were removed; retire the application again", "application", appName, "environment", tier.Name, "error", err)
+		return
 	}
+	e.settleVerdicts(ctx)
 	if e.Topology != nil {
 		_ = e.Topology.DeleteService(ctx, appName)
 	}
@@ -1252,6 +1262,7 @@ func (e *Engine) trySupersede(ctx context.Context, depID, detail string) bool {
 // start what a person stopped.
 func (e *Engine) RetryRedeploys(ctx context.Context) {
 	e.flushSettlements(ctx)
+	e.settleVerdicts(ctx)
 
 	e.retryMu.Lock()
 	jobs := slices.Collect(maps.Values(e.heldRedeploys))

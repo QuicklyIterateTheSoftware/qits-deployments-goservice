@@ -38,16 +38,8 @@ func outlivingStop(ctx context.Context) (context.Context, func()) {
 }
 
 // settlingTime is the finished_at for a settlement that may be tried again, as postgres stores it. It is
-// taken once, before the first try, and so is the mark of that settlement: see settledAt.
+// taken once, before the first try.
 func settlingTime() time.Time { return time.Now().UTC().Truncate(time.Microsecond) }
-
-// settledAt reports whether the settlement that took at from settlingTime wrote this row. Postgres may
-// commit one and its answer be lost: the next try then finds the row settled, and what follows the
-// settlement, its event first of all, is still to be done (qits-5682). The status alone does not tell,
-// since an observation makes a row ACTIVE too, and announces it itself.
-func settledAt(cur store.PdDeployment, status string, at time.Time) bool {
-	return cur.Status == status && cur.FinishedAt != nil && cur.FinishedAt.Equal(at)
-}
 
 // failedDeployment is a row that did not go live, as it is recorded and announced.
 type failedDeployment struct {
@@ -69,14 +61,17 @@ func (e *Engine) recordFailure(ctx context.Context, f failedDeployment) {
 		return
 	}
 	fin := settlingTime()
+	verdict := newVerdict(f.row.ID, f.row.CausationID, fin, domain.DeploymentFailedEvent{
+		ApplicationName: f.row.ApplicationName, CommitSha: f.row.CommitSha, DeploymentID: &f.row.ID, Detail: &f.event,
+		EnvironmentID: f.row.EnvironmentID, EnvironmentName: strPtrOrNil(f.tierName), FinishedAt: fin, RunID: f.row.RunID,
+		Status: f.status, Variant: strPtrOrNil(f.variant), Version: deref(f.row.Version),
+	})
 	try := func(tctx context.Context) bool {
 		if stopping(tctx) {
 			return true
 		}
 		wctx, done := outlivingStop(tctx)
-		updated := false
 		err := domain.InTx(wctx, e.Pool, func(tx pgx.Tx) error {
-			updated = false
 			tq := store.New(tx)
 			cur, err := tq.GetDeploymentByID(wctx, f.row.ID)
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -86,32 +81,21 @@ func (e *Engine) recordFailure(ctx context.Context, f failedDeployment) {
 				return err
 			}
 			if cur.Status != "QUEUED" && cur.Status != "STARTING" {
-				updated = settledAt(cur, f.status, fin)
-				return nil
+				return nil // perhaps by an earlier try whose answer was lost (qits-5682)
 			}
 			if err := tq.UpdateDeploymentStatus(wctx, store.UpdateDeploymentStatusParams{
 				ID: f.row.ID, Status: f.status, Detail: &f.detail, FinishedAt: &fin, Interrupted: f.interrupted,
 			}); err != nil {
 				return err
 			}
-			updated = true
-			return nil
+			return verdict.record(wctx, tq)
 		})
 		done()
 		if err != nil {
 			e.log().Error("could not record a failed deployment", "application", f.row.ApplicationName, "deployment", f.row.ID, "error", err)
 			return stopping(tctx)
 		}
-		if !updated {
-			return true
-		}
-		if e.Announcer != nil {
-			_ = e.Announcer.DeploymentFailed(causedBy(tctx, f.row.CausationID), domain.DeploymentFailedEvent{
-				ApplicationName: f.row.ApplicationName, CommitSha: f.row.CommitSha, DeploymentID: &f.row.ID, Detail: &f.event,
-				EnvironmentID: f.row.EnvironmentID, EnvironmentName: strPtrOrNil(f.tierName), FinishedAt: fin, RunID: f.row.RunID,
-				Status: f.status, Variant: strPtrOrNil(f.variant), Version: deref(f.row.Version),
-			})
-		}
+		e.settleVerdicts(tctx)
 		return true
 	}
 	if !try(ctx) {

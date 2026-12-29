@@ -285,10 +285,13 @@ func TestSweepInFlightWithoutADriverFailsEverything(t *testing.T) {
 	}
 }
 
-func TestAnnounceAdopted(t *testing.T) {
+func TestTheEventOfAnAdoptedDeployment(t *testing.T) {
 	announce := func(h *harness, row store.PdDeployment) {
 		access, _ := h.e.liveServiceAccess(h.ctx, deref(row.ContainerName))
-		h.e.AnnounceAdopted(h.ctx, row, access, time.Now())
+		if err := newVerdict(row.ID, nil, time.Now(), h.e.adoptedEvent(h.ctx, row, access, time.Now())).record(h.ctx, h.q); err != nil {
+			t.Fatal(err)
+		}
+		h.e.settleVerdicts(h.ctx)
 	}
 	t.Run("an application that declares no routes announces its empty snapshot", func(t *testing.T) {
 		h := newHarness(t)

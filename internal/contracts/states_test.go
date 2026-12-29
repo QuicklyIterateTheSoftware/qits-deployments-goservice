@@ -159,7 +159,7 @@ func newStateBackend(t testing.TB, validator *auth.Validator) *stateBackend {
 		pd_service_link, pd_service, pd_environment, pd_deployment, pd_deployment_request,
 		pd_owed_release, pd_setting, pd_resource, pd_decommission,
 		pd_egress_declaration, pd_egress_grant_table, pd_publish_owner,
-		pd_public_declaration, pd_public_claim_table, pd_project, pd_endpoint_declaration, pd_service_home CASCADE`); err != nil {
+		pd_public_declaration, pd_public_claim_table, pd_project, pd_endpoint_declaration, pd_service_home, pd_pending_verdict CASCADE`); err != nil {
 		t.Fatal(err)
 	}
 
