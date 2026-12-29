@@ -250,7 +250,10 @@ What the bootstrap has to do, in this order:
    `PUT /deployments/api/applications/<application>/home?environment=<environment>` with `{"home":"nodes"}`, for `nodes-control`,
    `qits-oci-postgresql-private` and `qits-deployments-goservice`. The role `qits:system` may do it. The answer is a 202 before
    anything is done. `GET /deployments/api/service-homes` says how far it is: go on when the service is `nodes`; when it
-   is `docker` with a `problem`, that is why it was not moved. The same call again is right at any time.
+   is `docker` with a `problem`, that is why it was not moved. The same call again is right at any time. Before its first
+   deployment this service knows the application only from the running service and its label. So a 404 says that no
+   such service runs, and a 502 that Docker did not answer: then ask again. No other call takes such an application by
+   its name.
    Without the move the first deployment of Postgres or of nodes-control fails if there is only its copy, since
    it cannot be replaced without itself.
 4. Then the first deployments, as before: nodes-control first, the others after it.

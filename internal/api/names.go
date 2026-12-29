@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -75,6 +76,31 @@ func (h *Handlers) applicationID(ctx context.Context, ref string) (string, error
 		return "", domain.BadRequest(fmt.Sprintf("%s is an application's name, so name its environment too (%s)", name, known))
 	}
 	return "", domain.NotFound(fmt.Sprintf("No application %s in the environment %s: %s", name, environment, known))
+}
+
+// movableID is applicationID for a move to the other home. That one also takes a service that was started by hand,
+// before its first deployment (qits-5899): only Docker knows it, by its name and its label. No other operation takes
+// it, since there is nothing of the deployer's yet that it could work on.
+func (h *Handlers) movableID(ctx context.Context, ref string) (string, error) {
+	id, err := h.applicationID(ctx, ref)
+	var unknown *domain.HTTPError
+	if !errors.As(err, &unknown) || unknown.Status != http.StatusNotFound {
+		return id, err
+	}
+	environment, lookup := h.environmentID(ctx, strings.TrimSpace(queryOf(ctx).Get("environment")))
+	if lookup != nil {
+		return "", lookup
+	}
+	if !store.IsUUID(environment) {
+		return "", err
+	}
+	id = domain.ApplicationKeyOf(&environment, ref)
+	if found, lookup := h.Deploy.HandStarted(ctx, id); lookup != nil {
+		return "", lookup
+	} else if !found {
+		return "", err
+	}
+	return id, nil
 }
 
 // decommissionID is applicationID for a decommission. That one also takes a name the deployer never

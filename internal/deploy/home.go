@@ -75,11 +75,14 @@ func homeDTO(home homes.Home, envs []store.PdEnvironment) apigen.ServiceHome {
 	if !home.ChangedAt.IsZero() {
 		dto.ChangedAt = &home.ChangedAt
 	}
-	for _, env := range envs {
-		if env.ID == envID {
-			dto.EnvironmentName = &env.Name
+	at := func(is func(env store.PdEnvironment) bool) {
+		if i := slices.IndexFunc(envs, is); i >= 0 && dto.EnvironmentName == nil {
+			dto.EnvironmentName = &envs[i].Name
 		}
 	}
+	at(func(env store.PdEnvironment) bool { return env.ID == envID })
+	// The label of a service that was started by hand has the environment's name.
+	at(func(env store.PdEnvironment) bool { return env.Name == envID && !store.IsUUID(envID) })
 	return dto
 }
 
@@ -214,8 +217,19 @@ func (e *Engine) serviceAtHome(ctx context.Context, applicationID string) (strin
 	return e.Driver.LiveName(ctx, *row.ContainerName), nil
 }
 
+// HandStarted says whether a service of the application runs that was started by hand and that MoveHome would take
+// over. Before the first deployment only docker knows such an application.
+func (e *Engine) HandStarted(ctx context.Context, applicationID string) (bool, error) {
+	if e.Driver == nil {
+		return false, nil
+	}
+	_, found, err := e.handStarted(ctx, applicationID)
+	return found, err
+}
+
 // handStarted is the live service of an application that no deployment made, but the bootstrap of the platform
-// by hand (qits-5767). found is false for every other, and when docker does not say.
+// by hand (qits-5767). found is false for every other, and when docker does not say what runs of an application
+// that has deployments. Of one without any it is an error then: nothing else knows whether it is there.
 func (e *Engine) handStarted(ctx context.Context, applicationID string) (s swarm.ServiceSpec, found bool, err error) {
 	envID, app, err := parseApplicationID(applicationID, false)
 	if err != nil || envID == nil {
@@ -229,7 +243,14 @@ func (e *Engine) handStarted(ctx context.Context, applicationID string) (s swarm
 	if err != nil {
 		return s, false, err
 	}
-	live, _ := e.Driver.LabelledServices(ctx)
+	live, ok := e.Driver.LabelledServices(ctx)
+	if !ok {
+		deps, err := q.ListDeploymentsForPlaceDesc(ctx, store.ListDeploymentsForPlaceDescParams{ApplicationName: app, EnvironmentID: envID})
+		if err == nil && len(deps) == 0 {
+			err = domain.BadGateway("docker did not list the services, so it is not known whether " + applicationID + " runs; try again")
+		}
+		return s, false, err
+	}
 	name := domain.WireAlias(tier.Name, app)
 	i := slices.IndexFunc(live, func(l domain.LabelledService) bool { return l.Service == name })
 	if i < 0 {
