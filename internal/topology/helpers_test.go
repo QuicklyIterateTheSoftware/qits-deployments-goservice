@@ -197,29 +197,6 @@ func contains(list []string, s string) bool {
 	return false
 }
 
-// fakeAnnouncer records the environment events.
-type fakeAnnouncer struct {
-	created []domain.EnvironmentCreatedEvent
-	changed []domain.EnvironmentChangedEvent
-	deleted []domain.EnvironmentDeletedEvent
-	err     error
-}
-
-func (a *fakeAnnouncer) EnvironmentCreated(_ context.Context, ev domain.EnvironmentCreatedEvent) error {
-	a.created = append(a.created, ev)
-	return a.err
-}
-
-func (a *fakeAnnouncer) EnvironmentChanged(_ context.Context, ev domain.EnvironmentChangedEvent) error {
-	a.changed = append(a.changed, ev)
-	return a.err
-}
-
-func (a *fakeAnnouncer) EnvironmentDeleted(_ context.Context, ev domain.EnvironmentDeletedEvent) error {
-	a.deleted = append(a.deleted, ev)
-	return a.err
-}
-
 // failOn installs a trigger that makes every op (INSERT, UPDATE or DELETE) on table raise, so the
 // write path's error branches can be reached; the trigger is dropped on cleanup.
 func failOn(t *testing.T, pool *db.Pool, table, op string) {

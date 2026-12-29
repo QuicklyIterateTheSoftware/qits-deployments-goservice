@@ -209,7 +209,7 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 
 	// Domain services.
 	announcer := bus.NewAnnouncer(nil)
-	topoSvc := &topology.Service{Pool: pool, Driver: driver, Announcer: announcer, Log: log}
+	topoSvc := &topology.Service{Pool: pool, Driver: driver, Log: log}
 	settingsSvc := &settings.Service{Pool: pool}
 	readsSvc := &reads.Service{Pool: pool}
 	hostChecker := &hostclaims.Checker{Pool: pool, Reader: driver, Log: log}

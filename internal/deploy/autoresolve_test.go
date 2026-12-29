@@ -172,19 +172,8 @@ func (h *harness) wantCriterion(id, state, detail string) DeploymentRequestDTO {
 func (h *harness) wantStarts(app string, want int) {
 	h.t.Helper()
 	h.drain()
-	queued, started := 0, 0
-	for _, e := range h.events.all() {
-		if e.Payload["applicationName"] == app {
-			switch e.Name {
-			case "DeploymentQueued":
-				queued++
-			case "DeploymentStarted":
-				started++
-			}
-		}
-	}
-	if rows := h.deployments(app); len(rows) != want || queued != want || started != want {
-		h.t.Fatalf("%s: %d rows, %d queued, %d started; want %d", app, len(rows), queued, started, want)
+	if rows := h.deployments(app); len(rows) != want {
+		h.t.Fatalf("%s: %d rows, want %d", app, len(rows), want)
 	}
 }
 
@@ -571,15 +560,6 @@ func TestTheStartOfTheProcessDeploysWhatIsMetAndWhatIsQueuedOnce(t *testing.T) {
 		if rows := h.deployments(app); len(rows) != 1 || rows[0].Status != "ACTIVE" {
 			t.Fatalf("%s: %+v", app, rows)
 		}
-		started := 0
-		for _, e := range h.events.named("DeploymentStarted") {
-			if e.Payload["applicationName"] == app {
-				started++
-			}
-		}
-		if started != 1 {
-			t.Fatalf("%s was started %d times", app, started)
-		}
 	}
 }
 
@@ -628,12 +608,8 @@ func TestTheKeeperSleepsUntilItIsWokenOrSomethingIsDue(t *testing.T) {
 	sleepsFor(10 * time.Second)
 	w.breaks("b-rr-1", nil)
 	w.is("b-rr-1", "FINALIZED")
-	ran, heard := make(chan struct{}), sync.Once{}
-	h.events.mu.Lock()
-	h.events.heard = func(sentEvent) { heard.Do(func() { close(ran) }) }
-	h.events.mu.Unlock()
 	h.event("b-rr-1") // wakes it
-	<-ran
+	waitFor(t, func() bool { return len(h.deployments("app-a")) == 1 })
 	cancel()
 	<-h.e.AutoResolve.stopped()
 	h.wantStarts("app-a", 1)

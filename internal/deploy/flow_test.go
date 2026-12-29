@@ -50,7 +50,7 @@ func TestAGreenBuildDeploysAndAnnouncesQueuedStartedActiveInOrder(t *testing.T) 
 		t.Fatalf("expected the spec read once at the tag, got %d", got)
 	}
 
-	if got := h.events.names(); !slices.Equal(got, []string{"DeploymentQueued", "DeploymentStarted", "DeploymentActive"}) {
+	if got := h.events.names(); !slices.Equal(got, []string{"DeploymentActive"}) {
 		t.Fatalf("unexpected event order %v", got)
 	}
 	active := h.events.named("DeploymentActive")[0].Payload
@@ -360,7 +360,7 @@ func TestConvergenceOutcomes(t *testing.T) {
 		if d.Status != "STARTING" || d.FinishedAt != nil {
 			t.Fatalf("row %+v", d)
 		}
-		if got := h.events.names(); !slices.Equal(got, []string{"DeploymentQueued", "DeploymentStarted"}) {
+		if got := h.events.names(); len(got) != 0 {
 			t.Fatalf("events %v", got)
 		}
 	})

@@ -74,7 +74,6 @@ func TestAReleaseStoredInOneOfTwoEnvironmentsIsDeployedInTheOtherOnly(t *testing
 					h.wantIn(env, "qits-x-blue", "1.0.0 ACTIVE")
 				}
 				h.wantOutcome(ev, "DISCHARGED")
-				h.wantEvents("DeploymentQueued", 4)
 				h.wantEvents("DeploymentActive", 4)
 				h.restart()
 				h.wantEvents("DeploymentActive", 4)
@@ -178,7 +177,6 @@ func TestADeploymentThatCouldNotBeginGoesOnWithItsOwnRow(t *testing.T) {
 	h.e.RetrySpecReads(h.ctx)
 	h.wantRows("qits-x", "1.0.0 ACTIVE")
 	h.wantOutcome(ev, "DISCHARGED")
-	h.wantEvents("DeploymentQueued", 1)
 	if n := len(h.requests("qits-x")); n != 1 {
 		t.Fatalf("%d requests", n)
 	}

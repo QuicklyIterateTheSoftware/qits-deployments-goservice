@@ -109,31 +109,14 @@ func newAnnouncer(t *testing.T, prefix func(context.Context) string) (*Announcer
 
 const (
 	version = "2026.812.90042"
-	envID   = "9c1a5f2e-0d3b-4f77-9a11-6d5e2c0b7a44"
 )
 
 var (
 	sha      = strings.Repeat("a", 40)
-	queued   = time.Date(2026, 8, 12, 9, 0, 0, 0, time.UTC)
-	started  = time.Date(2026, 8, 12, 9, 0, 1, 0, time.UTC)
 	finished = time.Date(2026, 8, 12, 9, 0, 42, 0, time.UTC)
 )
 
 func s(v string) *string { return &v }
-
-func aQueued() domain.DeploymentQueuedEvent {
-	return domain.DeploymentQueuedEvent{
-		ApplicationName: "qits-gateway", CommitSha: s(sha), DeploymentID: "d-1",
-		EnvironmentID: s("env-1"), EnvironmentName: s("dev"), QueuedAt: queued, RunID: s("run-1"), Version: version,
-	}
-}
-
-func aStarted() domain.DeploymentStartedEvent {
-	return domain.DeploymentStartedEvent{
-		ApplicationName: "qits-gateway", CommitSha: s(sha), DeploymentID: "d-1",
-		EnvironmentID: s("env-1"), EnvironmentName: s("dev"), StartedAt: started, RunID: s("run-1"), Version: version,
-	}
-}
 
 func anActive() domain.DeploymentActiveEvent {
 	return domain.DeploymentActiveEvent{
@@ -175,60 +158,6 @@ func aRollback() domain.ApplicationRollbackRequestedEvent {
 	}
 }
 
-// Ported from EnvironmentEventsTest: the three lifecycle events on the wire.
-func TestEnvironmentEventsOnTheWire(t *testing.T) {
-	ctx := context.Background()
-	a, stub := newAnnouncer(t, nil)
-
-	if err := a.EnvironmentCreated(ctx, domain.EnvironmentCreatedEvent{
-		CreatedAt: time.Date(2026, 9, 26, 8, 0, 0, 0, time.UTC), EnvironmentID: envID, EnvironmentName: "preprod",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	env := stub.only(t)
-	if env.Name != "EnvironmentCreated" {
-		t.Fatalf("name = %q", env.Name)
-	}
-	want := `{"createdAt":"2026-09-26T08:00:00Z","designated":false,"environmentId":"` + envID + `","environmentName":"preprod"}`
-	if env.Payload != want {
-		t.Fatalf("payload\n got %s\nwant %s", env.Payload, want)
-	}
-	stub.mu.Lock()
-	if stub.auth[0] != "Bearer a-machine-token" || !strings.HasPrefix(stub.paths[0], "PUT /events/api/events/") {
-		t.Fatalf("request = %v %v", stub.paths, stub.auth)
-	}
-	stub.mu.Unlock()
-
-	// A rename is the same id carrying a different name, and no previousName.
-	stub.reset()
-	if err := a.EnvironmentChanged(ctx, domain.EnvironmentChangedEvent{
-		ChangedAt: time.Date(2026, 9, 26, 9, 30, 0, 0, time.UTC), Designated: true, EnvironmentID: envID, EnvironmentName: "staging",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	env = stub.only(t)
-	want = `{"changedAt":"2026-09-26T09:30:00Z","designated":true,"environmentId":"` + envID + `","environmentName":"staging"}`
-	if env.Name != "EnvironmentChanged" || env.Payload != want {
-		t.Fatalf("changed: %+v", env)
-	}
-
-	// The deletion names the tier without a designation field.
-	stub.reset()
-	if err := a.EnvironmentDeleted(ctx, domain.EnvironmentDeletedEvent{
-		DeletedAt: time.Date(2026, 9, 26, 17, 5, 0, 0, time.UTC), EnvironmentID: envID, EnvironmentName: "staging",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	env = stub.only(t)
-	want = `{"deletedAt":"2026-09-26T17:05:00Z","environmentId":"` + envID + `","environmentName":"staging"}`
-	if env.Name != "EnvironmentDeleted" || env.Payload != want {
-		t.Fatalf("deleted: %+v", env)
-	}
-	if strings.Contains(env.Payload, "designated") || strings.Contains(env.Payload, "eventId") {
-		t.Fatalf("payload leaks fields: %s", env.Payload)
-	}
-}
-
 // Ported from DeployEventsTest: the exact payloads of the deployment lifecycle.
 func TestDeploymentEventPayloadShapes(t *testing.T) {
 	ctx := context.Background()
@@ -239,12 +168,6 @@ func TestDeploymentEventPayloadShapes(t *testing.T) {
 		publish func() error
 		want    string
 	}{
-		{"DeploymentQueued", func() error { return a.DeploymentQueued(ctx, aQueued()) },
-			`{"applicationName":"qits-gateway","commitSha":"` + sha + `","deploymentId":"d-1","environmentId":"env-1",` +
-				`"environmentName":"dev","queuedAt":"2026-08-12T09:00:00Z","runId":"run-1","version":"` + version + `"}`},
-		{"DeploymentStarted", func() error { return a.DeploymentStarted(ctx, aStarted()) },
-			`{"applicationName":"qits-gateway","commitSha":"` + sha + `","deploymentId":"d-1","environmentId":"env-1",` +
-				`"environmentName":"dev","runId":"run-1","startedAt":"2026-08-12T09:00:01Z","version":"` + version + `"}`},
 		{"DeploymentFailed", func() error { return a.DeploymentFailed(ctx, aFailed()) },
 			`{"applicationName":"qits-gateway","commitSha":"` + sha + `","deploymentId":"d-1","detail":"container exited 1",` +
 				`"environmentId":"env-1","environmentName":"dev","finishedAt":"2026-08-12T09:00:42Z","runId":"run-1",` +
@@ -383,11 +306,9 @@ func TestOptionalFieldsAreOmittedNotNulled(t *testing.T) {
 func TestEveryDeploymentEventCarriesItsProject(t *testing.T) {
 	ctx := context.Background()
 	a, stub := newAnnouncer(t, nil)
-	q, st, ac, f, sk, d, r := aQueued(), aStarted(), anActive(), aFailed(), aSkipped(), aDeclined(), aRollback()
-	q.ProjectID, st.ProjectID, ac.ProjectID, f.ProjectID, sk.ProjectID, d.ProjectID, r.ProjectID = s("qits"), s("qits"), s("qits"), s("qits"), s("qits"), s("qits"), s("qits")
+	ac, f, sk, d, r := anActive(), aFailed(), aSkipped(), aDeclined(), aRollback()
+	ac.ProjectID, f.ProjectID, sk.ProjectID, d.ProjectID, r.ProjectID = s("qits"), s("qits"), s("qits"), s("qits"), s("qits")
 	for _, publish := range []func() error{
-		func() error { return a.DeploymentQueued(ctx, q) },
-		func() error { return a.DeploymentStarted(ctx, st) },
 		func() error { return a.DeploymentActive(ctx, ac) },
 		func() error { return a.DeploymentFailed(ctx, f) },
 		func() error { return a.DeploymentSkipped(ctx, sk) },
@@ -452,7 +373,7 @@ func TestEveryMethodReturnsThePublishError(t *testing.T) {
 	// A prefix the library refuses: Publish fails before anything is sent or stored.
 	a, stub := newAnnouncer(t, func(context.Context) string { return "1-not-a-prefix" })
 	errs := everyMethod(ctx, a)
-	if len(errs) != 10 {
+	if len(errs) != 5 {
 		t.Fatalf("methods = %d", len(errs))
 	}
 	for i, err := range errs {
@@ -469,11 +390,6 @@ func TestEveryMethodReturnsThePublishError(t *testing.T) {
 
 func everyMethod(ctx context.Context, a *Announcer) []error {
 	return []error{
-		a.EnvironmentCreated(ctx, domain.EnvironmentCreatedEvent{EnvironmentID: envID, EnvironmentName: "dev"}),
-		a.EnvironmentChanged(ctx, domain.EnvironmentChangedEvent{EnvironmentID: envID, EnvironmentName: "dev"}),
-		a.EnvironmentDeleted(ctx, domain.EnvironmentDeletedEvent{EnvironmentID: envID, EnvironmentName: "dev"}),
-		a.DeploymentQueued(ctx, aQueued()),
-		a.DeploymentStarted(ctx, aStarted()),
 		a.DeploymentActive(ctx, anActive()),
 		a.DeploymentFailed(ctx, aFailed()),
 		a.DeploymentSkipped(ctx, aSkipped()),

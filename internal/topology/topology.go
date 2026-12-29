@@ -45,18 +45,10 @@ type Driver interface {
 	RemoveNetwork(ctx context.Context, name string) error
 }
 
-// Announcer publishes EnvironmentCreated / EnvironmentChanged / EnvironmentDeleted events.
-type Announcer interface {
-	EnvironmentCreated(ctx context.Context, ev domain.EnvironmentCreatedEvent) error
-	EnvironmentChanged(ctx context.Context, ev domain.EnvironmentChangedEvent) error
-	EnvironmentDeleted(ctx context.Context, ev domain.EnvironmentDeletedEvent) error
-}
-
 // Service manages pd_environment, pd_service, and pd_service_link rows.
 type Service struct {
 	Pool          *db.Pool
 	Driver        Driver
-	Announcer     Announcer
 	LegacyNetwork string
 	Log           *slog.Logger
 
@@ -335,16 +327,7 @@ func (s *Service) CreateEnvironment(ctx context.Context, req CreateEnvironmentRe
 		return EnvironmentDTO{}, err
 	}
 
-	if s.Announcer != nil {
-		if err := s.Announcer.EnvironmentCreated(ctx, domain.EnvironmentCreatedEvent{
-			CreatedAt:       created.CreatedAt.UTC(),
-			Designated:      created.Designated,
-			EnvironmentID:   created.ID,
-			EnvironmentName: created.Name,
-		}); err != nil {
-			s.log().Warn("failed to publish EnvironmentCreated", "environmentId", created.ID, "error", err)
-		}
-	}
+	s.log().Info("environment created", "environment", created.Name, "environmentId", created.ID, "designated", created.Designated)
 
 	if s.Driver != nil {
 		if err := s.Driver.EnsureNetwork(ctx, NetworkInfo{
@@ -433,16 +416,7 @@ func (s *Service) UpdateEnvironment(ctx context.Context, envID string, req Updat
 		s.log().Warn("could not read the rollback floors of an environment's applications", "environmentId", updated.ID, "error", err)
 	}
 
-	if s.Announcer != nil {
-		if err := s.Announcer.EnvironmentChanged(ctx, domain.EnvironmentChangedEvent{
-			ChangedAt:       time.Now().UTC(),
-			Designated:      updated.Designated,
-			EnvironmentID:   updated.ID,
-			EnvironmentName: updated.Name,
-		}); err != nil {
-			s.log().Warn("failed to publish EnvironmentChanged", "environmentId", updated.ID, "error", err)
-		}
-	}
+	s.log().Info("environment changed", "environment", updated.Name, "environmentId", updated.ID, "designated", updated.Designated)
 
 	return envToDTO(updated, apps), nil
 }
@@ -567,16 +541,7 @@ func (s *Service) DeleteEnvironment(ctx context.Context, envID string) error {
 		return err
 	}
 
-	// 6. Publish EnvironmentDeleted.
-	if s.Announcer != nil {
-		if err := s.Announcer.EnvironmentDeleted(ctx, domain.EnvironmentDeletedEvent{
-			DeletedAt:       time.Now().UTC(),
-			EnvironmentID:   env.ID,
-			EnvironmentName: env.Name,
-		}); err != nil {
-			s.log().Warn("failed to publish EnvironmentDeleted", "environmentId", env.ID, "error", err)
-		}
-	}
+	s.log().Info("environment deleted", "environment", env.Name, "environmentId", env.ID)
 	return nil
 }
 

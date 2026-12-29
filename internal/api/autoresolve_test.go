@@ -5,7 +5,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -93,9 +92,8 @@ func (o *owners) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 type waiting struct {
 	*harness
 	*owners
-	t      *testing.T
-	envID  string
-	queued chan string // the applications of the DeploymentQueued events
+	t     *testing.T
+	envID string
 }
 
 func newWaiting(t *testing.T) *waiting {
@@ -103,7 +101,7 @@ func newWaiting(t *testing.T) *waiting {
 	t.Setenv("QITS_EVENTSTREAM_ENABLED", "true") // an agent's container may switch the bus off
 	pool := migratedPool(t)
 	w := &waiting{
-		harness: newHarness(t, pool, nil, true), t: t, envID: ids.New().String(), queued: make(chan string, 16),
+		harness: newHarness(t, pool, nil, true), t: t, envID: ids.New().String(),
 		owners: &owners{releases: map[string]string{}, toggles: map[string]bool{}},
 	}
 	serve := func(h http.Handler) string {
@@ -111,14 +109,7 @@ func newWaiting(t *testing.T) *waiting {
 		t.Cleanup(srv.Close)
 		return srv.URL
 	}
-	events := serve(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
-		var e struct{ Name, Payload string }
-		var p struct{ ApplicationName string }
-		if json.NewDecoder(r.Body).Decode(&e) == nil && e.Name == "DeploymentQueued" && json.Unmarshal([]byte(e.Payload), &p) == nil {
-			w.queued <- p.ApplicationName
-		}
-		rw.WriteHeader(http.StatusCreated)
-	}))
+	events := serve(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) { rw.WriteHeader(http.StatusCreated) }))
 	githost := serve(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		if !strings.HasSuffix(r.URL.Path, ".config/qits/deployments.yml") {
 			rw.WriteHeader(http.StatusNotFound)
@@ -136,7 +127,7 @@ func newWaiting(t *testing.T) *waiting {
 	quiet, announcer := slog.New(slog.DiscardHandler), bus.NewAnnouncer(stream)
 	driver := swarm.NewDriver(swarm.DefaultConfig(), swarmtest.New())
 	w.h.Deploy = deploy.NewEngine(&deploy.Engine{
-		Pool: pool, Driver: driver, Topology: &topology.Service{Pool: pool, Driver: driver, Announcer: announcer},
+		Pool: pool, Driver: driver, Topology: &topology.Service{Pool: pool, Driver: driver},
 		Settings: &settings.Service{Pool: pool}, GitHost: &peers.GitHostClient{BaseURL: githost, Tokens: noToken{}},
 		Release: &peers.ReleaseClient{BaseURL: serve(w.owners) + "/release/api", Tokens: noToken{}}, Toggles: w.owners,
 		Announcer: announcer, PlatformDomain: "example.test", Log: quiet,
@@ -254,15 +245,13 @@ func TestAHeldDeploymentIsSetToWaitAndStartsWithTheEvent(t *testing.T) {
 
 			c.meet(w)
 			w.event(c.event, c.payload)
-			select {
-			case app := <-w.queued:
-				if app != "qits-web" {
-					t.Fatalf("%s was queued", app)
-				}
-			case <-time.After(time.Minute):
-				t.Fatal("nothing was queued")
-			}
 			r = w.ask("GET", path, "", 200)
+			for end := time.Now().Add(time.Minute); r.Deployment == nil; r = w.ask("GET", path, "", 200) {
+				if time.Now().After(end) {
+					t.Fatal("nothing was queued")
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
 			d := r.DeploymentRequest
 			if text(d.ApprovedBy) != c.by || d.GateDetail != c.detail || d.QualityGate != "MET" || r.Deployment == nil {
 				t.Errorf("started: %s, %q, %s, %+v", text(d.ApprovedBy), d.GateDetail, d.QualityGate, r.Deployment)

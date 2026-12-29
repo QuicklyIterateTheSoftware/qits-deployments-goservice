@@ -102,7 +102,6 @@ func TestTheNextDeploymentStartsWhileTheLastOneIsWatched(t *testing.T) {
 	h.sends("b", "2.0.1", plain)
 	h.begins("a", 1)
 	h.begins("b", 1)
-	h.wantEvents("DeploymentStarted", 2)
 	h.wantEvents("DeploymentActive", 0)
 	if h.state("a") != "2.0.0 STARTING" || h.deployments("a")[1].Status != "ACTIVE" {
 		t.Fatalf("a is %s", h.state("a"))

@@ -41,9 +41,7 @@ func TestGoldenEvents(t *testing.T) { contracts.CheckGoldenMasters(t, golden(t))
 // golden is how the golden masters are recorded, and how the pacts of the events are verified.
 //
 // The deploy worker does not run behind the requests, so what it publishes after the answer is not
-// among their events: DeploymentQueued of softwareReleased, redeployApplication, startApplication and
-// rollbackApplication. The scenarios record it. approveDeploymentRequest publishes its
-// DeploymentQueued itself, before it answers.
+// among their events. The scenarios record it.
 func golden(t *testing.T) contracts.GoldenOptions {
 	t.Helper()
 	t.Setenv("QITS_EVENTSTREAM_ENABLED", "true") // an agent's container may switch the bus off
@@ -234,7 +232,7 @@ func newDeployer(t testing.TB, file string) *deployer {
 	githost := &peers.GitHostClient{BaseURL: b.githostSrv.URL, Tokens: staticToken("tok")}
 	d.engine = deploy.NewEngine(&deploy.Engine{
 		Pool: b.pool, Driver: driver,
-		Topology:       &topology.Service{Pool: b.pool, Driver: driver, Announcer: b.announcer},
+		Topology:       &topology.Service{Pool: b.pool, Driver: driver},
 		Settings:       &settings.Service{Pool: b.pool},
 		HostClaims:     &hostclaims.Checker{Pool: b.pool, Reader: driver},
 		PublicClaims:   &publicclaims.Service{Pool: b.pool, GitHost: githost, Driver: driver},
@@ -285,9 +283,8 @@ func (d *deployer) releaseAndRetire(ctx context.Context, application string, dep
 	return d.published(ctx, "DeploymentActive")
 }
 
-// published waits until the worker has done all that was queued, and fails unless it published want
-// beside the DeploymentQueued and DeploymentStarted of each deployment. There is one worker, it takes
-// its work in order, and a publish returns once the event has arrived, so nothing comes later.
+// published waits until the worker has done all that was queued, and fails unless it published want.
+// There is one worker, it takes its work in order, and a publish returns once the event has arrived, so nothing comes later.
 func (d *deployer) published(ctx context.Context, want ...string) error {
 	idle := make(chan struct{})
 	d.engine.Enqueue(func(context.Context) { close(idle) })
@@ -300,9 +297,7 @@ func (d *deployer) published(ctx context.Context, want ...string) error {
 	defer d.events.mu.Unlock()
 	var got []string
 	for _, e := range d.events.events {
-		if e.Name != "DeploymentQueued" && e.Name != "DeploymentStarted" {
-			got = append(got, e.Name)
-		}
+		got = append(got, e.Name)
 	}
 	if !slices.Equal(got, want) {
 		return fmt.Errorf("the deploy worker published %v, not %v", got, want)

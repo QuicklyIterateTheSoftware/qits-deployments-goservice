@@ -10,13 +10,10 @@ import (
 	"qits.wohlben.eu/qits-eventstream-golib"
 )
 
-// The names of the events this service publishes.
+// The names of the events this service publishes: outcomes, and what a person asked for. That a deployment
+// is queued or started, and a change of an environment, concern the open pages alone, which hear it on the
+// live stream (internal/feed, qits-5603).
 const (
-	nameEnvironmentCreated           = "EnvironmentCreated"
-	nameEnvironmentChanged           = "EnvironmentChanged"
-	nameEnvironmentDeleted           = "EnvironmentDeleted"
-	nameDeploymentQueued             = "DeploymentQueued"
-	nameDeploymentStarted            = "DeploymentStarted"
 	nameDeploymentActive             = "DeploymentActive"
 	nameDeploymentFailed             = "DeploymentFailed"
 	nameDeploymentSkipped            = "DeploymentSkipped"
@@ -28,11 +25,6 @@ const (
 // consumers rebuild their state from is for good; the rest is kept at least 8
 // days, as waits read 7 days back (qits-5391).
 var keeps = map[string]eventstream.Keep{
-	nameEnvironmentCreated:           month,
-	nameEnvironmentChanged:           month,
-	nameEnvironmentDeleted:           month,
-	nameDeploymentQueued:             month,
-	nameDeploymentStarted:            month,
 	nameDeploymentActive:             eventstream.KeepForever,
 	nameDeploymentFailed:             month,
 	nameDeploymentSkipped:            month,
@@ -75,26 +67,6 @@ func (a *Announcer) publishAt(ctx context.Context, id string, at time.Time, name
 		Keep:       keep,
 	})
 	return err
-}
-
-func (a *Announcer) EnvironmentCreated(ctx context.Context, ev domain.EnvironmentCreatedEvent) error {
-	return a.publish(ctx, nameEnvironmentCreated, ev)
-}
-
-func (a *Announcer) EnvironmentChanged(ctx context.Context, ev domain.EnvironmentChangedEvent) error {
-	return a.publish(ctx, nameEnvironmentChanged, ev)
-}
-
-func (a *Announcer) EnvironmentDeleted(ctx context.Context, ev domain.EnvironmentDeletedEvent) error {
-	return a.publish(ctx, nameEnvironmentDeleted, ev)
-}
-
-func (a *Announcer) DeploymentQueued(ctx context.Context, ev domain.DeploymentQueuedEvent) error {
-	return a.publish(ctx, nameDeploymentQueued, ev)
-}
-
-func (a *Announcer) DeploymentStarted(ctx context.Context, ev domain.DeploymentStartedEvent) error {
-	return a.publish(ctx, nameDeploymentStarted, ev)
 }
 
 func (a *Announcer) DeploymentActive(ctx context.Context, ev domain.DeploymentActiveEvent) error {

@@ -93,7 +93,7 @@ func TestAnApprovalQueuesTheDeploymentAndTheWorkerRunsIt(t *testing.T) {
 	if res.Deployment == nil || res.Deployment.Status != "QUEUED" || deref(res.Deployment.CommitSha) != "sha-1.0.0" {
 		t.Fatalf("deployment %+v", res.Deployment)
 	}
-	if got := h.events.names(); !slices.Equal(got, []string{"DeploymentQueued"}) {
+	if got := h.events.names(); len(got) != 0 {
 		t.Fatalf("events before the worker ran: %v", got)
 	}
 	h.drain()

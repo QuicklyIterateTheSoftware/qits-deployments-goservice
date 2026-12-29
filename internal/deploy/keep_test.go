@@ -68,7 +68,7 @@ func TestAReleaseOfTheSameImageAndSpecKeepsTheRunningTask(t *testing.T) {
 			if previous.Status != "DECOMMISSIONED" {
 				t.Fatalf("the previous release is retired: %+v", previous)
 			}
-			if got := h.events.names(); !slices.Equal(got, []string{"DeploymentQueued", "DeploymentStarted", "DeploymentActive"}) {
+			if got := h.events.names(); !slices.Equal(got, []string{"DeploymentActive"}) {
 				t.Fatalf("events %v", got)
 			}
 			if p := h.events.named("DeploymentActive")[0].Payload; p["version"] != "1.0.1" || p["containerName"] != "dev-qits-demo" {
