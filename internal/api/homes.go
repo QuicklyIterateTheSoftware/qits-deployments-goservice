@@ -35,7 +35,7 @@ func (h *Handlers) CompareServiceHome(ctx context.Context, call apigen.CompareSe
 func (h *Handlers) MoveServiceHome(ctx context.Context, call apigen.MoveServiceHomeCall) (apigen.MoveServiceHomeAnswer, error) {
 	refused := refusals[apigen.MoveServiceHomeAnswer]{400: apigen.MoveServiceHome400, 404: apigen.MoveServiceHome404, 502: apigen.MoveServiceHome502,
 		409: func(m apigen.Message) apigen.MoveServiceHomeAnswer {
-			return apigen.MoveServiceHome409(apigen.HomeRefused{Message: m.Message})
+			return apigen.MoveServiceHome409(apigen.HomeRefused{Message: m.Message, Comparison: nil})
 		}}
 	req, err := call.Body(maxBody)
 	if err != nil {

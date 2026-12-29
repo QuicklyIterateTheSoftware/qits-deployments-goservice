@@ -66,7 +66,7 @@ func homeDTO(home homes.Home, envs []store.PdEnvironment) apigen.ServiceHome {
 	envID, app, _ := strings.Cut(home.Application, ":")
 	state, _ := apigen.ParseHomeState(string(home.State)) // the table takes no other
 	dto := apigen.ServiceHome{
-		Service: home.Service, ApplicationName: app, Home: state,
+		Service: home.Service, ApplicationName: app, EnvironmentName: nil, Home: state, ChangedAt: nil,
 		NodesID: strPtrOrNil(home.ID), Problem: strPtrOrNil(home.Problem), ChangedBy: strPtrOrNil(home.ChangedBy),
 	}
 	if !home.ChangedAt.IsZero() {
