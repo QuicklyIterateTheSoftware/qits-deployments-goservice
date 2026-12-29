@@ -129,7 +129,7 @@ func TestADefinitionKeepsWhatAnUpdateLeavesOfTheNetworkAndTheDNSServers(t *testi
 			if c.change != nil {
 				c.change(&s)
 			}
-			req, err := newTestDriver(t, definedFrom(live, c.networks, c.aliases, dns)).definition(context.Background(), s, live)
+			req, err := definer(t, definedFrom(live, c.networks, c.aliases, dns)).definition(context.Background(), s, live)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -144,14 +144,14 @@ func TestADefinitionKeepsWhatAnUpdateLeavesOfTheNetworkAndTheDNSServers(t *testi
 
 	isolated := ServiceSpec{ServiceName: live, EnvironmentName: "dev", ApplicationName: "qits-web", DeploymentID: "d2", ImageRef: "r/web:2",
 		Exposure: spec.ExposureIsolated, Aliases: []string{own}}
-	req, err := newTestDriver(t, definedFrom(live, "", "", dns)).definition(context.Background(), isolated, live)
+	req, err := definer(t, definedFrom(live, "", "", dns)).definition(context.Background(), isolated, live)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if req.Networks != nil || req.DNS == nil || req.DNS.Resolver != nil || !slices.Equal(req.DNS.Servers, servers) {
 		t.Errorf("isolated: networks %+v, DNS %+v", req.Networks, req.DNS)
 	}
-	if req, err = newTestDriver(t, definedFrom(live, "", "", "null")).definition(context.Background(), isolated, live); err != nil || req.DNS != nil {
+	if req, err = definer(t, definedFrom(live, "", "", "null")).definition(context.Background(), isolated, live); err != nil || req.DNS != nil {
 		t.Errorf("isolated without servers: DNS %+v, %v", req.DNS, err)
 	}
 
@@ -165,10 +165,16 @@ func TestADefinitionKeepsWhatAnUpdateLeavesOfTheNetworkAndTheDNSServers(t *testi
 	} {
 		r := definedFrom(live, "net1\n", "", dns)
 		r.rules = append([]*scriptRule{{prefix: query, results: []scriptResult{fail("no answer")}}}, r.rules...)
-		if _, err := newTestDriver(t, r).definition(context.Background(), s, live); err == nil {
+		if _, err := definer(t, r).definition(context.Background(), s, live); err == nil {
 			t.Errorf("a definition without an answer to %q", query)
 		}
 	}
+}
+
+func definer(t *testing.T, r *scriptRunner) *Driver {
+	d := newTestDriver(t, r)
+	d.UseNodes(&NodesHome{Homes: &homes.Homes{}})
+	return d
 }
 
 // definedFrom is a docker with the service live, as far as a definition reads it.
