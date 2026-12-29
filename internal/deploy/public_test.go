@@ -14,7 +14,7 @@ import (
 
 const (
 	portEntry = "  - port: 27812/udp\n"
-	opens     = "publishes: 27812:51820/udp\n"
+	opens     = "update_order: stop-first\npublishes: 27812:51820/udp\n"
 )
 
 func (h *harness) endpoint(app, target string) endpoints.Shown {
@@ -177,7 +177,7 @@ func TestADeclaredPathAndPortAreOpenWithTheirDeployment(t *testing.T) {
 				t.Fatalf("served %q", h.exposable())
 			}
 			// Another path, port and cookies need no answer either.
-			h.ships("one", "1.0.2", "proj-1", "publishes: 27812:51820/udp, 27813:1/tcp\n", joinPath+"    cookies: [state]\n  - https: /new\n")
+			h.ships("one", "1.0.2", "proj-1", "update_order: stop-first\npublishes: 27812:51820/udp, 27813:1/tcp\n", joinPath+"    cookies: [state]\n  - https: /new\n")
 			h.wantActive("one", "")
 			h.wantHas("one /join, one /new, one 27812/udp, one 27813/tcp")
 			if got := h.exposable(); got != "one /join, one /new" {
@@ -226,7 +226,7 @@ func TestWhatWaitedForAPortIsDeployedByTheUpgrade(t *testing.T) {
 	h := newHarness(t)
 	h.ships("back", "1.0.0", "proj-1", opens, "")
 	h.ships("back", "1.0.1", "proj-1", "", "")
-	h.spec("2.0.0", "publishes: 27813:1/tcp\n")
+	h.spec("2.0.0", "update_order: stop-first\npublishes: 27813:1/tcp\n")
 	release := h.seedDeployment(depSeed{app: "one", status: "QUEUED", version: "2.0.0"})
 	h.seedRequest(reqSeed{app: "one", version: "2.0.0", repo: "repo-one", settled: true, depID: release.ID})
 	rollback := h.seedDeployment(depSeed{app: "back", status: "QUEUED", version: "1.0.0"})

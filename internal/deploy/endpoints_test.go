@@ -120,7 +120,7 @@ func TestAFreedPathDoesNotReplaceWhatWasGrantedMeanwhile(t *testing.T) {
 }
 
 func TestAPortHasOneServiceInAllProjects(t *testing.T) {
-	const port, publishes = "  - port: 27812/udp\n", "publishes: 27812:51820/udp\n"
+	const port, publishes = "  - port: 27812/udp\n", "update_order: stop-first\npublishes: 27812:51820/udp\n"
 	h := newHarness(t)
 	h.ships("one", "1.0.0", "proj-1", publishes, port)
 	h.ships("two", "1.0.1", "qits", publishes, port)
@@ -129,7 +129,7 @@ func TestAPortHasOneServiceInAllProjects(t *testing.T) {
 		t.Fatalf("%s %s", d.Status, deref(d.Detail))
 	}
 	h.wantHas("one 27812/udp")
-	h.ships("three", "1.0.2", "qits", "publishes: 27812:1/tcp\n", "  - port: 27812/tcp\n") // another protocol
+	h.ships("three", "1.0.2", "qits", "update_order: stop-first\npublishes: 27812:1/tcp\n", "  - port: 27812/tcp\n") // another protocol
 	h.wantHas("one 27812/udp, three 27812/tcp")
 	h.ships("one", "1.0.3", "proj-1", publishes, port)
 	h.wantHas("one 27812/udp, three 27812/tcp")
@@ -137,8 +137,8 @@ func TestAPortHasOneServiceInAllProjects(t *testing.T) {
 
 func TestAPortAServicePublishesWithoutDeclaringItIsTaken(t *testing.T) {
 	h := newHarness(t)
-	h.ships("gateway", "1.0.0", "qits", "publishes: 47812:47812/udp\n", "")
-	h.ships("two", "1.0.1", "proj-1", "publishes: 47812:1/udp\n", "  - port: 47812/udp\n")
+	h.ships("gateway", "1.0.0", "qits", "update_order: stop-first\npublishes: 47812:47812/udp\n", "")
+	h.ships("two", "1.0.1", "proj-1", "update_order: stop-first\npublishes: 47812:1/udp\n", "  - port: 47812/udp\n")
 	d := h.deployments("two")[0]
 	const reason = "47812/udp is already published by gateway of the project qits in dev, and a port has one service"
 	if d.Status != "FAILED" || !strings.Contains(deref(d.Detail), reason) || h.docker.Service("dev-two") != nil {
@@ -151,13 +151,13 @@ func TestAPortAServicePublishesWithoutDeclaringItIsTaken(t *testing.T) {
 		t.Fatalf("%+v", two)
 	}
 	// The service that publishes it can declare it, which is no other endpoint.
-	h.ships("gateway", "1.0.2", "qits", "publishes: 47812:47812/udp\n", "  - port: 47812/udp\n")
+	h.ships("gateway", "1.0.2", "qits", "update_order: stop-first\npublishes: 47812:47812/udp\n", "  - port: 47812/udp\n")
 	h.wantHas("gateway 47812/udp")
 }
 
 func TestAPortThatIsNotPublishedIsRefusedAlone(t *testing.T) {
 	h := newHarness(t)
-	h.ships("one", "1.0.0", "proj-1", "publishes: 27812:1/tcp\n", "  - port: 27812/udp\n"+joinPath)
+	h.ships("one", "1.0.0", "proj-1", "update_order: stop-first\npublishes: 27812:1/tcp\n", "  - port: 27812/udp\n"+joinPath)
 	h.wantActive("one", "27812/udp matches no `publishes:` entry of the same release's deployments.yml: it publishes 27812/tcp")
 	h.wantHas("one /join, one 27812/tcp") // the published port is an endpoint without the file saying so
 }
@@ -315,7 +315,7 @@ func TestTheFileChangesNothingOfTheDeployedService(t *testing.T) {
 	var got []string
 	h := newHarness(t)
 	for _, entries := range []string{"", joinPath + "  - port: 27812/udp\n"} {
-		h.ships("one", "1.0.0", "proj-1", "publishes: 27812:1/udp\n", entries)
+		h.ships("one", "1.0.0", "proj-1", "update_order: stop-first\npublishes: 27812:1/udp\n", entries)
 		h.wantActive("one", "")
 		got = append(got, h.withoutIDs("one"))
 		if entries == "" {

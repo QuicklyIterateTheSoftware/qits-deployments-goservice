@@ -173,7 +173,7 @@ func TestTheContainerPortIsShown(t *testing.T) {
 	h.ships("one", "1.0.0", "proj-1", opens, "")
 	shows(51820)
 	// Another container port is the same endpoint.
-	h.ships("one", "1.0.1", "proj-1", "publishes: 27812:51821/udp\n", portEntry)
+	h.ships("one", "1.0.1", "proj-1", "update_order: stop-first\npublishes: 27812:51821/udp\n", portEntry)
 	if d := h.deployments("one")[0]; d.Status != "ACTIVE" {
 		t.Fatalf("%s %s", d.Status, deref(d.Detail))
 	}

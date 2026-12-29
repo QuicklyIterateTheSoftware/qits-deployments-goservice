@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-const ingressFile = "public_ingress: true\nexposure: isolated\ntls: own\npublishes: 8443:8443\n"
+const ingressFile = "public_ingress: true\nexposure: isolated\ntls: own\nupdate_order: stop-first\npublishes: 8443:8443\n"
 
 func TestAPublicIngressSharesNothingWithThePlatform(t *testing.T) {
 	if s, err := Parse(ingressFile, "f"); err != nil || !s.PublicIngress {

@@ -299,7 +299,7 @@ func TestASuccessorThatPublishesAPortStopsThePredecessorFirstAndPullsBeforeThat(
 	h.deployPredecessor(idpOnly)
 	h.docker.ResetCalls()
 
-	if d := h.deploySuccessor(newVer, idpOnly+"publishes: 8080:8080\n"); d.Status != "ACTIVE" {
+	if d := h.deploySuccessor(newVer, idpOnly+"update_order: stop-first\npublishes: 8080:8080\n"); d.Status != "ACTIVE" {
 		t.Fatalf("successor %+v", d)
 	}
 	if h.deployments(oldApp)[0].Status != "DECOMMISSIONED" || h.inCatalog(oldApp) {
@@ -462,7 +462,7 @@ func TestAScaledDownShellIsAnOrdinaryDeploymentFollowedByTheRetirement(t *testin
 	h.docker.ResetCalls()
 
 	// Published ports and all, and still no stop-old: nothing serves.
-	if d := h.deploySuccessor(newVer, idpOnly+"publishes: 8080:8080\n"); d.Status != "ACTIVE" {
+	if d := h.deploySuccessor(newVer, idpOnly+"update_order: stop-first\npublishes: 8080:8080\n"); d.Status != "ACTIVE" {
 		t.Fatalf("successor %+v", d)
 	}
 	if h.deployments(oldApp)[0].Status != "DECOMMISSIONED" {
@@ -762,7 +762,7 @@ func TestARenameSeesTheLivePredecessorUnderARedeployThatNeverRan(t *testing.T) {
 			h.idp.failDeletes(http.StatusServiceUnavailable)
 			h.docker.ResetCalls()
 
-			if d := h.deploySuccessor(newVer, res+"publishes: 8080:8080\n"); d.Status != "ACTIVE" {
+			if d := h.deploySuccessor(newVer, res+"update_order: stop-first\npublishes: 8080:8080\n"); d.Status != "ACTIVE" {
 				t.Fatalf("successor %+v", d)
 			}
 			// The cutover: the live predecessor is stopped first, and hands over what it holds.

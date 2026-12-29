@@ -159,7 +159,7 @@ func TestTheNextOneWaitsForWhatItNeeds(t *testing.T) {
 	for name, c := range map[string]struct{ app, file string }{
 		"qits-idp, by its host":     {"qits-idp-goservice", "routes: /idp\nhost: idp\n"},
 		"the registry, by its host": {"qits-artifacts", "routes: /v2\nhost: registry\n"},
-		"qits-gateway, by its port": {"qits-gateway", "publishes: 47812:47812/udp\n"},
+		"qits-gateway, by its port": {"qits-gateway", "update_order: stop-first\npublishes: 47812:47812/udp\n"},
 		"the database, by its name": {resources.PrivatePostgresApp, "update_order: stop-first\n"},
 		"qits-dns":                  {"qits-dns", plain},
 		"one that changes its host": {"a", "routes: /x\nhost: other\n"},
