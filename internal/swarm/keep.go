@@ -86,6 +86,9 @@ func (d *Driver) KeepRunning(ctx context.Context, s ServiceSpec) (string, bool) 
 	if s.DeploymentID == "" || s.ImageRef == "" {
 		return "", false
 	}
+	if _, away := d.away(s.ServiceName); away {
+		return "", false // nodes-control compares, and keeps the tasks itself
+	}
 	target := s.ServiceName
 	// While it cannot be told, the service is looked up by its name; no task is touched here.
 	if self, _ := d.IsSelf(ctx, s.ServiceName); self {
@@ -177,6 +180,9 @@ func repositoryOf(ref string) string {
 // keptTaskDeployment is the deployment whose tasks run for s's deployment, when a release that
 // changed nothing kept them: "" unless the service label names s's deployment.
 func (d *Driver) keptTaskDeployment(ctx context.Context, s ServiceSpec) string {
+	if _, away := d.away(s.ServiceName); away {
+		return d.taskTemplateDeployment(ctx, s)
+	}
 	res, err := d.docker(ctx, "service", "inspect", "--format",
 		"{{index .Spec.Labels "+strconv.Quote(domain.LabelDeployment)+"}}|{{index .Spec.Labels "+strconv.Quote(domain.LabelTaskDeployment)+"}}",
 		s.ServiceName)

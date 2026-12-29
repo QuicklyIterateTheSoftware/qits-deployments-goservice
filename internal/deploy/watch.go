@@ -186,8 +186,8 @@ func (e *Engine) neededFor(app string, tier store.PdEnvironment, project domain.
 	return ""
 }
 
-// calledHosts are the hosts of the registry, of qits-idp, of the git host, of qits-projects and of
-// qits-certificates.
+// calledHosts are the hosts of the registry, of qits-idp, of the git host, of qits-projects, of
+// qits-certificates and, while it has a service, of nodes-control.
 func (e *Engine) calledHosts() []string {
 	var hosts []string
 	if registry, err := domain.RegistryHost(e.PlatformDomain); err == nil {
@@ -205,6 +205,9 @@ func (e *Engine) calledHosts() []string {
 	}
 	if e.Certs != nil && e.Certs.Client != nil {
 		urls = append(urls, e.Certs.Client.PublicCertURL)
+	}
+	if e.Driver != nil && e.Driver.Nodes != nil && len(e.Driver.Nodes.Homes.Away()) > 0 {
+		urls = append(urls, e.Driver.Nodes.Client.BaseURL)
 	}
 	for _, raw := range urls {
 		if u, err := url.Parse(raw); err == nil && u.Hostname() != "" {

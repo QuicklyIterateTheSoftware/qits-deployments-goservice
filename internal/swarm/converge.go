@@ -107,6 +107,9 @@ func (d *Driver) AwaitConverged(ctx context.Context, s ServiceSpec, timeout time
 // AwaitWatched is AwaitConverged that also calls healthy, once, when all tasks of the update are healthy
 // and swarm goes on watching them for Cfg.UpdateMonitor. It is not called when the verdict comes first.
 func (d *Driver) AwaitWatched(ctx context.Context, s ServiceSpec, timeout time.Duration, healthy func()) ConvergeResult {
+	if home, away := d.away(s.ServiceName); away {
+		return d.awaitNodes(ctx, s, home, timeout, healthy)
+	}
 	if timeout <= 0 {
 		timeout = d.Cfg.HealthTimeout
 	}
@@ -136,6 +139,9 @@ func (d *Driver) RollingTime(replicas int) time.Duration {
 // before its restart, or a RevertTo. The caller has read s.DeploymentID off the service's label (empty when the
 // service has none), so the live spec is this deployment's until swarm reverts it.
 func (d *Driver) ResumeConverged(ctx context.Context, s ServiceSpec, timeout time.Duration) ConvergeResult {
+	if home, away := d.away(s.ServiceName); away {
+		return d.awaitNodes(ctx, s, home, timeout, nil)
+	}
 	return d.await(ctx, s, timeout, false, func(st updateStatus) bool {
 		switch st.State {
 		case "", "completed":

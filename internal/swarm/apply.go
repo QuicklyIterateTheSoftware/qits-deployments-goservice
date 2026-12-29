@@ -29,7 +29,13 @@ var (
 // Returns ApplyHandedOff when updating this process's own Swarm service. An error's text is kept
 // on the deployment row and published, so it carries none of the service's secrets.
 func (d *Driver) Apply(ctx context.Context, s ServiceSpec) (ApplyOutcome, error) {
-	outcome, err := d.apply(ctx, s)
+	var outcome ApplyOutcome
+	var err error
+	if home, away := d.away(s.ServiceName); away {
+		outcome, err = d.applyNodes(ctx, s, home)
+	} else {
+		outcome, err = d.apply(ctx, s)
+	}
 	if err != nil {
 		d.forgetIssued(s.ServiceName)
 		err = d.redactedError(ctx, s, err)
@@ -698,18 +704,8 @@ func mountTargets(s ServiceSpec) []string {
 func (d *Driver) healthAndUpdateArgs(s ServiceSpec, hasCert bool) []string {
 	healthCmd := d.buildHealthCmd(s, hasCert)
 	startPeriod := d.Cfg.HealthStartPeriod
-	order := s.UpdateOrder
-	if order == "" {
-		order = spec.UpdateOrderStartFirst
-	}
-	monitor := d.Cfg.UpdateMonitor
-	if isResolverApp(s.ApplicationName, s.Access.DNSResolver, d.Cfg.ResolverApplications) && monitor < startPeriod {
-		monitor = startPeriod
-	}
-	grace := s.StopGracePeriod
-	if grace <= 0 {
-		grace = spec.DefaultStopGracePeriod
-	}
+	policy := d.policyOf(s)
+	order, monitor, grace := policy.order, policy.monitor, policy.grace
 	args := []string{
 		"--health-cmd", healthCmd,
 		"--health-interval", formatDockerDuration(d.Cfg.HealthInterval),
@@ -723,6 +719,22 @@ func (d *Driver) healthAndUpdateArgs(s ServiceSpec, hasCert bool) []string {
 		"--stop-grace-period", formatDockerDuration(grace),
 	}
 	return args
+}
+
+func (d *Driver) policyOf(s ServiceSpec) updatePolicy {
+	order := s.UpdateOrder
+	if order == "" {
+		order = spec.UpdateOrderStartFirst
+	}
+	monitor := d.Cfg.UpdateMonitor
+	if isResolverApp(s.ApplicationName, s.Access.DNSResolver, d.Cfg.ResolverApplications) && monitor < d.Cfg.HealthStartPeriod {
+		monitor = d.Cfg.HealthStartPeriod
+	}
+	grace := s.StopGracePeriod
+	if grace <= 0 {
+		grace = spec.DefaultStopGracePeriod
+	}
+	return updatePolicy{order: order, monitor: monitor, grace: grace}
 }
 
 func (d *Driver) buildHealthCmd(s ServiceSpec, hasCert bool) string {

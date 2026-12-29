@@ -11,19 +11,25 @@ import (
 
 // Config holds every runtime setting of qits-deployments-goservice.
 type Config struct {
-	Addr              string
-	TLSAddr           string
-	Ingress           Ingress
-	DBRetryDeadline   time.Duration
-	Domain            string
-	Environment       string
-	GithostURL        string
-	EgressURL         string
-	ProjectsURL       string
-	ReleaseURL        string
-	TogglesURL        string // an origin, without a path
-	CertificatesURL   string
-	ArtifactsURL      string
+	Addr            string
+	TLSAddr         string
+	Ingress         Ingress
+	DBRetryDeadline time.Duration
+	Domain          string
+	Environment     string
+	GithostURL      string
+	EgressURL       string
+	ProjectsURL     string
+	ReleaseURL      string
+	TogglesURL      string // an origin, without a path
+	CertificatesURL string
+	ArtifactsURL    string
+	// NodesURL is the origin of nodes-control, "" without a platform domain.
+	NodesURL string
+	// NodesAlias is the host and port under which Docker knows it in the private network.
+	NodesAlias string
+	// NodesSwarm is how nodes-control knows this swarm. Empty is Docker's own id of it.
+	NodesSwarm        string
 	ObserveInterval   time.Duration
 	OwedSweepInterval time.Duration
 	HoldSweepInterval time.Duration
@@ -71,6 +77,12 @@ func Load() (Config, error) {
 		artifactsURL = "https://registry.qits." + domain
 	}
 
+	// nodes-control is of another project, so its host has no qits label.
+	nodesURL, nodesAlias := strings.TrimSpace(os.Getenv("QITS_DEPLOYMENTS_NODES_URL")), ""
+	if nodesURL == "" && domain != "" {
+		nodesURL, nodesAlias = "https://nodes."+domain, envName+"-nodes-control:443"
+	}
+
 	dbRetry, err := parseDurationEnv("QITS_DEPLOYMENTS_DB_RETRY_DEADLINE", "QITS_PLATFORM_DEPLOYMENTS_DB_RETRY_DEADLINE", 15*time.Second)
 	if err != nil {
 		return Config{}, err
@@ -100,6 +112,9 @@ func Load() (Config, error) {
 		TogglesURL:                strings.TrimRight(togglesURL, "/"),
 		CertificatesURL:           strings.TrimRight(certsURL, "/"),
 		ArtifactsURL:              strings.TrimRight(artifactsURL, "/"),
+		NodesURL:                  strings.TrimRight(nodesURL, "/"),
+		NodesAlias:                nodesAlias,
+		NodesSwarm:                strings.TrimSpace(os.Getenv("QITS_DEPLOYMENTS_NODES_SWARM")),
 		ObserveInterval:           secondsEnv("QITS_DEPLOYMENTS_OBSERVE_INTERVAL_SECONDS", "QITS_PLATFORM_DEPLOYMENTS_OBSERVE_INTERVAL_SECONDS", 30),
 		OwedSweepInterval:         secondsEnv("QITS_DEPLOYMENTS_OWED_RELEASE_SWEEP_SECONDS", "QITS_PLATFORM_DEPLOYMENTS_OWED_RELEASE_SWEEP_SECONDS", 60),
 		HoldSweepInterval:         secondsEnv("QITS_DEPLOYMENTS_HOLD_ISSUE_SWEEP_SECONDS", "QITS_PLATFORM_DEPLOYMENTS_HOLD_ISSUE_SWEEP_SECONDS", 300),

@@ -1,0 +1,398 @@
+package deploy
+
+// The two homes of a service (qits-5343): the comparison and the switch, and what the engine does while
+// nodes-control does not say what became of a deployment. How the driver writes a service in either home is
+// internal/swarm/home.go.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	"qits.wohlben.eu/qits-deployments-goservice/internal/apigen"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/homes"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/nodescontrol"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
+)
+
+// HomeBlocked is why a move did not begin, with the comparison that says so.
+type HomeBlocked struct {
+	Why        string
+	Comparison apigen.HomeComparison
+}
+
+func (b HomeBlocked) Error() string { return b.Why }
+
+// Homes lists the services that the runtime has or that have or had another home, with their homes.
+func (e *Engine) Homes(ctx context.Context) ([]apigen.ServiceHome, error) {
+	if e.Driver == nil {
+		return []apigen.ServiceHome{}, nil
+	}
+	live, ok := e.Driver.LabelledServices(ctx)
+	if !ok {
+		return nil, domain.BadGateway("docker did not list the services; try again")
+	}
+	byName := map[string]homes.Home{}
+	for _, s := range live {
+		if app := s.Label(domain.LabelApplication); app != "" {
+			byName[s.Service] = homes.Home{Service: s.Service, Application: app, State: homes.Docker}
+		}
+	}
+	if e.Driver.Nodes != nil {
+		for _, home := range e.Driver.Nodes.Homes.All() {
+			byName[home.Service] = home
+		}
+	}
+	envs, err := store.New(e.Pool).ListEnvironments(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]apigen.ServiceHome, 0, len(byName))
+	for _, home := range byName {
+		out = append(out, homeDTO(home, envs))
+	}
+	slices.SortFunc(out, func(a, b apigen.ServiceHome) int { return strings.Compare(a.Service, b.Service) })
+	return out, nil
+}
+
+func homeDTO(home homes.Home, envs []store.PdEnvironment) apigen.ServiceHome {
+	envID, app, _ := strings.Cut(home.Application, ":")
+	state, _ := apigen.ParseHomeState(string(home.State)) // the table takes no other
+	dto := apigen.ServiceHome{
+		Service: home.Service, ApplicationName: app, Home: state,
+		NodesID: strPtrOrNil(home.ID), Problem: strPtrOrNil(home.Problem), ChangedBy: strPtrOrNil(home.ChangedBy),
+	}
+	if !home.ChangedAt.IsZero() {
+		dto.ChangedAt = &home.ChangedAt
+	}
+	for _, env := range envs {
+		if env.ID == envID {
+			dto.EnvironmentName = &env.Name
+		}
+	}
+	return dto
+}
+
+func comparisonDTO(app string, tier store.PdEnvironment, c nodescontrol.Comparison) apigen.HomeComparison {
+	dto := apigen.HomeComparison{
+		ApplicationName: app, EnvironmentName: tier.Name, Service: c.Name, Found: c.Found, ReplacesTasks: c.ReplacesTasks,
+		Blocked: strPtrOrNil(swarm.Blocks(c)), Problems: append([]string{}, c.Problems...), Changes: []apigen.HomeChange{},
+	}
+	for _, ch := range c.Changes {
+		dto.Changes = append(dto.Changes, apigen.HomeChange{Field: ch.Field, Name: ch.Name, Change: ch.Change, ReplacesTasks: ch.ReplacesTasks})
+	}
+	return dto
+}
+
+// CompareHome says what nodes-control would change on an application's service if it had it now. Nothing is
+// changed anywhere.
+func (e *Engine) CompareHome(ctx context.Context, applicationID string) (apigen.HomeComparison, error) {
+	s, app, tier, err := e.runningSpec(ctx, applicationID)
+	if err != nil {
+		return apigen.HomeComparison{}, err
+	}
+	return e.compare(ctx, s, app, tier)
+}
+
+func (e *Engine) compare(ctx context.Context, s swarm.ServiceSpec, app string, tier store.PdEnvironment) (apigen.HomeComparison, error) {
+	c, err := e.Driver.Compare(ctx, s)
+	if err != nil {
+		return apigen.HomeComparison{}, domain.BadGateway("what the move would change is not known, and nothing was changed: " + err.Error())
+	}
+	return comparisonDTO(app, tier, c), nil
+}
+
+// MoveHome begins the move of an application's service to nodes-control or back to Docker. A move to
+// nodes-control that would replace the tasks, or whose effect is not known, is HomeBlocked.
+func (e *Engine) MoveHome(ctx context.Context, applicationID string, to homes.State, actor string) (apigen.ServiceHome, error) {
+	if to != homes.Nodes && to != homes.Docker {
+		return apigen.ServiceHome{}, domain.BadRequest("home must be nodes or docker")
+	}
+	if e.Driver == nil || !e.Driver.HasNodes() {
+		return apigen.ServiceHome{}, domain.Conflict("this deployer has no address of nodes-control, so every service is at home in Docker")
+	}
+	if strings.TrimSpace(actor) == "" {
+		actor = "an operator"
+	}
+	envs, err := store.New(e.Pool).ListEnvironments(ctx)
+	if err != nil {
+		return apigen.ServiceHome{}, err
+	}
+	if to == homes.Docker {
+		service, err := e.serviceAtHome(ctx, applicationID)
+		if err != nil {
+			return apigen.ServiceHome{}, err
+		}
+		home := e.Driver.HomeOf(service)
+		switch home.State {
+		case homes.Docker:
+			home.Application = applicationID
+			return homeDTO(home, envs), nil
+		case homes.Nodes, homes.HandingBack:
+		default:
+			return apigen.ServiceHome{}, domain.Conflict(fmt.Sprintf("%s is %s: that ends first, by itself", home.Service, home.State))
+		}
+		e.EnqueueAlone(func(wctx context.Context) {
+			if err := e.Driver.MoveToDocker(wctx, home.Service, actor); err != nil && !stopping(wctx) {
+				e.log().Warn("a service is not back at home in Docker yet; it is tried again until it is", "service", home.Service, "error", err)
+				return
+			}
+			e.log().Info("a service is at home in Docker again", "service", home.Service, "by", actor)
+		})
+		return homeDTO(home, envs), nil
+	}
+
+	s, app, tier, err := e.runningSpec(ctx, applicationID)
+	if err != nil {
+		return apigen.ServiceHome{}, err
+	}
+	if home := e.Driver.HomeOf(s.ServiceName); home.State == homes.Nodes || home.State == homes.TakingOver {
+		return homeDTO(home, envs), nil
+	} else if home.State != homes.Docker {
+		return apigen.ServiceHome{}, domain.Conflict(fmt.Sprintf("%s is %s: that ends first, by itself", home.Service, home.State))
+	}
+	compared, err := e.compare(ctx, s, app, tier)
+	if err != nil {
+		return apigen.ServiceHome{}, err
+	}
+	if compared.Blocked != nil {
+		return apigen.ServiceHome{}, HomeBlocked{Why: s.ServiceName + " was not moved, since " + *compared.Blocked, Comparison: compared}
+	}
+	e.EnqueueAlone(func(wctx context.Context) { e.moveToNodes(wctx, applicationID, actor) })
+	home := e.Driver.HomeOf(s.ServiceName)
+	home.Application = s.ApplicationID
+	return homeDTO(home, envs), nil
+}
+
+// serviceAtHome is the service of an application as its home names it, else as its deployments do.
+func (e *Engine) serviceAtHome(ctx context.Context, applicationID string) (string, error) {
+	envID, app, err := parseApplicationID(applicationID, false)
+	if err != nil {
+		return "", err
+	}
+	for _, home := range e.Driver.Nodes.Homes.Away() {
+		if home.Application == applicationID {
+			return home.Service, nil
+		}
+	}
+	row, err := e.requireRunnable(ctx, applicationID, app, envID)
+	if err != nil {
+		return "", err
+	}
+	return e.Driver.LiveName(ctx, *row.ContainerName), nil
+}
+
+// moveToNodes is the move on the worker: compared again, taken over, and then defined as it runs, so that
+// nodes-control can put the service back when it disappears.
+func (e *Engine) moveToNodes(ctx context.Context, applicationID, actor string) {
+	refuse := func(service, why string) {
+		if stopping(ctx) {
+			return
+		}
+		e.log().Warn("a service was not moved to nodes-control", "service", service, "why", why)
+		if service == "" {
+			return
+		}
+		home := e.Driver.HomeOf(service)
+		if home.State == homes.Docker {
+			home.Application, home.Problem, home.ChangedBy = applicationID, why, actor
+			if err := e.Driver.Nodes.Homes.Set(ctx, home); err != nil {
+				e.log().Warn("why a service was not moved could not be stored", "service", service, "error", err)
+			}
+		}
+	}
+	s, app, tier, err := e.runningSpec(ctx, applicationID)
+	if err != nil {
+		refuse(s.ServiceName, err.Error())
+		return
+	}
+	if e.Driver.HomeOf(s.ServiceName).State != homes.Docker {
+		return // asked for twice
+	}
+	compared, err := e.compare(ctx, s, app, tier)
+	if err != nil {
+		refuse(s.ServiceName, err.Error())
+		return
+	}
+	if compared.Blocked != nil {
+		refuse(s.ServiceName, "not moved, since "+*compared.Blocked)
+		return
+	}
+	if err := e.Driver.MoveToNodes(ctx, s, actor); err != nil {
+		if !stopping(ctx) {
+			e.log().Warn("a service was not taken over by nodes-control", "service", s.ServiceName, "is", e.Driver.HomeOf(s.ServiceName).State, "error", err)
+		}
+		return
+	}
+	e.log().Info("nodes-control has a service now", "service", s.ServiceName, "by", actor)
+	problem := ""
+	if _, err := e.Driver.Apply(ctx, s); err != nil {
+		problem = "taken over, but its definition was not taken; its next deployment brings one: " + err.Error()
+	} else if conv := e.Driver.ResumeConverged(ctx, s, e.resumeTimeout(ctx, s.ServiceName)); conv.Status != swarm.ConvergeHealthy {
+		problem = "taken over, but its definition is not confirmed; its next deployment brings one: " + firstLineOf(conv.Event)
+	} else if !conv.Kept {
+		problem = "taken over, and its tasks were replaced with its definition, which the comparison did not say"
+	}
+	if problem == "" || stopping(ctx) {
+		return
+	}
+	e.log().Warn("a move to nodes-control went another way than compared", "service", s.ServiceName, "problem", problem)
+	home := e.Driver.HomeOf(s.ServiceName)
+	home.Problem = problem
+	if err := e.Driver.Nodes.Homes.Set(ctx, home); err != nil {
+		e.log().Warn("the problem of a move could not be stored", "service", s.ServiceName, "error", err)
+	}
+}
+
+// runningSpec is the service that an application's live deployment made, as that deployment made it, read
+// without changing or fetching anything. The certificate is the one that the service has.
+func (e *Engine) runningSpec(ctx context.Context, applicationID string) (svc swarm.ServiceSpec, app string, tier store.PdEnvironment, err error) {
+	if e.Driver == nil || !e.Driver.HasNodes() {
+		return svc, "", tier, domain.Conflict("this deployer has no address of nodes-control")
+	}
+	envID, app, err := parseApplicationID(applicationID, false)
+	if err != nil {
+		return svc, app, tier, err
+	}
+	if envID == nil || *envID == "" {
+		return svc, app, tier, domain.NotFound(applicationID + " names no environment")
+	}
+	tier, row, _, err := e.resolveActiveForAction(ctx, applicationID, app, *envID, "move", "a move")
+	if err != nil {
+		return svc, app, tier, err
+	}
+	service := e.Driver.LiveName(ctx, deref(row.ContainerName))
+	unknown := func(err error) error {
+		return domain.Conflict("what " + app + "@" + tagOfRow(row) + " runs with is unknown, so it is not moved: " + err.Error())
+	}
+	s, req, commit, err := e.declaredBy(ctx, row)
+	if err != nil {
+		return svc, app, tier, unknown(err)
+	}
+	project, err := e.projectOf(ctx, deref(req.ProjectID), app, tier.ID)
+	if err != nil {
+		return svc, app, tier, unknown(err)
+	}
+	live, ok := e.Driver.LabelledServices(ctx)
+	info, read := e.Driver.RunningImage(ctx, service)
+	i := slices.IndexFunc(live, func(l domain.LabelledService) bool { return l.Service == service })
+	if !ok || !read || i < 0 {
+		return svc, app, tier, domain.BadGateway("docker did not say what " + service + " runs; try again")
+	}
+	if info.DeploymentID != row.ID {
+		return svc, app, tier, domain.Conflict(fmt.Sprintf("%s runs the deployment %q and not %s, which is on record as live: redeploy it first", service, info.DeploymentID, row.ID))
+	}
+	// One place, one service: a second one with the label would be taken over in its stead.
+	for j, l := range live {
+		if j != i && l.Label(domain.LabelApplication) == live[i].Label(domain.LabelApplication) {
+			return svc, app, tier, domain.Conflict(fmt.Sprintf("%s and %s both belong to %s, so which one to move is not clear", service, l.Service, applicationID))
+		}
+	}
+
+	svc = e.specToDeploy(ctx, app, tier, project, s, deref(req.Variant), commit, deref(req.RepoID))
+	svc.ServiceName = domain.WireAlias(tier.Name, app)
+	if err := e.handPublicEndpoints(ctx, &svc, tier, project, tagOfRow(row)); err != nil {
+		return svc, app, tier, unknown(err)
+	}
+	if s.PublicName && e.PublicClaims != nil {
+		tbl, err := e.PublicClaims.Current(ctx)
+		if err != nil {
+			return svc, app, tier, unknown(err)
+		}
+		svc.PublicClaimTableJSON, svc.PublicClaimDigest = claimTableFor(tbl, tier.Name)
+	}
+	if e.Resources != nil {
+		recorded, err := e.Resources.RecordedBindings(ctx, app, tier.Name)
+		if err != nil {
+			return svc, app, tier, unknown(err)
+		}
+		for _, b := range recorded {
+			if slices.ContainsFunc(s.Resources, func(r spec.ResourceSpec) bool { return r.Name == b.Name }) {
+				svc.Resources = append(svc.Resources, b)
+			}
+		}
+	}
+	// ResourcesComplete stays false: a resource key that is live and not among these stays as it is, such as
+	// what the certificate's binding gave.
+	svc.CertificateTemporary = s.PublicIngress && live[i].Label(domain.LabelCertificateTemporary) == "true"
+	svc.DeploymentID, svc.ImageRef = row.ID, info.Image
+	svc.Routing = routingOf(app, s)
+	return svc, app, tier, nil
+}
+
+func claimTableFor(tbl publicclaims.ClaimTableDTO, environment string) (raw, digest string) {
+	own := publicclaims.ForEnvironment(tbl, environment)
+	text, _ := json.Marshal(own)
+	return string(text), publicclaims.Digest(own)
+}
+
+// nodesKeepDetail is the detail of a deployment whose tasks nodes-control kept.
+const nodesKeepDetail = "[nothing changed that the service runs; task kept]"
+
+// waitForNodes leaves a deployment QUEUED that nodes-control has not said the outcome of. It goes on when
+// nodes-control answers, on the same row and so with the same request. It has no deadline: the version may
+// run by then, and only nodes-control knows. The worker is free meanwhile, also for a repair of nodes-control.
+func (e *Engine) waitForNodes(ctx context.Context, row store.PdDeployment, tier store.PdEnvironment, why string) bool {
+	return e.waitHowever(ctx, row, tier, waitingFor+"nodes-control, which has not said what became of this version; it is asked again: "+firstLineOf(why)+"]")
+}
+
+// nodesKnow is what a deployment that a restart interrupted is at nodes-control, for a service that is at
+// home there: true when it has a request of it, or does not answer and the service is the deployer's own,
+// whose request must not be decided without it.
+func (e *Engine) nodesKnow(ctx context.Context, r store.PdDeployment, container string) (a adoptedRow, adopt bool) {
+	if e.Driver.HomeOf(container).State != homes.Nodes {
+		return a, false
+	}
+	has, known := e.Driver.RequestedAtNodes(ctx, container, r.ID)
+	own, _ := e.isOwnService(ctx, container)
+	if !has && (known || !own) || stopping(ctx) {
+		return a, false
+	}
+	if r.Status != "STARTING" {
+		if err := store.New(e.Pool).UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{ID: r.ID, Status: "STARTING"}); err != nil {
+			return a, false
+		}
+		r.Status = "STARTING"
+	}
+	a = e.rowSpec(ctx, r)
+	a.spec.ServiceName, a.own = e.Driver.HomeOf(container).Service, own
+	return a, true
+}
+
+// refuseMovedRename is why a rename cannot be cut over: a service that nodes-control has would have to be
+// removed there for one that it has not, or the other way round.
+func (e *Engine) refuseMovedRename(services ...string) error {
+	for _, service := range services {
+		if home := e.Driver.HomeOf(service); home.State != homes.Docker {
+			return fmt.Errorf("%s is not at home in Docker, but %s, and a rename is made there: move it to docker first", home.Service, home.State)
+		}
+	}
+	return nil
+}
+
+// AlignAtNodes deploys the services again that nodes-control has and whose DNS servers are to be moved by a
+// rolling update: a definition names the resolver, and nodes-control finds its present address.
+func (e *Engine) AlignAtNodes(ctx context.Context, drift swarm.ResolverDriftDTO) {
+	for _, item := range drift.Services {
+		if home := e.Driver.HomeOf(item.Service); item.Verdict == "rolling" && home.State == homes.Nodes {
+			if err := e.redeployAtNodes(ctx, home); err != nil {
+				e.log().Warn("could not align a service to the resolver", "service", item.Service, "error", err)
+			}
+		}
+	}
+}
+
+func (e *Engine) redeployAtNodes(ctx context.Context, home homes.Home) error {
+	if own, err := e.isOwnService(ctx, home.Service); err != nil || own {
+		return errors.Join(errors.New("its own next deployment does it"), err)
+	}
+	_, err := e.Redeploy(ctx, home.Application)
+	return err
+}

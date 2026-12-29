@@ -344,6 +344,172 @@ paths:
         - qits:admin-agent
         - qits:desk-admin
         - qits:desk
+  /deployments/api/applications/{applicationId}/home:
+    put:
+      summary: "Move an application's service to nodes-control, or back to Docker"
+      description: "The move is queued on the deploy worker. A move to nodes-control compares first, and does not begin when tasks would be replaced or when that is not known. Neither way restarts a task."
+      operationId: moveServiceHome
+      x-qits-action:
+        version: 1
+        command: deployments homes move
+        summary: "Move the service of one application to its other home: `nodes`, where nodes-control updates it for the deployer, or `docker`, where the deployer does so itself. The running tasks stay. A move to nodes compares first and is refused when it would replace a task or when that is not known."
+        notes:
+        - "Run `qits deployments homes compare` first: it shows what the move would change, and changes nothing."
+        - "The deployer does the work after it answers, so the answer has the home of before. `qits deployments homes list` shows how far it is: taking-over, then nodes, or docker with the problem."
+        - "A move that breaks off is finished or undone by the deployer itself, also after a restart. While nodes-control does not answer it stays taking-over or handing-back, and deployments of this application wait."
+        - "Asked for the home that the service has, nothing happens."
+        - "HTTP 400: neither nodes nor docker, or no --environment. HTTP 404: no such application there. HTTP 409: the comparison forbids it, a deployment is in flight, the service is in another move, or this deployer has no nodes-control. HTTP 502: Docker or nodes-control did not answer. Each is exit 1, and nothing was changed."
+        examples:
+        - "qits deployments homes move --application qits-stt-goservice --environment dev --to nodes"
+        - "qits deployments homes move --application qits-stt-goservice --environment dev --to docker"
+        args:
+          applicationId: { option: --application, completes: deployments applications }
+          environment: { completes: deployments environments }
+          body.home: { option: --to }
+        output:
+          columns:
+          - service
+          - applicationName
+          - environmentName
+          - home
+          - nodesId
+          text: problem
+      parameters:
+      - name: applicationId
+        description: "The application's name, qits-ci, together with the environment."
+        in: path
+        required: true
+        schema:
+          type: string
+      - $ref: "#/components/parameters/ApplicationEnvironment"
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MoveHomeRequest"
+        required: true
+      responses:
+        "202":
+          description: "The service as it was before the move, which is queued; or as it is, when it is there already"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServiceHome"
+        "400":
+          description: "No such home, or a name without its environment"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
+        "404":
+          description: "Nothing is deployed for this application there"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
+        "409":
+          description: "Not moved: the comparison forbids it, or something else of this service is under way"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HomeRefused"
+        "502":
+          description: "Docker or nodes-control did not answer; nothing was changed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+      tags:
+      - Pd Home Controller
+      security:
+      - SecurityScheme:
+        - qits:admin
+        - qits:admin-agent
+        - qits:desk-admin
+        - qits:desk
+        - qits:system
+  /deployments/api/applications/{applicationId}/home/comparison:
+    get:
+      summary: "What nodes-control would change on an application's service if it had it now"
+      operationId: compareServiceHome
+      x-qits-action:
+        version: 1
+        command: deployments homes compare
+        summary: "Show what would change on an application's service if it moved to nodes-control now: each field, and whether the running tasks would be replaced. It changes nothing."
+        notes:
+        - "It has names of fields, never a value."
+        - "`blocked` says why the move is refused, and is empty when it may go ahead. A service whose settings changed since its last deployment is blocked by that: redeploy it first."
+        - "A service that nodes-control has already is compared with its live deployment."
+        - "HTTP 409: nothing live to compare, a deployment is in flight, or this deployer has no nodes-control. HTTP 502: Docker or nodes-control did not answer."
+        examples:
+        - "qits deployments homes compare --application qits-stt-goservice --environment dev"
+        args:
+          applicationId: { option: --application, completes: deployments applications }
+          environment: { completes: deployments environments }
+        output:
+          rows: changes
+          columns:
+          - field
+          - name
+          - change
+          - replacesTasks
+          text: blocked
+      parameters:
+      - name: applicationId
+        description: "The application's name, qits-ci, together with the environment."
+        in: path
+        required: true
+        schema:
+          type: string
+      - $ref: "#/components/parameters/ApplicationEnvironment"
+      responses:
+        "200":
+          description: "The comparison, made now"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HomeComparison"
+        "400":
+          description: "Not an application's name, or a name without its environment"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
+        "404":
+          description: "Nothing is deployed for this application there"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
+        "409":
+          description: "There is nothing live to compare, or it is not known how it was deployed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
+        "502":
+          description: "Docker or nodes-control did not answer"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+      tags:
+      - Pd Home Controller
+      security:
+      - SecurityScheme:
+        - qits:admin
+        - qits:admin-agent
+        - qits:desk-admin
+        - qits:desk
+        - qits:agent
   /deployments/api/applications/{applicationId}/retire:
     post:
       summary: "Retire an application with no successor — service, routes, catalogue\
@@ -2013,6 +2179,55 @@ paths:
         - qits:desk-admin
         - qits:desk
         - qits:system
+  /deployments/api/service-homes:
+    get:
+      summary: "Every service of the platform, and who updates it: this deployer with Docker, or nodes-control"
+      operationId: listServiceHomes
+      x-qits-action:
+        version: 1
+        command: deployments homes list
+        summary: "List every service of the platform with its home: docker, where the deployer updates it itself, or nodes, where nodes-control does so for the deployer."
+        notes:
+        - "taking-over, handing-back and removing are moves that have not ended: the deployer goes on with them by itself, and deployments of that application wait."
+        - "problem is what became of the last move when it did not go as planned. nodesId is the service's id at nodes-control: `qits nodes services show` takes it."
+        examples:
+        - "qits deployments homes list"
+        - "qits deployments homes list -o json"
+        output:
+          rows: services
+          columns:
+          - service
+          - applicationName
+          - environmentName
+          - home
+          - nodesId
+          - problem
+      responses:
+        "200":
+          description: "The services, by name"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServiceHomeList"
+        "502":
+          description: "Docker did not list the services"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+      tags:
+      - Pd Home Controller
+      security:
+      - SecurityScheme:
+        - qits:admin
+        - qits:admin-agent
+        - qits:desk-admin
+        - qits:desk
+        - qits:agent
   /deployments/api/services:
     get:
       summary: "Every service, with the environments each is linked into"
@@ -2522,6 +2737,10 @@ x-qits-action-groups:
     notes:
     - "A change reaches the application on its next deployment; `preview` shows what that deployment would change."
     - "A secret's value is never shown: the service does not send it back."
+  deployments homes:
+    summary: "Who updates each service of the platform: the deployer with Docker, or nodes-control for it, and the move from one to the other."
+    notes:
+    - "`list` shows them, `compare` says what a move to nodes-control would change, and `move` moves one application."
   deployments public-edge:
     summary: "What the public ingress, which serves the declared public paths of every project, says it serves right now."
   deployments endpoints:
@@ -2550,6 +2769,72 @@ components:
       schema:
         type: string
   schemas:
+    HomeState:
+      type: string
+      enum: [docker, taking-over, nodes, handing-back, removing]
+      description: "Who updates a service: docker, this deployer with the Docker command line; nodes, nodes-control. The others are moves between the two that have not ended: neither changes the service then."
+    ServiceHome:
+      type: object
+      required: [service, applicationName, environmentName, home, nodesId, problem, changedAt, changedBy]
+      properties:
+        service: { type: string, description: "The service's name in Docker" }
+        applicationName: { type: string }
+        environmentName: { type: [string, "null"] }
+        home: { $ref: "#/components/schemas/HomeState" }
+        nodesId: { type: [string, "null"], description: "Its id at nodes-control" }
+        problem: { type: [string, "null"], description: "What became of the last move, when it did not go as planned" }
+        changedAt: { type: [string, "null"], format: date-time, description: "Null for a service that never had another home than docker" }
+        changedBy: { type: [string, "null"] }
+    ServiceHomeList:
+      type: object
+      required: [services]
+      properties:
+        services:
+          type: array
+          items: { $ref: "#/components/schemas/ServiceHome" }
+    MoveHomeRequest:
+      type: object
+      required: [home]
+      properties:
+        home:
+          type: string
+          enum: [nodes, docker]
+          description: "Where to: nodes, or back to docker"
+    HomeChange:
+      type: object
+      required: [field, name, change, replacesTasks]
+      properties:
+        field: { type: string, description: "As nodes-control names it. One that begins with docker. is something that the service has and would lose" }
+        name: { type: [string, "null"], description: "Which entry of the field, such as the name of a variable" }
+        change: { type: string }
+        replacesTasks: { type: boolean }
+    HomeComparison:
+      type: object
+      required: [applicationName, environmentName, service, found, replacesTasks, blocked, problems, changes]
+      properties:
+        applicationName: { type: string }
+        environmentName: { type: string }
+        service: { type: string }
+        found: { type: [boolean, "null"], description: "Null when it is not known" }
+        replacesTasks: { type: [boolean, "null"], description: "Null when it is not known, which is not the same as false" }
+        blocked: { type: [string, "null"], description: "Why the service is not moved to nodes-control now. Null when it may be" }
+        problems:
+          type: array
+          description: "What would let the definition fail now"
+          items: { type: string }
+        changes:
+          type: array
+          items: { $ref: "#/components/schemas/HomeChange" }
+    HomeRefused:
+      type: object
+      required: [message, comparison]
+      properties:
+        message: { type: string }
+        comparison:
+          description: "What the move would change, when that is why"
+          oneOf:
+          - $ref: "#/components/schemas/HomeComparison"
+          - type: "null"
     EndpointList:
       type: object
       required: [endpoints, refusedFiles, openPortsKnown]

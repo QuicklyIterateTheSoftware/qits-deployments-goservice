@@ -706,7 +706,7 @@ func (h *harness) seedDeployment(s depSeed) store.PdDeployment {
 		CreatedAt: created, Routes: strPtrOrNil(s.routes), NavigationEntries: strPtrOrNil(s.nav),
 		BrowserHost: strPtrOrNil(s.browserHost), ApiDocs: strPtrOrNil(s.apiDocs), UpstreamPort: port,
 		CommitSha: strPtrOrNil(s.commit), RunID: strPtrOrNil(s.runID), Interrupted: s.interrupted,
-		CausationID: strPtrOrNil(s.causation),
+		CausationID:   strPtrOrNil(s.causation),
 		RollbackFloor: strPtrOrNil(s.rollbackFloor), RollbackFloorReason: strPtrOrNil(s.rollbackFloorReason),
 	})
 	if err != nil {

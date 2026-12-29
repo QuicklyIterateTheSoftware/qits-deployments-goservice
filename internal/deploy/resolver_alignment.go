@@ -17,6 +17,7 @@ import (
 	"slices"
 	"time"
 
+	"qits.wohlben.eu/qits-deployments-goservice/internal/homes"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
 )
@@ -125,7 +126,12 @@ func (e *Engine) AlignBehindResolver(ctx context.Context) {
 		return cmp.Compare(a.tries[x.Service], a.tries[y.Service])
 	})
 	for _, next := range open {
-		err := e.Driver.AlignResolver(ctx, next, drift.Wanted, e.resumeTimeout(ctx, next.Service))
+		var err error
+		if home := e.Driver.HomeOf(next.Service); home.State != homes.Docker {
+			err = e.redeployAtNodes(ctx, home)
+		} else {
+			err = e.Driver.AlignResolver(ctx, next, drift.Wanted, e.resumeTimeout(ctx, next.Service))
+		}
 		if ctx.Err() != nil {
 			return
 		}

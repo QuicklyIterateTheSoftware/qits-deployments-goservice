@@ -3,7 +3,6 @@ package deploy
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -327,6 +326,9 @@ func (e *Engine) Run(ctx context.Context) {
 
 	// Startup sweeps.
 	e.Enqueue(func(wctx context.Context) {
+		if e.Driver != nil {
+			e.Driver.FinishMoves(wctx) // a deployment of such a service waits for that
+		}
 		left := e.sweepInFlight(wctx)
 		// Not before: the sweep lists what is QUEUED to deploy it again, so a deployment that a
 		// criterion had queued until then would be deployed twice. Nor after the rest, which is slow.
@@ -364,6 +366,9 @@ func (e *Engine) Run(ctx context.Context) {
 					if e.obsPending.CompareAndSwap(false, true) {
 						e.Enqueue(func(wctx context.Context) {
 							defer e.obsPending.Store(false)
+							if e.Driver != nil {
+								e.Driver.FinishMoves(wctx)
+							}
 							e.RetrySpecReads(wctx)
 							e.RetryRedeploys(wctx)
 							e.noteHeldCommits(wctx)
@@ -865,20 +870,20 @@ func (e *Engine) queueForTier(ctx context.Context, in ReleaseInput, appName stri
 					return err
 				}
 			} else if _, err := q.InsertDeployment(ctx, store.InsertDeploymentParams{
-				ID:                depID,
-				ApplicationName:   appName,
-				EnvironmentID:     &tier.ID,
-				CommitSha:         strPtrOrNil(commitSha),
-				RunID:             in.RunID,
-				Status:            status,
-				Detail:            detail,
-				CreatedAt:         now,
-				FinishedAt:        finishedAt,
-				CausationID:       in.CausationID,
-				OwedID:            in.askID(),
-				Routes:            strPtrOrNil(routesStr),
-				UpstreamPort:      &port,
-				BrowserHost:       strPtrOrNil(browserHostOf(appName, s)),
+				ID:                  depID,
+				ApplicationName:     appName,
+				EnvironmentID:       &tier.ID,
+				CommitSha:           strPtrOrNil(commitSha),
+				RunID:               in.RunID,
+				Status:              status,
+				Detail:              detail,
+				CreatedAt:           now,
+				FinishedAt:          finishedAt,
+				CausationID:         in.CausationID,
+				OwedID:              in.askID(),
+				Routes:              strPtrOrNil(routesStr),
+				UpstreamPort:        &port,
+				BrowserHost:         strPtrOrNil(browserHostOf(appName, s)),
 				NavigationEntries:   navStr,
 				ApiDocs:             strPtrOrNil(s.ApiDocs),
 				Version:             &in.Version,
@@ -1076,6 +1081,12 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 
 	if rename != nil {
 		rename.project = project
+		if rename.live && e.Driver != nil {
+			if err := e.refuseMovedRename(rename.service, serviceName); err != nil {
+				fail("FAILED", "["+err.Error()+"; nothing was changed]")
+				return
+			}
+		}
 	}
 	deploying := endpoints.Deploying{EnvironmentID: tier.ID, Application: appName, Version: version, Project: project.Slug, Publishes: s.Publishes}
 	if rename != nil {
@@ -1242,10 +1253,7 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 	// 5. Public claim table.
 	if s.PublicName && e.PublicClaims != nil {
 		if tbl, err := e.PublicClaims.Current(ctx); err == nil {
-			envTbl := publicclaims.ForEnvironment(tbl, tier.Name)
-			raw, _ := json.Marshal(envTbl)
-			svcSpec.PublicClaimTableJSON = string(raw)
-			svcSpec.PublicClaimDigest = publicclaims.Digest(envTbl)
+			svcSpec.PublicClaimTableJSON, svcSpec.PublicClaimDigest = claimTableFor(tbl, tier.Name)
 		}
 	}
 
@@ -1253,13 +1261,7 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 	svcSpec.ImageRef = imageRef
 	svcSpec.TakesOverPredecessor = rename != nil && rename.live
 	svcSpec.PrivateVolumeSources = volumeSources
-	svcSpec.Routing = swarm.RouteLabels{
-		Hosts:        hosts,
-		Routes:       s.Routes,
-		UpstreamPort: s.UpstreamPort,
-		ApiDocs:      s.ApiDocs,
-		Navigation:   s.Navigation,
-	}
+	svcSpec.Routing = routingOf(appName, s)
 	svcSpec.Resources = resBindings
 	// Every declared resource was provisioned and the certificate fetched, so a resource key the
 	// service still carries beyond these is a leftover the update removes (qits-5000).
@@ -1338,6 +1340,10 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 				settle("FAILED", "", conv) // leaves the row to the next process
 				return
 			}
+			if errors.Is(err, swarm.ErrNotKnown) && e.waitForNodes(ctx, row, tier, err.Error()) {
+				settled = true // as far as this try goes: what both versions may publish stays
+				return
+			}
 			restored := ""
 			switch {
 			case stopOld:
@@ -1360,6 +1366,10 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 				settle("FAILED", "", conv) // leaves the row to the next process
 				return
 			}
+			if conv.Status == swarm.ConvergeUnknown && e.waitForNodes(ctx, row, tier, conv.Event) {
+				settled = true
+				return
+			}
 			if stopOld {
 				// The predecessor was stopped for this successor, so nothing serves the place.
 				settle("FAILED", e.restorePredecessor(ctx, tier, s, rename, resBindings, serviceName), conv)
@@ -1380,6 +1390,9 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 		if conv, watching = e.converge(ctx, svcSpec, timeout, beside); watching == nil && conv.Status != swarm.ConvergeHealthy {
 			failed(conv)
 			return
+		}
+		if conv.Kept {
+			keptDetail = nodesKeepDetail
 		}
 	} else {
 		containerNameRecorded = q.UpdateDeploymentContainerName(ctx, store.UpdateDeploymentContainerNameParams{
@@ -1516,15 +1529,33 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 	}
 	watching.settle = func(conv swarm.ConvergeResult) {
 		if conv.Status == swarm.ConvergeHealthy {
+			if conv.Kept {
+				keptDetail = nodesKeepDetail
+			}
 			cutOver()
 			return
 		}
 		failed(conv)
-		if statement.clientID != "" {
+		if statement.clientID != "" && !settled {
 			e.settleStatements(ctx)
 		}
 	}
 	return true
+}
+
+// routingOf is what the labels of a service say of the way to it.
+func routingOf(app string, s spec.Spec) swarm.RouteLabels {
+	var hosts []string
+	if host := browserHostOf(app, s); host != "" {
+		hosts = []string{host}
+	}
+	return swarm.RouteLabels{
+		Hosts:        hosts,
+		Routes:       s.Routes,
+		UpstreamPort: s.UpstreamPort,
+		ApiDocs:      s.ApiDocs,
+		Navigation:   s.Navigation,
+	}
 }
 
 // specToDeploy is the service a deployment of s runs, as far as it is known without changing or
@@ -2233,16 +2264,16 @@ func (e *Engine) start(ctx context.Context, id string, by starter) (run func(), 
 			port = domain.DefaultUpstreamPort
 		}
 		_, err = tq.InsertDeployment(ctx, store.InsertDeploymentParams{
-			ID:              depID,
-			ApplicationName: locked.ApplicationName,
-			EnvironmentID:   locked.EnvironmentID,
-			CommitSha:       strPtrOrNil(commitSha),
-			Status:          "QUEUED",
-			CreatedAt:       now,
-			CausationID:     locked.CausationID,
-			OwedID:          locked.OwedID,
-			Routes:          strPtrOrNil(strings.Join(parsed.Routes, ",")),
-			UpstreamPort:    &port,
+			ID:                  depID,
+			ApplicationName:     locked.ApplicationName,
+			EnvironmentID:       locked.EnvironmentID,
+			CommitSha:           strPtrOrNil(commitSha),
+			Status:              "QUEUED",
+			CreatedAt:           now,
+			CausationID:         locked.CausationID,
+			OwedID:              locked.OwedID,
+			Routes:              strPtrOrNil(strings.Join(parsed.Routes, ",")),
+			UpstreamPort:        &port,
 			BrowserHost:         strPtrOrNil(browserHostOf(locked.ApplicationName, parsed)),
 			ApiDocs:             strPtrOrNil(parsed.ApiDocs),
 			Version:             &locked.Version,

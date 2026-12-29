@@ -129,11 +129,23 @@ func waits(row store.PdDeployment) bool { return strings.HasPrefix(deref(row.Det
 // False once it has waited too long: RedeployRetryDeadline since it was asked for, or since this process
 // started. row is as it was before this try, and says whether the wait was logged.
 func (e *Engine) waitLater(ctx context.Context, row store.PdDeployment, tier store.PdEnvironment, detail string) bool {
-	since := row.CreatedAt
-	if since.Before(e.started) {
-		since = e.started
+	if time.Since(e.waitsSince(row)) > RedeployRetryDeadline {
+		return false
 	}
-	if time.Since(since) > RedeployRetryDeadline || stopping(ctx) {
+	return e.waitHowever(ctx, row, tier, detail)
+}
+
+func (e *Engine) waitsSince(row store.PdDeployment) time.Time {
+	if row.CreatedAt.Before(e.started) {
+		return e.started
+	}
+	return row.CreatedAt
+}
+
+// waitHowever is waitLater without an end.
+func (e *Engine) waitHowever(ctx context.Context, row store.PdDeployment, tier store.PdEnvironment, detail string) bool {
+	since := e.waitsSince(row)
+	if stopping(ctx) {
 		return false
 	}
 	req, err := e.requestOfRow(ctx, row)

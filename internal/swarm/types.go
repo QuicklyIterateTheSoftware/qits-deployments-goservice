@@ -43,6 +43,9 @@ const (
 	ConvergeHealthy    ConvergeStatus = "HEALTHY"
 	ConvergeRolledBack ConvergeStatus = "ROLLED_BACK"
 	ConvergeFailed     ConvergeStatus = "FAILED"
+	// ConvergeUnknown is no verdict: nodes-control does not answer, or has no result. Only a service that
+	// is at home there has it, and its deployment is asked for again.
+	ConvergeUnknown ConvergeStatus = "UNKNOWN"
 )
 
 // ConvergeResult is the outcome of AwaitConverged.
@@ -52,6 +55,8 @@ type ConvergeResult struct {
 	Detail string
 	// Event is the part of Detail that is published: the sentence and the failed task list.
 	Event string
+	// Kept says that nodes-control kept the running tasks, as the version changes nothing that they run.
+	Kept bool
 }
 
 // Poll is a single runtime observation of a service's tasks (HealthGate).
