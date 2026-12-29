@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -233,7 +234,7 @@ func TestATransferOntoAKeyTheSuccessorAlreadyHoldsIsRefused(t *testing.T) {
 	existing(t, f.pool, seed{App: pred, Env: f.env, Name: "db", Database: theirs, Password: "pred"})
 	_, err := f.ensure(succ, pred, one("db", theirs))
 	// The successor's own claim names another database.
-	mustContain(t, err, "the resource `db` of "+succ+" is the database `"+own+"`", "a deployment cannot change a resource's database name", "declare `database: "+own+"`")
+	mustContain(t, err, "the resource `db` of "+succ+" is the database `"+own+"`", "a deployment cannot change a resource's database name", "declare `postgresql:db:"+own+"` in `resources:`")
 	if len(f.pg.requests) != 0 || row(t, f.pool, pred, &f.env, "db") == nil {
 		t.Fatal("refused, nothing provisioned, nothing transferred")
 	}
@@ -255,7 +256,7 @@ func TestARenameThatResolvesThePredecessorsResourceElsewhereIsRefused(t *testing
 	old, fresh := f.db("prov_drop_old"), f.db("prov_drop_new")
 	existing(t, f.pool, seed{App: pred, Env: f.env, Name: "db", Database: old, Password: "pred"})
 	_, err := f.ensure(succ, pred, one("db", fresh))
-	mustContain(t, err, pred, old, fresh, "a rename keeps the database name", "declare `database: "+old+"` for `db`")
+	mustContain(t, err, pred, old, fresh, "a rename keeps the database name", "declare `postgresql:db:"+old+"` in `resources:`")
 	if len(f.pg.requests) != 0 || row(t, f.pool, succ, &f.env, "db") != nil {
 		t.Fatal("nothing was provisioned, and nothing was written down")
 	}
@@ -267,7 +268,7 @@ func TestAPinRemovedIsNeverAnEmptyDatabaseUnderTheNewName(t *testing.T) {
 	pinned, convention := f.db("platform_prov_x"), f.db("prov_x")
 	existing(t, f.pool, seed{App: app, Env: f.env, Name: "db", Database: pinned, Password: "the-working-password"})
 	_, err := f.ensure(app, "", one("db", convention))
-	mustContain(t, err, "the resource `db` of "+app+" is the database `"+pinned+"`", "cannot change a resource's database name", "declare `database: "+pinned+"`")
+	mustContain(t, err, "the resource `db` of "+app+" is the database `"+pinned+"`", "cannot change a resource's database name", "declare `postgresql:db:"+pinned+"` in `resources:`")
 	r := row(t, f.pool, app, &f.env, "db")
 	if len(f.pg.requests) != 0 || *r.DatabaseName != pinned || r.Password != "the-working-password" {
 		t.Fatalf("the claim is where it was: %+v", r)
@@ -533,7 +534,7 @@ func TestARenameThatStopsDeclaringThePredecessorsResourceIsRefusedNamingIt(t *te
 	existing(t, f.pool, seed{App: pred, Env: f.env, Name: "stats", Type: TypePostgresMonitor, Role: "qits_abandon_monitor_" + f.t, Password: "x"})
 	// Abandonment is by resource NAME: `db` has no counterpart in a spec that only declares `cache`.
 	err := f.prov.RefuseAbandonedPredecessorClaims(ctx, succ, f.env, pred, one("cache", f.db("prov_cache")), true)
-	mustContain(t, err, pred, old, "`db`", "declare `db` in `resources:`")
+	mustContain(t, err, pred, old, "`db`", "declare `postgresql:db:")
 	// A rename that declares no resources at all is refused too, deployed predecessor or not.
 	mustContain(t, f.prov.RefuseAbandonedPredecessorClaims(ctx, succ, f.env, pred, nil, true), old)
 	mustContain(t, f.prov.RefuseAbandonedPredecessorClaims(ctx, succ, f.env, pred, nil, false), old)
@@ -555,7 +556,7 @@ func TestARenameThatChangesADatabaseNameIsRefusedSayingTheNameMustStay(t *testin
 	existing(t, f.pool, seed{App: pred, Env: f.env, Name: "db", Database: old, Password: "x"})
 	err := f.prov.RefuseAbandonedPredecessorClaims(ctx, succ, f.env, pred, one("db", fresh), true)
 	mustContain(t, err, "the predecessor `"+pred+"` holds the database `"+old+"` as its resource `db`",
-		"this spec resolves `db` to `"+fresh+"`", "a rename keeps the database name", "declare `database: "+old+"` for `db`")
+		"this spec resolves `db` to `"+fresh+"`", "a rename keeps the database name", "declare `postgresql:db:"+old+"` in `resources:`")
 	// A predecessor that is no longer deployed is refused the same way while the successor holds
 	// no claim of its own for the resource...
 	mustContain(t, f.prov.RefuseAbandonedPredecessorClaims(ctx, succ, f.env, pred, one("db", fresh), false), "a rename keeps the database name")
@@ -586,5 +587,44 @@ func TestAPredecessorsDatabaseInAnotherTierDoesNotRefuseThisOne(t *testing.T) {
 	f.prov.Pool = closedPool(t)
 	if err := f.prov.RefuseAbandonedPredecessorClaims(ctx, "x", f.env, pred, nil, true); err == nil {
 		t.Fatal("expected a database error")
+	}
+}
+
+// What a refusal says to write has to be taken by the parser (qits-5906). A database that was made by hand can have
+// a name that no deployments.yml takes.
+func TestARefusalSuggestsOnlyADatabaseNameThatIsTaken(t *testing.T) {
+	f := newFixture(t)
+	app, pred, succ := "prov-hand-"+f.t, "prov-hand-old-"+f.t, "prov-hand-new-"+f.t
+	for _, name := range []string{f.db("prov_hand"), "nodes_control_" + strings.ReplaceAll(f.t, "-", "_")} {
+		if _, err := f.pool.Exec(t.Context(), "DELETE FROM pd_resource WHERE application_name IN ($1, $2)", app, pred); err != nil {
+			t.Fatal(err)
+		}
+		existing(t, f.pool, seed{App: app, Env: f.env, Name: "db", Database: name, Password: "x"})
+		_, own := f.ensure(app, "", one("db", f.db("prov_other")))
+		if _, err := f.pool.Exec(t.Context(), "DELETE FROM pd_resource WHERE application_name = $1", app); err != nil {
+			t.Fatal(err)
+		}
+		existing(t, f.pool, seed{App: pred, Env: f.env, Name: "db", Database: name, Password: "x"})
+		for said, err := range map[string]error{
+			"own":        own,
+			"renamed":    f.prov.RefuseAbandonedPredecessorClaims(t.Context(), succ, f.env, pred, one("db", f.db("prov_other")), true),
+			"undeclared": f.prov.RefuseAbandonedPredecessorClaims(t.Context(), succ, f.env, pred, nil, true),
+		} {
+			if err == nil {
+				t.Fatalf("%s: not refused", said)
+			}
+			_, line, suggests := strings.Cut(err.Error(), "declare `")
+			line, _, _ = strings.Cut(line, "`")
+			if !strings.HasPrefix(name, "qits_") {
+				if suggests {
+					t.Errorf("%s: it suggests %q", said, line)
+				}
+				mustContain(t, err, "No deployments.yml can name `"+name+"`")
+				continue
+			}
+			if s, err := spec.Parse("resources: "+line+"\n", "test"); err != nil || s.Resources[0].Database != name {
+				t.Errorf("%s: it suggests %q: %v", said, line, err)
+			}
+		}
 	}
 }

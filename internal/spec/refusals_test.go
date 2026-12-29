@@ -346,6 +346,9 @@ func TestCapabilityVariantSysctlRefusals(t *testing.T) {
 
 func TestRetiredSettingsRefusals(t *testing.T) {
 	cases := []refusal{
+		r("retired-mounts:\n", "retired-mounts cannot be empty"),
+		r("retired-mounts: data\n", "is not the path of a mount"),
+		r("retired-mounts: /a, /b, /a\n", "duplicate retired-mounts path `/a`"),
 		r("retired-settings:\n", "retired-settings cannot be empty"),
 		r("retired-settings: A,\n", "blank entry in retired-settings"),
 		r("retired-settings: lower\n", "not an environment variable name"),

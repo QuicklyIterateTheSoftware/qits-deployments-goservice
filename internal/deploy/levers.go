@@ -1066,28 +1066,32 @@ func (e *Engine) redeployOne(ctx context.Context, job redeployJob) {
 	parsed := spec.Defaults()
 	commitSha := ""
 	unreadable, retryable := "", false
-	if s, sha, found := e.preparedSpec(ctx, job); found {
-		parsed, commitSha = s, sha
+	var stored *begun
+	if !job.firstAt.IsZero() { // its row is there
+		stored = e.storedSpec(ctx, job.depID)
+	}
+	if stored != nil {
+		parsed, commitSha = stored.spec, stored.commitSha
 	} else if e.GitHost != nil {
 		rev := cmp.Or(job.commit, tagRef(job.version))
+		repo, variant := repositoryOfRequest(job.reqRow), deref(job.reqRow.Variant)
 		s, sha, found, err := e.releasedSpecAt(ctx, job.reqRow, job.version, rev)
+		if err == nil && !found && job.reqRow.OwedID != nil && variant == "" {
+			sha, err = e.GitHost.Commit(ctx, repo, rev)
+		}
+		if err == nil && !s.Declared && (found || sha != "") && variant == "" {
+			unreadable, err = e.missesDefinition(ctx, repo, job.appName, job.depID)
+		}
 		switch {
 		case err != nil:
 			unreadable, retryable = err.Error(), mayAnswerLater(err)
-		case !found && job.reqRow.OwedID != nil && deref(job.reqRow.Variant) == "":
-			sha, err = e.GitHost.Commit(ctx, repositoryOfRequest(job.reqRow), rev)
-			switch {
-			case err != nil:
-				unreadable, retryable = err.Error(), mayAnswerLater(err)
-			case sha == "":
-				unreadable = "the release has no " + specPathOf(deref(job.reqRow.Variant))
-			default:
-				parsed, commitSha = spec.Defaults(), sha
-			}
-		case !found:
-			unreadable = "the release has no " + specPathOf(deref(job.reqRow.Variant))
-		default:
+		case unreadable != "":
+		case found:
 			parsed, commitSha = s, sha
+		case sha == "":
+			unreadable = "the release has no " + specPathOf(variant)
+		default:
+			commitSha = sha
 		}
 	}
 	q := store.New(e.Pool)
@@ -1097,23 +1101,31 @@ func (e *Engine) redeployOne(ctx context.Context, job redeployJob) {
 		port = domain.DefaultUpstreamPort
 	}
 	held := !job.firstAt.IsZero()
-	var err error
-	if held {
-		err = q.SetDeploymentSpec(ctx, store.SetDeploymentSpecParams{
-			ID: job.depID, CommitSha: strPtrOrNil(commitSha), Routes: strPtrOrNil(strings.Join(parsed.Routes, ",")),
-			UpstreamPort: &port, BrowserHost: strPtrOrNil(browserHostOf(job.appName, parsed)), ApiDocs: strPtrOrNil(parsed.ApiDocs),
-			RollbackFloor: strPtrOrNil(parsed.RollbackFloor), RollbackFloorReason: strPtrOrNil(parsed.RollbackFloorReason),
-		})
-	} else {
-		_, err = q.InsertDeployment(ctx, store.InsertDeploymentParams{
-			ID: job.depID, ApplicationName: job.appName, EnvironmentID: &job.tier.ID,
-			CommitSha: strPtrOrNil(commitSha), Status: "QUEUED", CreatedAt: now,
-			CausationID: job.causationID, Routes: strPtrOrNil(strings.Join(parsed.Routes, ",")),
-			UpstreamPort: &port, BrowserHost: strPtrOrNil(browserHostOf(job.appName, parsed)),
-			ApiDocs: strPtrOrNil(parsed.ApiDocs), Version: &job.version,
-			RollbackFloor: strPtrOrNil(parsed.RollbackFloor), RollbackFloorReason: strPtrOrNil(parsed.RollbackFloorReason),
-		})
-	}
+	err := domain.InTx(ctx, e.Pool, func(tx pgx.Tx) error {
+		q := store.New(tx)
+		var err error
+		if held {
+			err = q.SetDeploymentSpec(ctx, store.SetDeploymentSpecParams{
+				ID: job.depID, CommitSha: strPtrOrNil(commitSha), Routes: strPtrOrNil(strings.Join(parsed.Routes, ",")),
+				UpstreamPort: &port, BrowserHost: strPtrOrNil(browserHostOf(job.appName, parsed)), ApiDocs: strPtrOrNil(parsed.ApiDocs),
+				RollbackFloor: strPtrOrNil(parsed.RollbackFloor), RollbackFloorReason: strPtrOrNil(parsed.RollbackFloorReason),
+			})
+		} else {
+			_, err = q.InsertDeployment(ctx, store.InsertDeploymentParams{
+				ID: job.depID, ApplicationName: job.appName, EnvironmentID: &job.tier.ID,
+				CommitSha: strPtrOrNil(commitSha), Status: "QUEUED", CreatedAt: now,
+				CausationID: job.causationID, Routes: strPtrOrNil(strings.Join(parsed.Routes, ",")),
+				UpstreamPort: &port, BrowserHost: strPtrOrNil(browserHostOf(job.appName, parsed)),
+				ApiDocs: strPtrOrNil(parsed.ApiDocs), Version: &job.version,
+				RollbackFloor: strPtrOrNil(parsed.RollbackFloor), RollbackFloorReason: strPtrOrNil(parsed.RollbackFloorReason),
+			})
+		}
+		if err != nil || unreadable != "" || stored != nil {
+			return err
+		}
+		return storeSpec(ctx, q, job.depID, parsed, commitSha)
+	})
+	e.dropOldSpecs(ctx)
 	if err != nil {
 		e.log().Error("failed recording a redeploy", "application", job.appName, "error", err)
 		if held && !stopping(ctx) {

@@ -605,7 +605,7 @@ func TestATwoResourceRenameWithOneChangedNameTransfersNothingProvisionsNothingAn
 	if d.Status != "FAILED" {
 		t.Fatalf("successor %+v", d)
 	}
-	mustContain(t, deref(d.Detail), "the predecessor `"+oldApp+"` holds the database `qits_old` as its resource `eventstream`, and this spec resolves `eventstream` to `qits_new`; a rename keeps the database name, so declare `database: qits_old` for `eventstream` in `resources:`")
+	mustContain(t, deref(d.Detail), "the predecessor `"+oldApp+"` holds the database `qits_old` as its resource `eventstream`, and this spec resolves `eventstream` to `qits_new`; a rename keeps the database name, so declare `postgresql:eventstream:qits_old` in `resources:`")
 	if h.claim(oldApp, "db") == nil || h.claim(oldApp, "eventstream") == nil || h.claim(newApp, "db") != nil {
 		t.Fatal("every claim stays with the predecessor")
 	}

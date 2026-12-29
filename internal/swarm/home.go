@@ -205,8 +205,11 @@ func (d *Driver) applyNodes(ctx context.Context, s ServiceSpec, home homes.Home,
 	if isSelf && s.RenamedFrom != "" {
 		return "", fmt.Errorf("cannot rename own service %s from %s in-place", home.Service, s.RenamedFrom)
 	}
-	req, err := d.definition(ctx, s, home.Service)
+	req, mounted, err := d.definitionOver(ctx, s, home.Service)
 	if err != nil {
+		return "", err
+	}
+	if err := d.refuseDroppedMounts(ctx, s, home.Service, mounted, requestedMounts(req)); err != nil {
 		return "", err
 	}
 	if r, prepared := d.Nodes.replacing.Load(s.ServiceName); prepared && r.(replacement).spec.DeploymentID != s.DeploymentID {

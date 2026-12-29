@@ -182,16 +182,12 @@ func TestARestartDuringAnAskWithVariantsDeploysEachApplicationOnceMore(t *testin
 			h.docker.ResetCalls()
 			main := []string{"1.0.0 ACTIVE", "1.0.0 FAILED"}
 			if tc.gitIsOut {
-				h.git.answer("1.0.0", specPath, http.StatusServiceUnavailable, "")
+				h.git.answer("1.0.0", specPath, http.StatusServiceUnavailable, "") // it is not asked again (qits-5906)
 				h.restart()
 				h.spec("1.0.0", file)
 				h.e.RetrySpecReads(h.ctx)
-				main = []string{"1.0.0 ACTIVE", "1.0.0 SPEC_UNREADABLE", "1.0.0 FAILED"}
 			}
 			h.restart()
-			if tc.gitIsOut {
-				main[1] = "1.0.0 SUPERSEDED"
-			}
 			h.restart()
 			h.wantRows("qits-x", append(main, before...)...)
 			h.wantRows("qits-x-blue", append([]string{"1.0.0 ACTIVE"}, before...)...)

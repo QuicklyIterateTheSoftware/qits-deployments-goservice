@@ -81,7 +81,7 @@ commit. So a request keeps the commit of its release (`pd_deployment_request.com
 deployed from there with its own settings (qits-5523). When neither the tag nor the commit can be found, the
 approval is refused with a 409 and the request stays held: release the application again. A 502 says that the
 git host did not answer. The door for announcements refuses a version without a tag too. A release that has a
-tag, but never had a `deployments.yml`, deploys with the defaults there.
+tag, but never had a `deployments.yml`, deploys with the defaults there, unless the service had one before.
 
 `GET /deployments/api/deployment-requests?held=true` lists what is held now, over all projects. A release that a
 newer one took the place of is not in it (qits-5515).
@@ -226,8 +226,8 @@ no answer, or one that says why there is no comparison, it waits for up to 15 mi
 The question does not find what changes after it: somebody else takes the room or the name, or nodes-control does not
 answer any more. When there is no room only after the copy went, the deployment waits for it. A service that Docker has already is not replaced in this way, and a rename is cut over in Docker.
 
-The copy may be what a retry needs. What was read of the release is therefore stored before the copy goes
-(`pd_prepared_spec`, no secret), and a retry asks the git host for nothing, also after a restart. The prepared request
+The copy may be what a retry needs. What was read of the release is stored with every deployment ("The definition of a
+deployment"), and a retry asks the git host for nothing, also after a restart. The prepared request
 is kept in memory, since it has secrets. It is sent again without qits-idp, for as long as this process runs and its
 token is valid. After a restart a retry needs Postgres, nodes-control, qits-idp, and qits-certificates when the service has
 a certificate. So when this process ends between the removal of the copy of qits-idp or qits-certificates and the
@@ -289,6 +289,35 @@ remove: `docker service update --label-rm qits.nodes.id <name>`.
 | `QITS_DEPLOYMENTS_NODES_URL` | `https://nodes.<QITS_DOMAIN>`, dialled at `<environment>-nodes-control:443` first |
 | `QITS_DEPLOYMENTS_NODES_SWARM` | Docker's own id of the swarm |
 | `QITS_DEPLOYMENTS_NEW_SERVICE_HOME` | `docker`: this service makes those that Docker does not have yet. `nodes`: nodes-control does. Another value, or `nodes` without an address of nodes-control, ends the start |
+
+## The definition of a deployment
+
+A deployment goes on with what it began with, and an update takes no data away without words (qits-5906).
+
+- **It is read once.** What the `deployments.yml` said is stored with the row of the deployment (`pd_prepared_spec`,
+  no secret). Every later try uses that, also after a restart: a tag can be gone by then, a repository can have
+  another name, and a git host that starts may not know it yet. Only a deployment that a version before this one
+  queued is read again, at its commit.
+- **No file is not the defaults for a service that had one.** When the file is missing or empty, and what was
+  deployed last of the application or its repository had one, nothing is deployed, and the reason says so. This holds
+  for a release by hand, an approval and a deployment that is tried again. A repository that never had the file
+  still deploys with the defaults by hand, and is refused off the bus.
+- **An update that would drop a volume or a bind of the running service is refused**, before anything is changed.
+  A mount counts as dropped too when another volume or directory would take its path. Docker drops one when the
+  service is created again (a plain update leaves it), nodes-control with every update. When it is meant, the
+  release says so with the paths in the container:
+
+```yaml
+retired-mounts: /data, /old/socket
+```
+
+  The volume itself stays on the machine. Take the line out again in the release after: as long as it is there,
+  nothing protects these paths. A deployer from before this refuses a file with the line.
+- A rollback to a version from before a mount is refused in the same way, since that version cannot say it. Release
+  a new version with the line instead.
+- Not refused: retiring and decommissioning, which are no updates, what a failed deployment puts back, and
+  read-only mounts of a service that was started by hand, at its first deployment. A rename makes another service,
+  which takes over the volumes of the old one as before.
 
 ## Retired settings
 

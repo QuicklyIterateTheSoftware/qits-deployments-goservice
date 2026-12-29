@@ -959,7 +959,7 @@ func TestAServiceMovedFromPrivateToIsolatedIsRecreatedOnNoNetwork(t *testing.T) 
 func TestADeclaredVolumeMissingFromTheLiveServiceIsRemovedAndCreatedAgain(t *testing.T) {
 	s := baseSpec()
 	s.Volumes = []spec.VolumeSpec{{Scope: spec.VolumeShared, Name: "qits-data", Target: "/data"}}
-	r := liveService(newScript(), "dev-qits-gateway", "", "", "other|/other\n", "qits-net")
+	r := liveService(newScript(), "dev-qits-gateway", "", "", "", "qits-net")
 	d := newTestDriver(t, r)
 	if _, err := d.Apply(context.Background(), s); err != nil {
 		t.Fatal(err)
@@ -1336,6 +1336,7 @@ func recreatedPrivateVolume(t *testing.T, liveMounts string) []string {
 	s.ApplicationName = "qits-oci-postgresql-private"
 	s.PlacementNetwork = "qits-net"
 	s.Volumes = []spec.VolumeSpec{{Scope: spec.VolumePrivate, Name: "data", Target: "/var/lib/postgresql"}}
+	s.RetiredMounts = []string{"/other", "/var/lib/postgresql"}
 	r := liveService(newScript(), "dev-qits-oci-postgresql-private", "", "", liveMounts, "qits-other")
 	d := newTestDriver(t, r)
 	if _, err := d.Apply(context.Background(), s); err != nil {

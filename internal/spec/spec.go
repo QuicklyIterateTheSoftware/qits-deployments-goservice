@@ -208,6 +208,9 @@ type Spec struct {
 	// RetiredSettings are the settings this release no longer reads. It is not handed their stored
 	// values, which the deployer deletes once no version that may be put back reads them (qits-5378).
 	RetiredSettings         []string
+	// RetiredMounts are the paths whose volume or bind an update may take from the running service,
+	// or replace with another. Without it such an update is refused.
+	RetiredMounts           []string
 	Routes                  []string
 	UpstreamPort            int
 	Host                    string
@@ -251,7 +254,7 @@ func ParseVariant(raw, source string) (Spec, error) {
 
 func parseInternal(raw, source string, variantFile bool) (Spec, error) {
 	s := Defaults()
-	s.Declared = true
+	s.Declared = strings.TrimSpace(raw) != "" // an empty file says nothing
 	seenKeys := map[string]bool{}
 	seenNav := false
 	seenNavEntries := false
@@ -618,6 +621,21 @@ func parseInternal(raw, source string, variantFile bool) (Spec, error) {
 					return Spec{}, fmt.Errorf("%s:%d: duplicate retired-settings key `%s`", source, lineNo, k)
 				}
 				s.RetiredSettings = append(s.RetiredSettings, k)
+			}
+
+		case "retired-mounts":
+			items, err := splitCSV(val, source, lineNo, key)
+			if err != nil {
+				return Spec{}, err
+			}
+			for _, target := range items {
+				if len(target) > 255 || !mountTargetPattern.MatchString(target) {
+					return Spec{}, fmt.Errorf("%s:%d: `%s` in retired-mounts is not the path of a mount", source, lineNo, target)
+				}
+				if slices.Contains(s.RetiredMounts, target) {
+					return Spec{}, fmt.Errorf("%s:%d: duplicate retired-mounts path `%s`", source, lineNo, target)
+				}
+				s.RetiredMounts = append(s.RetiredMounts, target)
 			}
 
 		case "routes":

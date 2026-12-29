@@ -214,6 +214,9 @@ func (d *Driver) apply(ctx context.Context, s ServiceSpec) (ApplyOutcome, error)
 		if err != nil {
 			return "", err
 		}
+		if err := d.refuseDroppedMounts(ctx, s, target, liveMounts, mountsOf(s, sources)); err != nil {
+			return "", err
+		}
 		if err := d.RemoveService(ctx, target); err != nil {
 			return "", err
 		}
@@ -610,7 +613,7 @@ func (d *Driver) buildUpdateCommon(s ServiceSpec, target string, isSelf bool, li
 	} else if s.Undoes != nil && s.Undoes.Memory != "" {
 		args = append(args, "--limit-memory", "0")
 	}
-	for _, target := range undoneMounts(s, liveMounts) {
+	for _, target := range leavingMounts(s, liveMounts) {
 		args = append(args, "--mount-rm", target)
 	}
 	for _, capName := range s.CapAdd {
@@ -676,25 +679,6 @@ func (d *Driver) buildUpdateCommon(s ServiceSpec, target string, isSelf bool, li
 
 	args = append(args, target)
 	return args
-}
-
-// undoneMounts are the live mounts only the failed release declared: an update adds mounts and
-// never removes one by itself, so a restore names them.
-func undoneMounts(s ServiceSpec, liveMounts map[string]string) []string {
-	if s.Undoes == nil {
-		return nil
-	}
-	declared := map[string]bool{}
-	for _, t := range mountTargets(s) {
-		declared[t] = true
-	}
-	var out []string
-	for _, t := range mountTargets(*s.Undoes) {
-		if _, live := liveMounts[t]; live && !declared[t] && !slices.Contains(out, t) {
-			out = append(out, t)
-		}
-	}
-	return out
 }
 
 func mountTargets(s ServiceSpec) []string {

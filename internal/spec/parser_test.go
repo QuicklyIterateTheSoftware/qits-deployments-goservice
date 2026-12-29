@@ -46,8 +46,10 @@ func TestDefaults(t *testing.T) {
 }
 
 func TestAnEmptyFileIsEveryDefault(t *testing.T) {
+	if s := mustParse(t, " \n"); s.Declared {
+		t.Error("a file without a word is taken for a definition")
+	}
 	for _, yaml := range []string{
-		"",
 		"# nothing to say yet\n",
 		"---\n\n   \n",
 		// The retired deployment_target is accepted, whatever its value, and reaches nothing.

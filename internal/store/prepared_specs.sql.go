@@ -12,10 +12,10 @@ import (
 
 const dropPreparedSpecs = `-- name: DropPreparedSpecs :exec
 DELETE FROM pd_prepared_spec p
-WHERE NOT EXISTS (SELECT 1 FROM pd_deployment d WHERE d.id = p.deployment_id AND d.status IN ('QUEUED', 'STARTING'))
+WHERE NOT EXISTS (SELECT 1 FROM pd_deployment d WHERE d.id = p.deployment_id AND d.status IN ('QUEUED', 'STARTING', 'ACTIVE'))
 `
 
-// Those of the deployments that are over.
+// Those of the deployments that are over. What is live keeps its own: it tells whether there was a file.
 func (q *Queries) DropPreparedSpecs(ctx context.Context) error {
 	_, err := q.db.Exec(ctx, dropPreparedSpecs)
 	return err
@@ -33,6 +33,44 @@ func (q *Queries) GetPreparedSpec(ctx context.Context, deploymentID string) (PdP
 		&i.CommitSha,
 		&i.Spec,
 		&i.StoredAt,
+	)
+	return i, err
+}
+
+const lastDeployedOfRepository = `-- name: LastDeployedOfRepository :one
+SELECT d.id, d.application_name, d.version, d.commit_sha
+FROM pd_deployment d
+WHERE d.status IN ('ACTIVE', 'DECOMMISSIONED')
+  AND d.id <> $1
+  AND (d.application_name = $2
+       OR d.application_name IN (SELECT r.application_name FROM pd_deployment_request r
+                                 WHERE r.repo_id = $3::text AND COALESCE(r.variant, '') = ''))
+ORDER BY d.status, d.seq DESC
+LIMIT 1
+`
+
+type LastDeployedOfRepositoryParams struct {
+	ExceptID        string
+	ApplicationName string
+	RepoID          string
+}
+
+type LastDeployedOfRepositoryRow struct {
+	ID              string
+	ApplicationName string
+	Version         *string
+	CommitSha       *string
+}
+
+// What was deployed last of an application, or of the repository under another name. A variant has a file of its own.
+func (q *Queries) LastDeployedOfRepository(ctx context.Context, arg LastDeployedOfRepositoryParams) (LastDeployedOfRepositoryRow, error) {
+	row := q.db.QueryRow(ctx, lastDeployedOfRepository, arg.ExceptID, arg.ApplicationName, arg.RepoID)
+	var i LastDeployedOfRepositoryRow
+	err := row.Scan(
+		&i.ID,
+		&i.ApplicationName,
+		&i.Version,
+		&i.CommitSha,
 	)
 	return i, err
 }

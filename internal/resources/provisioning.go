@@ -172,8 +172,8 @@ func (p *Provisioner) RefuseAbandonedPredecessorClaims(ctx context.Context, appN
 		}
 		resolved, ok := declaredPG[row.ResourceName]
 		if !ok {
-			return fmt.Errorf("the predecessor `%s` holds the database `%s` as its resource `%s`, which this spec does not declare; a rename would leave that data behind — declare `%s` in `resources:`",
-				renamedFrom, *row.DatabaseName, row.ResourceName, row.ResourceName)
+			return fmt.Errorf("the predecessor `%s` holds the database `%s` as its resource `%s`, which this spec does not declare; a rename would leave that data behind, so %s",
+				renamedFrom, *row.DatabaseName, row.ResourceName, declareDatabase(row.ResourceName, *row.DatabaseName))
 		}
 		if resolved == *row.DatabaseName {
 			continue
@@ -194,8 +194,17 @@ func (p *Provisioner) RefuseAbandonedPredecessorClaims(ctx context.Context, appN
 
 // renameKeepsTheName is the refusal of a rename that would change a database name.
 func renameKeepsTheName(predecessor, database, resource, resolved string) error {
-	return fmt.Errorf("the predecessor `%s` holds the database `%s` as its resource `%s`, and this spec resolves `%s` to `%s`; a rename keeps the database name, so declare `database: %s` for `%s` in `resources:`",
-		predecessor, database, resource, resource, resolved, database, resource)
+	return fmt.Errorf("the predecessor `%s` holds the database `%s` as its resource `%s`, and this spec resolves `%s` to `%s`; a rename keeps the database name, so %s",
+		predecessor, database, resource, resource, resolved, declareDatabase(resource, database))
+}
+
+// declareDatabase says what to do so that resource stays on database. A database that was made by hand can have
+// a name that deployments.yml does not take, and then no line in it helps.
+func declareDatabase(resource, database string) string {
+	if _, err := domain.RequireDatabaseName(database); err != nil {
+		return fmt.Sprintf("the name has to stay, but `resources:` takes only names of `qits_` and lowercase letters, digits and underscores. No deployments.yml can name `%s`: rename the database and its role in Postgres, and in the deployer's record of it, first", database)
+	}
+	return fmt.Sprintf("declare `postgresql:%s:%s` in `resources:`", resource, database)
 }
 
 // EnsureAll provisions all resolved resources matching filter (nil filter = all).
@@ -277,7 +286,7 @@ func (p *Provisioner) ensurePostgres(
 		})
 		if ownErr == nil {
 			if ownRow.DatabaseName != nil && *ownRow.DatabaseName != r.Database {
-				return fmt.Errorf("the resource `%s` of %s is the database `%s`; a deployment cannot change a resource's database name, so declare `database: %s`", r.Name, appName, *ownRow.DatabaseName, *ownRow.DatabaseName)
+				return fmt.Errorf("the resource `%s` of %s is the database `%s`; a deployment cannot change a resource's database name, so %s", r.Name, appName, *ownRow.DatabaseName, declareDatabase(r.Name, *ownRow.DatabaseName))
 			}
 		} else if !errors.Is(ownErr, pgx.ErrNoRows) {
 			return ownErr

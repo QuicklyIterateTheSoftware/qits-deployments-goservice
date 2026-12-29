@@ -31,17 +31,23 @@ var (
 // definition is s as the service live, which is the name that Docker holds it under. It reads the live
 // service, and changes nothing.
 func (d *Driver) definition(ctx context.Context, s ServiceSpec, live string) (nodescontrol.Request, error) {
+	req, _, err := d.definitionOver(ctx, s, live)
+	return req, err
+}
+
+// definitionOver is definition, and what the live service mounts now.
+func (d *Driver) definitionOver(ctx context.Context, s ServiceSpec, live string) (_ nodescontrol.Request, liveMounts map[string]string, _ error) {
 	var none nodescontrol.Request
 	if err := spec.CheckPublishes(s.Publishes); err != nil {
-		return none, err
+		return none, nil, err
 	}
 	ports, err := portsOf(s)
 	if err != nil {
-		return none, err
+		return none, nil, err
 	}
 	swarmID, err := d.swarmID(ctx)
 	if err != nil {
-		return none, err
+		return none, nil, err
 	}
 	exists := d.ServiceExists(ctx, live)
 	gone := d.ServiceGone
@@ -49,10 +55,10 @@ func (d *Driver) definition(ctx context.Context, s ServiceSpec, live string) (no
 		gone = d.serviceMissing // a hand-started copy goes before the service is made
 	}
 	if !exists && !gone(ctx, live) {
-		return none, fmt.Errorf("docker did not say whether the service %s is there; nothing was changed", live)
+		return none, nil, fmt.Errorf("docker did not say whether the service %s is there; nothing was changed", live)
 	}
 	liveLabels, liveEnv := map[string]string{}, map[string]string{}
-	var liveMounts, liveSecrets map[string]string
+	var liveSecrets map[string]string
 	if exists {
 		var read, envRead bool
 		liveLabels, read = d.serviceLabels(ctx, live)
@@ -61,7 +67,7 @@ func (d *Driver) definition(ctx context.Context, s ServiceSpec, live string) (no
 		liveMounts, mountsRead = d.inspectMounts(ctx, live)
 		liveSecrets = d.inspectSecrets(ctx, live)
 		if !read || !envRead || !mountsRead || liveSecrets == nil {
-			return none, fmt.Errorf("the live service %s could not be read; it was not changed", live)
+			return none, nil, fmt.Errorf("the live service %s could not be read; it was not changed", live)
 		}
 	}
 
@@ -79,7 +85,7 @@ func (d *Driver) definition(ctx context.Context, s ServiceSpec, live string) (no
 		req.Replicas = spec.DefaultReplicas
 	}
 	if req.MemoryMb, err = memoryMb(s.Memory); err != nil {
-		return none, err
+		return none, nil, err
 	}
 	for _, kv := range s.Sysctls {
 		k, v, _ := strings.Cut(kv, "=")
@@ -109,7 +115,7 @@ func (d *Driver) definition(ctx context.Context, s ServiceSpec, live string) (no
 		aliases := networkAliases(s)
 		if exists {
 			if aliases, err = d.keptAliases(ctx, live, s); err != nil {
-				return none, err
+				return none, nil, err
 			}
 		}
 		req.Networks = []nodescontrol.Network{{Name: s.PlacementNetwork, Aliases: aliases}}
@@ -120,7 +126,7 @@ func (d *Driver) definition(ctx context.Context, s ServiceSpec, live string) (no
 		// An update leaves the servers of a service that is to have none, such as one that was private once.
 		servers, read := d.InspectDNS(ctx, live)
 		if !read {
-			return none, fmt.Errorf("the DNS servers of the live service %s could not be read; it was not changed", live)
+			return none, nil, fmt.Errorf("the DNS servers of the live service %s could not be read; it was not changed", live)
 		}
 		if len(servers) > 0 {
 			req.DNS = &nodescontrol.DNS{Servers: servers}
@@ -131,7 +137,7 @@ func (d *Driver) definition(ctx context.Context, s ServiceSpec, live string) (no
 	}
 	sources, err := d.resolvePrivateVolumes(ctx, s, liveMounts)
 	if err != nil {
-		return none, err
+		return none, nil, err
 	}
 	mounted := map[string]bool{}
 	for _, v := range s.Volumes {
@@ -164,7 +170,7 @@ func (d *Driver) definition(ctx context.Context, s ServiceSpec, live string) (no
 		timeout += max(2*policy.grace, policy.grace+30*time.Second)
 	}
 	req.TimeoutSeconds = seconds(timeout)
-	return req, nil
+	return req, liveMounts, nil
 }
 
 // keptAliases are the aliases of s in its network when the service live runs already. An update leaves those

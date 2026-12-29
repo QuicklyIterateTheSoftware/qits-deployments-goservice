@@ -82,6 +82,14 @@ func (p *newPlatform) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "name": name, "state": "running", "wanted": "running", "generation": 1, "result": result})
 }
 
+// startedAs is the service that the bootstrap starts for app: nodes-control's by a command, and the others' by a stack.
+func startedAs(app string) string {
+	if app == "nodes-control" {
+		return "dev-" + app
+	}
+	return "qits_dev-" + app
+}
+
 func startNewPlatform(t *testing.T) *newPlatform {
 	t.Helper()
 	p := &newPlatform{waiting: newWaiting(t), docker: swarmtest.New(), taken: map[string]string{}}
@@ -89,9 +97,12 @@ func startNewPlatform(t *testing.T) *newPlatform {
 		t.Fatal(err)
 	}
 	for _, app := range []string{"nodes-control", "qits-oci-postgresql-private", "qits-deployments-goservice", "qits-idp-goservice"} {
-		p.docker.Put("qits_dev-"+app, &swarmtest.Service{Image: "x/" + app + ":seed", Tasks: "Running", Replicas: 1,
+		p.docker.Put(startedAs(app), &swarmtest.Service{Image: "x/" + app + ":seed", Tasks: "Running", Replicas: 1,
 			Labels: map[string]string{domain.LabelApplication: "dev:" + app}})
 	}
+	// It reads its first certificate there, and its deployments hand it over in another way (qits-5906).
+	seed := p.docker.Service("dev-nodes-control")
+	seed.Mounts, seed.ReadOnly = []string{"qits-certificates-seed-tls|/run/qits/seed-tls"}, []string{"/run/qits/seed-tls"}
 	p.docker.Self = "qits_dev-qits-deployments-goservice"
 	p.docker.SetScript(func(args []string) (swarm.CmdResult, bool) {
 		return swarmtest.Fail("the manager does not answer"), p.silent && len(args) > 2 && args[1] == "ls"
@@ -243,6 +254,20 @@ func TestEveryRequestOfTheBootstrapOnANewPlatform(t *testing.T) {
 		}
 	}
 
+	// The orchestrator deletes nothing until the platform is up.
+	const orchestrator = "/api/settings?application=qits-orchestrator-goservice&environment=dev"
+	const collects = "/api/settings/qits-orchestrator-goservice/dev/QITS_ORCHESTRATOR_GC_ENABLED"
+	is := func(value string) {
+		t.Helper()
+		got := slices.DeleteFunc(p.lists(orchestrator, "settings"), func(r row) bool { return r["key"] != "QITS_ORCHESTRATOR_GC_ENABLED" })
+		if value == "" && len(got) != 0 || value != "" && (len(got) != 1 || got[0]["value"] != value) {
+			t.Fatalf("want %q, got %v", value, got)
+		}
+	}
+	is("")
+	p.sends("PUT", collects, `{"value":"F","secret":false}`, 200)
+	is("F")
+
 	// Phase nodes-takeover: the list, the request by name, asked again before and after it is done.
 	p.works()
 	for _, app := range []string{"nodes-control", "qits-oci-postgresql-private", "qits-deployments-goservice"} {
@@ -253,7 +278,7 @@ func TestEveryRequestOfTheBootstrapOnANewPlatform(t *testing.T) {
 			p.sends("PUT", home(app), toNodes, 202)
 		}
 		p.until(app+" is nodes-control's", func() bool { return p.homeOf(app)["home"] == "nodes" })
-		if got := p.homeOf(app); got["service"] != "qits_dev-"+app || p.docker.Service("qits_dev-" + app).Labels[nodescontrol.LabelID] != got["nodesId"] {
+		if got := p.homeOf(app); got["service"] != startedAs(app) || p.docker.Service(startedAs(app)).Labels[nodescontrol.LabelID] != got["nodesId"] {
 			t.Fatalf("%v", got)
 		}
 		p.sends("PUT", home(app), toNodes, 202)
@@ -290,11 +315,16 @@ func TestEveryRequestOfTheBootstrapOnANewPlatform(t *testing.T) {
 	}
 
 	// Phases nodes-homes and bumps-on.
-	if got := p.homeOf("nodes-control"); got["home"] != "nodes" || got["service"] != "qits_dev-nodes-control" {
+	if got := p.homeOf("nodes-control"); got["home"] != "nodes" || got["service"] != "dev-nodes-control" {
 		t.Fatalf("%v", got)
 	}
 	p.sends("DELETE", quiet, "", 204)
 	p.sends("DELETE", quiet, "", 404)
+	p.sends("PUT", collects, `{"value":"T","secret":false}`, 200)
+	is("T")
+	p.sends("DELETE", collects, "", 204)
+	is("")
+	p.sends("DELETE", collects, "", 404)
 }
 
 func TestAnUnknownServiceStaysUnknownToAMove(t *testing.T) {

@@ -177,8 +177,8 @@ func (e *Engine) askRunning(ctx context.Context, service string) (info swarm.Run
 	}
 }
 
-// deployAgain runs a deployment that never reached swarm once more, on its own row, from the
-// deployments.yml of its release.
+// deployAgain runs a deployment that never reached swarm once more, on its own row, with the
+// deployments.yml it began with.
 func (e *Engine) deployAgain(ctx context.Context, r store.PdDeployment) {
 	q := store.New(e.Pool)
 	refuse := func(why string) {
@@ -257,6 +257,7 @@ func (e *Engine) deployAgain(ctx context.Context, r store.PdDeployment) {
 			}
 			state = &releaseState{recorded: recorded, again: true}
 		}
+		stored := e.storedSpec(ctx, r.ID)
 		now, detail := time.Now().UTC(), interruptedBecause("its release is deployed again with its variants")
 		if err := q.UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{ID: r.ID, Status: "FAILED", Detail: &detail, FinishedAt: &now, Interrupted: true}); err != nil {
 			return
@@ -265,7 +266,7 @@ func (e *Engine) deployAgain(ctx context.Context, r store.PdDeployment) {
 			RunID: r.RunID, Repo: peers.RepositoryRef{RepoID: deref(req.RepoID), ProjectID: deref(req.ProjectID), RepoName: deref(req.RepoName)},
 			ApplicationName: cmp.Or(PackageAppName(deref(req.PackageName)), r.ApplicationName), Version: job.version,
 			PackageName: req.PackageName, Priority: req.Priority, ReleaseRequestQualifiedID: req.ReleaseRequestQualifiedID,
-			CausationID: r.CausationID, OwedID: deref(r.OwedID), Door: DoorManual, state: state,
+			CausationID: r.CausationID, OwedID: deref(r.OwedID), Door: DoorManual, state: state, begun: stored,
 		})
 		return
 	}

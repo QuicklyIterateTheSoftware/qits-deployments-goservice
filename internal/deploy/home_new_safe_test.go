@@ -16,6 +16,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/homes"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/nodescontrol"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
 )
 
@@ -233,9 +234,8 @@ func TestOnlyTheReplacementOfACopyAsksWhetherThereIsRoom(t *testing.T) {
 		h.spec("1.0.0", plain)
 		h.announce(rel{app: "a", version: "1.0.0"})
 		h.isNow("a", "1.0.0 ACTIVE")
-		var stored int
-		if err := h.pool.QueryRow(h.ctx, "SELECT count(*) FROM pd_prepared_spec").Scan(&stored); err != nil || stored != 0 || len(h.nodes.replaces) != 0 {
-			t.Fatalf("%s: asked %q, %d stored, %v", setting, h.nodes.replaces, stored, err)
+		if len(h.nodes.replaces) != 0 {
+			t.Fatalf("%s: asked %q", setting, h.nodes.replaces)
 		}
 	}
 }
@@ -464,7 +464,7 @@ func TestARetryNeedsNoGitHost(t *testing.T) {
 		if len(got) != 1 || len(got[0].Volumes) != 1 || deref(h.deployments("a")[0].CommitSha) != "sha-1.0.0" {
 			t.Fatalf("restarts %v: requested %+v", restarts, got)
 		}
-		// The next one to be prepared drops what is over.
+		// The next one drops what is over, and what is live keeps its own.
 		h.byHand("b")
 		h.spec("1.0.0", plain)
 		h.announce(rel{app: "b", version: "1.0.0"})
@@ -475,7 +475,7 @@ func TestARetryNeedsNoGitHost(t *testing.T) {
 			_ = rows.Scan(&id)
 			ids = append(ids, id)
 		}
-		if !slices.Equal(ids, []string{h.deployments("b")[0].ID}) {
+		if len(ids) != 2 || !slices.Contains(ids, h.deployments("a")[0].ID) || !slices.Contains(ids, h.deployments("b")[0].ID) {
 			t.Fatalf("stored are %q", ids)
 		}
 	}
@@ -548,22 +548,16 @@ func TestACopyGoesOnlyWithANewToken(t *testing.T) {
 
 // What is stored of a release is all of it.
 func TestAPreparedSpecIsReadAsItWas(t *testing.T) {
-	full, err := spec.Parse(onVolume+"resources: postgresql:db, idp:client\nimage: x\naliases: y\nmemory: 128m\n", "test")
+	full, err := spec.Parse(onVolume+"retired-mounts: /old\nresources: postgresql:db, idp:client\nimage: x\naliases: y\nmemory: 128m\n", "test")
 	if err != nil {
 		t.Fatal(err)
 	}
 	h := newHarness(t)
-	if err := h.e.prepareSpec(h.ctx, "d", full, "sha"); err != nil {
+	if err := storeSpec(h.ctx, store.New(h.pool), "d", full, "sha"); err != nil {
 		t.Fatal(err)
 	}
-	job := redeployJob{depID: "d"}
-	if _, _, found := h.e.preparedSpec(h.ctx, job); found {
-		t.Fatal("it is read for a deployment that is not tried again")
-	}
-	job.firstAt = time.Now()
-	got, sha, found := h.e.preparedSpec(h.ctx, job)
-	if !found || sha != "sha" || !reflect.DeepEqual(got, full) {
-		t.Fatalf("%v %s\n%+v\n%+v", found, sha, got, full)
+	if got := h.e.storedSpec(h.ctx, "d"); got == nil || got.commitSha != "sha" || !reflect.DeepEqual(got.spec, full) {
+		t.Fatalf("%+v\n%+v", got, full)
 	}
 	var visit func(reflect.Type)
 	seen := map[reflect.Type]bool{}

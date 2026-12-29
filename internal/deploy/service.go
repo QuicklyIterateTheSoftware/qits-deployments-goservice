@@ -130,6 +130,7 @@ type ReleaseInput struct {
 	Door                      Door
 
 	state *releaseState // what came of it so far; set once it runs
+	begun *begun        // what the interrupted deployment that it goes on with began with
 }
 
 // specRetry is a release that waits, for a file or for the tables (owed.go).
@@ -664,7 +665,9 @@ func (e *Engine) processRelease(ctx context.Context, in ReleaseInput) {
 	var parsed spec.Spec
 	declared := false
 	commitSha := ""
-	if e.GitHost != nil {
+	if in.begun != nil {
+		parsed, declared, commitSha = in.begun.spec, true, in.begun.commitSha
+	} else if e.GitHost != nil {
 		blob, err := e.GitHost.ReadBlob(ctx, in.Repo, "refs/tags/"+in.Version, ".config/qits/deployments.yml")
 		if err != nil && mayAnswerLater(err) {
 			e.waitForMainFile(ctx, in, waited, tiers, err.Error())
@@ -700,6 +703,20 @@ func (e *Engine) processRelease(ctx context.Context, in ReleaseInput) {
 					return
 				}
 				commitSha = sha
+			}
+		}
+		if !parsed.Declared && (declared || in.Door == DoorManual) {
+			why, err := e.missesDefinition(ctx, in.Repo, in.ApplicationName, "")
+			if err != nil && mayAnswerLater(err) {
+				e.waitForMainFile(ctx, in, waited, tiers, err.Error())
+				return
+			}
+			if err != nil {
+				why = "whether the application had a deployments.yml before could not be read: " + err.Error()
+			}
+			if why != "" {
+				e.refuseRelease(ctx, in, waited, in.ApplicationName, tiers, "[not deployed: "+why+"; nothing was changed]", true)
+				return
 			}
 		}
 	} else {
@@ -951,6 +968,11 @@ func (e *Engine) queueForTier(ctx context.Context, in ReleaseInput, appName stri
 			}); err != nil {
 				return err
 			}
+			if refused == "" {
+				if err := storeSpec(ctx, q, depID, s, commitSha); err != nil {
+					return err
+				}
+			}
 		}
 
 		var declVariants *string
@@ -991,6 +1013,7 @@ func (e *Engine) queueForTier(ctx context.Context, in ReleaseInput, appName stri
 		return "", false, err
 	}
 	o.stored, o.queued = true, queued
+	e.dropOldSpecs(ctx)
 
 	if hold || queued {
 		e.HoldIssues.Nudge()
@@ -1389,12 +1412,6 @@ func (e *Engine) executeDeploymentNow(ctx context.Context, depID, appName string
 				restored += "\n"
 			}
 			failWith(status, restored+failureText(conv.Detail), restored+failureText(conv.Event))
-		}
-		if !svcSpec.TakesOverPredecessor && e.Driver.ReplacesCopy(ctx, serviceName) {
-			if err := e.prepareSpec(ctx, depID, s, commitSha); err != nil {
-				fail("FAILED", "[what its hand-started copy is replaced with could not be stored: "+err.Error()+"; no service was changed]")
-				return
-			}
 		}
 		outcome, err := e.Driver.Apply(ctx, svcSpec)
 		if err != nil {
@@ -2330,6 +2347,9 @@ func (e *Engine) start(ctx context.Context, id string, by starter) (run func(), 
 			RollbackFloorReason: strPtrOrNil(parsed.RollbackFloorReason),
 		})
 		if err != nil {
+			return err
+		}
+		if err := storeSpec(ctx, tq, depID, parsed, commitSha); err != nil {
 			return err
 		}
 		return tq.ApproveDeploymentRequestRow(ctx, store.ApproveDeploymentRequestRowParams{

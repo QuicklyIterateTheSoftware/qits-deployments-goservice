@@ -260,7 +260,7 @@ func TestARecreateOfARenamedApplicationKeepsTheLiveMountAndAsksNothing(t *testin
 
 func TestARecreateOfARenamedApplicationMissingTheMountIsResolvedAgainstTheHost(t *testing.T) {
 	r := liveService(existing(newScript(), "qits-certificates-ca"),
-		"dev-qits-certificates-goservice", "", "", "other|/other\n", "qits-other")
+		"dev-qits-certificates-goservice", "", "", "", "qits-other")
 	d := newTestDriver(t, r)
 	if _, err := d.Apply(context.Background(), certificatesSpec()); err != nil {
 		t.Fatal(err)

@@ -8,6 +8,18 @@ ON CONFLICT (deployment_id) DO UPDATE
 SELECT * FROM pd_prepared_spec WHERE deployment_id = $1;
 
 -- name: DropPreparedSpecs :exec
--- Those of the deployments that are over.
+-- Those of the deployments that are over. What is live keeps its own: it tells whether there was a file.
 DELETE FROM pd_prepared_spec p
-WHERE NOT EXISTS (SELECT 1 FROM pd_deployment d WHERE d.id = p.deployment_id AND d.status IN ('QUEUED', 'STARTING'));
+WHERE NOT EXISTS (SELECT 1 FROM pd_deployment d WHERE d.id = p.deployment_id AND d.status IN ('QUEUED', 'STARTING', 'ACTIVE'));
+
+-- name: LastDeployedOfRepository :one
+-- What was deployed last of an application, or of the repository under another name. A variant has a file of its own.
+SELECT d.id, d.application_name, d.version, d.commit_sha
+FROM pd_deployment d
+WHERE d.status IN ('ACTIVE', 'DECOMMISSIONED')
+  AND d.id <> sqlc.arg(except_id)
+  AND (d.application_name = sqlc.arg(application_name)
+       OR d.application_name IN (SELECT r.application_name FROM pd_deployment_request r
+                                 WHERE r.repo_id = sqlc.arg(repo_id)::text AND COALESCE(r.variant, '') = ''))
+ORDER BY d.status, d.seq DESC
+LIMIT 1;

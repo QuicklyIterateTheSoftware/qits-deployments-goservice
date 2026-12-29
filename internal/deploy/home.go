@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -542,38 +541,4 @@ func (e *Engine) redeployAtNodes(ctx context.Context, home homes.Home) error {
 	}
 	_, err := e.Redeploy(ctx, home.Application)
 	return err
-}
-
-// prepareSpec stores what was read of a release before the hand-started copy of its service goes: that may be the
-// git host. A retry needs it no more then, also after a restart.
-func (e *Engine) prepareSpec(ctx context.Context, depID string, s spec.Spec, commitSha string) error {
-	raw, err := json.Marshal(s)
-	if err != nil {
-		return err
-	}
-	return domain.InTx(ctx, e.Pool, func(tx pgx.Tx) error {
-		q := store.New(tx)
-		if err := q.DropPreparedSpecs(ctx); err != nil {
-			return err
-		}
-		return q.PrepareSpec(ctx, store.PrepareSpecParams{DeploymentID: depID, CommitSha: commitSha, Spec: raw, StoredAt: time.Now().UTC()})
-	})
-}
-
-// preparedSpec is what prepareSpec stored for a deployment that is tried again.
-func (e *Engine) preparedSpec(ctx context.Context, job redeployJob) (s spec.Spec, commitSha string, found bool) {
-	if job.firstAt.IsZero() || !e.hasNodes() {
-		return s, "", false
-	}
-	row, err := store.New(e.Pool).GetPreparedSpec(ctx, job.depID)
-	if err == nil {
-		err = json.Unmarshal(row.Spec, &s)
-	}
-	if err != nil {
-		if !errors.Is(err, pgx.ErrNoRows) {
-			e.log().Warn("the prepared deployments.yml could not be read; the git host is asked", "deployment", job.depID, "error", err)
-		}
-		return spec.Spec{}, "", false
-	}
-	return s, row.CommitSha, true
 }

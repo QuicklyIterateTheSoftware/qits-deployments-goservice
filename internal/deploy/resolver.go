@@ -133,6 +133,9 @@ func (e *Engine) releasedSpecAt(ctx context.Context, req store.PdDeploymentReque
 			return spec.Spec{}, "", false, err
 		}
 		s, err := parse(blob.Content, path+" of "+req.ApplicationName)
+		if err == nil && !s.Declared && variant != "" {
+			return spec.Spec{}, "", false, nil // a variant's file names its application, so an empty one is none
+		}
 		return s, blob.CommitSha, err == nil, err
 	}
 	variant := deref(req.Variant)
@@ -374,6 +377,7 @@ func declaredSpec(appName, serviceName string, tier store.PdEnvironment, s spec.
 		Sysctls:          s.Sysctls,
 		Volumes:          s.Volumes,
 		Binds:            s.Binds,
+		RetiredMounts:    s.RetiredMounts,
 		Publishes:        s.Publishes,
 		RenamedFrom:      s.RenamedFrom,
 		Access: swarm.AccessShape{

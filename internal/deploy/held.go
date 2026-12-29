@@ -42,10 +42,11 @@ func (e *Engine) heldSpec(ctx context.Context, r store.PdDeploymentRequest) (s s
 		return forGood(err.Error())
 	case err != nil:
 		return forNow(err)
-	case found:
+	case found && s.Declared:
 		return s, commitSha, 0, nil
 	}
-	commitSha, err = e.GitHost.Commit(ctx, repositoryOfRequest(r), rev)
+	repo := repositoryOfRequest(r)
+	commitSha, err = e.GitHost.Commit(ctx, repo, rev)
 	switch {
 	case err != nil:
 		return forNow(err)
@@ -54,6 +55,13 @@ func (e *Engine) heldSpec(ctx context.Context, r store.PdDeploymentRequest) (s s
 			" cannot be read. Nothing was changed. Release the application again; this request can be declined")
 	case deref(r.Variant) != "":
 		return forGood("its release has no " + specPathOf(*r.Variant))
+	}
+	missing, err := e.missesDefinition(ctx, repo, r.ApplicationName, "")
+	switch {
+	case err != nil:
+		return forNow(err)
+	case missing != "":
+		return forGood(missing + ". Nothing was changed. Release the application again with its file; this request can be declined")
 	}
 	return spec.Defaults(), commitSha, 0, nil
 }

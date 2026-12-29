@@ -36,6 +36,7 @@ type Service struct {
 	Networks  []string
 	Aliases   []string // network aliases the create declared
 	Mounts    []string // <source>|<target>, as set by a test: a create does not fill it
+	ReadOnly  []string // the targets of the Mounts that are read-only
 	Ports     []string // published ports, <published>:<target>/<protocol>/<mode>, sorted
 	UpdatedAt time.Time
 	// CompletedAt is UpdateStatus.CompletedAt. It is told, with StartedAt, only when it is set.
@@ -399,6 +400,14 @@ func (f *Docker) Answer(args []string) swarm.CmdResult {
 			return Out(strconv.Itoa(svc.Replicas))
 		case strings.Contains(format, "ContainerSpec.Env"):
 			return Out(strings.Join(svc.Env, "\n"))
+		case strings.Contains(format, "not .ReadOnly"):
+			var written []string
+			for _, m := range svc.Mounts {
+				if _, target, _ := strings.Cut(m, "|"); !slices.Contains(svc.ReadOnly, target) {
+					written = append(written, target)
+				}
+			}
+			return Out(strings.Join(written, "\n"))
 		case strings.Contains(format, "ContainerSpec.Mounts"):
 			return Out(strings.Join(svc.Mounts, "\n"))
 		case strings.Contains(format, "{{range .Aliases}}"):

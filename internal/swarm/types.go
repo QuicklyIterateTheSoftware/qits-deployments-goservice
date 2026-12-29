@@ -136,6 +136,7 @@ type ServiceSpec struct {
 	Sysctls          []string
 	Volumes          []spec.VolumeSpec
 	Binds            []spec.BindSpec
+	RetiredMounts    []string // mounts of the live service that this update may drop (mounts.go)
 	Publishes        []spec.PublishSpec
 	RenamedFrom      string
 	// TakesOverPredecessor is set when the renamed_from predecessor is live in this tier: a
