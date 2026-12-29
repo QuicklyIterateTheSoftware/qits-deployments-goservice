@@ -13,10 +13,12 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/homes"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/nodescontrol"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
 	"qits.wohlben.eu/qits-integrations-golib/ids"
 )
 
@@ -109,47 +111,114 @@ func (d *Driver) dropCopy(ctx context.Context, s ServiceSpec, twin string, home 
 	return d.RemoveService(ctx, twin)
 }
 
-// wouldTake is nil when nothing is known that would have nodes-control refuse req, or fail it, once the service
-// twin is gone. An older one does not say whether there is room, and one that says nothing at all is asked again.
-func (d *Driver) wouldTake(ctx context.Context, home homes.Home, req nodescontrol.Request, twin string) error {
-	var c nodescontrol.Comparison
-	var said error
-	if err := d.ask(ctx, d.Nodes.Pace, func() (err error) {
-		c, err = d.Nodes.Client.Compare(ctx, req, twin)
-		if nodescontrol.Is(err, nodescontrol.CodeNoAnswer) || nodescontrol.Is(err, nodescontrol.CodeNodeAway) {
-			said, err = err, nil // of the manager: nodes-control itself does answer
+// question is what nodes-control is asked before the copy twin of a service goes: whether it would take req after
+// that. It is of one deployment, and never changed once it is stored.
+type question struct {
+	req      nodescontrol.Request
+	twin     string
+	since    time.Time // when it was asked for the first time
+	why      string    // there is no answer yet, "" when there is one
+	answer   nodescontrol.Comparison
+	refusal  error // instead of an answer; ErrNotKnown when nodes-control itself, or a manager, was not to be had
+	answered time.Time
+}
+
+// answerHolds is how long an answer that was got beside the worker is good for.
+const answerHolds = time.Minute
+
+// putQuestion asks q for as long as within. The manager of the swarm answers it, which takes up to 20 s.
+func (d *Driver) putQuestion(ctx context.Context, q question, within time.Duration) *question {
+	asking, cancel := context.WithTimeout(ctx, within)
+	defer cancel()
+	q.why, q.refusal, q.answered = "", nil, time.Time{}
+	var last error
+	err := d.ask(asking, d.Nodes.Pace, func() (err error) {
+		defer func() { last = err }()
+		q.answer, err = d.Nodes.Client.Compare(asking, q.req, q.twin)
+		switch {
+		case nodescontrol.Is(err, nodescontrol.CodeNoAnswer):
+			q.why, err = err.Error(), nil // nodes-control itself does answer
+		case nodescontrol.Is(err, nodescontrol.CodeNodeAway):
+			q.refusal, err = notKnown{err}, nil
 		}
 		return err
-	}); err != nil {
-		said = err
+	})
+	switch c := q.answer; {
+	case err != nil && asking.Err() != nil && last != nil && !errors.Is(last, context.DeadlineExceeded):
+		q.refusal = notKnown{last}
+	case err != nil && asking.Err() != nil:
+		q.why = fmt.Sprintf("no answer within %s", within)
+	case err != nil:
+		q.refusal = err
+	case q.why != "" || q.refusal != nil:
+	case c.Problem != nil && *c.Problem != "":
+		q.why = *c.Problem
+	case c.Found == nil:
+		q.why = "the answer has no comparison"
 	}
+	if q.why == "" {
+		q.answered = time.Now()
+	}
+	return &q
+}
+
+// askBeside asks a question again that had no answer on the worker, and reports whether the worker can go on: with
+// the answer, or since it has waited for too long.
+func (d *Driver) askBeside(ctx context.Context, service string) bool {
+	v, open := d.Nodes.questions.Load(service)
+	if !open || v.(*question).why == "" {
+		return true
+	}
+	q := d.putQuestion(ctx, *v.(*question), d.Nodes.Pace.Compared)
+	if ctx.Err() != nil || !d.Nodes.questions.CompareAndSwap(service, v, q) {
+		return false
+	}
+	return q.why == "" || time.Since(q.since) > d.Nodes.Pace.Unanswered
+}
+
+// wouldTake is nil when nodes-control has said that it would take req once the service twin is gone. An older one
+// does not say whether there is room. A deployment asks once on the worker, for a short time, and after that
+// only beside it.
+func (d *Driver) wouldTake(ctx context.Context, home homes.Home, req nodescontrol.Request, twin string) error {
+	var q *question
+	if v, open := d.Nodes.questions.Load(home.Service); open && v.(*question).req.Deployment == req.Deployment {
+		q = v.(*question)
+		if q.why == "" && time.Since(q.answered) > answerHolds {
+			again := *q
+			again.why, again.since = "its answer is too old", time.Now()
+			q = &again
+		}
+	} else {
+		q = d.putQuestion(ctx, question{req: req, twin: twin, since: time.Now()}, d.Nodes.Pace.Asked)
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if q.why != "" {
+		if waited := time.Since(q.since); waited > d.Nodes.Pace.Unanswered {
+			d.Nodes.questions.Delete(home.Service)
+			return fmt.Errorf("nodes-control did not say in %s whether it would take the successor of %s, so it was not removed: %s", waited.Round(time.Second), twin, q.why)
+		}
+		d.Nodes.questions.Store(home.Service, q)
+		return notKnown{fmt.Errorf("it did not say whether it would take the successor of %s, which is not removed before that: %s", twin, q.why)}
+	}
+	d.Nodes.questions.Delete(home.Service)
 	refused := func(why string) error {
 		return fmt.Errorf("nodes-control would not take the successor of %s, so it was not removed: %s", twin, why)
 	}
-	switch {
-	case ctx.Err() != nil:
-		return ctx.Err()
-	case errors.Is(said, ErrNotKnown):
-		return said
-	case nodescontrol.Is(said, nodescontrol.CodeNodeAway):
-		return notKnown{said}
-	case nodescontrol.Is(said, nodescontrol.CodeInvalidRequest), nodescontrol.Is(said, nodescontrol.CodeUnknownSwarm), nodescontrol.Is(said, nodescontrol.CodeTooLarge):
-		return refused(said.Error())
-	case said != nil:
-		d.log().Warn("nodes-control does not say whether it would take a successor; its hand-started copy is removed all the same", "copy", twin, "error", said)
-		return nil
-	}
-	if c.Service != nil && *c.Service != home.ID {
-		other := homes.Home{Service: home.Service, ID: *c.Service, State: homes.Nodes}
-		if svc, found, err := d.Nodes.Client.Get(ctx, other.ID); err != nil || !found || svc.State == nodescontrol.StateEnding {
-			return notKnown{fmt.Errorf("nodes-control still has another service %s, %s, which may be ending", other.Service, other.ID)}
+	switch c := q.answer; {
+	case errors.Is(q.refusal, ErrNotKnown):
+		return q.refusal
+	case q.refusal != nil:
+		return refused(q.refusal.Error())
+	case c.Service != nil && *c.Service != home.ID:
+		if svc, found, err := d.Nodes.Client.Get(ctx, *c.Service); err != nil || !found || svc.State == nodescontrol.StateEnding {
+			return notKnown{fmt.Errorf("nodes-control still has another service %s, %s, which may be ending", home.Service, *c.Service)}
 		}
-		return refused(fmt.Sprintf("it has another service %s, %s: remove that one there first", other.Service, other.ID))
-	}
-	if r := c.Room; r != nil && !r.Free {
-		return refused(r.Why())
-	}
-	if c.Found != nil && !*c.Found && len(c.Problems) > 0 { // of a service that is there they are of its update
+		return refused(fmt.Sprintf("it has another service %s, %s: remove that one there first", home.Service, *c.Service))
+	case c.Room != nil && !c.Room.Free:
+		return refused(c.Room.Why())
+	case !*c.Found && len(c.Problems) > 0: // of a service that is there they are of its update
 		return refused("the definition would fail: " + strings.Join(c.Problems, "; "))
 	}
 	return nil
@@ -159,6 +228,17 @@ func (d *Driver) wouldTake(ctx context.Context, home homes.Home, req nodescontro
 type replacement struct {
 	spec ServiceSpec
 	req  nodescontrol.Request
+	// requested is when it was. It is kept until its deployment has a result, so that one that is older and
+	// waits too is not requested over it.
+	requested time.Time
+}
+
+// replacementRequested notes that the successor of a hand-started copy was requested, if s is one. Its request is
+// not kept.
+func (d *Driver) replacementRequested(s ServiceSpec) {
+	if _, prepared := d.Nodes.replacing.Load(s.ServiceName); prepared {
+		d.Nodes.replacing.Store(s.ServiceName, replacement{spec: ServiceSpec{DeploymentID: s.DeploymentID}, requested: time.Now()})
+	}
 }
 
 // ReplacesCopy reports whether a deployment of service would have nodes-control remove a hand-started copy.
@@ -188,14 +268,18 @@ func (d *Driver) finishReplacements(ctx context.Context, pace Pace) {
 			d.Nodes.replacing.Delete(name)
 			return true
 		}
+		if !prepared.requested.IsZero() {
+			return true
+		}
 		err := d.putNodes(ctx, prepared.spec, home, false, prepared.req, pace)
 		if errors.Is(err, ErrNotKnown) || ctx.Err() != nil {
 			return true
 		}
-		d.Nodes.replacing.Delete(name)
 		if err != nil {
+			d.Nodes.replacing.Delete(name)
 			d.log().Warn("the successor of a hand-started copy was refused", "service", name, "error", d.redactedError(ctx, prepared.spec, err))
 		} else {
+			d.replacementRequested(prepared.spec)
 			d.log().Info("the successor of a hand-started copy is requested", "service", name)
 		}
 		return true
@@ -277,14 +361,20 @@ func (d *Driver) putNodes(ctx context.Context, s ServiceSpec, home homes.Home, f
 	}
 	otherwise := fmt.Errorf("%s was removed or handed back at nodes-control, and Docker still has it: move its home to docker, and to nodes again if that is wanted", home.Service)
 	drained := func() error {
+		margin := pace.Drained
+		if before, waited := d.Nodes.undrained.Load(home.Service); waited && before == s.DeploymentID {
+			margin = -spec.MaxStopGracePeriod // a retry looks once: the worker has others to deploy
+		}
 		for _, name := range []string{copyOf(home.Service), home.Service} {
-			if err := d.waitDrainedFor(ctx, name, s, pace.Drained, true); err != nil {
+			if err := d.waitDrainedFor(ctx, name, s, margin, true); err != nil {
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
+				d.Nodes.undrained.Store(home.Service, s.DeploymentID)
 				return notKnown{fmt.Errorf("tasks of %s have not ended, or docker does not say, so its successor is not requested yet: %w", name, err)}
 			}
 		}
+		d.Nodes.undrained.Delete(home.Service)
 		return nil
 	}
 	if fresh {

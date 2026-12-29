@@ -120,8 +120,14 @@ func TestACopyGoesOnlyWhenNodesControlWouldTakeItsSuccessor(t *testing.T) {
 		{"the manager is away", "QUEUED", "waiting for nodes-control", func(n *fakeNodes) { n.noCompare = "node-away" }},
 		{"there is room", "ACTIVE", "", func(n *fakeNodes) { n.room = &nodescontrol.Room{Free: true} }},
 		{"an older one", "ACTIVE", "", func(*fakeNodes) {}},
-		{"the agent is too old", "ACTIVE", "", func(n *fakeNodes) { n.noCompare = "agent-too-old" }},
-		{"the manager is slow", "ACTIVE", "", func(n *fakeNodes) { n.noCompare = "no-answer" }},
+		{"the agent is too old", "FAILED", "agent-too-old", func(n *fakeNodes) { n.noCompare = "agent-too-old" }},
+		{"the manager is slow", "QUEUED", "no-answer", func(n *fakeNodes) { n.noCompare = "no-answer" }},
+		{"there is no comparison", "QUEUED", "the swarm does not answer the agent now", func(n *fakeNodes) {
+			n.comparison = &nodescontrol.Comparison{Problem: sp("the swarm does not answer the agent now")}
+		}},
+		{"there is none, and nothing says why", "QUEUED", "the answer has no comparison", func(n *fakeNodes) {
+			n.comparison = &nodescontrol.Comparison{}
+		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHarness(t)
@@ -160,6 +166,58 @@ func TestACopyGoesOnlyWhenNodesControlWouldTakeItsSuccessor(t *testing.T) {
 				t.Fatalf("it is %s: %s", h.state("a"), deref(h.deployments("a")[0].Detail))
 			}
 		})
+	}
+}
+
+// A deployment that gets no comparison gives up in the end, and its copy runs on.
+func TestACopyStaysWhenThereIsNoComparisonForTooLong(t *testing.T) {
+	h := newHarness(t)
+	h.newAtNodes()
+	copy := h.byHand("a")
+	h.nodes.set(func() { h.nodes.noCompare = "no-answer" })
+	h.spec("1.0.0", plain)
+	h.announce(rel{app: "a", version: "1.0.0"})
+	h.goOn()
+	h.isNow("a", "1.0.0 QUEUED")
+	h.driver.Nodes.Pace.Unanswered = 0
+	h.goOn()
+	h.isNow("a", "1.0.0 FAILED")
+	mustContain(t, deref(h.deployments("a")[0].Detail), "nodes-control did not say in ")
+	mustContain(t, deref(h.deployments("a")[0].Detail), "no-answer")
+	h.nodesCalled()
+	if h.docker.Service(copy) == nil || len(h.rows()) != 0 {
+		t.Fatalf("homes %q", h.rows())
+	}
+}
+
+// The worker waits a short time for a comparison and once. The next is asked for beside it.
+func TestASlowComparisonIsAskedForBesideTheWorker(t *testing.T) {
+	h := newHarness(t)
+	h.newAtNodes()
+	h.byHand("a")
+	h.nodes.set(func() { h.nodes.slow = 500 * time.Millisecond })
+	h.spec("1.0.0", plain)
+	h.announce(rel{app: "a", version: "1.0.0"})
+	h.isNow("a", "1.0.0 QUEUED")
+	mustContain(t, deref(h.deployments("a")[0].Detail), "no answer within 200ms")
+	h.e.RetryRedeploys(h.ctx) // the worker, before anybody asked again
+	h.drain()
+	if h.nodes.compared != 1 {
+		t.Fatalf("it was asked %d times", h.nodes.compared)
+	}
+	h.nodes.set(func() { h.nodes.comparison = &nodescontrol.Comparison{Problem: sp("not now")} })
+	if h.e.CheckNodes(h.ctx) || h.nodes.compared != 2 {
+		t.Fatalf("it is tried without an answer, asked %d times", h.nodes.compared)
+	}
+	h.nodes.set(func() { h.nodes.comparison = nil })
+	if !h.e.CheckNodes(h.ctx) {
+		t.Fatal("the answer is there, and it is not tried")
+	}
+	h.e.RetryRedeploys(h.ctx)
+	h.drain()
+	h.isNow("a", "1.0.0 ACTIVE")
+	if h.nodes.compared != 3 {
+		t.Fatalf("the worker asked too: %d times", h.nodes.compared)
 	}
 }
 
@@ -312,6 +370,66 @@ func TestWithItsCopyGoneAServiceWaitsForRoom(t *testing.T) {
 		}
 		h.goOn()
 		h.isNow("a", "1.0.0 ACTIVE")
+	}
+}
+
+// Also without the setting: a task that never ends holds the worker once, and not at every retry.
+func TestARetryLooksOnceForTheTasksOfBefore(t *testing.T) {
+	h := newHarness(t)
+	h.runsAs(selfSvc)
+	h.atNodes("a")
+	delete(h.docker.Services, "dev-a")
+	h.nodes.set(func() { clear(h.nodes.services) })
+	h.tasksOf("dev-a")
+	h.spec("2.0.0", plain+"stop_grace_period: 1s\n")
+	at := time.Now()
+	h.announce(rel{app: "a", version: "2.0.0"})
+	if waited := time.Since(at); waited < time.Second {
+		t.Fatalf("the first try waited %s", waited)
+	}
+	at = time.Now()
+	h.goOn()
+	if waited := time.Since(at); waited > time.Second {
+		t.Fatalf("five retries held the worker for %s", waited)
+	}
+	h.isNow("a", "2.0.0 QUEUED")
+	h.docker.SetScript(nil)
+	h.goOn()
+	h.isNow("a", "2.0.0 ACTIVE")
+}
+
+// 1.0.0 lost its copy and waits. 1.0.1 is requested, and the answer is lost.
+func TestAnOlderVersionIsNotRequestedAfterANewerOne(t *testing.T) {
+	h := newHarness(t)
+	h.newAtNodes()
+	h.byHand("a")
+	h.onceRemoved(func() { h.nodes.down = true })
+	h.spec("1.0.0", plain)
+	h.announce(rel{app: "a", version: "1.0.0"})
+	h.nodes.set(func() {
+		h.nodes.down = false
+		h.nodes.after = func(int) {
+			if n := len(h.nodes.calls); n > 0 && h.nodes.calls[n-1] == "PUT" {
+				h.nodes.down = true
+			}
+		}
+	})
+	h.driver.NodesAnswer(h.ctx)
+	h.spec("1.0.1", plain)
+	h.announce(rel{app: "a", version: "1.0.1"})
+	h.nodes.set(func() { h.nodes.after, h.nodes.down = nil, false })
+	h.driver.NodesAnswer(h.ctx)
+	h.goOn()
+	h.isNow("a", "1.0.1 ACTIVE")
+	var images []string
+	for _, r := range h.nodes.defined() {
+		images = append(images, r.Image[strings.LastIndex(r.Image, ":")+1:])
+	}
+	if !slices.Equal(images, []string{"1.0.1"}) {
+		t.Fatalf("requested were %q", images)
+	}
+	if older := h.deployments("a")[1]; older.Status != "SUPERSEDED" {
+		t.Fatalf("1.0.0 is %s", older.Status)
 	}
 }
 
@@ -485,6 +603,24 @@ func TestAnIDIsKeptWhileItIsNotSureThatTheServiceIsGone(t *testing.T) {
 		_, err := h.driver.Apply(h.ctx, swarm.ServiceSpec{ServiceName: "dev-a", ApplicationName: "a", ApplicationID: h.appID("a"), EnvironmentName: "dev", ImageRef: "x/a:1"})
 		if err == nil || !strings.Contains(err.Error(), "docker did not say whether the service dev-a is there") || len(h.rows()) != 0 {
 			t.Fatalf("%v, homes %q", err, h.rows())
+		}
+	})
+	t.Run("docker does not answer, and nodes-control does not know it", func(t *testing.T) {
+		h := newHarness(t)
+		id := h.atNodes("a")
+		h.nodes.set(func() { delete(h.nodes.services, id) })
+		h.spec("2.0.0", plain)
+		inspected := 0
+		h.docker.SetScript(func(args []string) (swarm.CmdResult, bool) {
+			if len(args) > 4 && args[1] == "inspect" && args[3] == "{{.ID}}" && args[4] == "dev-a" {
+				inspected++
+				return failRes("Cannot connect to the Docker daemon"), inspected > 1
+			}
+			return swarm.CmdResult{}, false
+		})
+		h.announce(rel{app: "a", version: "2.0.0"})
+		if h.homeOf("a").ID != id {
+			t.Fatalf("it has a new id: %s, inspected %d times", h.state("a"), inspected)
 		}
 	})
 	t.Run("one that nodes-control does not know, and docker has", func(t *testing.T) {

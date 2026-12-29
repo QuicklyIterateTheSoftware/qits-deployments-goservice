@@ -49,6 +49,8 @@ type fakeNodes struct {
 	room       *nodescontrol.Room // what a comparison says of it, nil as from before nodes-75
 	noCompare  string             // the code that a comparison is refused with
 	replaces   []string           // what the comparisons named that goes
+	slow       time.Duration      // how long a comparison takes
+	compared   int                // how often one was asked for
 	noScale    bool               // there is no room for a scale
 	full       bool               // nor for a definition
 	keys       []string           // the applications that takeovers asked for
@@ -78,7 +80,8 @@ func (h *harness) secondHome() {
 		NewToken: h.newToken, NewServices: h.newServices, KeepCopies: []string{resources.PrivatePostgresApp, "nodes-control"},
 		Homes: loaded, Client: nodescontrol.New(h.nodes.URL, "", staticTokens{}), Username: "deployer", Password: "pull-secret",
 		Pace: swarm.Pace{Poll: time.Millisecond, Patience: 10 * time.Millisecond, Busy: 50 * time.Millisecond, Away: 10 * time.Millisecond,
-			Overdue: 100 * time.Millisecond, Removal: 50 * time.Millisecond, LabelsGone: 10 * time.Millisecond, Drained: 10 * time.Millisecond},
+			Overdue: 100 * time.Millisecond, Removal: 50 * time.Millisecond, LabelsGone: 10 * time.Millisecond, Drained: 10 * time.Millisecond,
+			Asked: 200 * time.Millisecond, Compared: 2 * time.Second, Unanswered: time.Hour},
 	})
 }
 
@@ -178,6 +181,15 @@ func (n *fakeNodes) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if rest == "comparison" {
+		n.compared++
+		if slow := n.slow; slow > 0 {
+			n.mu.Unlock()
+			select {
+			case <-r.Context().Done():
+			case <-time.After(slow):
+			}
+			n.mu.Lock()
+		}
 		var req nodescontrol.Request
 		_ = json.Unmarshal(raw, &req)
 		yes, no := true, false

@@ -220,8 +220,10 @@ hand-started copy never counts as a deployment, also when its image is of the sa
 
 The question before the removal finds that there is no room (`no-space`, `no-memory-limit`), that another service there
 has the name, that the request is invalid or too large, and what lets the definition fail, such as a network that
-is missing. A nodes-control that is older than nodes-75 does not say whether there is room: then the copy goes all
-the same. It does not find what changes after it: somebody else takes the room or the name, or nodes-control does not
+is missing. A nodes-control that is older than nodes-75 does not say whether there is room, and the copy goes without
+that. It never goes without a comparison: when the agent is too old to make one, the deployment fails, and when there is
+no answer, or one that says why there is no comparison, it waits for up to 15 minutes and then fails with the reason.
+The question does not find what changes after it: somebody else takes the room or the name, or nodes-control does not
 answer any more. When there is no room only after the copy went, the deployment waits for it. A service that Docker has already is not replaced in this way, and a rename is cut over in Docker.
 
 The copy may be what a retry needs. What was read of the release is therefore stored before the copy goes

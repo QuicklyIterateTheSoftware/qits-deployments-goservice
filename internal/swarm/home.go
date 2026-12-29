@@ -32,11 +32,15 @@ type Pace struct {
 	Removal    time.Duration
 	LabelsGone time.Duration // for Docker to show what nodes-control has confirmed
 	Drained    time.Duration // for the tasks of before, beyond their stop grace period
+	Asked      time.Duration // for a comparison on the worker
+	Compared   time.Duration // for one beside it
+	Unanswered time.Duration // without any comparison, until a deployment gives up
 }
 
 var usualPace = Pace{
 	Poll: 2 * time.Second, Patience: 15 * time.Second, Busy: 2 * time.Minute, Away: time.Minute,
 	Overdue: time.Minute, Removal: 3 * time.Minute, LabelsGone: 30 * time.Second, Drained: recreateDrainMargin,
+	Asked: 5 * time.Second, Compared: 25 * time.Second, Unanswered: 15 * time.Minute,
 }
 
 // NodesHome is what the driver needs to have services written by nodes-control.
@@ -67,6 +71,8 @@ type NodesHome struct {
 	quiet atomic.Bool
 
 	replacing sync.Map // of replacement by service, see finishReplacements
+	questions sync.Map // of *question by service, see wouldTake
+	undrained sync.Map // the deployment that has waited in vain for the tasks of before, by service
 }
 
 // UseNodes gives services a second home, and guards those that have it from every docker command that this
@@ -203,6 +209,16 @@ func (d *Driver) applyNodes(ctx context.Context, s ServiceSpec, home homes.Home,
 	if err != nil {
 		return "", err
 	}
+	if r, prepared := d.Nodes.replacing.Load(s.ServiceName); prepared && r.(replacement).spec.DeploymentID != s.DeploymentID {
+		if later := r.(replacement).spec.DeploymentID; later > s.DeploymentID { // both begin with the time
+			err := fmt.Errorf("the later deployment %s of %s comes first", later, s.ServiceName)
+			if at := r.(replacement).requested; !at.IsZero() && time.Since(at) > d.Nodes.Pace.Unanswered {
+				return "", err // it was requested, and has not gone on
+			}
+			return "", notKnown{err}
+		}
+		d.Nodes.replacing.Store(s.ServiceName, replacement{spec: s, req: req}) // the version before is not requested again
+	}
 	if home.Service == s.ServiceName && d.newAtNodes() {
 		if err := d.removeCopy(ctx, s, home, fresh, req); err != nil {
 			return "", err
@@ -212,7 +228,9 @@ func (d *Driver) applyNodes(ctx context.Context, s ServiceSpec, home homes.Home,
 	pace := d.Nodes.Pace
 	pace.Busy = pace.Patience
 	err = d.putNodes(ctx, s, home, fresh, req, pace)
-	if !errors.Is(err, ErrNotKnown) {
+	if err == nil {
+		d.replacementRequested(s)
+	} else if !errors.Is(err, ErrNotKnown) {
 		d.Nodes.replacing.Delete(s.ServiceName)
 	}
 	if err != nil {
@@ -255,7 +273,10 @@ func (d *Driver) ReadyAtNodes(ctx context.Context, service string) bool {
 		}
 		return false
 	}
-	return !found || svc.State != nodescontrol.StateSwarmAway && svc.State != nodescontrol.StateEnding && (svc.Result == nil || svc.Result.Outcome != nodescontrol.OutcomePending)
+	if found && (svc.State == nodescontrol.StateSwarmAway || svc.State == nodescontrol.StateEnding || svc.Result != nil && svc.Result.Outcome == nodescontrol.OutcomePending) {
+		return false
+	}
+	return d.askBeside(ctx, service)
 }
 
 // RequestedAtNodes reports whether nodes-control has a request for that deployment of a service that is at
@@ -319,6 +340,9 @@ func (d *Driver) awaitNodes(ctx context.Context, s ServiceSpec, home homes.Home,
 					if err := d.Nodes.Homes.Set(ctx, home); err != nil {
 						d.log().Warn("the problem of a home that is solved could not be cleared", "service", home.Service, "error", err)
 					}
+				}
+				if r, prepared := d.Nodes.replacing.Load(s.ServiceName); prepared && r.(replacement).spec.DeploymentID == s.DeploymentID {
+					d.Nodes.replacing.Delete(s.ServiceName)
 				}
 				return d.verdict(ctx, s, r)
 			}
