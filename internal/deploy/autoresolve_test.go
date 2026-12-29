@@ -608,12 +608,8 @@ func TestTheKeeperSleepsUntilItIsWokenOrSomethingIsDue(t *testing.T) {
 	sleepsFor(10 * time.Second)
 	w.breaks("b-rr-1", nil)
 	w.is("b-rr-1", "FINALIZED")
-	ran, heard := make(chan struct{}), sync.Once{}
-	h.events.mu.Lock()
-	h.events.heard = func(sentEvent) { heard.Do(func() { close(ran) }) }
-	h.events.mu.Unlock()
 	h.event("b-rr-1") // wakes it
-	<-ran
+	waitFor(t, func() bool { return len(h.deployments("app-a")) == 1 })
 	cancel()
 	<-h.e.AutoResolve.stopped()
 	h.wantStarts("app-a", 1)
