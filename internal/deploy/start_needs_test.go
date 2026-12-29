@@ -144,7 +144,7 @@ func TestARefusalAtTheStartStillFailsTheRelease(t *testing.T) {
 		file   string
 		refuse func(*harness)
 	}{
-		"of the database server": {withDatabase, func(h *harness) { h.database(errors.New("psql container exited 3: ERROR")) }},
+		"of the database server": {withDatabase, func(h *harness) { h.database(errors.New("creating the database: ERROR")) }},
 		"of qits-certificates":   {withCertificate, func(h *harness) { h.certSrv.handle(jsonReply(http.StatusForbidden, map[string]string{})) }},
 		"of the registry, by name": {plain, func(h *harness) {
 			h.docker.SetScript(func(args []string) (swarmRes, bool) {
@@ -507,7 +507,7 @@ func TestADatabaseOutageMidDeploymentStillSettles(t *testing.T) {
 		h.completeAll()
 		h.spec("2.0.0", withDatabase)
 		var repair func()
-		h.database(domain.NotReached(errors.New("psql container exited 2: connection refused")))
+		h.database(domain.NotReached(errors.New("connecting to dev-qits-oci-postgresql-private: connection refused")))
 		h.e.Resources.Pg = actingPg{h.pg, func() {
 			if repair == nil {
 				repair = h.hides("pd_deployment")
@@ -537,7 +537,7 @@ func TestADatabaseOutageMidDeploymentStillSettles(t *testing.T) {
 		h.completeAll()
 		h.spec("2.0.0", withDatabase)
 		var repair func()
-		h.database(errors.New("psql container exited 3: ERROR: permission denied"))
+		h.database(errors.New("creating the database: ERROR: permission denied"))
 		h.e.Resources.Pg = actingPg{h.pg, func() {
 			if repair == nil {
 				repair = h.hides("pd_deployment")
@@ -678,7 +678,7 @@ func TestDeferredSettlementsDoNotClobberNewerOrSettledState(t *testing.T) {
 		h.completeAll()
 		h.spec("2.0.0", withDatabase)
 		var repair func()
-		h.database(errors.New("psql container exited 3: ERROR: permission denied"))
+		h.database(errors.New("creating the database: ERROR: permission denied"))
 		h.e.Resources.Pg = actingPg{h.pg, func() {
 			if repair == nil {
 				repair = h.hides("pd_deployment")

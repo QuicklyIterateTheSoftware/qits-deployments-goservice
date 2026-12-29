@@ -256,6 +256,29 @@ settled gets the date from the next sweep. Volumes stay.
 - `QITS_DEPLOYMENTS_DATABASE_DROP_HOLD` names databases that are never dropped, whoever retires what. It needs
   a deployment of this service.
 
+## Databases of applications
+
+This service creates and drops the databases of applications with SQL over connections of its own (qits-5766),
+as the superuser of `<environment>-qits-oci-postgresql-private`. It needs neither Docker nor nodes-control for it.
+
+- Each job has its own connection and ends after 2 minutes at the latest. Each statement is sent alone, as
+  `CREATE DATABASE` and `DROP DATABASE` refuse a transaction.
+- A password is in no statement, log or error: a role gets the SCRAM verifier of its password.
+- No connection, SQLSTATE `08…`, `57P01` to `57P03`, `53300` and a timeout mean that the server is not reached:
+  the deployment waits. Every other answer of Postgres fails it, with the words of Postgres in its detail.
+- A drop never forces: Postgres refuses it while somebody is connected, and the next hourly sweep tries again.
+  When nobody can say how a drop ended, the row stays `dropping`, as above. After the first time that a server
+  is not reached, a sweep asks it nothing more.
+- A database with another owner is given to its role. The log names the owner before.
+
+**The start checks the sign-in.** A version that cannot sign in as the admin ends with
+`cannot sign in to the database server as its admin`, before it changes or deploys anything, and Swarm rolls it
+back: it could deploy no application with a database, so not its own repair either. This holds at every start, so
+when the password of `postgres` is changed, set the new one here at the same time. If this service does not start
+because of that, set it on the machine:
+`docker service update --env-add QITS_PLATFORM_DEPLOYMENTS_POSTGRES_ADMIN_PASSWORD=<password> dev-qits-deployments-goservice`,
+and store it as its setting too. Without an admin password nothing is checked, and no database is created or dropped.
+
 ## The project in a service's credential
 
 The deployer states at qits-idp which project each service belongs to (qits-5401), so the service's

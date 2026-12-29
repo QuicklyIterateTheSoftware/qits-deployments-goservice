@@ -130,12 +130,6 @@ func TestHelpers(t *testing.T) {
 	if got := redact("pw=s3cret admin=adm1n s3cret", "s3cret", "", "adm1n"); got != "pw=*** admin=*** ***" {
 		t.Fatalf("redact %q", got)
 	}
-	if got := conditionalAlterRole("qits_x", true); got != "ALTER ROLE qits_x WITH LOGIN PASSWORD :'role_password';" {
-		t.Fatalf("rotate %q", got)
-	}
-	if got := conditionalAlterRole("qits_x", false); !strings.HasPrefix(got, "--") {
-		t.Fatalf("no rotate must be a comment, got %q", got)
-	}
 	jdbc := []struct{ raw, host, db string }{
 		{"jdbc:postgresql://dev-qits-oci-postgresql:5432/qits_deployments", "dev-qits-oci-postgresql", "qits_deployments"},
 		{" jdbc:postgresql://h:5432/qits_a?sslmode=disable ", "h", "qits_a"},

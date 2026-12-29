@@ -24,7 +24,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"qits.wohlben.eu/qits-deployments-goservice/internal/config"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/pgservertest"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
 	"qits.wohlben.eu/qits-integrations-golib/auth"
 	"qits.wohlben.eu/qits-integrations-golib/health"
@@ -48,6 +51,8 @@ func quiet(t *testing.T) {
 		"QITS_RESOURCE_EVENTSTREAM_URL", "QITS_RESOURCE_EVENTSTREAM_USERNAME", "QITS_RESOURCE_EVENTSTREAM_PASSWORD",
 		"QITS_TLS_CERT_FILE", "QITS_TLS_KEY_FILE", "QITS_SERVED_HOSTS", "QITS_EVENTS_URL",
 		"QITS_DEPLOYMENTS_CONTAINER_RUNTIME", "QITS_DEPLOYMENTS_CERTIFICATES_APPLICATION",
+		"QITS_DEPLOYMENTS_POSTGRES_ADMIN_PASSWORD", "QITS_PLATFORM_DEPLOYMENTS_POSTGRES_ADMIN_PASSWORD",
+		"QITS_DEPLOYMENTS_POSTGRES_ADMIN_USERNAME", "QITS_PLATFORM_DEPLOYMENTS_POSTGRES_ADMIN_USERNAME",
 		"QITS_CERTIFICATES_CLIENT_URL", "QITS_CERTIFICATES_CLIENT_ALLOWED_HOSTS",
 		"OTEL_EXPORTER_OTLP_ENDPOINT", "QITS_OTLP_ENDPOINT",
 	} {
@@ -375,6 +380,60 @@ func TestRunServesOnThePlainPort(t *testing.T) {
 		t.Errorf("api without a bearer: %d", code)
 	}
 	s.stop(t)
+}
+
+// qits-5766: a version that cannot sign in as the admin ends before it is ready, and before it changes
+// anything, so Swarm rolls it back.
+func TestAVersionThatCannotSignInAsTheAdminDoesNotStart(t *testing.T) {
+	const password = "the-admin-password"
+	for name, c := range map[string]struct {
+		password string
+		down     bool
+		words    string // of the refusal; "" starts
+	}{
+		"signed in":        {password: password},
+		"no password":      {password: ""},
+		"a wrong password": {password: "wrong-password", words: "password authentication failed"},
+		"no server":        {password: password, down: true, words: "connection refused"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			environment(t)
+			server := pgservertest.New(t, password)
+			databaseServer = server.Address
+			t.Cleanup(func() { databaseServer = nil })
+			t.Setenv("QITS_PLATFORM_DEPLOYMENTS_POSTGRES_ADMIN_PASSWORD", c.password)
+			t.Setenv("QITS_DEPLOYMENTS_DB_RETRY_DEADLINE", "2s")
+			if c.down {
+				server.Stop()
+			}
+			if c.words == "" {
+				s := launch(t)
+				if code, body := status(t, &http.Client{Timeout: 10 * time.Second}, "http://"+s.plain.String()+"/deployments/q/health/ready"); code != 200 {
+					t.Errorf("ready: %d %s", code, body)
+				}
+				s.stop(t)
+				return
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			err := run(ctx, func(net.Addr, net.Addr) { t.Error("it listens"); cancel() })
+			if err == nil || !strings.Contains(err.Error(), "cannot sign in to the database server as its admin") || !strings.Contains(err.Error(), c.words) {
+				t.Fatalf("%v", err)
+			}
+			if strings.Contains(err.Error(), password) || strings.Contains(err.Error(), "wrong-password") {
+				t.Fatalf("a password: %v", err)
+			}
+			own, err := pgx.Connect(ctx, os.Getenv("QITS_RESOURCE_DB_URL"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer own.Close(ctx)
+			var tables int
+			if err := own.QueryRow(ctx, "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'").Scan(&tables); err != nil || tables != 0 {
+				t.Fatalf("%d tables, %v", tables, err)
+			}
+		})
+	}
 }
 
 func TestRunWithTheGateOnTheTLSPort(t *testing.T) {

@@ -14,9 +14,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"qits.wohlben.eu/qits-deployments-goservice/internal/pgservertest"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/resources"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
 	"qits.wohlben.eu/qits-deployments-goservice/migrations"
 	"qits.wohlben.eu/qits-integrations-golib/db"
 	"qits.wohlben.eu/qits-integrations-golib/ids"
@@ -28,85 +28,15 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(pgtest.Run(m)) }
 
-// --- a fake docker -------------------------------------------------------------------------------
-
-type call struct {
-	Env  []string
-	Args []string
-}
-
-// fakeDocker answers RunningImage for the hosts in running and runs one-shot scripts.
-type fakeDocker struct {
-	mu        sync.Mutex
-	calls     []call
-	running   map[string]string // service -> image
-	waitOut   string
-	logsOut   string // output of a plain `logs <name>`
-	logsFails bool
-	logsErr   error
-	runExit   int
-	inspect   swarm.CmdResult
-}
-
-func (d *fakeDocker) Run(_ context.Context, env []string, _ string, _ string, args ...string) (swarm.CmdResult, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.calls = append(d.calls, call{Env: append([]string(nil), env...), Args: append([]string(nil), args...)})
-	switch args[0] {
-	case "service":
-		if img, ok := d.running[args[len(args)-1]]; ok {
-			return swarm.CmdResult{Stdout: img + "|||"}, nil
-		}
-		return swarm.CmdResult{ExitCode: 1, Stderr: "no such service"}, nil
-	case "run":
-		return swarm.CmdResult{ExitCode: d.runExit}, nil
-	case "container":
-		return d.inspect, nil
-	case "wait":
-		out := d.waitOut
-		if out == "" {
-			out = "0"
-		}
-		return swarm.CmdResult{Stdout: out}, nil
-	case "logs":
-		if len(args) == 2 {
-			if d.logsErr != nil {
-				return swarm.CmdResult{}, d.logsErr
-			}
-			if d.logsFails {
-				return swarm.CmdResult{ExitCode: 1, Stderr: "no such container admin-pw"}, nil
-			}
-			return swarm.CmdResult{Stdout: d.logsOut}, nil
-		}
-		return swarm.CmdResult{Stdout: "ERROR: database is being accessed by other users admin-pw"}, nil
-	case "rm":
-		return swarm.CmdResult{}, nil
-	}
-	return swarm.CmdResult{ExitCode: 1}, errors.New("unexpected docker call")
-}
-
-func (d *fakeDocker) verbs(verb string) [][]string {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	var out [][]string
-	for _, c := range d.calls {
-		if c.Args[0] == verb {
-			out = append(out, c.Args)
-		}
-	}
-	return out
-}
-
 // --- the deployer's database ---------------------------------------------------------------------
 
 type fixture struct {
-	t      *testing.T
-	pool   *db.Pool
-	q      *store.Queries
-	envID  string
-	env    string
-	docker *fakeDocker
-	svc    *Service
+	t     *testing.T
+	pool  *db.Pool
+	q     *store.Queries
+	envID string
+	env   string
+	svc   *Service
 }
 
 func openPool(t *testing.T) *db.Pool {
@@ -135,14 +65,13 @@ func newFixture(t *testing.T) *fixture {
 	if _, err := pool.Exec(context.Background(), `TRUNCATE pd_environment, pd_resource, pd_deployment, pd_deployment_request CASCADE`); err != nil {
 		t.Fatal(err)
 	}
-	f := &fixture{t: t, pool: pool, q: store.New(pool), envID: ids.New().String(), env: "dev",
-		docker: &fakeDocker{running: map[string]string{}}}
+	f := &fixture{t: t, pool: pool, q: store.New(pool), envID: ids.New().String(), env: "dev"}
 	if _, err := f.q.InsertEnvironment(context.Background(), store.InsertEnvironmentParams{
 		ID: f.envID, Name: f.env, Network: "qits-net", Designated: true, CreatedAt: time.Now().UTC(),
 	}); err != nil {
 		t.Fatal(err)
 	}
-	f.svc = &Service{Pool: pool, Driver: swarm.NewDriver(swarm.Config{}, f.docker), AdminPassword: "admin-pw"}
+	f.svc = &Service{Pool: pool}
 	return f
 }
 
@@ -170,10 +99,6 @@ func (f *fixture) deployment(application, status string, ver *string) string {
 }
 
 func s(v string) *string { return &v }
-
-func (f *fixture) serverRunning() {
-	f.docker.running[resources.ServerHost(f.env)] = "registry.example/qits/pg:1"
-}
 
 // --- log capture ---------------------------------------------------------------------------------
 
@@ -248,12 +173,22 @@ next:
 
 // --- a real database server ------------------------------------------------------------------------
 
+// realSQL is the service's own ServerSQL on the test's server.
 type realSQL struct {
 	t        *testing.T
 	mu       sync.Mutex
 	execs    [][]string
 	fail     error
 	listFail error
+}
+
+func (r *realSQL) direct() directSQL {
+	cfg, err := pgx.ParseConfig(pgtest.DSN(r.t))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return directSQL{&resources.PgServer{User: cfg.User, Password: cfg.Password,
+		Address: func(string) (string, uint16) { return cfg.Host, cfg.Port }}}
 }
 
 func (r *realSQL) conn(ctx context.Context) *pgx.Conn {
@@ -272,27 +207,14 @@ func (r *realSQL) Exec(ctx context.Context, envName string, statements []string)
 	if fail != nil {
 		return fail
 	}
-	c := r.conn(ctx)
-	defer c.Close(ctx)
-	for _, st := range statements {
-		if _, err := c.Exec(ctx, st); err != nil {
-			return err
-		}
-	}
-	return nil
+	return r.direct().Exec(ctx, envName, statements)
 }
 
-func (r *realSQL) Databases(ctx context.Context, _ string) ([]string, error) {
+func (r *realSQL) Databases(ctx context.Context, envName string) ([]string, error) {
 	if r.listFail != nil {
 		return nil, r.listFail
 	}
-	c := r.conn(ctx)
-	defer c.Close(ctx)
-	rows, err := c.Query(ctx, `SELECT datname FROM pg_database`)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, pgx.RowTo[string])
+	return r.direct().Databases(ctx, envName)
 }
 
 func (r *realSQL) admin(sql string) {
@@ -471,6 +393,9 @@ func TestTheSweepDropsDatabaseAndRoleAfterTheDate(t *testing.T) {
 	}
 	if len(d.sql.execs) != 1 || d.sql.execs[0][0] != "dev" {
 		t.Fatalf("execs %v", d.sql.execs)
+	}
+	if got := d.logs.find("has no resource row", map[string]string{"database": name}); len(got) != 0 {
+		t.Fatalf("a dropped database is not one without a row: %+v", got) // qits-5766
 	}
 	fields := map[string]string{"application": "gone", "environment": "dev", "database": name, "role": name, "resourceId": id}
 	if len(d.logs.find("sweep: dropped", fields)) != 1 {
@@ -829,34 +754,195 @@ func TestADeploymentRecordedDuringTheSweepKeepsTheDatabase(t *testing.T) {
 	}
 }
 
-// A drop that never reached the server leaves the database free to be held.
+// ownServer has the sweep work on a server that the test can stop, behind a proxy that can lose statements.
+func (d *dropFixture) ownServer(names ...string) (*pgservertest.Server, *pgservertest.Proxy) {
+	d.t.Helper()
+	server := pgservertest.New(d.t, "admin-pw")
+	proxy := pgservertest.NewProxy(d.t, fmt.Sprintf("127.0.0.1:%d", server.Port))
+	d.svc.ServerSQL = nil
+	d.svc.Server = &resources.PgServer{Password: "admin-pw", Address: proxy.Address}
+	for _, n := range names {
+		server.Exec("postgres", "CREATE ROLE "+n+" LOGIN", "CREATE DATABASE "+n+" OWNER "+n)
+	}
+	return server, proxy
+}
+
+func has(server *pgservertest.Server, name string) (database, role bool) {
+	return len(server.Rows("postgres", "SELECT datname::text FROM pg_database WHERE datname = '"+name+"'")) == 1,
+		len(server.Rows("postgres", "SELECT rolname::text FROM pg_roles WHERE rolname = '"+name+"'")) == 1
+}
+
+// A drop that began nothing leaves the database free to be held. One of which nobody knows how it ended
+// does not, and the next sweep ends it.
 func TestADropThatRanNothingCanStillBeHeld(t *testing.T) {
 	yes := true
+	dropping := func(what pgservertest.What) func(*pgservertest.Server, *pgservertest.Proxy, *dropFixture) {
+		return func(_ *pgservertest.Server, proxy *pgservertest.Proxy, _ *dropFixture) {
+			proxy.On(func(st string) pgservertest.What {
+				if strings.HasPrefix(st, "DROP DATABASE") {
+					return what
+				}
+				return pgservertest.Pass
+			})
+		}
+	}
 	for name, c := range map[string]struct {
-		set  func(f *fixture)
+		set  func(*pgservertest.Server, *pgservertest.Proxy, *dropFixture)
 		held bool
 	}{
-		"the server is not running":  {func(f *fixture) { f.docker.running = map[string]string{} }, true},
-		"the server does not answer": {func(f *fixture) { f.docker.waitOut = exitNoServer }, true},
-		"the container was never made": {func(f *fixture) {
-			f.docker.runExit, f.docker.inspect = 125, swarm.CmdResult{ExitCode: 1, Stderr: "Error: No such container: x"}
+		"the server is not running": {func(s *pgservertest.Server, _ *pgservertest.Proxy, _ *dropFixture) { s.Stop() }, true},
+		"it stops after the list": {func(s *pgservertest.Server, _ *pgservertest.Proxy, d *dropFixture) {
+			d.svc.ServerSQL = beforeExec{directSQL{d.svc.Server}, sync.OnceFunc(s.Stop)}
 		}, true},
-		"the container was made": {func(f *fixture) { f.docker.runExit = 125 }, false},
-		"a statement failed":     {func(f *fixture) { f.docker.waitOut = "1" }, false},
+		"a wrong password": {func(_ *pgservertest.Server, _ *pgservertest.Proxy, d *dropFixture) {
+			wrong := *d.svc.Server
+			wrong.Password = "wrong"
+			d.svc.Server = &wrong
+		}, true},
+		"a connection is open": {func(s *pgservertest.Server, _ *pgservertest.Proxy, d *dropFixture) {
+			c, err := s.Open("postgres", "admin-pw", "qits_down")
+			if err != nil {
+				d.t.Fatal(err)
+			}
+			d.t.Cleanup(func() { c.Close(context.Background()) })
+		}, true},
+		"the connection is lost before": {dropping(pgservertest.Lose), false},
+		"the connection is lost after":  {dropping(pgservertest.PassLose), false},
+		"the server does not answer it": {func(s *pgservertest.Server, p *pgservertest.Proxy, d *dropFixture) {
+			dropping(pgservertest.Hold)(s, p, d)
+			d.svc.Server.Timeout = time.Second
+		}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			d := newDropFixture(t)
-			d.svc.ServerSQL = nil
-			d.serverRunning()
-			c.set(d.fixture)
+			server, proxy := d.ownServer("qits_down", "qits_next")
+			right := d.svc.Server
 			d.retire("down")
-			d.due(d.claim("down", d.env, "db", "qits_down"))
+			d.retire("next")
+			id, next := d.claim("down", d.env, "db", "qits_down"), d.claim("next", d.env, "db", "qits_next")
+			d.due(id)
+			c.set(server, proxy, d)
+
 			d.svc.SweepRetiredDatabases(context.Background())
+			if !d.rowExists(id) || !d.rowExists(next) {
+				t.Fatal("the row stays")
+			}
 			err := d.svc.MarkRetired(context.Background(), "down", d.env, &yes)
 			if c.held && err != nil || !c.held && !errors.Is(err, ErrDropping) {
 				t.Fatalf("hold: %v", err)
 			}
+			for _, l := range d.logs.lines {
+				if strings.Contains(l.attrs["error"], "admin-pw") {
+					t.Fatalf("logged %+v", l)
+				}
+			}
+			if c.held {
+				return
+			}
+			proxy.On(nil)
+			right.Timeout = 0
+			d.svc.SweepRetiredDatabases(context.Background())
+			if db, role := has(server, "qits_down"); db || role || d.rowExists(id) {
+				t.Fatalf("the next sweep ends it: database %v, role %v", db, role)
+			}
 		})
+	}
+}
+
+// beforeExec runs before once the list is read.
+type beforeExec struct {
+	directSQL
+	before func()
+}
+
+func (b beforeExec) Exec(ctx context.Context, envName string, statements []string) error {
+	b.before()
+	return b.directSQL.Exec(ctx, envName, statements)
+}
+
+// A server that is away holds up the deployments behind the sweep once, not for each database.
+func TestASweepAsksAServerThatIsAwayOnlyOnce(t *testing.T) {
+	for _, at := range []string{"SELECT datname", "DROP DATABASE"} {
+		t.Run(at, func(t *testing.T) {
+			d := newDropFixture(t)
+			names := []string{"qits_one", "qits_two", "qits_three"}
+			_, proxy := d.ownServer(names...)
+			d.svc.Server.Timeout = 300 * time.Millisecond
+			for _, n := range names {
+				d.retire(n)
+				d.due(d.claim(n, d.env, "db", n))
+			}
+			proxy.On(func(st string) pgservertest.What {
+				if strings.HasPrefix(st, at) {
+					return pgservertest.Hold
+				}
+				return pgservertest.Pass
+			})
+			d.svc.SweepRetiredDatabases(context.Background())
+			held := 0
+			for _, st := range proxy.Statements() {
+				if strings.HasPrefix(st, at) {
+					held++
+				}
+			}
+			if held != 1 {
+				t.Fatalf("asked %d times: %q", held, proxy.Statements())
+			}
+		})
+	}
+}
+
+// Whoever is connected to a retired database still uses it, so it is not dropped under them.
+func TestADatabaseWithAnOpenConnectionIsDroppedByALaterSweep(t *testing.T) {
+	d := newDropFixture(t)
+	server, _ := d.ownServer("qits_used")
+	d.retire("gone")
+	id := d.claim("gone", d.env, "db", "qits_used")
+	d.due(id)
+	c, err := server.Open("postgres", "admin-pw", "qits_used")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.svc.SweepRetiredDatabases(context.Background())
+	if db, role := has(server, "qits_used"); !db || !role || !d.rowExists(id) {
+		t.Fatalf("kept: database %v, role %v", db, role)
+	}
+	if err := c.Ping(context.Background()); err != nil {
+		t.Fatalf("the connection was ended: %v", err)
+	}
+	if got := d.logs.find("drop failed, tried again next sweep", map[string]string{"database": "qits_used"}); len(got) != 1 ||
+		!strings.Contains(got[0].attrs["error"], "SQLSTATE 55006") || !strings.Contains(got[0].attrs["error"], "1 other session") {
+		t.Fatalf("logged %+v", d.logs.lines)
+	}
+	c.Close(context.Background())
+	d.svc.SweepRetiredDatabases(context.Background())
+	if db, role := has(server, "qits_used"); db || role || d.rowExists(id) {
+		t.Fatalf("dropped by the next sweep: database %v, role %v", db, role)
+	}
+}
+
+// Postgres leaves a database that it cannot connect to any more when a drop is interrupted.
+func TestADatabaseThatPostgresCallsInvalidIsDropped(t *testing.T) {
+	d := newDropFixture(t)
+	server, _ := d.ownServer("qits_half")
+	server.Exec("postgres", "UPDATE pg_database SET datconnlimit = -2 WHERE datname = 'qits_half'")
+	d.retire("gone")
+	id := d.claim("gone", d.env, "db", "qits_half")
+	d.due(id)
+	d.svc.SweepRetiredDatabases(context.Background())
+	if db, role := has(server, "qits_half"); db || role || d.rowExists(id) {
+		t.Fatalf("database %v, role %v", db, role)
+	}
+}
+
+func TestAFaultOfTheServerLeavesTheDropOpen(t *testing.T) {
+	for code, open := range map[string]bool{"XX000": true, "58030": true, "53100": true, "55006": false, "42501": false, "2BP01": false, "": false} {
+		if got := mayHaveDropped(fmt.Errorf("x: %w", &resources.PgRefusal{Code: code})); got != open {
+			t.Errorf("%q: %v", code, got)
+		}
+	}
+	if mayHaveDropped(errors.New("x")) {
+		t.Error("any other error")
 	}
 }
 
@@ -1122,25 +1208,22 @@ func TestTheAdminRoleAndSystemNamesAreNeverDropped(t *testing.T) {
 }
 
 func TestTheSweepNeedsAServer(t *testing.T) {
-	f := newFixture(t)
-	f.svc.Driver = nil
-	f.svc.SweepRetiredDatabases(context.Background())
-	f.svc.Driver, f.svc.AdminPassword = swarm.NewDriver(swarm.Config{}, f.docker), " "
-	f.svc.SweepRetiredDatabases(context.Background())
-	if len(f.docker.calls) != 0 {
-		t.Fatalf("calls %+v", f.docker.calls)
+	d := newDropFixture(t)
+	d.retire("gone")
+	id := d.claim("gone", d.env, "db", "qits_gone")
+	d.svc.ServerSQL = nil
+	for _, server := range []*resources.PgServer{nil, {Password: " "}} {
+		d.svc.Server = server
+		d.svc.SweepRetiredDatabases(context.Background())
 	}
-	if f.svc.dropDelay() != DefaultDropDelay || (&Service{DropDelay: time.Hour}).dropDelay() != time.Hour {
+	if _, ok := d.dropDate(id); ok {
+		t.Fatal("nothing is swept without a server")
+	}
+	if d.svc.dropDelay() != DefaultDropDelay || (&Service{DropDelay: time.Hour}).dropDelay() != time.Hour {
 		t.Fatal("delay")
 	}
 	if deref(nil) != "" {
 		t.Fatal("deref")
-	}
-	if (&Service{}).adminUser() != "postgres" || (&Service{AdminUser: "admin"}).adminUser() != "admin" {
-		t.Fatal("admin user")
-	}
-	if (&Service{}).network() != "qits-private" || (&Service{PrivateNetwork: "priv"}).network() != "priv" {
-		t.Fatal("network")
 	}
 }
 
@@ -1161,107 +1244,5 @@ func TestStoreFailuresStopTheSweepQuietly(t *testing.T) {
 	}
 	if len(d.logs.find("could not clear drop dates of gone resources", nil)) != 1 {
 		t.Fatalf("logged %+v", d.logs.lines)
-	}
-}
-
-// --- the psql container ----------------------------------------------------------------------------
-
-func TestContainerSQLRunsPsqlInTheServersImage(t *testing.T) {
-	f := newFixture(t)
-	f.serverRunning()
-	c := containerSQL{s: f.svc}
-	ctx := context.Background()
-
-	if err := c.Exec(ctx, f.env, []string{`DROP DATABASE IF EXISTS "qits_x";`, `DROP ROLE IF EXISTS "qits_x";`}); err != nil {
-		t.Fatal(err)
-	}
-	runs := f.docker.verbs("run")
-	if len(runs) != 1 {
-		t.Fatalf("runs %v", runs)
-	}
-	args := strings.Join(runs[0], " ")
-	for _, want := range []string{
-		"--name qits-dbdrop-drop-retired-", "--network qits-private", "-e PGHOST=dev-qits-oci-postgresql-private",
-		"registry.example/qits/pg:1 -c set -eu",
-		`-d postgres -c 'DROP DATABASE IF EXISTS "qits_x";'`, `-d postgres -c 'DROP ROLE IF EXISTS "qits_x";'`,
-	} {
-		if !strings.Contains(args, want) {
-			t.Errorf("argv lacks %q: %s", want, args)
-		}
-	}
-	if strings.Contains(args, "admin-pw") {
-		t.Fatal("the password stays out of argv")
-	}
-
-	if err := c.Exec(ctx, "prod", []string{"SELECT 1;"}); !errors.Is(err, errServerNotRunning) {
-		t.Fatalf("not running: %v", err)
-	}
-	if _, err := c.Databases(ctx, "prod"); !errors.Is(err, errServerNotRunning) {
-		t.Fatalf("not running: %v", err)
-	}
-}
-
-func TestContainerSQLListsDatabasesFromTheContainerOutput(t *testing.T) {
-	f := newFixture(t)
-	f.serverRunning()
-	f.docker.logsOut = "postgres\ntemplate0\n\n qits_a \nqits_b\n"
-	c := containerSQL{s: f.svc}
-	names, err := c.Databases(context.Background(), f.env)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Join(names, ",") != "postgres,template0,qits_a,qits_b" {
-		t.Fatalf("names %q", names)
-	}
-	args := strings.Join(f.docker.verbs("run")[0], " ")
-	if !strings.Contains(args, "--name qits-dbdrop-list-databases-") || !strings.Contains(args, "-At -c 'SELECT datname FROM pg_database ORDER BY 1'") {
-		t.Fatalf("argv %s", args)
-	}
-	if logs := f.docker.verbs("logs"); len(logs) != 1 || len(logs[0]) != 2 {
-		t.Fatalf("logs %v", logs)
-	}
-
-	f.docker.logsFails = true
-	if _, err := c.Databases(context.Background(), f.env); err == nil || strings.Contains(err.Error(), "admin-pw") {
-		t.Fatalf("a failed read: %v", err)
-	}
-	f.docker.logsFails, f.docker.logsErr = false, errors.New("docker gone")
-	if _, err := c.Databases(context.Background(), f.env); err == nil {
-		t.Fatal("a docker error")
-	}
-	f.docker.logsErr, f.docker.waitOut = nil, "1"
-	if _, err := c.Databases(context.Background(), f.env); err == nil {
-		t.Fatal("psql failed")
-	}
-}
-
-// The sweep through the container path: the database listing and the drop both run as one-shot
-// containers.
-func TestTheSweepRunsThroughContainersByDefault(t *testing.T) {
-	f := newFixture(t)
-	if _, err := f.pool.Exec(context.Background(), `TRUNCATE pd_resource_drop`); err != nil {
-		t.Fatal(err)
-	}
-	f.serverRunning()
-	f.docker.logsOut = "postgres\nqits_gone\n"
-	f.deployment("gone", "DECOMMISSIONED", s("1"))
-	id := f.claim("gone", f.env, "db", "qits_gone")
-	if _, err := f.pool.Exec(context.Background(), `INSERT INTO pd_resource_drop VALUES ($1, $2, $2, 'retired')`, id, time.Now().UTC().Add(-time.Minute)); err != nil {
-		t.Fatal(err)
-	}
-
-	f.svc.SweepRetiredDatabases(context.Background())
-
-	var names []string
-	for _, r := range f.docker.verbs("run") {
-		names = append(names, r[3])
-	}
-	if len(names) != 2 || !strings.HasPrefix(names[0], "qits-dbdrop-list-databases-") || !strings.HasPrefix(names[1], "qits-dbdrop-drop-retired-") {
-		t.Fatalf("containers %v", names)
-	}
-	var n int
-	_ = f.pool.QueryRow(context.Background(), `SELECT count(*) FROM pd_resource WHERE id = $1`, id).Scan(&n)
-	if n != 0 {
-		t.Fatal("row deleted")
 	}
 }

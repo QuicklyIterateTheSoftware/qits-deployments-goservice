@@ -506,7 +506,7 @@ func newHarness(t *testing.T) *harness {
 		HostClaims:     &hostclaims.Checker{Pool: h.pool, Reader: h.driver, Log: discardLog},
 		SplitCheck:     &splitcheck.Checker{Driver: h.driver, FlatNetwork: "qits-net", PrivateNetwork: "qits-private", Log: discardLog},
 		Resources:      &resources.Provisioner{Pool: h.pool, Pg: h.pg, PlatformDomain: "wohlben.eu", AdminPassword: "admin", Log: discardLog},
-		DBDrops:        &dbdrops.Service{Pool: h.pool, Driver: h.driver, Log: discardLog},
+		DBDrops:        &dbdrops.Service{Pool: h.pool, Log: discardLog},
 		Egress:         &egress.Service{Pool: h.pool, GitHost: gitClient, Log: discardLog},
 		PublicClaims:   &publicclaims.Service{Pool: h.pool, GitHost: gitClient, Driver: h.driver, Log: discardLog},
 		Endpoints:      &endpoints.Service{Pool: h.pool, GitHost: gitClient, Published: func(ctx context.Context) ([]swarm.PublishedPort, bool) { return h.driver.PublishedPorts(ctx) }, Log: discardLog},

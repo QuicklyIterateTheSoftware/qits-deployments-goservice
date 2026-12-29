@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -63,6 +64,8 @@ const Publisher = "qits-deployments-goservice"
 var (
 	// credentialDir is where the private registry's docker config is written.
 	credentialDir = swarm.DefaultCredentialDir
+	// databaseServer is where an environment's Postgres listens; nil is its wire alias.
+	databaseServer func(envName string) (host string, port uint16)
 	// secureShutdownDelay is how long the TLS listener keeps serving after a stop; zero is tlsserve's default.
 	secureShutdownDelay time.Duration
 )
@@ -137,6 +140,12 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 	}
 	defer pool.Close()
 	pool.Patience = cfg.DBRetryDeadline
+	pgServer := &resources.PgServer{
+		User: cfg.PostgresAdminUser, Password: cfg.PostgresAdminPass, Address: databaseServer, Log: log,
+	}
+	if err := signInAsAdmin(ctx, pgServer, cfg.Environment, cfg.DBRetryDeadline); err != nil {
+		return err
+	}
 	if _, err := db.Migrate(ctx, pool, migrations.FS, db.MigrateOptions{}); err != nil {
 		return err
 	}
@@ -209,19 +218,13 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 		Driver: driver, FlatNetwork: swarmCfg.FlatNetwork, PrivateNetwork: swarmCfg.PrivateNetwork,
 		Every: 10 * time.Minute, Log: log,
 	}
-	pgAdmin := &resources.ContainerPgAdmin{
-		Driver: driver, AdminUser: cfg.PostgresAdminUser, AdminPassword: cfg.PostgresAdminPass,
-		PrivateNetwork: swarmCfg.PrivateNetwork,
-	}
 	resProv := &resources.Provisioner{
-		Pool: pool, Pg: pgAdmin, Idp: idpClient, PlatformDomain: cfg.Domain,
+		Pool: pool, Pg: pgServer, Idp: idpClient, PlatformDomain: cfg.Domain,
 		OwnClientID:   idpClientID,
 		AdminPassword: cfg.PostgresAdminPass, Log: log,
 	}
 	dbDropsSvc := &dbdrops.Service{
-		Pool: pool, Driver: driver,
-		AdminUser: cfg.PostgresAdminUser, AdminPassword: cfg.PostgresAdminPass,
-		PrivateNetwork: swarmCfg.PrivateNetwork, Log: log,
+		Pool: pool, Server: pgServer, Log: log,
 		DropHold: cfg.DatabaseDropHold,
 	}
 	egressSvc := &egress.Service{
@@ -368,6 +371,37 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 		engine.WaitStopped(10 * time.Second)
 	}
 	return err
+}
+
+// signInAsAdmin keeps a version from starting that cannot sign in to the database server as the admin
+// (qits-5766). It could deploy no application with a database, so not its own repair either. It ends before it
+// changes or deploys anything, and Swarm rolls it back. A server that is away is waited for as long as the
+// service's own database is. Without an admin password there is nothing to check.
+func signInAsAdmin(ctx context.Context, server *resources.PgServer, environment string, patience time.Duration) error {
+	if !server.Configured() {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, max(patience, time.Second))
+	defer cancel()
+	var before error
+	for {
+		err := server.SignIn(ctx, environment)
+		if err == nil {
+			return nil
+		}
+		if before != nil && ctx.Err() != nil {
+			err = before // the last try knows only that its time was up
+		}
+		before = err
+		if domain.IsNotReached(err) {
+			select {
+			case <-ctx.Done():
+			case <-time.After(250 * time.Millisecond):
+				continue
+			}
+		}
+		return fmt.Errorf("this version cannot sign in to the database server as its admin, so it could deploy no application with a database: %w", err)
+	}
 }
 
 // toggleReader reads the toggles that held deployments wait for. It keeps no answer: each read has to

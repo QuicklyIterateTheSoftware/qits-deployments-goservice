@@ -2,219 +2,367 @@ package resources
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
+	"errors"
 	"fmt"
+	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
 )
 
-// ContainerPgAdmin converges roles and databases using a one-shot psql container on the target
-// Postgres server's network (matching ContainerResourceProvisioner in qits-deployments-service).
-// Secrets are passed via child process env (-e PGPASSWORD -e QITS_ROLE_PASSWORD), never in argv.
-type ContainerPgAdmin struct {
-	Driver         *swarm.Driver
-	AdminUser      string
-	AdminPassword  string
-	PrivateNetwork string
-	Timeout        time.Duration
+const (
+	// pgJobTimeout is how long one job on a database server may take.
+	pgJobTimeout = 2 * time.Minute
+	// pgConnectTimeout is how long one connection may take to be made.
+	pgConnectTimeout = 10 * time.Second
+)
+
+// PgServer sends SQL to the database server of an environment, signed in as its superuser (qits-5766).
+// Each job has a connection of its own. Each statement is a call of its own outside a transaction, since
+// CREATE DATABASE and DROP DATABASE refuse one.
+//
+// No password is ever in a statement, a URL, a log line or an error. An error is domain.NotReached unless
+// the server itself refused.
+type PgServer struct {
+	User     string // postgres when blank
+	Password string
+	Log      *slog.Logger
+	// Timeout bounds one job; zero means 2 minutes.
+	Timeout time.Duration
+	// Address is where the server of an environment listens; nil means ServerHost and PostgresPort.
+	Address func(envName string) (host string, port uint16)
 }
 
-func (a *ContainerPgAdmin) adminUser() string {
-	if strings.TrimSpace(a.AdminUser) != "" {
-		return a.AdminUser
+// PgRefusal is an answer of the server that is an error, in the server's words.
+type PgRefusal struct {
+	Code string // the SQLSTATE
+	text string
+}
+
+func (r *PgRefusal) Error() string { return r.text }
+
+// Configured reports whether there is a password to sign in with.
+func (p *PgServer) Configured() bool { return p != nil && strings.TrimSpace(p.Password) != "" }
+
+// AdminUser is the superuser that p signs in as.
+func (p *PgServer) AdminUser() string {
+	if p != nil && strings.TrimSpace(p.User) != "" {
+		return p.User
 	}
 	return "postgres"
 }
 
-func (a *ContainerPgAdmin) network() string {
-	if a.PrivateNetwork != "" {
-		return a.PrivateNetwork
+func (p *PgServer) log() *slog.Logger {
+	if p.Log != nil {
+		return p.Log
 	}
-	return "qits-private"
+	return slog.Default()
 }
 
-func (a *ContainerPgAdmin) postgresImage(ctx context.Context, envName string) (string, error) {
-	host := ServerHost(envName)
-	info, ok := a.Driver.RunningImage(ctx, host)
-	if !ok || strings.TrimSpace(info.Image) == "" {
-		return "", domain.NotReached(fmt.Errorf("postgres service %s is not running; cannot provision resources", host))
+func (p *PgServer) timeout() time.Duration {
+	if p.Timeout > 0 {
+		return p.Timeout
 	}
-	return info.Image, nil
+	return pgJobTimeout
 }
 
-// EnsureDatabase converges role + database + grants using the 4-arm idempotency matrix.
-func (a *ContainerPgAdmin) EnsureDatabase(ctx context.Context, envName, dbName, roleName, freshPassword string, storedPassword *string) (string, error) {
-	image, err := a.postgresImage(ctx, envName)
+// SignIn signs in to the server of envName and asks it something.
+func (p *PgServer) SignIn(ctx context.Context, envName string) error {
+	ctx, cancel := context.WithTimeout(ctx, p.timeout())
+	defer cancel()
+	s, err := p.connect(ctx, envName, MaintenanceDB)
 	if err != nil {
-		return "", err
+		return err
 	}
-	inEffect := freshPassword
-	rotateIfExists := true
+	defer s.close()
+	return s.exec(ctx, "asking the server", "SELECT 1")
+}
+
+// Databases lists every database on the server of envName.
+func (p *PgServer) Databases(ctx context.Context, envName string) ([]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, p.timeout())
+	defer cancel()
+	s, err := p.connect(ctx, envName, MaintenanceDB)
+	if err != nil {
+		return nil, err
+	}
+	defer s.close()
+	return s.names(ctx, "listing the databases", "SELECT datname FROM pg_database ORDER BY 1")
+}
+
+// Run runs statements in order and stops at the first error. ran is false when it is certain that none ran.
+func (p *PgServer) Run(ctx context.Context, envName string, statements []string) (ran bool, err error) {
+	ctx, cancel := context.WithTimeout(ctx, p.timeout())
+	defer cancel()
+	s, err := p.connect(ctx, envName, MaintenanceDB)
+	if err != nil {
+		return false, err
+	}
+	defer s.close()
+	for _, st := range statements {
+		if err := s.exec(ctx, st, st); err != nil {
+			return true, err
+		}
+	}
+	return true, nil
+}
+
+// EnsureDatabase makes the role and its database, or brings those that are there to the same state. A
+// stored password is never changed. The answer is the password in effect.
+func (p *PgServer) EnsureDatabase(ctx context.Context, envName, dbName, roleName, freshPassword string, storedPassword *string) (string, error) {
+	inEffect, err := freshPassword, checkNames(dbName, roleName)
 	if storedPassword != nil {
 		inEffect = *storedPassword
-		rotateIfExists = false
 	}
-
-	host := ServerHost(envName)
-	roleAction := fmt.Sprintf(`
-SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '%s') AS role_exists \gset
-\if :role_exists
-%s
-\else
-CREATE ROLE %s LOGIN PASSWORD :'role_password';
-\endif
-SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = '%s') AS db_exists \gset
-\if :db_exists
-ALTER DATABASE %s OWNER TO %s;
-\else
-CREATE DATABASE %s OWNER %s;
-REVOKE ALL ON DATABASE %s FROM public;
-\endif
-GRANT CONNECT ON DATABASE %s TO pg_monitor;
-\c %s
-GRANT USAGE ON SCHEMA pg_toast TO %s;
-`,
-		roleName,
-		conditionalAlterRole(roleName, rotateIfExists),
-		roleName,
-		dbName,
-		dbName, roleName,
-		dbName, roleName,
-		dbName,
-		dbName,
-		dbName,
-		roleName,
-	)
-
-	script := fmt.Sprintf(`set -eu
-psql -v ON_ERROR_STOP=1 -h "$PGHOST" -p %d -U "$PGUSER" -d postgres <<'EOSQL'
-\getenv role_password QITS_ROLE_PASSWORD
-%s
-EOSQL
-`, PostgresPort, roleAction)
-
-	if err := a.runOneShot(ctx, host, image, script, inEffect); err != nil {
+	if err == nil {
+		err = p.ensureDatabase(ctx, envName, dbName, roleName, inEffect, storedPassword != nil)
+	}
+	if err != nil {
 		return "", fmt.Errorf("provisioning database %s in %s failed: %w", dbName, envName, err)
 	}
 	return inEffect, nil
 }
 
-// EnsureMonitorRole converges a postgresql-monitor role, pg_monitor grant, connect sweep, and pg_stat_statements.
-func (a *ContainerPgAdmin) EnsureMonitorRole(ctx context.Context, envName, roleName, freshPassword string, storedPassword *string) (string, error) {
-	image, err := a.postgresImage(ctx, envName)
+func (p *PgServer) ensureDatabase(ctx context.Context, envName, dbName, roleName, password string, stored bool) error {
+	ctx, cancel := context.WithTimeout(ctx, p.timeout())
+	defer cancel()
+	s, err := p.connect(ctx, envName, MaintenanceDB, password)
 	if err != nil {
-		return "", err
+		return err
 	}
-	inEffect := freshPassword
-	rotateIfExists := true
+	defer s.close()
+	if err := s.ensureRole(ctx, roleName, password, stored); err != nil {
+		return err
+	}
+	database, role := pgx.Identifier{dbName}.Sanitize(), pgx.Identifier{roleName}.Sanitize()
+	revoke := func() error {
+		return s.exec(ctx, "closing the database to other roles", "REVOKE ALL ON DATABASE "+database+" FROM public")
+	}
+	if err := lookAgain(func() (looked bool, err error) {
+		owner, err := s.names(ctx, "looking for the database", "SELECT pg_get_userbyid(datdba)::text FROM pg_database WHERE datname = $1", dbName)
+		if err != nil {
+			return false, err
+		}
+		if len(owner) == 0 {
+			if err := s.exec(ctx, "creating the database", "CREATE DATABASE "+database+" OWNER "+role); err != nil {
+				return false, err
+			}
+			return true, revoke()
+		}
+		if err := s.exec(ctx, "giving the database to its role", "ALTER DATABASE "+database+" OWNER TO "+role); err != nil {
+			return true, err
+		}
+		if owner[0] != roleName {
+			p.log().Warn("a database had another owner and was taken over",
+				"environment", envName, "database", dbName, "role", roleName, "previousOwner", owner[0])
+		}
+		if stored {
+			return true, nil
+		}
+		// An earlier try may have ended right after CREATE DATABASE. Then every role may still connect.
+		return true, revoke()
+	}); err != nil {
+		return err
+	}
+	if err := s.exec(ctx, "letting pg_monitor connect", "GRANT CONNECT ON DATABASE "+database+" TO pg_monitor"); err != nil {
+		return err
+	}
+	s.close()
+
+	in, err := p.connect(ctx, envName, dbName, password)
+	if err != nil {
+		return err
+	}
+	defer in.close()
+	return in.exec(ctx, "granting the use of pg_toast", "GRANT USAGE ON SCHEMA pg_toast TO "+role)
+}
+
+// EnsureMonitorRole makes a role that may read the statistics of the whole server.
+func (p *PgServer) EnsureMonitorRole(ctx context.Context, envName, roleName, freshPassword string, storedPassword *string) (string, error) {
+	inEffect, err := freshPassword, checkNames(roleName)
 	if storedPassword != nil {
 		inEffect = *storedPassword
-		rotateIfExists = false
 	}
-
-	host := ServerHost(envName)
-	sql := fmt.Sprintf(`
-SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '%s') AS role_exists \gset
-\if :role_exists
-%s
-\else
-CREATE ROLE %s LOGIN PASSWORD :'role_password';
-\endif
-GRANT pg_monitor TO %s;
-DO $$
-DECLARE d name;
-BEGIN
-  FOR d IN SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate LOOP
-    EXECUTE format('GRANT CONNECT ON DATABASE %%I TO pg_monitor', d);
-  END LOOP;
-END
-$$;
-CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
-`, roleName, conditionalAlterRole(roleName, rotateIfExists), roleName, roleName)
-
-	script := fmt.Sprintf(`set -eu
-psql -v ON_ERROR_STOP=1 -h "$PGHOST" -p %d -U "$PGUSER" -d postgres <<'EOSQL'
-\getenv role_password QITS_ROLE_PASSWORD
-%s
-EOSQL
-`, PostgresPort, sql)
-
-	if err := a.runOneShot(ctx, host, image, script, inEffect); err != nil {
+	if err == nil {
+		err = p.ensureMonitorRole(ctx, envName, roleName, inEffect, storedPassword != nil)
+	}
+	if err != nil {
 		return "", fmt.Errorf("provisioning monitor role %s in %s failed: %w", roleName, envName, err)
 	}
 	return inEffect, nil
 }
 
-func conditionalAlterRole(roleName string, rotate bool) string {
-	if !rotate {
-		return "-- role exists and password is stored: no-op"
-	}
-	return fmt.Sprintf("ALTER ROLE %s WITH LOGIN PASSWORD :'role_password';", roleName)
-}
-
-// runOneShot runs a script of psql. Its error is domain.NotReached unless the server refused the script:
-// a container that docker does not run says nothing about what was to be provisioned.
-func (a *ContainerPgAdmin) runOneShot(ctx context.Context, pgHost, image, script, rolePassword string) error {
-	timeout := a.Timeout
-	if timeout <= 0 {
-		timeout = 2 * time.Minute
-	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+func (p *PgServer) ensureMonitorRole(ctx context.Context, envName, roleName, password string, stored bool) error {
+	ctx, cancel := context.WithTimeout(ctx, p.timeout())
 	defer cancel()
-
-	var randBytes [6]byte
-	_, _ = rand.Read(randBytes[:])
-	cname := "qits-pgprov-" + hex.EncodeToString(randBytes[:])
-
-	env := append(a.Driver.Cfg.Credentials.ChildEnv(),
-		"PGPASSWORD="+a.AdminPassword,
-		"QITS_ROLE_PASSWORD="+rolePassword,
-	)
-	args := []string{
-		"run", "-d",
-		"--name", cname,
-		"--pull", "never",
-		"--network", a.network(),
-		"-e", "PGHOST=" + pgHost,
-		"-e", "PGUSER=" + a.adminUser(),
-		"-e", "PGPASSWORD",
-		"-e", "QITS_ROLE_PASSWORD",
-		"--entrypoint", "sh",
-		image, "-c", script,
-	}
-	runRes, err := a.Driver.Runner.Run(ctx, env, "", a.Driver.Cfg.Binary, args...)
+	s, err := p.connect(ctx, envName, MaintenanceDB, password)
 	if err != nil {
-		return domain.NotReached(err)
-	}
-	if runRes.ExitCode != 0 {
-		return domain.NotReached(fmt.Errorf("docker run failed: %s", redact(runRes.Combined(), a.AdminPassword, rolePassword)))
-	}
-	defer func() {
-		rmCtx, rmCancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer rmCancel()
-		_, _ = a.Driver.Runner.Run(rmCtx, a.Driver.Cfg.Credentials.ChildEnv(), "", a.Driver.Cfg.Binary, "rm", "-f", cname)
-	}()
-
-	waitRes, err := a.Driver.Runner.Run(ctx, a.Driver.Cfg.Credentials.ChildEnv(), "", a.Driver.Cfg.Binary, "wait", cname)
-	if err != nil {
-		return domain.NotReached(err)
-	}
-	exitText := strings.TrimSpace(waitRes.Stdout)
-	if waitRes.ExitCode != 0 || exitText != "0" {
-		logRes, _ := a.Driver.Runner.Run(ctx, a.Driver.Cfg.Credentials.ChildEnv(), "", a.Driver.Cfg.Binary, "logs", "--tail", "200", cname)
-		output := redact(logRes.Combined(), a.AdminPassword, rolePassword)
-		err := fmt.Errorf("psql container exited %s: %s", exitText, output)
-		// psql exits with 2 when it has no connection.
-		if waitRes.ExitCode != 0 || exitText == "2" && !strings.Contains(output, "authentication failed") {
-			return domain.NotReached(err)
-		}
 		return err
 	}
+	defer s.close()
+	if err := s.ensureRole(ctx, roleName, password, stored); err != nil {
+		return err
+	}
+	if err := s.exec(ctx, "granting pg_monitor", "GRANT pg_monitor TO "+pgx.Identifier{roleName}.Sanitize()); err != nil {
+		return err
+	}
+	if err := s.exec(ctx, "letting pg_monitor connect to every database", grantConnectEverywhere); err != nil {
+		return err
+	}
+	return lookAgain(func() (bool, error) {
+		return false, s.exec(ctx, "creating the extension pg_stat_statements", "CREATE EXTENSION IF NOT EXISTS pg_stat_statements")
+	})
+}
+
+const grantConnectEverywhere = `DO $$
+DECLARE d name;
+BEGIN
+  FOR d IN SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate LOOP
+    EXECUTE format('GRANT CONNECT ON DATABASE %I TO pg_monitor', d);
+  END LOOP;
+END
+$$`
+
+// checkNames refuses a name that no resource can have.
+func checkNames(names ...string) error {
+	for _, n := range names {
+		if _, err := domain.RequireDatabaseName(n); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// lookAgain runs try once more when what it wanted to create came to be meanwhile. final ends it whatever
+// the error is.
+func lookAgain(try func() (final bool, err error)) error {
+	final, err := try()
+	if err == nil || final || !alreadyThere(err) {
+		return err
+	}
+	_, err = try()
+	return err
+}
+
+func alreadyThere(err error) bool {
+	var r *PgRefusal
+	if !errors.As(err, &r) {
+		return false
+	}
+	switch r.Code {
+	case "42P04", "42710", "23505": // duplicate_database, duplicate_object, unique_violation
+		return true
+	}
+	return false
+}
+
+// pgSession is one connection of one job.
+type pgSession struct {
+	conn    *pgx.Conn
+	secrets []string
+}
+
+func (p *PgServer) connect(ctx context.Context, envName, database string, secrets ...string) (*pgSession, error) {
+	host, port := ServerHost(envName), uint16(PostgresPort)
+	if p.Address != nil {
+		host, port = p.Address(envName)
+	}
+	s := &pgSession{secrets: append([]string{p.Password}, secrets...)}
+	cfg, err := pgx.ParseConfig(fmt.Sprintf("host=%s port=%d sslmode=prefer", host, port))
+	if err != nil {
+		return nil, errors.New(redact(err.Error(), s.secrets...))
+	}
+	cfg.User, cfg.Password, cfg.Database = p.AdminUser(), p.Password, database
+	cfg.ConnectTimeout = pgConnectTimeout
+	cfg.DefaultQueryExecMode = pgx.QueryExecModeSimpleProtocol
+	cfg.RuntimeParams["application_name"] = "qits-deployments"
+	// The simple protocol of pgx needs it, and a server may have another default.
+	cfg.RuntimeParams["client_encoding"] = "UTF8"
+	// The server ends a statement too that this side has given up.
+	cfg.RuntimeParams["statement_timeout"] = strconv.FormatInt(p.timeout().Milliseconds(), 10)
+	if s.conn, err = pgx.ConnectConfig(ctx, cfg); err != nil {
+		return nil, s.failed("connecting to "+host, err)
+	}
+	return s, nil
+}
+
+func (s *pgSession) close() {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = s.conn.Close(ctx)
+}
+
+// exec runs one statement. what names it in an error, as the statement itself may hold a verifier.
+func (s *pgSession) exec(ctx context.Context, what, sql string) error {
+	if _, err := s.conn.Exec(ctx, sql); err != nil {
+		return s.failed(what, err)
+	}
+	return nil
+}
+
+// names reads one column of text.
+func (s *pgSession) names(ctx context.Context, what, sql string, args ...any) ([]string, error) {
+	rows, err := s.conn.Query(ctx, sql, args...)
+	if err == nil {
+		var out []string
+		if out, err = pgx.CollectRows(rows, pgx.RowTo[string]); err == nil {
+			return out, nil
+		}
+	}
+	return nil, s.failed(what, err)
+}
+
+// ensureRole makes the role, or gives one that is there the password unless that is stored.
+func (s *pgSession) ensureRole(ctx context.Context, roleName, password string, stored bool) error {
+	role := pgx.Identifier{roleName}.Sanitize()
+	return lookAgain(func() (bool, error) {
+		there, err := s.names(ctx, "looking for the role", "SELECT rolname::text FROM pg_roles WHERE rolname = $1", roleName)
+		if err != nil || len(there) > 0 && stored {
+			return true, err
+		}
+		verifier, err := scramVerifier(password)
+		if err != nil {
+			return true, err
+		}
+		s.secrets = append(s.secrets, verifier)
+		if len(there) > 0 {
+			return true, s.exec(ctx, "setting the password of the role", "ALTER ROLE "+role+" WITH LOGIN PASSWORD '"+verifier+"'")
+		}
+		return false, s.exec(ctx, "creating the role", "CREATE ROLE "+role+" LOGIN PASSWORD '"+verifier+"'")
+	})
+}
+
+// failed is err without a password, and domain.NotReached unless the server refused.
+func (s *pgSession) failed(what string, err error) error {
+	var answer *pgconn.PgError
+	if !errors.As(err, &answer) {
+		return domain.NotReached(fmt.Errorf("%s: %s", what, redact(strings.Join(strings.Fields(err.Error()), " "), s.secrets...)))
+	}
+	text := answer.Error()
+	if answer.Detail != "" {
+		text += ": " + answer.Detail
+	}
+	err = fmt.Errorf("%s: %w", what, &PgRefusal{Code: answer.Code, text: redact(text, s.secrets...)})
+	if serverAway(answer.Code) {
+		return domain.NotReached(err)
+	}
+	return err
+}
+
+// serverAway reports whether an answer says only that the server cannot be asked now.
+func serverAway(code string) bool {
+	switch code {
+	case "57P01", "57P02", "57P03", // it shuts down, crashed or starts
+		"53300", // too many connections
+		"57014": // a statement that took too long
+		return true
+	}
+	return strings.HasPrefix(code, "08")
 }
 
 func redact(text string, secrets ...string) string {
