@@ -55,6 +55,20 @@ record, so a restart of this service loses none. That holds for a release off th
   `gateDetail`. The log has the reason too, as a warning. A repository without a `deployments.yml` is refused
   at every release off the bus, so that is no warning (qits-5531).
 
+## What a deployment's end sets off
+
+The event of a verdict (`DeploymentActive`, `DeploymentFailed`, `DeploymentSkipped`) and the cleaning up after a
+cutover are rows of `pd_pending_verdict`, written in the transaction of the verdict (qits-5758). So a restart
+in between loses neither: the next process does what is left, first thing.
+
+- They are announced in the order of `seq`, under the id and time that are stored. One that is sent a second
+  time is therefore the same event to qits-events. One that neither qits-events nor the outbox takes is kept,
+  with all later ones, and tried again at every observation and before every deployment.
+- The cleaning up is dropped when its deployment is no longer the live one, and waits while a newer one of the
+  same application starts.
+- The table is empty unless something is wrong: a row that stays is an event that nobody has heard, or with
+  `event_name` NULL, cleaning up that is still to be done.
+
 ## Manual deployment
 
 A release request can hold its deployment (`qits release-request hold-deploy`). Agents, the desk or
