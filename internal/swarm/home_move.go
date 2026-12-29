@@ -112,7 +112,7 @@ func (d *Driver) FinishMoves(ctx context.Context) {
 		case homes.HandingBack:
 			err = d.finishHandback(ctx, home, home.Problem)
 		case homes.Removing:
-			err = d.finishRemoval(ctx, home, nodesPatience)
+			err = d.finishRemoval(ctx, home, d.Nodes.Pace.Patience)
 		default:
 			continue
 		}
@@ -148,7 +148,7 @@ func (d *Driver) finishTakeover(ctx context.Context, home homes.Home) error {
 		return errors.Join(errors.New(problem), d.finishHandback(ctx, home, problem))
 	}
 	problem := "the takeover was ended at nodes-control"
-	for until := time.Now().Add(nodesBusy); err == nil; {
+	for until := time.Now().Add(d.Nodes.Pace.Busy); err == nil; {
 		results, found, rErr := d.Nodes.Client.Results(ctx, home.ID, "")
 		if rErr == nil && !found {
 			return notKnown{errors.New("nodes-control does not know the takeover of " + home.Service + " any more; it is asked for again")}
@@ -187,7 +187,7 @@ func (d *Driver) finishTakeover(ctx context.Context, home homes.Home) error {
 			}
 			return notKnown{rErr}
 		}
-		if !pause(ctx, nodesPoll) {
+		if !pause(ctx, d.Nodes.Pace.Poll) {
 			return ctx.Err()
 		}
 	}
@@ -205,10 +205,10 @@ func (d *Driver) finishHandback(ctx context.Context, home homes.Home, problem st
 	if err := d.ask(ctx, func() error { _, err := d.Nodes.Client.HandBack(ctx, home.ID); return err }); err != nil {
 		return err
 	}
-	if err := d.awaitUnknown(ctx, home, nodesBusy); err != nil {
+	if err := d.awaitUnknown(ctx, home, d.Nodes.Pace.Busy); err != nil {
 		return err
 	}
-	for until := time.Now().Add(nodesLabelsGone); ; {
+	for until := time.Now().Add(d.Nodes.Pace.LabelsGone); ; {
 		labelled, known := d.serviceLabelled(ctx, home.Service)
 		if known && !labelled {
 			break
@@ -222,7 +222,7 @@ func (d *Driver) finishHandback(ctx context.Context, home homes.Home, problem st
 				": remove it with docker service update --label-rm "+nodescontrol.LabelID+" "+home.Service, "; ")
 			break
 		}
-		if !pause(ctx, nodesPoll) {
+		if !pause(ctx, d.Nodes.Pace.Poll) {
 			return ctx.Err()
 		}
 	}

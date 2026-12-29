@@ -445,6 +445,7 @@ type harness struct {
 	artifact *peerServer
 	certSrv  *peerServer
 	pg       *fakePg
+	nodes    *fakeNodes // no service is at home there unless a test puts it there
 	e        *Engine
 	env      store.PdEnvironment
 }
@@ -466,6 +467,7 @@ func newHarness(t *testing.T) *harness {
 	cfg.HealthTimeout = time.Millisecond
 	cfg.Log = discardLog
 	h.driver = swarm.NewDriver(cfg, h.docker)
+	h.secondHome()
 	h.git = newFakeGitHost(t)
 	h.events = newEventsRecorder(t)
 	h.projects = newPeerServer(t)
@@ -527,6 +529,7 @@ func newHarness(t *testing.T) *harness {
 func (h *harness) runsAs(self string) {
 	h.docker.Self = self
 	h.driver = swarm.NewDriver(h.driver.Cfg, h.docker)
+	h.secondHome()
 	h.e.Driver = h.driver
 }
 

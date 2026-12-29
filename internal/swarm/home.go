@@ -21,17 +21,21 @@ import (
 	"qits.wohlben.eu/qits-integrations-golib/ids"
 )
 
-// How long nodes-control may be silent, or busy with the generation before, until an operation ends without
-// an answer. Vars for the tests.
-var (
-	nodesPatience   = 30 * time.Second // of a call
-	nodesBusy       = 2 * time.Minute  // for the generation before
-	nodesAway       = time.Minute      // while a result is waited for
-	nodesPoll       = 2 * time.Second  // there is no stream for services (nodes-73)
-	nodesOverdue    = time.Minute      // beyond twice the timeout of a deployment
-	nodesRemoval    = 3 * time.Minute
-	nodesLabelsGone = 30 * time.Second
-)
+// Pace is how long nodes-control may be silent, or busy, until an operation ends without an answer.
+type Pace struct {
+	Poll       time.Duration // between two questions; there is no stream for services (nodes-73)
+	Patience   time.Duration // with a call that is not answered
+	Busy       time.Duration // for the generation before, and for a takeover
+	Away       time.Duration // while a result is waited for
+	Overdue    time.Duration // for a result, beyond twice the timeout of the deployment
+	Removal    time.Duration
+	LabelsGone time.Duration // for Docker to show what nodes-control has confirmed
+}
+
+var usualPace = Pace{
+	Poll: 2 * time.Second, Patience: 30 * time.Second, Busy: 2 * time.Minute, Away: time.Minute,
+	Overdue: time.Minute, Removal: 3 * time.Minute, LabelsGone: 30 * time.Second,
+}
 
 // NodesHome is what the driver needs to have services written by nodes-control.
 type NodesHome struct {
@@ -42,6 +46,8 @@ type NodesHome struct {
 	// Username and Password are what a node pulls an image of the platform's registry with.
 	Username string
 	Password nodescontrol.Secret
+	// Pace is the usual one when it is zero.
+	Pace Pace
 
 	mu   sync.Mutex
 	seen string // Docker's id of the swarm
@@ -50,6 +56,9 @@ type NodesHome struct {
 // UseNodes gives services a second home, and guards those that have it from every docker command that this
 // driver's Runner is given. It is called before anything else.
 func (d *Driver) UseNodes(n *NodesHome) {
+	if n.Pace == (Pace{}) {
+		n.Pace = usualPace
+	}
 	d.Nodes = n
 	d.Runner = guard{Runner: d.Runner, homes: n.Homes}
 }
@@ -114,18 +123,18 @@ func (d *Driver) ask(ctx context.Context, call func() error) error {
 		case ctx.Err() != nil:
 			return ctx.Err()
 		case nodescontrol.Silent(err):
-			if time.Since(silent) > nodesPatience {
+			if time.Since(silent) > d.Nodes.Pace.Patience {
 				return notKnown{err}
 			}
 		case nodescontrol.Is(err, nodescontrol.CodeUpdateRunning):
 			silent = time.Now()
-			if time.Since(begun) > nodesBusy {
+			if time.Since(begun) > d.Nodes.Pace.Busy {
 				return notKnown{err}
 			}
 		default:
 			return err
 		}
-		if !pause(ctx, nodesPoll) {
+		if !pause(ctx, d.Nodes.Pace.Poll) {
 			return ctx.Err()
 		}
 	}
@@ -231,7 +240,7 @@ func (d *Driver) awaitNodes(ctx context.Context, s ServiceSpec, home homes.Home,
 	if timeout <= 0 {
 		timeout = d.Cfg.HealthTimeout
 	}
-	overdue := time.Now().Add(2*(timeout+d.RollingTime(s.Replicas)) + nodesOverdue)
+	overdue := time.Now().Add(2*(timeout+d.RollingTime(s.Replicas)) + d.Nodes.Pace.Overdue)
 	heard := time.Now() // of the service by nodes-control, and of nodes-control by this process
 	away := false
 	for i := 1; ; i++ {
@@ -274,13 +283,13 @@ func (d *Driver) awaitNodes(ctx context.Context, s ServiceSpec, home homes.Home,
 				heard = time.Now()
 			}
 		}
-		if why != "" && time.Since(heard) > nodesAway {
+		if why != "" && time.Since(heard) > d.Nodes.Pace.Away {
 			return unknown(why)
 		}
 		if time.Now().After(overdue) {
-			return unknown(fmt.Sprintf("nodes-control has no result for %s after %s", home.Service, 2*timeout+nodesOverdue))
+			return unknown(fmt.Sprintf("nodes-control has no result for %s after %s", home.Service, 2*timeout+d.Nodes.Pace.Overdue))
 		}
-		if !pause(ctx, nodesPoll) {
+		if !pause(ctx, d.Nodes.Pace.Poll) {
 			return ConvergeResult{Status: ConvergeFailed, Detail: ctx.Err().Error(), Event: ctx.Err().Error()}
 		}
 	}
@@ -358,7 +367,7 @@ func (d *Driver) removeAtNodes(ctx context.Context, home homes.Home) error {
 			return err
 		}
 	}
-	if err := d.finishRemoval(ctx, home, nodesRemoval); err != nil {
+	if err := d.finishRemoval(ctx, home, d.Nodes.Pace.Removal); err != nil {
 		return err
 	}
 	if d.HomeOf(home.Service).State == homes.Docker && !d.ServiceGone(ctx, home.Service) {
@@ -375,14 +384,14 @@ func (d *Driver) finishRemoval(ctx context.Context, home homes.Home, patience ti
 	if err := d.awaitUnknown(ctx, home, patience); err != nil {
 		return err
 	}
-	for until := time.Now().Add(nodesLabelsGone); ; {
+	for until := time.Now().Add(d.Nodes.Pace.LabelsGone); ; {
 		if d.ServiceGone(ctx, home.Service) {
 			return d.Nodes.Homes.Forget(ctx, home.Service)
 		}
 		if time.Now().After(until) {
 			break
 		}
-		if !pause(ctx, nodesPoll) {
+		if !pause(ctx, d.Nodes.Pace.Poll) {
 			return ctx.Err()
 		}
 	}
@@ -408,7 +417,7 @@ func (d *Driver) awaitUnknown(ctx context.Context, home homes.Home, patience tim
 			}
 			return notKnown{err}
 		}
-		if !pause(ctx, nodesPoll) {
+		if !pause(ctx, d.Nodes.Pace.Poll) {
 			return ctx.Err()
 		}
 	}
