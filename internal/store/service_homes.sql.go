@@ -20,7 +20,7 @@ func (q *Queries) DeleteServiceHome(ctx context.Context, service string) error {
 }
 
 const listServiceHomes = `-- name: ListServiceHomes :many
-SELECT service, application, home, nodes_id, problem, changed_at, changed_by FROM pd_service_home ORDER BY service
+SELECT service, application, home, nodes_id, problem, changed_at, changed_by, moving_since FROM pd_service_home ORDER BY service
 `
 
 func (q *Queries) ListServiceHomes(ctx context.Context) ([]PdServiceHome, error) {
@@ -40,6 +40,7 @@ func (q *Queries) ListServiceHomes(ctx context.Context) ([]PdServiceHome, error)
 			&i.Problem,
 			&i.ChangedAt,
 			&i.ChangedBy,
+			&i.MovingSince,
 		); err != nil {
 			return nil, err
 		}
@@ -52,11 +53,12 @@ func (q *Queries) ListServiceHomes(ctx context.Context) ([]PdServiceHome, error)
 }
 
 const setServiceHome = `-- name: SetServiceHome :exec
-INSERT INTO pd_service_home (service, application, home, nodes_id, problem, changed_at, changed_by)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
+INSERT INTO pd_service_home (service, application, home, nodes_id, problem, changed_at, changed_by, moving_since)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 ON CONFLICT (service) DO UPDATE
     SET application = excluded.application, home = excluded.home, nodes_id = excluded.nodes_id,
-        problem = excluded.problem, changed_at = excluded.changed_at, changed_by = excluded.changed_by
+        problem = excluded.problem, changed_at = excluded.changed_at, changed_by = excluded.changed_by,
+        moving_since = excluded.moving_since
 `
 
 type SetServiceHomeParams struct {
@@ -67,6 +69,7 @@ type SetServiceHomeParams struct {
 	Problem     *string
 	ChangedAt   time.Time
 	ChangedBy   string
+	MovingSince *time.Time
 }
 
 func (q *Queries) SetServiceHome(ctx context.Context, arg SetServiceHomeParams) error {
@@ -78,6 +81,7 @@ func (q *Queries) SetServiceHome(ctx context.Context, arg SetServiceHomeParams) 
 		arg.Problem,
 		arg.ChangedAt,
 		arg.ChangedBy,
+		arg.MovingSince,
 	)
 	return err
 }

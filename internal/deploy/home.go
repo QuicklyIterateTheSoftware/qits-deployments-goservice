@@ -340,7 +340,8 @@ const nodesKeepDetail = "[nothing changed that the service runs; task kept]"
 // nodes-control answers, on the same row and so with the same request. It has no deadline: the version may
 // run by then, and only nodes-control knows. The worker is free meanwhile, also for a repair of nodes-control.
 func (e *Engine) waitForNodes(ctx context.Context, row store.PdDeployment, tier store.PdEnvironment, why string) bool {
-	return e.waitHowever(ctx, row, tier, waitingFor+"nodes-control, which has not said what became of this version; it is asked again: "+firstLineOf(why)+"]")
+	e.nodesWaitBegins(ctx, row, domain.WireAlias(tier.Name, row.ApplicationName))
+	return e.waitHowever(ctx, row, tier, waitingForNodes+", which has not said what became of this version; it is asked again: "+firstLineOf(why)+"]")
 }
 
 // nodesKnow is what a deployment that a restart interrupted is at nodes-control, for a service that is at

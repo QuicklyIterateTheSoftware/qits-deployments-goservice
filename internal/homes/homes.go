@@ -32,6 +32,9 @@ const (
 	Removing State = "removing"
 )
 
+// Moving tells whether that is between two homes, where nobody writes the service.
+func (s State) Moving() bool { return s == TakingOver || s == HandingBack || s == Removing }
+
 // Home is one service's.
 type Home struct {
 	Service     string // its name in Docker
@@ -41,6 +44,7 @@ type Home struct {
 	Problem     string // what became of the last move, when that is not plain
 	ChangedAt   time.Time
 	ChangedBy   string
+	MovingSince time.Time // zero while it does not move; Set keeps it through a move
 }
 
 // Homes is the table, kept in memory as well: this process is the only one that writes it, and the answer
@@ -66,6 +70,9 @@ func Load(ctx context.Context, pool *db.Pool) (*Homes, error) {
 		}
 		if r.Problem != nil {
 			home.Problem = *r.Problem
+		}
+		if r.MovingSince != nil {
+			home.MovingSince = *r.MovingSince
 		}
 		h.of[r.Service] = home
 	}
@@ -106,14 +113,27 @@ func (h *Homes) Set(ctx context.Context, home Home) error {
 	home.ChangedAt = time.Now().UTC().Truncate(time.Microsecond)
 	h.mu.Lock()
 	before, had := h.of[home.Service]
+	switch {
+	case !home.State.Moving():
+		home.MovingSince = time.Time{}
+	case before.State.Moving() && before.ID == home.ID:
+		home.MovingSince = before.MovingSince
+	default:
+		home.MovingSince = home.ChangedAt
+	}
 	if home.State != Docker {
 		h.of[home.Service] = home
 	}
 	h.mu.Unlock()
+	var movingSince *time.Time
+	if !home.MovingSince.IsZero() {
+		movingSince = &home.MovingSince
+	}
 	err := domain.InTx(ctx, h.pool, func(tx pgx.Tx) error {
 		return store.New(tx).SetServiceHome(ctx, store.SetServiceHomeParams{
 			Service: home.Service, Application: home.Application, Home: string(home.State), NodesID: orNil(home.ID),
 			Problem: orNil(home.Problem), ChangedAt: home.ChangedAt, ChangedBy: home.ChangedBy,
+			MovingSince: movingSince,
 		})
 	})
 	h.mu.Lock()

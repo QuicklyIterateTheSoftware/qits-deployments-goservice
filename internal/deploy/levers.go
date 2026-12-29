@@ -989,6 +989,8 @@ type redeployJob struct {
 	replacesUnknown  bool      // lastActive could not be read when held; resolve in RetryRedeploys
 	needsQueue       bool      // row could not be set back to QUEUED when held; write in RetryRedeploys
 	waitDetail       string    // detail to write with QUEUED when needsQueue is true
+	nodes            bool      // it waits for nodes-control
+	nodesReady       bool      // CheckNodes found that it can go on
 }
 
 func (e *Engine) redeployOne(ctx context.Context, job redeployJob) {
@@ -1261,6 +1263,9 @@ func (e *Engine) RetryRedeploys(ctx context.Context) {
 	for _, job := range jobs {
 		if ctx.Err() != nil || time.Since(started) > redeployRetryBudget {
 			return
+		}
+		if job.nodes && !job.nodesReady {
+			continue // CheckNodes asks beside the worker
 		}
 		// A newer version that is still being watched has replaced nothing yet: its verdict comes first.
 		e.settlePlace(ctx, job.tier.ID, job.appName)

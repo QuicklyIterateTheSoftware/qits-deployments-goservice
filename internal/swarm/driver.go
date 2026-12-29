@@ -476,7 +476,7 @@ func (d *Driver) RevertTo(ctx context.Context, name, id string) bool {
 func (d *Driver) CanRevertTo(ctx context.Context, name, id string) bool {
 	if home, away := d.away(name); away {
 		var svc nodescontrol.Service
-		err := d.ask(ctx, func() (err error) { svc, _, err = d.Nodes.Client.Get(ctx, home.ID); return err })
+		err := d.ask(ctx, d.Nodes.Pace, func() (err error) { svc, _, err = d.Nodes.Client.Get(ctx, home.ID); return err })
 		return err == nil && svc.VersionBefore != nil && svc.VersionBefore.Deployment != nil && *svc.VersionBefore.Deployment == id
 	}
 	res, err := d.docker(ctx, "service", "inspect", "--format",

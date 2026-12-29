@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
@@ -33,7 +34,7 @@ type Pace struct {
 }
 
 var usualPace = Pace{
-	Poll: 2 * time.Second, Patience: 30 * time.Second, Busy: 2 * time.Minute, Away: time.Minute,
+	Poll: 2 * time.Second, Patience: 15 * time.Second, Busy: 2 * time.Minute, Away: time.Minute,
 	Overdue: time.Minute, Removal: 3 * time.Minute, LabelsGone: 30 * time.Second,
 }
 
@@ -51,6 +52,10 @@ type NodesHome struct {
 
 	mu   sync.Mutex
 	seen string // Docker's id of the swarm
+
+	// quiet is true from when nodes-control used up a patience until it answers again. Meanwhile nothing has
+	// patience with it, so that a silence holds the deploy worker once and not once for each service.
+	quiet atomic.Bool
 }
 
 // UseNodes gives services a second home, and guards those that have it from every docker command that this
@@ -110,25 +115,30 @@ func pause(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-// ask makes a call until nodes-control has answered it, for as long as the patience lasts. Each try has to be
-// the same request.
-func (d *Driver) ask(ctx context.Context, call func() error) error {
+// ask makes a call until nodes-control has answered it, for as long as the patience of pace lasts, and once while
+// it is quiet. Each try has to be the same request.
+func (d *Driver) ask(ctx context.Context, pace Pace, call func() error) error {
 	begun := time.Now()
 	silent := begun
 	for {
 		err := call()
+		if err != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if !nodescontrol.Silent(err) {
+			d.Nodes.quiet.Store(false)
+		}
 		switch {
 		case err == nil:
 			return nil
-		case ctx.Err() != nil:
-			return ctx.Err()
 		case nodescontrol.Silent(err):
-			if time.Since(silent) > d.Nodes.Pace.Patience {
+			if d.Nodes.quiet.Load() || time.Since(silent) > pace.Patience {
+				d.Nodes.quiet.Store(true)
 				return notKnown{err}
 			}
 		case nodescontrol.Is(err, nodescontrol.CodeUpdateRunning):
 			silent = time.Now()
-			if time.Since(begun) > d.Nodes.Pace.Busy {
+			if time.Since(begun) > pace.Busy {
 				return notKnown{err}
 			}
 		default:
@@ -186,7 +196,10 @@ func (d *Driver) applyNodes(ctx context.Context, s ServiceSpec, home homes.Home)
 		_, err := d.Nodes.Client.Put(ctx, home.ID, req)
 		return err
 	}
-	err = d.ask(ctx, put)
+	// Who is busy with the version before is asked again beside the worker (ReadyAtNodes).
+	pace := d.Nodes.Pace
+	pace.Busy = pace.Patience
+	err = d.ask(ctx, pace, put)
 	if nodescontrol.Is(err, nodescontrol.CodeEnded) {
 		// Somebody ended it there. A service that is gone is requested anew, under a new id.
 		if !d.ServiceGone(ctx, home.Service) {
@@ -196,7 +209,7 @@ func (d *Driver) applyNodes(ctx context.Context, s ServiceSpec, home homes.Home)
 		if err := d.Nodes.Homes.Set(ctx, home); err != nil {
 			return "", err
 		}
-		err = d.ask(ctx, put)
+		err = d.ask(ctx, pace, put)
 	}
 	if err != nil {
 		return "", err
@@ -207,11 +220,45 @@ func (d *Driver) applyNodes(ctx context.Context, s ServiceSpec, home homes.Home)
 	return ApplyApplied, nil
 }
 
+// NodesAnswer asks nodes-control for anything at all when it was quiet, and reports whether it answers. The
+// deploy worker does not wait for this one.
+func (d *Driver) NodesAnswer(ctx context.Context) bool {
+	if !d.Nodes.quiet.Load() {
+		return true
+	}
+	_, _, err := d.Nodes.Client.Get(ctx, ids.New().String())
+	if nodescontrol.Silent(err) {
+		return false
+	}
+	d.Nodes.quiet.Store(false)
+	return true
+}
+
+// ReadyAtNodes reports whether a request for a service would be begun and decided now: it is at home at one of
+// the two, nodes-control answers, a manager of the swarm calls it, and nothing is under way there.
+func (d *Driver) ReadyAtNodes(ctx context.Context, service string) bool {
+	home, away := d.away(service)
+	if !away {
+		return true
+	}
+	if home.State != homes.Nodes || !d.NodesAnswer(ctx) {
+		return false
+	}
+	svc, found, err := d.Nodes.Client.Get(ctx, home.ID)
+	if err != nil {
+		if ctx.Err() == nil && nodescontrol.Silent(err) {
+			d.Nodes.quiet.Store(true)
+		}
+		return false
+	}
+	return !found || svc.State != nodescontrol.StateSwarmAway && (svc.Result == nil || svc.Result.Outcome != nodescontrol.OutcomePending)
+}
+
 // RequestedAtNodes reports whether nodes-control has a request for that deployment of a service that is at
 // home there. known is false while it does not say.
 func (d *Driver) RequestedAtNodes(ctx context.Context, service, deployment string) (has, known bool) {
 	home := d.HomeOf(service)
-	err := d.ask(ctx, func() error {
+	err := d.ask(ctx, d.Nodes.Pace, func() error {
 		results, _, err := d.Nodes.Client.Results(ctx, home.ID, deployment)
 		_, has = deployResult(results)
 		return err
@@ -248,6 +295,9 @@ func (d *Driver) awaitNodes(ctx context.Context, s ServiceSpec, home homes.Home,
 		if ctx.Err() != nil {
 			return ConvergeResult{Status: ConvergeFailed, Detail: ctx.Err().Error(), Event: ctx.Err().Error()}
 		}
+		if !nodescontrol.Silent(err) {
+			d.Nodes.quiet.Store(false)
+		}
 		why := ""
 		switch {
 		case err != nil:
@@ -283,7 +333,8 @@ func (d *Driver) awaitNodes(ctx context.Context, s ServiceSpec, home homes.Home,
 				heard = time.Now()
 			}
 		}
-		if why != "" && time.Since(heard) > d.Nodes.Pace.Away {
+		if why != "" && (time.Since(heard) > d.Nodes.Pace.Away || nodescontrol.Silent(err) && d.Nodes.quiet.Load()) {
+			d.Nodes.quiet.Store(nodescontrol.Silent(err))
 			return unknown(why)
 		}
 		if time.Now().After(overdue) {
@@ -351,7 +402,7 @@ func (d *Driver) leverNodes(ctx context.Context, home homes.Home, do, deployment
 	if deployment == "" {
 		deployment = ids.New().String()
 	}
-	if err := d.ask(ctx, func() error { return call(deployment) }); err != nil {
+	if err := d.ask(ctx, d.Nodes.Pace, func() error { return call(deployment) }); err != nil {
 		return fmt.Errorf("could not %s %s through nodes-control: %w", do, home.Service, err)
 	}
 	return nil
@@ -367,7 +418,7 @@ func (d *Driver) removeAtNodes(ctx context.Context, home homes.Home) error {
 			return err
 		}
 	}
-	if err := d.finishRemoval(ctx, home, d.Nodes.Pace.Removal); err != nil {
+	if err := d.finishRemoval(ctx, home, d.Nodes.Pace); err != nil {
 		return err
 	}
 	if d.HomeOf(home.Service).State == homes.Docker && !d.ServiceGone(ctx, home.Service) {
@@ -377,11 +428,11 @@ func (d *Driver) removeAtNodes(ctx context.Context, home homes.Home) error {
 }
 
 // finishRemoval asks for the removal and waits until nodes-control has confirmed it.
-func (d *Driver) finishRemoval(ctx context.Context, home homes.Home, patience time.Duration) error {
-	if err := d.ask(ctx, func() error { _, err := d.Nodes.Client.Remove(ctx, home.ID); return err }); err != nil {
+func (d *Driver) finishRemoval(ctx context.Context, home homes.Home, pace Pace) error {
+	if err := d.ask(ctx, pace, func() error { _, err := d.Nodes.Client.Remove(ctx, home.ID); return err }); err != nil {
 		return fmt.Errorf("nodes-control did not take the removal of %s: %w", home.Service, err)
 	}
-	if err := d.awaitUnknown(ctx, home, patience); err != nil {
+	if err := d.awaitUnknown(ctx, home, pace.Removal); err != nil {
 		return err
 	}
 	for until := time.Now().Add(d.Nodes.Pace.LabelsGone); ; {

@@ -366,7 +366,16 @@ func (e *Engine) resumeAdopted(ctx context.Context, adopted []adoptedRow) {
 			conv := e.Driver.ResumeConverged(ctx, a.spec, e.resumeTimeout(ctx, a.spec.ServiceName))
 			// The deployer's own update is asked for until nodes-control says: it is not requested again.
 			if conv.Status != swarm.ConvergeUnknown || !a.own || stopping(ctx) {
+				if a.own {
+					e.ownWaits.Store("")
+				}
 				return conv
+			}
+			e.nodesWaitBegins(ctx, a.row, a.spec.ServiceName)
+			e.ownWaits.Store(a.row.ID)
+			select {
+			case <-ctx.Done():
+			case <-time.After(e.Driver.Nodes.Pace.Poll):
 			}
 		}
 	}

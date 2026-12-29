@@ -166,6 +166,17 @@ type PdEnvironment struct {
 	CausationID *string
 }
 
+type PdNodesWait struct {
+	ID          string
+	Kind        string
+	Service     string
+	Application string
+	Since       time.Time
+	ToldAt      *time.Time
+	FilingAt    *time.Time
+	Issue       *string
+}
+
 type PdOwedRelease struct {
 	ID                        string
 	CausationID               *string
@@ -270,6 +281,7 @@ type PdServiceHome struct {
 	Problem     *string
 	ChangedAt   time.Time
 	ChangedBy   string
+	MovingSince *time.Time
 }
 
 type PdServiceLink struct {

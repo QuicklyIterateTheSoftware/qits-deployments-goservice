@@ -175,6 +175,7 @@ func (e *Engine) waitHowever(ctx context.Context, row store.PdDeployment, tier s
 	job := redeployJob{
 		depID: row.ID, appName: row.ApplicationName, version: deref(row.Version), commit: commit,
 		tier: tier, reqRow: req, causationID: row.CausationID, firstAt: since,
+		nodes:           strings.HasPrefix(detail, waitingForNodes),
 		replacesUnknown: replacesUnknown, needsQueue: needsQueue, waitDetail: waitDetail,
 	}
 	if live != nil {

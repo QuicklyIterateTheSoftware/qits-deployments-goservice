@@ -447,6 +447,30 @@ func (c *ProjectsClient) OpenHoldIssue(ctx context.Context, projectID, title, de
 	return out.QualifiedID, nil
 }
 
+// FindOpenIssue is the qualified id of the open issue with that title, "" when there is none. It calls
+// GET /projects/api/work.
+func (c *ProjectsClient) FindOpenIssue(ctx context.Context, title string) (string, error) {
+	var list struct {
+		Entities []struct {
+			Title       string `json:"title"`
+			QualifiedID string `json:"qualifiedId"`
+		} `json:"entities"`
+	}
+	status, err := c.get(ctx, "/work?archetype=ISSUE&status=OPEN", &list)
+	if err != nil {
+		return "", err
+	}
+	if status != http.StatusOK {
+		return "", fmt.Errorf("qits-projects GET /work answered %d", status)
+	}
+	for _, i := range list.Entities {
+		if i.Title == title {
+			return i.QualifiedID, nil
+		}
+	}
+	return "", nil
+}
+
 // ResolveHoldIssue calls POST /projects/api/work/{qualifiedId}/status; 404/409 treated as already closed.
 func (c *ProjectsClient) ResolveHoldIssue(ctx context.Context, qualifiedID, reason string) error {
 	client := c.HTTP

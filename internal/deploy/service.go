@@ -185,6 +185,8 @@ type Engine struct {
 	DropSweepEvery time.Duration
 	// CrashCheckEvery is how often the new deployments are asked for a crash (crash.go); zero never asks.
 	CrashCheckEvery time.Duration
+	// NodesCheckEvery is how often what waits for nodes-control is looked at (nodes_wait.go); zero never.
+	NodesCheckEvery time.Duration
 	Log             *slog.Logger
 
 	Tips       *ReleaseTips
@@ -198,6 +200,10 @@ type Engine struct {
 	workCh     chan func(context.Context)
 	workerDone chan struct{}
 	obsPending atomic.Bool
+	// nodesPending is the same for what CheckNodes found.
+	nodesPending atomic.Bool
+	// ownWaits is the id of the deployer's own deployment while nodes-control does not say its outcome.
+	ownWaits atomic.Value
 
 	retryMu     sync.Mutex
 	specRetries map[string]*specRetry // by slot
@@ -436,6 +442,10 @@ func (e *Engine) Run(ctx context.Context) {
 
 	if e.CrashCheckEvery > 0 {
 		go e.watchCrashes(ctx)
+	}
+
+	if e.NodesCheckEvery > 0 && e.hasNodes() {
+		go e.watchNodes(ctx)
 	}
 
 	// Hold issues sweep ticker + nudge loop.

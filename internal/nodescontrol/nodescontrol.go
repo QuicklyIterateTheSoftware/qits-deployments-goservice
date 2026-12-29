@@ -64,12 +64,13 @@ type Client struct {
 // New is a client of nodes-control at base, sending the bearer of tokens. alias, when set, is the host and
 // port under which Docker itself knows nodes-control in the private network. It is dialled first, and the
 // certificate is still checked for the host of base: so a qits-dns that does not answer cuts nobody off.
-// A comparison may take nodes-control 20 s, so a call may take 30.
+// A comparison may take nodes-control 20 s, so a call may take 30. Every other is answered at once, or not at all:
+// callWithin.
 func New(base, alias string, tokens httpx.TokenSource) *Client {
 	base = strings.TrimRight(base, "/")
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	if u, err := url.Parse(base); err == nil && alias != "" {
-		dialer := &net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}
+		dialer := &net.Dialer{Timeout: 2 * time.Second, KeepAlive: 30 * time.Second}
 		own := u.Host
 		if u.Port() == "" {
 			own = net.JoinHostPort(u.Hostname(), map[string]string{"http": "80"}[u.Scheme])
@@ -90,6 +91,11 @@ func New(base, alias string, tokens httpx.TokenSource) *Client {
 	t := &httpx.Transport{Base: transport, Tokens: tokens, AllowedHosts: []string{base}}
 	return &Client{BaseURL: base, HTTP: &http.Client{Transport: t, Timeout: 30 * time.Second}}
 }
+
+// callWithin is the time for a call that nodes-control answers from its database. The deploy worker may wait for it.
+const callWithin = 5 * time.Second
+
+const comparisonPath = "/nodes/api/services/comparison"
 
 // Problem is a refusal of nodes-control: its status and its body.
 type Problem struct {
@@ -335,7 +341,7 @@ func (c *Client) Results(ctx context.Context, id, deployment string) (out []Resu
 
 // Compare says what req would change. It changes nothing.
 func (c *Client) Compare(ctx context.Context, req Request) (out Comparison, err error) {
-	err = c.do(ctx, http.MethodPost, "/nodes/api/services/comparison", nil, req, &out, http.StatusOK)
+	err = c.do(ctx, http.MethodPost, comparisonPath, nil, req, &out, http.StatusOK)
 	return out, err
 }
 
@@ -394,6 +400,11 @@ func (c *Client) service(ctx context.Context, method, p string, in any, ok ...in
 // do makes one call and decodes an answer in ok into out. Another answer is a *Problem; no answer, or one
 // that is not nodes-control's, is domain.NotReached.
 func (c *Client) do(ctx context.Context, method, p string, q url.Values, in, out any, ok ...int) error {
+	if p != comparisonPath {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, callWithin)
+		defer cancel()
+	}
 	u := c.BaseURL + p
 	if len(q) > 0 {
 		u += "?" + q.Encode()

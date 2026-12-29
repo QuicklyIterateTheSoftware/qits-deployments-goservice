@@ -80,7 +80,7 @@ func (d *Driver) MoveToNodes(ctx context.Context, s ServiceSpec, by string) erro
 	if err := d.Nodes.Homes.Set(ctx, home); err != nil {
 		return err
 	}
-	return d.finishTakeover(ctx, home)
+	return d.finishTakeover(ctx, home, d.Nodes.Pace)
 }
 
 // MoveToDocker has nodes-control hand a service back.
@@ -96,26 +96,32 @@ func (d *Driver) MoveToDocker(ctx context.Context, service, by string) error {
 	if err := d.Nodes.Homes.Set(ctx, home); err != nil {
 		return err
 	}
-	return d.finishHandback(ctx, home, "")
+	return d.finishHandback(ctx, home, "", d.Nodes.Pace)
 }
 
-// FinishMoves goes on with every move that has not ended. It runs on the deploy worker, as the moves do.
+// FinishMoves goes on with every move that has not ended. It runs on the deploy worker, as the moves do, and so
+// it asks each question once: the next pass asks again.
 func (d *Driver) FinishMoves(ctx context.Context) {
 	if d.Nodes == nil {
 		return
 	}
+	pace := d.Nodes.Pace
+	pace.Patience, pace.Busy, pace.Removal = 0, 0, 0
 	for _, home := range d.Nodes.Homes.Away() {
+		if home.State.Moving() && d.Nodes.quiet.Load() {
+			return // NodesAnswer finds out when it is over
+		}
 		var err error
 		switch home.State {
 		case homes.TakingOver:
 			// The database may have failed when the move began, and no call goes out for an id that is not stored.
 			if err = d.Nodes.Homes.Set(ctx, home); err == nil {
-				err = d.finishTakeover(ctx, home)
+				err = d.finishTakeover(ctx, home, pace)
 			}
 		case homes.HandingBack:
-			err = d.finishHandback(ctx, home, home.Problem)
+			err = d.finishHandback(ctx, home, home.Problem, pace)
 		case homes.Removing:
-			err = d.finishRemoval(ctx, home, d.Nodes.Pace.Patience)
+			err = d.finishRemoval(ctx, home, pace)
 		default:
 			continue
 		}
@@ -133,12 +139,12 @@ func (d *Driver) FinishMoves(ctx context.Context) {
 
 // finishTakeover asks for the takeover, again if need be, until it has a result. The same call changes nothing
 // a second time.
-func (d *Driver) finishTakeover(ctx context.Context, home homes.Home) error {
+func (d *Driver) finishTakeover(ctx context.Context, home homes.Home, pace Pace) error {
 	swarmID, err := d.swarmID(ctx)
 	if err != nil {
 		return notKnown{err}
 	}
-	err = d.ask(ctx, func() error {
+	err = d.ask(ctx, pace, func() error {
 		_, err := d.Nodes.Client.TakeOver(ctx, home.ID, swarmID, home.Application)
 		return err
 	})
@@ -148,10 +154,10 @@ func (d *Driver) finishTakeover(ctx context.Context, home homes.Home) error {
 	if err != nil && !nodescontrol.Is(err, nodescontrol.CodeEnded) {
 		// Refused, so nodes-control has not touched the service, and does not have it.
 		problem := "nodes-control refused the takeover: " + err.Error()
-		return errors.Join(errors.New(problem), d.finishHandback(ctx, home, problem))
+		return errors.Join(errors.New(problem), d.finishHandback(ctx, home, problem, pace))
 	}
 	problem := "the takeover was ended at nodes-control"
-	for until := time.Now().Add(d.Nodes.Pace.Busy); err == nil; {
+	for until := time.Now().Add(pace.Busy); err == nil; {
 		results, found, rErr := d.Nodes.Client.Results(ctx, home.ID, "")
 		if rErr == nil && !found {
 			return notKnown{errors.New("nodes-control does not know the takeover of " + home.Service + " any more; it is asked for again")}
@@ -195,20 +201,20 @@ func (d *Driver) finishTakeover(ctx context.Context, home homes.Home) error {
 		}
 	}
 	problem = "the takeover failed: " + problem
-	return errors.Join(errors.New(problem), d.finishHandback(ctx, home, problem))
+	return errors.Join(errors.New(problem), d.finishHandback(ctx, home, problem, pace))
 }
 
 // finishHandback asks nodes-control to leave the service alone, and waits until it says that it does. Only
 // then is the home Docker again.
-func (d *Driver) finishHandback(ctx context.Context, home homes.Home, problem string) error {
+func (d *Driver) finishHandback(ctx context.Context, home homes.Home, problem string, pace Pace) error {
 	home.State, home.Problem = homes.HandingBack, problem
 	if err := d.Nodes.Homes.Set(ctx, home); err != nil {
 		return err
 	}
-	if err := d.ask(ctx, func() error { _, err := d.Nodes.Client.HandBack(ctx, home.ID); return err }); err != nil {
+	if err := d.ask(ctx, pace, func() error { _, err := d.Nodes.Client.HandBack(ctx, home.ID); return err }); err != nil {
 		return err
 	}
-	if err := d.awaitUnknown(ctx, home, d.Nodes.Pace.Busy); err != nil {
+	if err := d.awaitUnknown(ctx, home, pace.Busy); err != nil {
 		return err
 	}
 	for until := time.Now().Add(d.Nodes.Pace.LabelsGone); ; {
