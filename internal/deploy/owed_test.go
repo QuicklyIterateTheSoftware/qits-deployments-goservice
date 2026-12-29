@@ -97,7 +97,6 @@ func TestAReleaseWaitsWhileItsRequestCannotBeStored(t *testing.T) {
 	h.e.RetrySpecReads(h.ctx)
 	h.wantRows("qits-x", "1.0.0 ACTIVE")
 	h.wantOutcome(ev, "DISCHARGED")
-	h.wantEvents("DeploymentQueued", 1)
 }
 
 func TestGivingUpAReleaseIsLoggedAndRecorded(t *testing.T) {

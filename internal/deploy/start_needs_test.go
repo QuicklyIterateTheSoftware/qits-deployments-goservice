@@ -79,7 +79,7 @@ func TestAWaitingReleaseOutlastsANeedThatIsDownAtTheStart(t *testing.T) {
 				h.wantOutcome(ev, "DISCHARGED")
 			}
 			h.wantEvents("DeploymentFailed", 0)
-			h.wantEvents("DeploymentStarted", 2) // however often they were tried
+			h.wantEvents("DeploymentActive", 2) // however often they were tried
 		})
 	}
 }

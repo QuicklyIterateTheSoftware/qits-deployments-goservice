@@ -11,7 +11,7 @@ import (
 
 // An application is often not named like its repository, so its row names the repository too.
 func TestAnApplicationNamesTheRepositoryItWasLastDeployedFrom(t *testing.T) {
-	s, _, _ := newService(t)
+	s, _ := newService(t)
 	ctx, q := context.Background(), store.New(s.Pool)
 	if _, err := s.Pool.Exec(ctx, "TRUNCATE pd_deployment, pd_deployment_request, pd_auto_resolve, pd_owed_release, pd_project"); err != nil {
 		t.Fatal(err)

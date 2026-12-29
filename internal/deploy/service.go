@@ -786,7 +786,6 @@ func (e *Engine) recordEndpoints(ctx context.Context, repo peers.RepositoryRef, 
 // stored is not stored again.
 func (e *Engine) queueForTier(ctx context.Context, in ReleaseInput, appName string, tier store.PdEnvironment, s spec.Spec, commitSha, variant, refused string) (string, bool, error) {
 	o := in.state.opened(place{variant, tier.ID})
-	announced := o.stored
 	if o.stored && refused == "" {
 		return o.deploymentID, o.queued, nil
 	}
@@ -966,21 +965,6 @@ func (e *Engine) queueForTier(ctx context.Context, in ReleaseInput, appName stri
 	}
 	o.stored, o.queued = true, queued
 
-	if queued && !announced && e.Announcer != nil {
-		envName := tier.Name
-		envID := tier.ID
-		_ = e.Announcer.DeploymentQueued(causedBy(ctx, in.CausationID), domain.DeploymentQueuedEvent{
-			ApplicationName: appName,
-			CommitSha:       strPtrOrNil(commitSha),
-			DeploymentID:    depID,
-			EnvironmentID:   &envID,
-			EnvironmentName: &envName,
-			ProjectID:       strPtrOrNil(in.Repo.ProjectID),
-			QueuedAt:        now,
-			RunID:           in.RunID,
-			Version:         in.Version,
-		})
-	}
 	if hold || queued {
 		e.HoldIssues.Nudge()
 	}
@@ -1008,29 +992,12 @@ func (e *Engine) executeDeployment(ctx context.Context, depID, appName string, t
 	if row.Status != "QUEUED" {
 		return true
 	}
-	// Every event of one deployment names the same cause, the row's.
-	evCtx := causedBy(ctx, row.CausationID)
-	now := time.Now().UTC()
 	if err := q.UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
 		ID: depID, Status: "STARTING",
 	}); err != nil {
 		return false
 	}
 	began = true
-	if e.Announcer != nil && !waits(row) { // else it was announced before it waited
-		envName := tier.Name
-		envID := tier.ID
-		_ = e.Announcer.DeploymentStarted(evCtx, domain.DeploymentStartedEvent{
-			ApplicationName: appName,
-			CommitSha:       row.CommitSha,
-			DeploymentID:    depID,
-			EnvironmentID:   &envID,
-			EnvironmentName: &envName,
-			RunID:           row.RunID,
-			StartedAt:       now,
-			Version:         version,
-		})
-	}
 
 	if len(s.ImageDefaults) > 0 {
 		e.log().Warn("image_defaults is retired and ignored (qits-4310): remove it from deployments.yml", "application", appName, "version", version)
@@ -2315,19 +2282,6 @@ func (e *Engine) start(ctx context.Context, id string, by starter) (run func(), 
 		return nil, why, err
 	}
 
-	if e.Announcer != nil {
-		envID, envName := tier.ID, tier.Name
-		_ = e.Announcer.DeploymentQueued(causedBy(ctx, r.CausationID), domain.DeploymentQueuedEvent{
-			ApplicationName: r.ApplicationName,
-			CommitSha:       strPtrOrNil(commitSha),
-			DeploymentID:    depID,
-			EnvironmentID:   &envID,
-			EnvironmentName: &envName,
-			ProjectID:       r.ProjectID,
-			QueuedAt:        now,
-			Version:         r.Version,
-		})
-	}
 	req := r
 	req.DeploymentID = &depID
 	return func() {

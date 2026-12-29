@@ -11,7 +11,7 @@ import (
 // Ported from PdServiceApiTest, plus fresh tests for AllApplications.
 
 func TestRegisteringAServiceForTheFirstTimeIsCreatedAndASecondUpsertUpdates(t *testing.T) {
-	s, _, _ := newService(t)
+	s, _ := newService(t)
 	ctx := context.Background()
 	env := mustCreate(t, s, CreateEnvironmentRequest{Name: "svc-env"})
 
@@ -42,7 +42,7 @@ func TestRegisteringAServiceForTheFirstTimeIsCreatedAndASecondUpsertUpdates(t *t
 }
 
 func TestTheLinkSetIsReplacedRatherThanMergedAndDeduplicated(t *testing.T) {
-	s, _, _ := newService(t)
+	s, _ := newService(t)
 	ctx := context.Background()
 	a := mustCreate(t, s, CreateEnvironmentRequest{Name: "svc-replace-a"})
 	b := mustCreate(t, s, CreateEnvironmentRequest{Name: "svc-replace-b"})
@@ -69,7 +69,7 @@ func TestTheLinkSetIsReplacedRatherThanMergedAndDeduplicated(t *testing.T) {
 }
 
 func TestUpsertRefusals(t *testing.T) {
-	s, _, _ := newService(t)
+	s, _ := newService(t)
 	ctx := context.Background()
 	cases := map[string]struct {
 		name string
@@ -97,7 +97,7 @@ func TestUpsertRefusals(t *testing.T) {
 }
 
 func TestTheCatalogueIsFlatAndCarriesAServiceThatRunsNowhere(t *testing.T) {
-	s, _, _ := newService(t)
+	s, _ := newService(t)
 	ctx := context.Background()
 	env := mustCreate(t, s, CreateEnvironmentRequest{Name: "svc-flat-env"})
 	if _, _, err := s.UpsertService(ctx, "svc-flat-linked", UpsertServiceRequest{EnvironmentIds: []string{env.ID}}); err != nil {
@@ -123,7 +123,7 @@ func TestTheCatalogueIsFlatAndCarriesAServiceThatRunsNowhere(t *testing.T) {
 }
 
 func TestDeletingAServiceTakesItsLinksWithIt(t *testing.T) {
-	s, _, _ := newService(t)
+	s, _ := newService(t)
 	ctx := context.Background()
 	env := mustCreate(t, s, CreateEnvironmentRequest{Name: "svc-del-env"})
 	if _, _, err := s.UpsertService(ctx, "svc-del", UpsertServiceRequest{EnvironmentIds: []string{env.ID}}); err != nil {
@@ -141,7 +141,7 @@ func TestDeletingAServiceTakesItsLinksWithIt(t *testing.T) {
 }
 
 func TestAllApplicationsListsOneRowPerLinkAndOneForAServiceLinkedNowhere(t *testing.T) {
-	s, _, _ := newService(t)
+	s, _ := newService(t)
 	ctx := context.Background()
 	a := mustCreate(t, s, CreateEnvironmentRequest{Name: "apps-a"})
 	b := mustCreate(t, s, CreateEnvironmentRequest{Name: "apps-b"})
@@ -178,7 +178,7 @@ func TestAllApplicationsListsOneRowPerLinkAndOneForAServiceLinkedNowhere(t *test
 }
 
 func TestEnvToDTOMirrorsDesignatedIntoPlatform(t *testing.T) {
-	s, _, _ := newService(t)
+	s, _ := newService(t)
 	env := mustCreate(t, s, CreateEnvironmentRequest{Name: "dto-env", Designated: ptr(true)})
 	if !env.Platform || !env.Designated {
 		t.Fatalf("platform mirrors designated: %+v", env)
@@ -201,20 +201,20 @@ func TestWriteFailuresSurface(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("create insert", func(t *testing.T) {
-		s, _, _ := newService(t)
+		s, _ := newService(t)
 		failOn(t, s.Pool, "pd_environment", "INSERT")
 		_, err := s.CreateEnvironment(ctx, CreateEnvironmentRequest{Name: "wf-insert"})
 		wantPlainError(t, err)
 	})
 	t.Run("create designate", func(t *testing.T) {
-		s, _, _ := newService(t)
+		s, _ := newService(t)
 		mustCreate(t, s, CreateEnvironmentRequest{Name: "wf-holder", Designated: ptr(true)})
 		failOn(t, s.Pool, "pd_environment", "UPDATE")
 		_, err := s.CreateEnvironment(ctx, CreateEnvironmentRequest{Name: "wf-designate", Designated: ptr(true)})
 		wantPlainError(t, err)
 	})
 	t.Run("update", func(t *testing.T) {
-		s, _, _ := newService(t)
+		s, _ := newService(t)
 		holder := mustCreate(t, s, CreateEnvironmentRequest{Name: "wf-u-holder", Designated: ptr(true)})
 		env := mustCreate(t, s, CreateEnvironmentRequest{Name: "wf-u"})
 		failOn(t, s.Pool, "pd_environment", "UPDATE")
@@ -224,7 +224,7 @@ func TestWriteFailuresSurface(t *testing.T) {
 		wantPlainError(t, err)
 	})
 	t.Run("delete links", func(t *testing.T) {
-		s, _, _ := newService(t)
+		s, _ := newService(t)
 		env := mustCreate(t, s, CreateEnvironmentRequest{Name: "wf-del"})
 		if _, _, err := s.UpsertService(ctx, "wf-del-svc", UpsertServiceRequest{EnvironmentIds: []string{env.ID}}); err != nil {
 			t.Fatal(err)
@@ -236,13 +236,13 @@ func TestWriteFailuresSurface(t *testing.T) {
 		wantPlainError(t, err)
 	})
 	t.Run("delete environment row", func(t *testing.T) {
-		s, _, _ := newService(t)
+		s, _ := newService(t)
 		env := mustCreate(t, s, CreateEnvironmentRequest{Name: "wf-del-row"})
 		failOn(t, s.Pool, "pd_environment", "DELETE")
 		wantPlainError(t, s.DeleteEnvironment(ctx, env.ID))
 	})
 	t.Run("environment vanishes during teardown", func(t *testing.T) {
-		s, d, a := newService(t)
+		s, d := newService(t)
 		env := mustCreate(t, s, CreateEnvironmentRequest{Name: "wf-vanish"})
 		d.duringReap = func() {
 			if _, err := s.Pool.Exec(ctx, `DELETE FROM pd_environment WHERE id = $1`, env.ID); err != nil {
@@ -250,24 +250,21 @@ func TestWriteFailuresSurface(t *testing.T) {
 			}
 		}
 		wantStatus(t, s.DeleteEnvironment(ctx, env.ID), http.StatusNotFound)
-		if len(a.deleted) != 0 {
-			t.Fatal("nothing is announced when the row was already gone")
-		}
 	})
 	t.Run("environment table fails during teardown", func(t *testing.T) {
-		s, d, _ := newService(t)
+		s, d := newService(t)
 		env := mustCreate(t, s, CreateEnvironmentRequest{Name: "wf-table-gone"})
 		d.duringReap = func() { hideTable(t, s.Pool, "pd_environment") }
 		wantPlainError(t, s.DeleteEnvironment(ctx, env.ID))
 	})
 	t.Run("service insert", func(t *testing.T) {
-		s, _, _ := newService(t)
+		s, _ := newService(t)
 		failOn(t, s.Pool, "pd_service", "INSERT")
 		_, _, err := s.UpsertService(ctx, "wf-svc-insert", UpsertServiceRequest{})
 		wantPlainError(t, err)
 	})
 	t.Run("service update", func(t *testing.T) {
-		s, _, _ := newService(t)
+		s, _ := newService(t)
 		if _, _, err := s.UpsertService(ctx, "wf-svc-update", UpsertServiceRequest{}); err != nil {
 			t.Fatal(err)
 		}
@@ -276,7 +273,7 @@ func TestWriteFailuresSurface(t *testing.T) {
 		wantPlainError(t, err)
 	})
 	t.Run("service delete", func(t *testing.T) {
-		s, _, _ := newService(t)
+		s, _ := newService(t)
 		if _, _, err := s.UpsertService(ctx, "wf-svc-delete", UpsertServiceRequest{}); err != nil {
 			t.Fatal(err)
 		}
@@ -284,14 +281,14 @@ func TestWriteFailuresSurface(t *testing.T) {
 		wantPlainError(t, s.DeleteService(ctx, "wf-svc-delete"))
 	})
 	t.Run("link insert", func(t *testing.T) {
-		s, _, _ := newService(t)
+		s, _ := newService(t)
 		env := mustCreate(t, s, CreateEnvironmentRequest{Name: "wf-link-insert"})
 		failOn(t, s.Pool, "pd_service_link", "INSERT")
 		_, _, err := s.UpsertService(ctx, "wf-link-svc", UpsertServiceRequest{EnvironmentIds: []string{env.ID}})
 		wantPlainError(t, err)
 	})
 	t.Run("link environment lookup", func(t *testing.T) {
-		s, _, _ := newService(t)
+		s, _ := newService(t)
 		if _, _, err := s.UpsertService(ctx, "wf-lookup-svc", UpsertServiceRequest{}); err != nil {
 			t.Fatal(err)
 		}

@@ -7,50 +7,6 @@ import "time"
 // alphabetical order where canonical order matters, and use omitempty for nullable fields to match
 // Jackson's NON_NULL inclusion rule.
 
-type EnvironmentCreatedEvent struct {
-	CreatedAt       time.Time `json:"createdAt"`
-	Designated      bool      `json:"designated"`
-	EnvironmentID   string    `json:"environmentId"`
-	EnvironmentName string    `json:"environmentName"`
-}
-
-type EnvironmentChangedEvent struct {
-	ChangedAt       time.Time `json:"changedAt"`
-	Designated      bool      `json:"designated"`
-	EnvironmentID   string    `json:"environmentId"`
-	EnvironmentName string    `json:"environmentName"`
-}
-
-type EnvironmentDeletedEvent struct {
-	DeletedAt       time.Time `json:"deletedAt"`
-	EnvironmentID   string    `json:"environmentId"`
-	EnvironmentName string    `json:"environmentName"`
-}
-
-type DeploymentQueuedEvent struct {
-	ApplicationName string    `json:"applicationName"`
-	CommitSha       *string   `json:"commitSha,omitempty"`
-	DeploymentID    string    `json:"deploymentId"`
-	EnvironmentID   *string   `json:"environmentId,omitempty"`
-	EnvironmentName *string   `json:"environmentName,omitempty"`
-	ProjectID       *string   `json:"projectId,omitempty"`
-	QueuedAt        time.Time `json:"queuedAt"`
-	RunID           *string   `json:"runId,omitempty"`
-	Version         string    `json:"version"`
-}
-
-type DeploymentStartedEvent struct {
-	ApplicationName string    `json:"applicationName"`
-	CommitSha       *string   `json:"commitSha,omitempty"`
-	DeploymentID    string    `json:"deploymentId"`
-	EnvironmentID   *string   `json:"environmentId,omitempty"`
-	EnvironmentName *string   `json:"environmentName,omitempty"`
-	ProjectID       *string   `json:"projectId,omitempty"`
-	RunID           *string   `json:"runId,omitempty"`
-	StartedAt       time.Time `json:"startedAt"`
-	Version         string    `json:"version"`
-}
-
 type NavigationEntryEvent struct {
 	Label    string  `json:"label"`
 	Position int     `json:"position"`

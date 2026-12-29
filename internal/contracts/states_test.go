@@ -207,7 +207,7 @@ func newStateBackend(t testing.TB, validator *auth.Validator) *stateBackend {
 	b.events = newEventRecorder(t)
 	b.announcer = b.events.announcer(t, pool)
 
-	topoSvc := &topology.Service{Pool: pool, Announcer: b.announcer}
+	topoSvc := &topology.Service{Pool: pool}
 	settingsSvc := &settings.Service{Pool: pool}
 	readsSvc := &reads.Service{Pool: pool}
 	hostChecker := &hostclaims.Checker{Pool: pool, Reader: driver}

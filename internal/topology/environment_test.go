@@ -16,11 +16,10 @@ import (
 // Ported from PdEnvironmentApiTest, PdEnvironmentPublishTest, LegacyNetworkOffTest and the
 // environment half of PdCausationTest.
 
-func newService(t *testing.T) (*Service, *fakeDriver, *fakeAnnouncer) {
+func newService(t *testing.T) (*Service, *fakeDriver) {
 	t.Helper()
 	d := &fakeDriver{}
-	a := &fakeAnnouncer{}
-	return &Service{Pool: openPool(t), Driver: d, Announcer: a, LegacyNetwork: "qits-net"}, d, a
+	return &Service{Pool: openPool(t), Driver: d, LegacyNetwork: "qits-net"}, d
 }
 
 func mustCreate(t *testing.T, s *Service, req CreateEnvironmentRequest) EnvironmentDTO {
@@ -33,7 +32,7 @@ func mustCreate(t *testing.T, s *Service, req CreateEnvironmentRequest) Environm
 }
 
 func TestCreationFillsTheConventionsAndEnsuresTheNetwork(t *testing.T) {
-	s, d, a := newService(t)
+	s, d := newService(t)
 	env := mustCreate(t, s, CreateEnvironmentRequest{Name: "env-conventions"})
 
 	if env.Network != "qits-env-env-conventions" {
@@ -51,13 +50,10 @@ func TestCreationFillsTheConventionsAndEnsuresTheNetwork(t *testing.T) {
 	if want := "ensureNetwork:qits-env-env-conventions:bundle:" + env.ID; !contains(d.snapshot(), want) {
 		t.Fatalf("driver calls = %v, want %s", d.snapshot(), want)
 	}
-	if len(a.created) != 1 || a.created[0].EnvironmentID != env.ID || a.created[0].EnvironmentName != "env-conventions" || a.created[0].Designated {
-		t.Fatalf("EnvironmentCreated = %+v", a.created)
-	}
 }
 
 func TestAnExplicitNetworkWinsAndDeclaredApplicationsAreIgnored(t *testing.T) {
-	s, _, _ := newService(t)
+	s, _ := newService(t)
 	env := mustCreate(t, s, CreateEnvironmentRequest{
 		Name:         "env-explicit",
 		Network:      ptr("custom-net"),
@@ -77,7 +73,7 @@ func TestAnExplicitNetworkWinsAndDeclaredApplicationsAreIgnored(t *testing.T) {
 }
 
 func TestADuplicateNameIsAConflict(t *testing.T) {
-	s, _, _ := newService(t)
+	s, _ := newService(t)
 	mustCreate(t, s, CreateEnvironmentRequest{Name: "env-duplicate"})
 	_, err := s.CreateEnvironment(context.Background(), CreateEnvironmentRequest{Name: "env-duplicate"})
 	wantStatus(t, err, http.StatusConflict)
@@ -87,18 +83,18 @@ func TestADuplicateNameIsAConflict(t *testing.T) {
 }
 
 func TestHostileNamesAreRejectedBeforeTheyReachAnArgv(t *testing.T) {
-	s, d, a := newService(t)
+	s, d := newService(t)
 	_, err := s.CreateEnvironment(context.Background(), CreateEnvironmentRequest{Name: "Evil Name"})
 	wantStatus(t, err, http.StatusBadRequest)
 	_, err = s.CreateEnvironment(context.Background(), CreateEnvironmentRequest{Name: "env-hostile-net", Network: ptr("--privileged")})
 	wantStatus(t, err, http.StatusBadRequest)
-	if len(d.snapshot()) != 0 || len(a.created) != 0 {
-		t.Fatalf("no refused request reaches the driver or the bus: %v %v", d.snapshot(), a.created)
+	if len(d.snapshot()) != 0 {
+		t.Fatalf("no refused request reaches the driver : %v", d.snapshot())
 	}
 }
 
 func TestDesignationOnCreationMovesTheFlagRatherThanAddingASecondHolder(t *testing.T) {
-	s, _, a := newService(t)
+	s, _ := newService(t)
 	first := mustCreate(t, s, CreateEnvironmentRequest{Name: "env-first", Designated: ptr(true)})
 	// The retired spelling `platform` still designates when `designated` is absent.
 	second := mustCreate(t, s, CreateEnvironmentRequest{Name: "env-second", Platform: ptr(true)})
@@ -112,9 +108,6 @@ func TestDesignationOnCreationMovesTheFlagRatherThanAddingASecondHolder(t *testi
 	if got.Designated {
 		t.Fatal("designating a second environment moves the flag off the first")
 	}
-	if len(a.created) != 2 || !a.created[0].Designated || !a.created[1].Designated {
-		t.Fatalf("designation travels on EnvironmentCreated: %+v", a.created)
-	}
 	// `designated` wins over `platform` when both are stated.
 	third := mustCreate(t, s, CreateEnvironmentRequest{Name: "env-third", Designated: ptr(false), Platform: ptr(true)})
 	if third.Designated {
@@ -123,9 +116,8 @@ func TestDesignationOnCreationMovesTheFlagRatherThanAddingASecondHolder(t *testi
 }
 
 func TestCreateSurvivesAFailingDriverAndBus(t *testing.T) {
-	s, d, a := newService(t)
+	s, d := newService(t)
 	d.failAll = errors.New("docker down")
-	a.err = errors.New("bus down")
 	env := mustCreate(t, s, CreateEnvironmentRequest{Name: "env-flaky"})
 	if env.ID == "" {
 		t.Fatal("the row is committed although the side effects failed")
@@ -138,7 +130,7 @@ func TestCreateSurvivesAFailingDriverAndBus(t *testing.T) {
 }
 
 func TestTheEnvironmentReadShowsTheTiersOwnServices(t *testing.T) {
-	s, _, _ := newService(t)
+	s, _ := newService(t)
 	ctx := context.Background()
 	env := mustCreate(t, s, CreateEnvironmentRequest{Name: "env-read"})
 	other := mustCreate(t, s, CreateEnvironmentRequest{Name: "env-read-other"})
@@ -178,7 +170,7 @@ func TestTheEnvironmentReadShowsTheTiersOwnServices(t *testing.T) {
 }
 
 func TestAListingLeavesTheApplicationsUnaskedRatherThanEmpty(t *testing.T) {
-	s, _, _ := newService(t)
+	s, _ := newService(t)
 	mustCreate(t, s, CreateEnvironmentRequest{Name: "env-list-a"})
 	mustCreate(t, s, CreateEnvironmentRequest{Name: "env-list-b"})
 	list, err := s.ListEnvironments(context.Background())
@@ -196,7 +188,7 @@ func TestAListingLeavesTheApplicationsUnaskedRatherThanEmpty(t *testing.T) {
 }
 
 func TestABrandNewEnvironmentHoldsNothing(t *testing.T) {
-	s, _, _ := newService(t)
+	s, _ := newService(t)
 	env := mustCreate(t, s, CreateEnvironmentRequest{Name: "env-empty"})
 	links, err := s.ListEnvironmentLinks(context.Background(), env.ID)
 	if err != nil {
@@ -208,7 +200,7 @@ func TestABrandNewEnvironmentHoldsNothing(t *testing.T) {
 }
 
 func TestAnUnknownEnvironmentIsNotFound(t *testing.T) {
-	s, _, _ := newService(t)
+	s, _ := newService(t)
 	ctx := context.Background()
 	_, err := s.GetEnvironment(ctx, "nope")
 	wantStatus(t, err, http.StatusNotFound)
@@ -220,7 +212,7 @@ func TestAnUnknownEnvironmentIsNotFound(t *testing.T) {
 }
 
 func TestPatchRenamesWithoutTouchingDocker(t *testing.T) {
-	s, d, a := newService(t)
+	s, d := newService(t)
 	ctx := context.Background()
 	env := mustCreate(t, s, CreateEnvironmentRequest{Name: "env-rename"})
 	if _, _, err := s.UpsertService(ctx, "svc-rename", UpsertServiceRequest{EnvironmentIds: []string{env.ID}}); err != nil {
@@ -241,9 +233,6 @@ func TestPatchRenamesWithoutTouchingDocker(t *testing.T) {
 	if len(d.snapshot()) != before {
 		t.Fatalf("PATCH has no runtime side effects: %v", d.snapshot()[before:])
 	}
-	if len(a.changed) != 1 || a.changed[0].EnvironmentID != env.ID || a.changed[0].EnvironmentName != "env-renamed" {
-		t.Fatalf("EnvironmentChanged = %+v", a.changed)
-	}
 }
 
 func TestAnEnvironmentInUseIsNotRenamed(t *testing.T) {
@@ -261,7 +250,7 @@ func TestAnEnvironmentInUseIsNotRenamed(t *testing.T) {
 		{name: "everything is retired", row: "DECOMMISSIONED"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			s, d, a := newService(t)
+			s, d := newService(t)
 			env := mustCreate(t, s, CreateEnvironmentRequest{Name: "env-used"})
 			other := mustCreate(t, s, CreateEnvironmentRequest{Name: "env-other"})
 			d.silent = c.silent
@@ -282,8 +271,8 @@ func TestAnEnvironmentInUseIsNotRenamed(t *testing.T) {
 				return
 			}
 			wantStatus(t, err, c.status)
-			if now, err := s.GetEnvironment(ctx, env.ID); err != nil || now.Name != "env-used" || len(a.changed) != 0 {
-				t.Fatalf("something changed: %+v %v %v", now, err, a.changed)
+			if now, err := s.GetEnvironment(ctx, env.ID); err != nil || now.Name != "env-used" {
+				t.Fatalf("something changed: %+v %v", now, err)
 			}
 			// Its own name and a designation rename nothing.
 			if _, err := s.UpdateEnvironment(ctx, env.ID, UpdateEnvironmentRequest{Name: ptr("env-used"), Designated: ptr(true)}); err != nil {
@@ -294,7 +283,7 @@ func TestAnEnvironmentInUseIsNotRenamed(t *testing.T) {
 }
 
 func TestPatchLeavesAnOmittedFieldAloneAndRejectsWhatCreateWouldReject(t *testing.T) {
-	s, _, _ := newService(t)
+	s, _ := newService(t)
 	ctx := context.Background()
 	env := mustCreate(t, s, CreateEnvironmentRequest{Name: "env-patch"})
 
@@ -319,7 +308,7 @@ func TestPatchLeavesAnOmittedFieldAloneAndRejectsWhatCreateWouldReject(t *testin
 }
 
 func TestRenamingOntoATakenNameIsAConflictAndOntoItsOwnIsNot(t *testing.T) {
-	s, _, _ := newService(t)
+	s, _ := newService(t)
 	ctx := context.Background()
 	a := mustCreate(t, s, CreateEnvironmentRequest{Name: "env-taken-a"})
 	mustCreate(t, s, CreateEnvironmentRequest{Name: "env-taken-b"})
@@ -332,7 +321,7 @@ func TestRenamingOntoATakenNameIsAConflictAndOntoItsOwnIsNot(t *testing.T) {
 }
 
 func TestAPatchMovesTheDesignationAndNeverClearsIt(t *testing.T) {
-	s, _, a := newService(t)
+	s, _ := newService(t)
 	ctx := context.Background()
 	first := mustCreate(t, s, CreateEnvironmentRequest{Name: "env-holder", Designated: ptr(true)})
 	second := mustCreate(t, s, CreateEnvironmentRequest{Name: "env-gainer"})
@@ -356,23 +345,18 @@ func TestAPatchMovesTheDesignationAndNeverClearsIt(t *testing.T) {
 	if old.Designated {
 		t.Fatal("the designation moved off the former holder")
 	}
-	last := a.changed[len(a.changed)-1]
-	if last.EnvironmentID != second.ID || !last.Designated {
-		t.Fatalf("moving the designation announces the tier that gained it: %+v", last)
-	}
 }
 
 func TestUpdateSurvivesAFailingBus(t *testing.T) {
-	s, _, a := newService(t)
+	s, _ := newService(t)
 	env := mustCreate(t, s, CreateEnvironmentRequest{Name: "env-bus-down"})
-	a.err = errors.New("bus down")
 	if _, err := s.UpdateEnvironment(context.Background(), env.ID, UpdateEnvironmentRequest{Name: ptr("env-bus-down-2")}); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func TestTeardownRemovesContainersAndNetworkAndThenTheTier(t *testing.T) {
-	s, d, a := newService(t)
+	s, d := newService(t)
 	ctx := context.Background()
 	env := mustCreate(t, s, CreateEnvironmentRequest{Name: "env-teardown"})
 	if _, err := s.Pool.Exec(ctx, `INSERT INTO pd_deployment (id, application_name, environment_id, status, created_at) VALUES ('dep-td', 'svc', $1, 'ACTIVE', now())`, env.ID); err != nil {
@@ -411,9 +395,6 @@ func TestTeardownRemovesContainersAndNetworkAndThenTheTier(t *testing.T) {
 	if n := rows(); n != 0 {
 		t.Fatalf("deployment rows of the tier go: n=%d", n)
 	}
-	if len(a.deleted) != 1 || a.deleted[0].EnvironmentID != env.ID || a.deleted[0].EnvironmentName != "env-teardown" {
-		t.Fatalf("EnvironmentDeleted = %+v", a.deleted)
-	}
 }
 
 func TestAnEnvironmentThatHoldsOrMayHoldTheDeployerIsNotDeleted(t *testing.T) {
@@ -425,12 +406,12 @@ func TestAnEnvironmentThatHoldsOrMayHoldTheDeployerIsNotDeleted(t *testing.T) {
 		{"dev-qits-deployments-goservice", nil, http.StatusConflict},
 		{"", errors.New("docker is silent"), http.StatusBadGateway},
 	} {
-		s, d, a := newService(t)
+		s, d := newService(t)
 		env := mustCreate(t, s, CreateEnvironmentRequest{Name: "env-own"})
 		before := len(d.snapshot())
 		d.own, d.ownErr = c.own, c.err
 		wantStatus(t, s.DeleteEnvironment(context.Background(), env.ID), c.status)
-		if len(d.snapshot()) != before || len(a.deleted) != 0 {
+		if len(d.snapshot()) != before {
 			t.Fatalf("something was removed: %v", d.snapshot()[before:])
 		}
 		if _, err := s.GetEnvironment(context.Background(), env.ID); err != nil {
@@ -440,7 +421,7 @@ func TestAnEnvironmentThatHoldsOrMayHoldTheDeployerIsNotDeleted(t *testing.T) {
 }
 
 func TestTeardownFreesThePlatformContainersBeforeRemovingTheDerivedNetworks(t *testing.T) {
-	s, d, _ := newService(t)
+	s, d := newService(t)
 	ctx := context.Background()
 	env := mustCreate(t, s, CreateEnvironmentRequest{Name: "env-derived"})
 	d.existing = []NetworkInfo{
@@ -465,7 +446,7 @@ func TestTeardownFreesThePlatformContainersBeforeRemovingTheDerivedNetworks(t *t
 }
 
 func TestTeardownLeavesTheLegacyNetworkAloneWhenItIsTheEnvironmentsBundle(t *testing.T) {
-	s, d, _ := newService(t)
+	s, d := newService(t)
 	env := mustCreate(t, s, CreateEnvironmentRequest{Name: "env-legacy", Network: ptr("qits-net")})
 	d.existing = []NetworkInfo{{Name: "qits-env-env-legacy-app-y", EnvironmentID: env.ID, Kind: "application"}}
 	if err := s.DeleteEnvironment(context.Background(), env.ID); err != nil {
@@ -485,7 +466,7 @@ func TestTeardownLeavesTheLegacyNetworkAloneWhenItIsTheEnvironmentsBundle(t *tes
 // LegacyNetworkOffTest: with no legacy network configured nothing is spared, so a tier whose
 // bundle is qits-net loses it like any other network.
 func TestAnEmptyLegacyNetworkSparesNothing(t *testing.T) {
-	s, d, _ := newService(t)
+	s, d := newService(t)
 	s.LegacyNetwork = "  "
 	env := mustCreate(t, s, CreateEnvironmentRequest{Name: "env-legacy-off", Network: ptr("qits-net")})
 	if err := s.DeleteEnvironment(context.Background(), env.ID); err != nil {
@@ -497,19 +478,15 @@ func TestAnEmptyLegacyNetworkSparesNothing(t *testing.T) {
 }
 
 func TestTeardownToleratesFailingNetworksAndBus(t *testing.T) {
-	s, d, a := newService(t)
+	s, d := newService(t)
 	env := mustCreate(t, s, CreateEnvironmentRequest{Name: "env-teardown-flaky"})
 	d.networkErr = errors.New("cannot list")
 	d.failAll = errors.New("docker down")
-	a.err = errors.New("bus down")
 	if err := s.DeleteEnvironment(context.Background(), env.ID); err != nil {
 		t.Fatal(err)
 	}
 	if !contains(d.removedNetworks(), "qits-env-env-teardown-flaky") {
 		t.Fatalf("the bundle is still attempted without a network listing: %v", d.snapshot())
-	}
-	if len(a.deleted) != 1 {
-		t.Fatal("the delete is still announced")
 	}
 	// No driver and no announcer at all.
 	bare := &Service{Pool: s.Pool}
@@ -520,7 +497,7 @@ func TestTeardownToleratesFailingNetworksAndBus(t *testing.T) {
 }
 
 func TestDeleteTakesTheLinksIntoItAndLeavesTheServiceItself(t *testing.T) {
-	s, _, _ := newService(t)
+	s, _ := newService(t)
 	ctx := context.Background()
 	kept := mustCreate(t, s, CreateEnvironmentRequest{Name: "env-kept"})
 	dropped := mustCreate(t, s, CreateEnvironmentRequest{Name: "env-dropped"})
@@ -540,17 +517,17 @@ func TestDeleteTakesTheLinksIntoItAndLeavesTheServiceItself(t *testing.T) {
 }
 
 func TestThePlatformEnvironmentCannotBeTornDown(t *testing.T) {
-	s, d, a := newService(t)
+	s, d := newService(t)
 	env := mustCreate(t, s, CreateEnvironmentRequest{Name: "env-platform", Designated: ptr(true)})
 	before := len(d.snapshot())
 	wantStatus(t, s.DeleteEnvironment(context.Background(), env.ID), http.StatusConflict)
-	if len(d.snapshot()) != before || len(a.deleted) != 0 {
-		t.Fatalf("a refused delete touches nothing and announces nothing: %v %v", d.snapshot()[before:], a.deleted)
+	if len(d.snapshot()) != before {
+		t.Fatalf("a refused delete touches nothing: %v", d.snapshot()[before:])
 	}
 }
 
 func TestATierCreatedInAChainIsStampedAndOneCreatedByHandIsRootless(t *testing.T) {
-	s, _, _ := newService(t)
+	s, _ := newService(t)
 	cause := ids.New().String()
 	ctx := httpx.WithCausation(context.Background(), cause)
 	chained := mustCreate(t, s, CreateEnvironmentRequest{Name: "cause-tier"})
@@ -614,7 +591,7 @@ func TestEnvironmentDatabaseErrorsSurface(t *testing.T) {
 }
 
 func TestEnvironmentLinkTableErrorsSurface(t *testing.T) {
-	s, _, _ := newService(t)
+	s, _ := newService(t)
 	ctx := context.Background()
 	env := mustCreate(t, s, CreateEnvironmentRequest{Name: "env-links-gone"})
 	hideTable(t, s.Pool, "pd_service_link")
@@ -636,7 +613,7 @@ func TestEnvironmentLinkTableErrorsSurface(t *testing.T) {
 
 // The deployment rows go with the environment or not at all.
 func TestAFailedDeleteKeepsTheDeploymentRows(t *testing.T) {
-	s, _, _ := newService(t)
+	s, _ := newService(t)
 	ctx := context.Background()
 	env := mustCreate(t, s, CreateEnvironmentRequest{Name: "env-all-or-none"})
 	if _, err := s.Pool.Exec(ctx, `INSERT INTO pd_deployment (id, application_name, environment_id, status, created_at) VALUES ('dep-aon', 'svc', $1, 'ACTIVE', now())`, env.ID); err != nil {
@@ -651,14 +628,14 @@ func TestAFailedDeleteKeepsTheDeploymentRows(t *testing.T) {
 }
 
 func TestDeleteEnvironmentDeploymentTableErrorSurfaces(t *testing.T) {
-	s, _, _ := newService(t)
+	s, _ := newService(t)
 	env := mustCreate(t, s, CreateEnvironmentRequest{Name: "env-deps-gone"})
 	hideTable(t, s.Pool, "pd_deployment")
 	wantPlainError(t, s.DeleteEnvironment(context.Background(), env.ID))
 }
 
 func TestServiceTableErrorsSurface(t *testing.T) {
-	s, _, _ := newService(t)
+	s, _ := newService(t)
 	ctx := context.Background()
 	mustCreate(t, s, CreateEnvironmentRequest{Name: "env-svc-gone"})
 	hideTable(t, s.Pool, "pd_service")

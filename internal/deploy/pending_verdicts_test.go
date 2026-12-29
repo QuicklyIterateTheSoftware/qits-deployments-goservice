@@ -284,11 +284,11 @@ func TestAVerdictThatIsNotAnsweredIsSettledBeforeTheNextDeploymentOfItsPlace(t *
 			h.wantIn(h.env, "a", "2.0.1 ACTIVE", "2.0.0 DECOMMISSIONED", "1.0.0 DECOMMISSIONED")
 			var said []any
 			for _, e := range h.events.all() {
-				if e.Name == "DeploymentActive" || e.Name == "DeploymentStarted" {
+				if e.Name == "DeploymentActive" {
 					said = append(said, e.Name+" "+e.Payload["version"].(string))
 				}
 			}
-			if !slices.Equal(said, []any{"DeploymentActive 2.0.0", "DeploymentStarted 2.0.1", "DeploymentActive 2.0.1"}) {
+			if !slices.Equal(said, []any{"DeploymentActive 2.0.0", "DeploymentActive 2.0.1"}) {
 				t.Fatalf("announced %v", said)
 			}
 		})

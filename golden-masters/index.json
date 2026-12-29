@@ -86,29 +86,7 @@
               "$.deploymentRequest.repositoryName"
             ],
             "listFilteredTo": null
-          },
-          "publishes": [
-            "DeploymentQueued"
-          ],
-          "events": [
-            {
-              "name": "DeploymentQueued",
-              "file": "a-deployment-request-held-for-approval/approveDeploymentRequest.DeploymentQueued.json",
-              "frozen": {
-                "ids": [
-                  "$.deploymentId",
-                  "$.environmentId",
-                  "$.projectId"
-                ],
-                "instants": [
-                  "$.queuedAt"
-                ],
-                "strings": [
-                  "$.commitSha"
-                ]
-              }
-            }
-          ]
+          }
         },
         {
           "operationId": "getDeploymentRequest",
@@ -482,28 +460,7 @@
             ],
             "strings": [],
             "listFilteredTo": null
-          },
-          "publishes": [
-            "DeploymentQueued"
-          ],
-          "events": [
-            {
-              "name": "DeploymentQueued",
-              "file": "a-held-deployment-request-that-waits-for-a-release-request/approveDeploymentRequest.DeploymentQueued.json",
-              "frozen": {
-                "ids": [
-                  "$.deploymentId",
-                  "$.environmentId"
-                ],
-                "instants": [
-                  "$.queuedAt"
-                ],
-                "strings": [
-                  "$.commitSha"
-                ]
-              }
-            }
-          ]
+          }
         },
         {
           "operationId": "getDeploymentRequest",
@@ -2623,25 +2580,7 @@
               "$.environment.network"
             ],
             "listFilteredTo": null
-          },
-          "publishes": [
-            "EnvironmentChanged"
-          ],
-          "events": [
-            {
-              "name": "EnvironmentChanged",
-              "file": "an-environment-asked-for-by-its-name/updateEnvironment.EnvironmentChanged.json",
-              "frozen": {
-                "ids": [
-                  "$.environmentId"
-                ],
-                "instants": [
-                  "$.changedAt"
-                ],
-                "strings": []
-              }
-            }
-          ]
+          }
         }
       ]
     },
@@ -2664,25 +2603,7 @@
             "instants": [],
             "strings": [],
             "listFilteredTo": null
-          },
-          "publishes": [
-            "EnvironmentDeleted"
-          ],
-          "events": [
-            {
-              "name": "EnvironmentDeleted",
-              "file": "an-environment-to-tear-down/deleteEnvironment.EnvironmentDeleted.json",
-              "frozen": {
-                "ids": [
-                  "$.environmentId"
-                ],
-                "instants": [
-                  "$.deletedAt"
-                ],
-                "strings": []
-              }
-            }
-          ]
+          }
         }
       ]
     },
@@ -2783,25 +2704,7 @@
               "$.environment.network"
             ],
             "listFilteredTo": null
-          },
-          "publishes": [
-            "EnvironmentCreated"
-          ],
-          "events": [
-            {
-              "name": "EnvironmentCreated",
-              "file": "no-environment-of-the-name/createEnvironment.EnvironmentCreated.json",
-              "frozen": {
-                "ids": [
-                  "$.environmentId"
-                ],
-                "instants": [
-                  "$.createdAt"
-                ],
-                "strings": []
-              }
-            }
-          ]
+          }
         }
       ]
     },
@@ -3044,25 +2947,7 @@
               "$.environment.network"
             ],
             "listFilteredTo": null
-          },
-          "publishes": [
-            "EnvironmentChanged"
-          ],
-          "events": [
-            {
-              "name": "EnvironmentChanged",
-              "file": "the-platform-environment-exists/updateEnvironment.EnvironmentChanged.json",
-              "frozen": {
-                "ids": [
-                  "$.environmentId"
-                ],
-                "instants": [
-                  "$.changedAt"
-                ],
-                "strings": []
-              }
-            }
-          ]
+          }
         }
       ]
     }
@@ -3086,38 +2971,6 @@
               "$.commitSha"
             ]
           }
-        },
-        {
-          "name": "DeploymentQueued",
-          "file": "events/a-release-has-no-image.DeploymentQueued.json",
-          "frozen": {
-            "ids": [
-              "$.deploymentId",
-              "$.environmentId"
-            ],
-            "instants": [
-              "$.queuedAt"
-            ],
-            "strings": [
-              "$.commitSha"
-            ]
-          }
-        },
-        {
-          "name": "DeploymentStarted",
-          "file": "events/a-release-has-no-image.DeploymentStarted.json",
-          "frozen": {
-            "ids": [
-              "$.deploymentId",
-              "$.environmentId"
-            ],
-            "instants": [
-              "$.startedAt"
-            ],
-            "strings": [
-              "$.commitSha"
-            ]
-          }
         }
       ]
     },
@@ -3134,38 +2987,6 @@
             ],
             "instants": [
               "$.finishedAt"
-            ],
-            "strings": [
-              "$.commitSha"
-            ]
-          }
-        },
-        {
-          "name": "DeploymentQueued",
-          "file": "events/a-release-is-deployed.DeploymentQueued.json",
-          "frozen": {
-            "ids": [
-              "$.deploymentId",
-              "$.environmentId"
-            ],
-            "instants": [
-              "$.queuedAt"
-            ],
-            "strings": [
-              "$.commitSha"
-            ]
-          }
-        },
-        {
-          "name": "DeploymentStarted",
-          "file": "events/a-release-is-deployed.DeploymentStarted.json",
-          "frozen": {
-            "ids": [
-              "$.deploymentId",
-              "$.environmentId"
-            ],
-            "instants": [
-              "$.startedAt"
             ],
             "strings": [
               "$.commitSha"
@@ -3203,70 +3024,6 @@
             ],
             "instants": [
               "$.finishedAt"
-            ],
-            "strings": [
-              "$.commitSha"
-            ]
-          }
-        },
-        {
-          "name": "DeploymentQueued",
-          "file": "events/a-release-with-a-variant-is-deployed.DeploymentQueued.json",
-          "frozen": {
-            "ids": [
-              "$.deploymentId",
-              "$.environmentId"
-            ],
-            "instants": [
-              "$.queuedAt"
-            ],
-            "strings": [
-              "$.commitSha"
-            ]
-          }
-        },
-        {
-          "name": "DeploymentQueued",
-          "file": "events/a-release-with-a-variant-is-deployed.DeploymentQueued.2.json",
-          "frozen": {
-            "ids": [
-              "$.deploymentId",
-              "$.environmentId"
-            ],
-            "instants": [
-              "$.queuedAt"
-            ],
-            "strings": [
-              "$.commitSha"
-            ]
-          }
-        },
-        {
-          "name": "DeploymentStarted",
-          "file": "events/a-release-with-a-variant-is-deployed.DeploymentStarted.json",
-          "frozen": {
-            "ids": [
-              "$.deploymentId",
-              "$.environmentId"
-            ],
-            "instants": [
-              "$.startedAt"
-            ],
-            "strings": [
-              "$.commitSha"
-            ]
-          }
-        },
-        {
-          "name": "DeploymentStarted",
-          "file": "events/a-release-with-a-variant-is-deployed.DeploymentStarted.2.json",
-          "frozen": {
-            "ids": [
-              "$.deploymentId",
-              "$.environmentId"
-            ],
-            "instants": [
-              "$.startedAt"
             ],
             "strings": [
               "$.commitSha"
@@ -3316,22 +3073,6 @@
           }
         },
         {
-          "name": "DeploymentQueued",
-          "file": "events/a-retired-variant-is-released.DeploymentQueued.json",
-          "frozen": {
-            "ids": [
-              "$.deploymentId",
-              "$.environmentId"
-            ],
-            "instants": [
-              "$.queuedAt"
-            ],
-            "strings": [
-              "$.commitSha"
-            ]
-          }
-        },
-        {
           "name": "DeploymentSkipped",
           "file": "events/a-retired-variant-is-released.DeploymentSkipped.json",
           "frozen": {
@@ -3341,22 +3082,6 @@
             ],
             "instants": [
               "$.finishedAt"
-            ],
-            "strings": [
-              "$.commitSha"
-            ]
-          }
-        },
-        {
-          "name": "DeploymentStarted",
-          "file": "events/a-retired-variant-is-released.DeploymentStarted.json",
-          "frozen": {
-            "ids": [
-              "$.deploymentId",
-              "$.environmentId"
-            ],
-            "instants": [
-              "$.startedAt"
             ],
             "strings": [
               "$.commitSha"
@@ -3394,70 +3119,6 @@
             ],
             "instants": [
               "$.finishedAt"
-            ],
-            "strings": [
-              "$.commitSha"
-            ]
-          }
-        },
-        {
-          "name": "DeploymentQueued",
-          "file": "events/a-variant-has-no-image.DeploymentQueued.json",
-          "frozen": {
-            "ids": [
-              "$.deploymentId",
-              "$.environmentId"
-            ],
-            "instants": [
-              "$.queuedAt"
-            ],
-            "strings": [
-              "$.commitSha"
-            ]
-          }
-        },
-        {
-          "name": "DeploymentQueued",
-          "file": "events/a-variant-has-no-image.DeploymentQueued.2.json",
-          "frozen": {
-            "ids": [
-              "$.deploymentId",
-              "$.environmentId"
-            ],
-            "instants": [
-              "$.queuedAt"
-            ],
-            "strings": [
-              "$.commitSha"
-            ]
-          }
-        },
-        {
-          "name": "DeploymentStarted",
-          "file": "events/a-variant-has-no-image.DeploymentStarted.json",
-          "frozen": {
-            "ids": [
-              "$.deploymentId",
-              "$.environmentId"
-            ],
-            "instants": [
-              "$.startedAt"
-            ],
-            "strings": [
-              "$.commitSha"
-            ]
-          }
-        },
-        {
-          "name": "DeploymentStarted",
-          "file": "events/a-variant-has-no-image.DeploymentStarted.2.json",
-          "frozen": {
-            "ids": [
-              "$.deploymentId",
-              "$.environmentId"
-            ],
-            "instants": [
-              "$.startedAt"
             ],
             "strings": [
               "$.commitSha"

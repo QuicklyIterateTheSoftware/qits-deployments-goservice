@@ -10,13 +10,6 @@ import (
 // again; every one can also be waited for with `qits wait --event`.
 func TestWhatMayGoOnQitsEvents(t *testing.T) {
 	eventrule.Check(t, keeps, map[string]eventrule.Event{
-		nameEnvironmentCreated: {Kind: eventrule.Change, ActedOnBy: "nobody found"},
-		nameEnvironmentChanged: {Kind: eventrule.Change, ActedOnBy: "nobody found"},
-		nameEnvironmentDeleted: {Kind: eventrule.Change, ActedOnBy: "nobody found"},
-		nameDeploymentQueued: {Kind: eventrule.Tolerated, ActedOnBy: "nobody but the open pages of the deployment requests",
-			Although: map[string]string{"Queued": "a state in between from before the rule: once for each deployment"}},
-		nameDeploymentStarted: {Kind: eventrule.Tolerated, ActedOnBy: "nobody but the open pages of the deployment requests",
-			Although: map[string]string{"Started": "a state in between from before the rule: once for each deployment"}},
 		nameDeploymentActive: {Kind: eventrule.Outcome,
 			ActedOnBy: "qits-release, which ends the request; qits-dns, which writes the records; qits-maintenance; qits-orchestrator; the web app"},
 		nameDeploymentFailed:             {Kind: eventrule.Outcome, ActedOnBy: "qits-release, which tells the request; the web app"},
