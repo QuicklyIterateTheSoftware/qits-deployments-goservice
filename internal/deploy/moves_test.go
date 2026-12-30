@@ -343,6 +343,19 @@ func TestAMoveGoesBackWhenTheNameDoesNotGoOver(t *testing.T) {
 	m.failsWith("switching: the name did not go over to the new copy")
 }
 
+// The last look before the old copy ends: the name leads to it again, so it stays.
+func TestAMoveGoesBackWhenTheNameLeavesTheNewCopy(t *testing.T) {
+	m := newMoving(t)
+	m.hasty()
+	m.begin()
+	m.until(stepDraining)
+	m.stuck = "A " + ownAddress
+	m.until(stepSwitchingBack)
+	m.isUntouched()
+	m.stuck = ""
+	m.failsWith("draining: the name does not lead to the new copy any more")
+}
+
 // In no step is anything lost, whether it had been begun or not.
 func TestARestartGoesOnWithAMove(t *testing.T) {
 	for _, step := range []string{stepChecking, stepStarting, stepTesting, stepSwitching, stepDraining, stepEnding} {
