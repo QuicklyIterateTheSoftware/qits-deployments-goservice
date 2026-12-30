@@ -58,6 +58,7 @@
       "error": null,
       "image": "registry.example.org/example:1",
       "container": "3f1c0a9be27d4586b1c0f3e2d4a5968778695a4d2e3f0c1b6854d72eb9a0c1f3",
+      "deployment": "deployment-1",
       "health": "healthy",
       "exitCode": null,
       "outOfMemory": false

@@ -398,6 +398,7 @@ func (n *Nodes) apply(id string, s *NodeService, req nodescontrol.Request, settl
 		svc.Previous = &before
 	}
 	svc.DeploymentID, svc.Replicas = cmp.Or(req.Labels[domain.LabelDeployment], req.Deployment), req.Replicas
+	svc.TemplateDep = svc.DeploymentID
 	svc.Tasks = "Running 1 second ago"
 	svc.Image, svc.Order, svc.UpdateState, svc.UpdateMsg = req.Image, req.Update.Order, "completed", ""
 	svc.Networks, svc.Aliases, svc.Ports, svc.Mounts, svc.ReadOnly, svc.Secrets, svc.Env = []string{}, nil, nil, nil, nil, map[string]string{}, nil
@@ -984,9 +985,9 @@ func (n *Nodes) put(in *Docker, raw []byte, id string, s *NodeService, busy bool
 	state, message := "completed", ""
 	if res.Kept {
 		svc := in.Services[s.Name]
-		task, image := svc.TaskDep, svc.Image
+		task, template, image := svc.TaskDep, cmp.Or(svc.TemplateDep, svc.TaskDep), svc.Image
 		n.apply(id, s, req, false)
-		svc.TaskDep, svc.Image = task, image
+		svc.TaskDep, svc.TemplateDep, svc.Image = task, template, image
 	} else {
 		state, message = n.apply(id, s, req, true)
 		if in.Healthy != nil && in.Healthy(req.Image) && state == "updating" {
@@ -1121,8 +1122,18 @@ func (n *Nodes) show(id string, s *NodeService, whole bool) map[string]any {
 	if state, _, _ := strings.Cut(strings.ToLower(svc.Tasks), " "); !svc.runs() && state != "" && wanted == nil {
 		wanted = []Task{{Node: node, State: state}}
 	}
+	nilIfEmpty := func(v string) any {
+		if v == "" {
+			return nil
+		}
+		return v
+	}
 	for i, t := range wanted {
-		tasks = append(tasks, map[string]any{"id": "wanted-" + strconv.Itoa(i), "node": map[string]string{"id": t.Node, "hostname": t.Node}, "wanted": "running", "state": t.State, "image": svc.Image})
+		var dep any
+		if !t.NoDeployment {
+			dep = nilIfEmpty(cmp.Or(t.Deployment, svc.TaskDep))
+		}
+		tasks = append(tasks, map[string]any{"id": "wanted-" + strconv.Itoa(i), "node": map[string]string{"id": t.Node, "hostname": t.Node}, "wanted": "running", "state": t.State, "image": cmp.Or(t.Image, svc.Image), "deployment": dep})
 	}
 	if svc.runs() && wanted == nil {
 		image := svc.Image
@@ -1132,12 +1143,21 @@ func (n *Nodes) show(id string, s *NodeService, whole bool) map[string]any {
 			}
 		}
 		for range svc.Replicas {
-			tasks = append(tasks, map[string]any{"id": "task-" + s.Name, "node": map[string]string{"id": node, "hostname": node}, "wanted": "running", "state": "running", "image": image})
+			tasks = append(tasks, map[string]any{"id": "task-" + s.Name, "node": map[string]string{"id": node, "hostname": node}, "wanted": "running", "state": "running", "image": image, "deployment": nilIfEmpty(svc.TaskDep)})
 		}
 	}
 	for i, t := range svc.Ended {
+		var dep any
+		switch {
+		case t.NoDeployment:
+		case t.Deployment != "":
+			dep = t.Deployment
+		case t.Image != "" && t.Image != svc.Image:
+		default:
+			dep = nilIfEmpty(svc.TaskDep)
+		}
 		tasks = append(tasks, map[string]any{"id": "ended-" + strconv.Itoa(i), "node": map[string]string{"id": t.Node, "hostname": t.Node}, "wanted": "shutdown",
-			"state": t.State, "since": t.At, "error": t.Err, "image": cmp.Or(t.Image, svc.Image), "exitCode": t.ExitCode})
+			"state": t.State, "since": t.At, "error": t.Err, "image": cmp.Or(t.Image, svc.Image), "deployment": dep, "exitCode": t.ExitCode})
 	}
 	out["tasks"], out["inspect"] = tasks, svc.inspect()
 	return out
@@ -1247,7 +1267,7 @@ func (f *Docker) Deploy(name, image, deployment string) {
 	svc := f.Services[name]
 	before := *svc
 	before.Labels, before.Previous = maps.Clone(svc.Labels), nil
-	svc.Previous, svc.Image, svc.DeploymentID = &before, image, deployment
+	svc.Previous, svc.Image, svc.DeploymentID, svc.TemplateDep = &before, image, deployment, deployment
 	f.settle(svc)
 	for _, s := range n.Services {
 		if s.Name == name {

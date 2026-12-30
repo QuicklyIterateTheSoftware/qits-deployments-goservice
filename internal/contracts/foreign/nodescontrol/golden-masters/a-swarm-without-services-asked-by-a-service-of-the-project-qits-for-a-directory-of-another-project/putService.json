@@ -1,0 +1,4 @@
+{
+  "code": "directory-refused",
+  "message": "project \"other\" is not allowed: a service of the project \"qits\" may only request directories for its own project"
+}

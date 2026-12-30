@@ -810,12 +810,12 @@ func (d *Driver) ServesDeployment(ctx context.Context, s ServiceSpec) bool {
 	}
 	// After a version that failed, those of the version before may still be the ones that run.
 	svc, err := d.detail(ctx, f.name)
-	if err != nil {
+	if err != nil || svc.Live == nil {
 		return false
 	}
 	serving := 0
 	for _, t := range svc.Tasks {
-		if t.Wanted == "running" && t.State == "running" && sameImage(t.Image, f.live.Image) {
+		if t.Wanted == "running" && t.State == "running" && taskOfLive(svc, t) {
 			serving++
 		}
 	}

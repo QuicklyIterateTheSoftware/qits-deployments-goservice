@@ -712,6 +712,7 @@
             "state": "running",
             "tasks": [
               {
+                "deployment": "deployment-1",
                 "image": "registry.example.org/example:1",
                 "state": "running",
                 "wanted": "running"
@@ -801,6 +802,14 @@
                   "match": "type",
                   "max": 1,
                   "min": 1
+                }
+              ]
+            },
+            "$.tasks[*].deployment": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
                 }
               ]
             },
@@ -2571,7 +2580,8 @@
           "params": {
             "authorization": "Bearer contract-qits-admin",
             "node": "laptop",
-            "other": "platform"
+            "other": "platform",
+            "trial": "00000000-0000-4000-8000-000000000001"
           }
         }
       ],
@@ -2612,7 +2622,7 @@
                 "dns": "dev-dns:5300",
                 "network": "qits-private",
                 "node": {
-                  "id": "00000000-0000-4000-8000-000000000001",
+                  "id": "00000000-0000-4000-8000-000000000002",
                   "target": "platform"
                 },
                 "ports": [
@@ -2622,7 +2632,7 @@
                 "uses": [
                   {
                     "node": {
-                      "id": "00000000-0000-4000-8000-000000000003"
+                      "id": "00000000-0000-4000-8000-000000000004"
                     },
                     "setting": "trial",
                     "state": "passed"
@@ -7206,7 +7216,8 @@
           "params": {
             "authorization": "Bearer contract-qits-admin",
             "node": "laptop",
-            "other": "platform"
+            "other": "platform",
+            "trial": "00000000-0000-4000-8000-000000000001"
           }
         }
       ],
@@ -7247,7 +7258,7 @@
                 "dns": "dev-dns:5300",
                 "network": "qits-private",
                 "node": {
-                  "id": "00000000-0000-4000-8000-000000000001",
+                  "id": "00000000-0000-4000-8000-000000000002",
                   "target": "platform"
                 },
                 "ports": [
@@ -7257,7 +7268,7 @@
                 "uses": [
                   {
                     "node": {
-                      "id": "00000000-0000-4000-8000-000000000003"
+                      "id": "00000000-0000-4000-8000-000000000004"
                     },
                     "setting": "trial",
                     "state": "passed"

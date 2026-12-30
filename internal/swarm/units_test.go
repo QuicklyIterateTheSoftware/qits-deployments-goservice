@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/nodescontrol"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
 )
 
@@ -307,4 +308,95 @@ func TestAnImageIsNamedToTheRegistry(t *testing.T) {
 			t.Errorf("%s: %s, want %s", c[0], got, c[2])
 		}
 	}
+}
+
+func TestTaskOfLiveAndStandingMatchByDeployment(t *testing.T) {
+	strPtr := func(s string) *string { return &s }
+	inspectWith := func(dep string) *nodescontrol.Inspect {
+		var ins nodescontrol.Inspect
+		if dep != "" {
+			ins.Spec.TaskTemplate.ContainerSpec.Labels = map[string]string{domain.LabelDeployment: dep}
+		}
+		return &ins
+	}
+
+	t.Run("taskOfLive", func(t *testing.T) {
+		svc := nodescontrol.Service{
+			Live:    &nodescontrol.Live{Image: "img:1", Labels: map[string]string{domain.LabelDeployment: "dep-2"}},
+			Inspect: inspectWith("dep-2"),
+		}
+		if taskOfLive(svc, nodescontrol.Task{Image: "img:1", Deployment: strPtr("dep-1")}) {
+			t.Error("same image with different deployment should not match")
+		}
+		if !taskOfLive(svc, nodescontrol.Task{Image: "img:other", Deployment: strPtr("dep-2")}) {
+			t.Error("matching deployment should match")
+		}
+
+		// Kept deployment: Live.Labels is dep-3, ContainerSpec.Labels stays on dep-1.
+		kept := nodescontrol.Service{
+			Live:    &nodescontrol.Live{Image: "img:1", Labels: map[string]string{domain.LabelDeployment: "dep-3"}},
+			Inspect: inspectWith("dep-1"),
+		}
+		if !taskOfLive(kept, nodescontrol.Task{Image: "img:1", Deployment: strPtr("dep-1")}) {
+			t.Error("kept deployment should match task carrying template deployment")
+		}
+		if taskOfLive(kept, nodescontrol.Task{Image: "img:1", Deployment: strPtr("dep-3")}) {
+			t.Error("kept deployment should prefer ContainerSpec deployment over Live label")
+		}
+
+		// Inspect == nil falls back to Live.Labels.
+		noInspect := nodescontrol.Service{
+			Live: &nodescontrol.Live{Image: "img:1", Labels: map[string]string{domain.LabelDeployment: "dep-2"}},
+		}
+		if !taskOfLive(noInspect, nodescontrol.Task{Image: "img:1", Deployment: strPtr("dep-2")}) {
+			t.Error("nil Inspect should fall back to Live.Labels")
+		}
+		if taskOfLive(noInspect, nodescontrol.Task{Image: "img:1", Deployment: strPtr("dep-1")}) {
+			t.Error("nil Inspect should reject mismatched deployment via Live.Labels")
+		}
+
+		// Nil task deployment falls back to sameImage.
+		if !taskOfLive(svc, nodescontrol.Task{Image: "img:1", Deployment: nil}) {
+			t.Error("nil task deployment should fall back to sameImage (match)")
+		}
+		if taskOfLive(svc, nodescontrol.Task{Image: "img:0", Deployment: nil}) {
+			t.Error("nil task deployment should fall back to sameImage (mismatch)")
+		}
+
+		// Empty service deployment falls back to sameImage.
+		noDep := nodescontrol.Service{Live: &nodescontrol.Live{Image: "img:1"}}
+		if !taskOfLive(noDep, nodescontrol.Task{Image: "img:1", Deployment: strPtr("dep-1")}) {
+			t.Error("empty service deployment should fall back to sameImage")
+		}
+	})
+
+	t.Run("standing", func(t *testing.T) {
+		// Failed update whose predecessor task still runs with the same image:
+		// must not count as running the live (failed) deployment.
+		failed := nodescontrol.Service{
+			ID:      "svc-1",
+			State:   "running",
+			Result:  &nodescontrol.Result{Operation: nodescontrol.OperationDeploy, Deployment: strPtr("2026-02"), Outcome: nodescontrol.OutcomeRolledBack},
+			Live:    &nodescontrol.Live{Image: "img:1", Labels: map[string]string{domain.LabelDeployment: "2026-02"}},
+			Inspect: inspectWith("2026-02"),
+			Tasks:   []nodescontrol.Task{{Wanted: "running", State: "running", Image: "img:1", Deployment: strPtr("2026-01")}},
+		}
+		if got, err := standing(failed, "2026-01", "2026-02"); err == nil || got != StandingFailed {
+			t.Fatalf("rolled-back with only predecessor task running same image: got (%v, %v), want unknown error", got, err)
+		}
+
+		// Service reverted to before (which itself was a kept deployment from 2026-00):
+		// task carries 2026-00, Live.Labels carries 2026-01, ContainerSpec carries 2026-00 -> StandingBefore.
+		keptBefore := nodescontrol.Service{
+			ID:      "svc-1",
+			State:   "running",
+			Result:  &nodescontrol.Result{Operation: nodescontrol.OperationDeploy, Deployment: strPtr("2026-02"), Outcome: nodescontrol.OutcomeRolledBack},
+			Live:    &nodescontrol.Live{Image: "img:1", Labels: map[string]string{domain.LabelDeployment: "2026-01"}},
+			Inspect: inspectWith("2026-00"),
+			Tasks:   []nodescontrol.Task{{Wanted: "running", State: "running", Image: "img:1", Deployment: strPtr("2026-00")}},
+		}
+		if got, err := standing(keptBefore, "2026-01", "2026-02"); err != nil || got != StandingBefore {
+			t.Fatalf("kept deployment before: got (%v, %v), want (StandingBefore, nil)", got, err)
+		}
+	})
 }

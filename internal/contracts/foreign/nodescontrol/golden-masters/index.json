@@ -33,23 +33,7 @@
             "instants": [],
             "strings": [],
             "listFilteredTo": null
-          },
-          "publishes": [
-            "NodesChanged"
-          ],
-          "events": [
-            {
-              "name": "NodesChanged",
-              "file": "a-join-token/join.NodesChanged.json",
-              "frozen": {
-                "ids": [
-                  "$.nodes[*].nodeId"
-                ],
-                "instants": [],
-                "strings": []
-              }
-            }
-          ]
+          }
         }
       ]
     },
@@ -167,23 +151,7 @@
             ],
             "strings": [],
             "listFilteredTo": null
-          },
-          "publishes": [
-            "NodesChanged"
-          ],
-          "events": [
-            {
-              "name": "NodesChanged",
-              "file": "a-target-that-has-not-joined-asked-by-an-admin/createJoinToken.NodesChanged.json",
-              "frozen": {
-                "ids": [
-                  "$.nodes[*].nodeId"
-                ],
-                "instants": [],
-                "strings": []
-              }
-            }
-          ]
+          }
         },
         {
           "operationId": "putDeviceEntrance",
@@ -734,6 +702,22 @@
           }
         },
         {
+          "operationId": "getNodeDiskHistory",
+          "method": "GET",
+          "path": "/nodes/api/nodes/{node}/disk-history",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "status": 404,
+          "file": "no-such-target-asked-by-an-admin/getNodeDiskHistory.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
           "operationId": "getNodeCleanup",
           "method": "GET",
           "path": "/nodes/api/nodes/{node}/cleanup",
@@ -742,6 +726,42 @@
           },
           "status": 404,
           "file": "no-such-target-asked-by-an-admin/getNodeCleanup.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "listCleanupRuns",
+          "method": "GET",
+          "path": "/nodes/api/nodes/{node}/cleanup/runs",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "status": 404,
+          "file": "no-such-target-asked-by-an-admin/listCleanupRuns.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "runCleanup",
+          "method": "POST",
+          "path": "/nodes/api/nodes/{node}/cleanup/runs",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "body": {
+            "dryRun": false,
+            "unusedFor": "1h"
+          },
+          "status": 404,
+          "file": "no-such-target-asked-by-an-admin/runCleanup.json",
           "frozen": {
             "ids": [],
             "instants": [],
@@ -1123,6 +1143,57 @@
             "strings": [],
             "listFilteredTo": null
           }
+        },
+        {
+          "operationId": "endMaintenanceOccurrence",
+          "method": "DELETE",
+          "path": "/nodes/api/nodes/{node}/maintenance/schedules/00000000-0000-4000-8000-0000000000ff/occurrence",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "status": 404,
+          "file": "no-such-target-asked-by-an-admin/endMaintenanceOccurrence.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "putNodeName",
+          "method": "PUT",
+          "path": "/nodes/api/nodes/{node}/name",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "body": {
+            "name": "buildbox"
+          },
+          "status": 404,
+          "file": "no-such-target-asked-by-an-admin/putNodeName.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "deleteNode",
+          "method": "DELETE",
+          "path": "/nodes/api/nodes/{node}/entry",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "status": 404,
+          "file": "no-such-target-asked-by-an-admin/deleteNode.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
         }
       ]
     },
@@ -1213,23 +1284,7 @@
             ],
             "strings": [],
             "listFilteredTo": null
-          },
-          "publishes": [
-            "NodesChanged"
-          ],
-          "events": [
-            {
-              "name": "NodesChanged",
-              "file": "nodes-asked-by-an-admin/putAllowedPorts.NodesChanged.json",
-              "frozen": {
-                "ids": [
-                  "$.nodes[*].nodeId"
-                ],
-                "instants": [],
-                "strings": []
-              }
-            }
-          ]
+          }
         },
         {
           "operationId": "putMemoryLimit",
@@ -1254,23 +1309,7 @@
             ],
             "strings": [],
             "listFilteredTo": null
-          },
-          "publishes": [
-            "NodesChanged"
-          ],
-          "events": [
-            {
-              "name": "NodesChanged",
-              "file": "nodes-asked-by-an-admin/putMemoryLimit.NodesChanged.json",
-              "frozen": {
-                "ids": [
-                  "$.nodes[*].nodeId"
-                ],
-                "instants": [],
-                "strings": []
-              }
-            }
-          ]
+          }
         },
         {
           "operationId": "putUsableMemory",
@@ -1295,23 +1334,7 @@
             ],
             "strings": [],
             "listFilteredTo": null
-          },
-          "publishes": [
-            "NodesChanged"
-          ],
-          "events": [
-            {
-              "name": "NodesChanged",
-              "file": "nodes-asked-by-an-admin/putUsableMemory.NodesChanged.json",
-              "frozen": {
-                "ids": [
-                  "$.nodes[*].nodeId"
-                ],
-                "instants": [],
-                "strings": []
-              }
-            }
-          ]
+          }
         },
         {
           "operationId": "deleteUsableMemory",
@@ -1358,23 +1381,7 @@
             ],
             "strings": [],
             "listFilteredTo": null
-          },
-          "publishes": [
-            "NodesChanged"
-          ],
-          "events": [
-            {
-              "name": "NodesChanged",
-              "file": "nodes-asked-by-an-admin/putProxy.NodesChanged.json",
-              "frozen": {
-                "ids": [
-                  "$.nodes[*].nodeId"
-                ],
-                "instants": [],
-                "strings": []
-              }
-            }
-          ]
+          }
         },
         {
           "operationId": "putPublicAddresses",
@@ -1404,23 +1411,7 @@
             ],
             "strings": [],
             "listFilteredTo": null
-          },
-          "publishes": [
-            "NodesChanged"
-          ],
-          "events": [
-            {
-              "name": "NodesChanged",
-              "file": "nodes-asked-by-an-admin/putPublicAddresses.NodesChanged.json",
-              "frozen": {
-                "ids": [
-                  "$.nodes[*].nodeId"
-                ],
-                "instants": [],
-                "strings": []
-              }
-            }
-          ]
+          }
         },
         {
           "operationId": "removeNode",
@@ -1438,23 +1429,7 @@
             "instants": [],
             "strings": [],
             "listFilteredTo": null
-          },
-          "publishes": [
-            "NodesChanged"
-          ],
-          "events": [
-            {
-              "name": "NodesChanged",
-              "file": "nodes-asked-by-an-admin/removeNode.NodesChanged.json",
-              "frozen": {
-                "ids": [
-                  "$.nodes[*].nodeId"
-                ],
-                "instants": [],
-                "strings": []
-              }
-            }
-          ]
+          }
         },
         {
           "operationId": "revokeJoinToken",
@@ -1476,23 +1451,7 @@
             ],
             "strings": [],
             "listFilteredTo": null
-          },
-          "publishes": [
-            "NodesChanged"
-          ],
-          "events": [
-            {
-              "name": "NodesChanged",
-              "file": "nodes-asked-by-an-admin/revokeJoinToken.NodesChanged.json",
-              "frozen": {
-                "ids": [
-                  "$.nodes[*].nodeId"
-                ],
-                "instants": [],
-                "strings": []
-              }
-            }
-          ]
+          }
         },
         {
           "operationId": "listNodePaths",
@@ -1561,23 +1520,7 @@
             ],
             "strings": [],
             "listFilteredTo": null
-          },
-          "publishes": [
-            "NodesChanged"
-          ],
-          "events": [
-            {
-              "name": "NodesChanged",
-              "file": "nodes-asked-by-an-admin/putDirectConnection.NodesChanged.json",
-              "frozen": {
-                "ids": [
-                  "$.nodes[*].nodeId"
-                ],
-                "instants": [],
-                "strings": []
-              }
-            }
-          ]
+          }
         },
         {
           "operationId": "deleteDirectConnection",
@@ -1593,23 +1536,7 @@
             "instants": [],
             "strings": [],
             "listFilteredTo": null
-          },
-          "publishes": [
-            "NodesChanged"
-          ],
-          "events": [
-            {
-              "name": "NodesChanged",
-              "file": "nodes-asked-by-an-admin/deleteDirectConnection.NodesChanged.json",
-              "frozen": {
-                "ids": [
-                  "$.nodes[*].nodeId"
-                ],
-                "instants": [],
-                "strings": []
-              }
-            }
-          ]
+          }
         },
         {
           "operationId": "listAgentPins",
@@ -1682,6 +1609,24 @@
           }
         },
         {
+          "operationId": "getNodeDiskHistory",
+          "method": "GET",
+          "path": "/nodes/api/nodes/{node}/disk-history",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "status": 200,
+          "file": "nodes-asked-by-an-admin/getNodeDiskHistory.json",
+          "frozen": {
+            "ids": [
+              "$.nodeId"
+            ],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
           "operationId": "getNodeCleanup",
           "method": "GET",
           "path": "/nodes/api/nodes/{node}/cleanup",
@@ -1694,6 +1639,26 @@
             "ids": [
               "$.node.id"
             ],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "runCleanup",
+          "method": "POST",
+          "path": "/nodes/api/nodes/{node}/cleanup/runs",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "body": {
+            "dryRun": false,
+            "unusedFor": "1h"
+          },
+          "status": 503,
+          "file": "nodes-asked-by-an-admin/runCleanup.json",
+          "frozen": {
+            "ids": [],
             "instants": [],
             "strings": [],
             "listFilteredTo": null
@@ -1825,6 +1790,99 @@
             "strings": [],
             "listFilteredTo": null
           }
+        },
+        {
+          "operationId": "putNodeMaintenance",
+          "method": "PUT",
+          "path": "/nodes/api/nodes/{node}/maintenance",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "body": {
+            "until": "2h",
+            "reason": "kernel upgrade",
+            "containers": "stop"
+          },
+          "status": 200,
+          "file": "nodes-asked-by-an-admin/putNodeMaintenance.json",
+          "frozen": {
+            "ids": [
+              "$.node.id",
+              "$.window.setBy"
+            ],
+            "instants": [
+              "$.maintenance.since",
+              "$.maintenance.until",
+              "$.window.setAt",
+              "$.window.startsAt",
+              "$.window.until"
+            ],
+            "strings": [],
+            "listFilteredTo": null
+          },
+          "publishes": [
+            "NodeMaintenanceStarted"
+          ],
+          "events": [
+            {
+              "name": "NodeMaintenanceStarted",
+              "file": "nodes-asked-by-an-admin/putNodeMaintenance.NodeMaintenanceStarted.json",
+              "frozen": {
+                "ids": [
+                  "$.nodeId",
+                  "$.startedBy"
+                ],
+                "instants": [
+                  "$.startedAt",
+                  "$.until"
+                ],
+                "strings": []
+              }
+            }
+          ]
+        },
+        {
+          "operationId": "putNodeName",
+          "method": "PUT",
+          "path": "/nodes/api/nodes/{node}/name",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "body": {
+            "name": "buildbox"
+          },
+          "status": 200,
+          "file": "nodes-asked-by-an-admin/putNodeName.json",
+          "frozen": {
+            "ids": [
+              "$.id"
+            ],
+            "instants": [
+              "$.joinedAt",
+              "$.lastContactAt",
+              "$.report.reportedAt"
+            ],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "deleteNode",
+          "method": "DELETE",
+          "path": "/nodes/api/nodes/{node}/entry?leaveBehind=true",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "status": 200,
+          "file": "nodes-asked-by-an-admin/deleteNode.json",
+          "frozen": {
+            "ids": [
+              "$.id"
+            ],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
         }
       ]
     },
@@ -1892,23 +1950,7 @@
             "instants": [],
             "strings": [],
             "listFilteredTo": null
-          },
-          "publishes": [
-            "NodesChanged"
-          ],
-          "events": [
-            {
-              "name": "NodesChanged",
-              "file": "nodes-asked-by-the-agent-of-one/putAgentReport.NodesChanged.json",
-              "frozen": {
-                "ids": [
-                  "$.nodes[*].nodeId"
-                ],
-                "instants": [],
-                "strings": []
-              }
-            }
-          ]
+          }
         },
         {
           "operationId": "putAgentResources",
@@ -2027,23 +2069,7 @@
             ],
             "strings": [],
             "listFilteredTo": null
-          },
-          "publishes": [
-            "NodesChanged"
-          ],
-          "events": [
-            {
-              "name": "NodesChanged",
-              "file": "a-suggested-direct-connection-asked-by-an-admin/acceptSuggestion.NodesChanged.json",
-              "frozen": {
-                "ids": [
-                  "$.nodes[*].nodeId"
-                ],
-                "instants": [],
-                "strings": []
-              }
-            }
-          ]
+          }
         },
         {
           "operationId": "dismissSuggestion",
@@ -2068,23 +2094,7 @@
             ],
             "strings": [],
             "listFilteredTo": null
-          },
-          "publishes": [
-            "NodesChanged"
-          ],
-          "events": [
-            {
-              "name": "NodesChanged",
-              "file": "a-suggested-direct-connection-asked-by-an-admin/dismissSuggestion.NodesChanged.json",
-              "frozen": {
-                "ids": [
-                  "$.nodes[*].nodeId"
-                ],
-                "instants": [],
-                "strings": []
-              }
-            }
-          ]
+          }
         }
       ]
     },
@@ -2156,8 +2166,7 @@
             ]
           },
           "publishes": [
-            "NodeDirectConnectionSuggested",
-            "NodesChanged"
+            "NodeDirectConnectionSuggested"
           ],
           "events": [
             {
@@ -2168,17 +2177,6 @@
                   "$.calleeId",
                   "$.callerId",
                   "$.suggestionId"
-                ],
-                "instants": [],
-                "strings": []
-              }
-            },
-            {
-              "name": "NodesChanged",
-              "file": "two-nodes-at-one-place-asked-by-the-agent-of-one/putAgentReport.NodesChanged.json",
-              "frozen": {
-                "ids": [
-                  "$.nodes[*].nodeId"
                 ],
                 "instants": [],
                 "strings": []
@@ -2674,11 +2672,54 @@
           }
         },
         {
+          "operationId": "getNodeDiskHistory",
+          "method": "GET",
+          "path": "/nodes/api/nodes/{node}/disk-history",
+          "status": 401,
+          "file": "nodes-asked-without-a-sign-in/getNodeDiskHistory.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
           "operationId": "getNodeCleanup",
           "method": "GET",
           "path": "/nodes/api/nodes/{node}/cleanup",
           "status": 401,
           "file": "nodes-asked-without-a-sign-in/getNodeCleanup.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "listCleanupRuns",
+          "method": "GET",
+          "path": "/nodes/api/nodes/{node}/cleanup/runs",
+          "status": 401,
+          "file": "nodes-asked-without-a-sign-in/listCleanupRuns.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "runCleanup",
+          "method": "POST",
+          "path": "/nodes/api/nodes/{node}/cleanup/runs",
+          "body": {
+            "dryRun": false,
+            "unusedFor": "1h"
+          },
+          "status": 401,
+          "file": "nodes-asked-without-a-sign-in/runCleanup.json",
           "frozen": {
             "ids": [],
             "instants": [],
@@ -3021,6 +3062,77 @@
           "path": "/nodes/api/nodes/{node}/maintenance/schedules/00000000-0000-4000-8000-0000000000ff",
           "status": 401,
           "file": "nodes-asked-without-a-sign-in/removeMaintenanceSchedule.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "endMaintenanceOccurrence",
+          "method": "DELETE",
+          "path": "/nodes/api/nodes/{node}/maintenance/schedules/00000000-0000-4000-8000-0000000000ff/occurrence",
+          "status": 401,
+          "file": "nodes-asked-without-a-sign-in/endMaintenanceOccurrence.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "createNode",
+          "method": "POST",
+          "path": "/nodes/api/nodes",
+          "body": {
+            "name": "buildbox"
+          },
+          "status": 401,
+          "file": "nodes-asked-without-a-sign-in/createNode.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "putNodeName",
+          "method": "PUT",
+          "path": "/nodes/api/nodes/{node}/name",
+          "body": {
+            "name": "buildbox"
+          },
+          "status": 401,
+          "file": "nodes-asked-without-a-sign-in/putNodeName.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "deleteNode",
+          "method": "DELETE",
+          "path": "/nodes/api/nodes/{node}/entry",
+          "status": 401,
+          "file": "nodes-asked-without-a-sign-in/deleteNode.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "streamUse",
+          "method": "GET",
+          "path": "/nodes/api/use/live",
+          "status": 401,
+          "file": "nodes-asked-without-a-sign-in/streamUse.json",
           "frozen": {
             "ids": [],
             "instants": [],
@@ -3613,11 +3725,63 @@
           }
         },
         {
+          "operationId": "getNodeDiskHistory",
+          "method": "GET",
+          "path": "/nodes/api/nodes/{node}/disk-history",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "status": 403,
+          "file": null,
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
           "operationId": "getNodeCleanup",
           "method": "GET",
           "path": "/nodes/api/nodes/{node}/cleanup",
           "headers": {
             "Authorization": "{authorization}"
+          },
+          "status": 403,
+          "file": null,
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "listCleanupRuns",
+          "method": "GET",
+          "path": "/nodes/api/nodes/{node}/cleanup/runs",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "status": 403,
+          "file": null,
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "runCleanup",
+          "method": "POST",
+          "path": "/nodes/api/nodes/{node}/cleanup/runs",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "body": {
+            "dryRun": false,
+            "unusedFor": "1h"
           },
           "status": 403,
           "file": null,
@@ -4030,6 +4194,92 @@
           "operationId": "removeMaintenanceSchedule",
           "method": "DELETE",
           "path": "/nodes/api/nodes/{node}/maintenance/schedules/00000000-0000-4000-8000-0000000000ff",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "status": 403,
+          "file": null,
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "endMaintenanceOccurrence",
+          "method": "DELETE",
+          "path": "/nodes/api/nodes/{node}/maintenance/schedules/00000000-0000-4000-8000-0000000000ff/occurrence",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "status": 403,
+          "file": null,
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "createNode",
+          "method": "POST",
+          "path": "/nodes/api/nodes",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "body": {
+            "name": "buildbox"
+          },
+          "status": 403,
+          "file": null,
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "putNodeName",
+          "method": "PUT",
+          "path": "/nodes/api/nodes/{node}/name",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "body": {
+            "name": "buildbox"
+          },
+          "status": 403,
+          "file": null,
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "deleteNode",
+          "method": "DELETE",
+          "path": "/nodes/api/nodes/{node}/entry",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "status": 403,
+          "file": null,
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "streamUse",
+          "method": "GET",
+          "path": "/nodes/api/use/live",
           "headers": {
             "Authorization": "{authorization}"
           },
@@ -4549,6 +4799,22 @@
             "strings": [],
             "listFilteredTo": null
           }
+        },
+        {
+          "operationId": "endMaintenanceOccurrence",
+          "method": "DELETE",
+          "path": "/nodes/api/nodes/{node}/maintenance/schedules/00000000-0000-4000-8000-0000000000ff/occurrence",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "status": 403,
+          "file": null,
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
         }
       ]
     },
@@ -4793,6 +5059,22 @@
           },
           "status": 400,
           "file": "nodes-asked-by-an-admin-with-wrong-values/putMemoryLimit.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "getNodeDiskHistory",
+          "method": "GET",
+          "path": "/nodes/api/nodes/{node}/disk-history?hours=0",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "status": 400,
+          "file": "nodes-asked-by-an-admin-with-wrong-values/getNodeDiskHistory.json",
           "frozen": {
             "ids": [],
             "instants": [],
@@ -5116,6 +5398,112 @@
           },
           "status": 404,
           "file": "nodes-asked-by-an-admin-with-wrong-values/removeMaintenanceSchedule.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "endMaintenanceOccurrence",
+          "method": "DELETE",
+          "path": "/nodes/api/nodes/{node}/maintenance/schedules/00000000-0000-4000-8000-0000000000ff/occurrence",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "status": 404,
+          "file": "nodes-asked-by-an-admin-with-wrong-values/endMaintenanceOccurrence.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "runCleanup",
+          "method": "POST",
+          "path": "/nodes/api/nodes/{node}/cleanup/runs",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "body": {
+            "dryRun": false,
+            "unusedFor": "9m"
+          },
+          "status": 400,
+          "file": "nodes-asked-by-an-admin-with-wrong-values/runCleanup.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "createNode",
+          "method": "POST",
+          "path": "/nodes/api/nodes",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "body": {
+            "name": "Build Box"
+          },
+          "status": 400,
+          "file": "nodes-asked-by-an-admin-with-wrong-values/createNode.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "putNodeName",
+          "method": "PUT",
+          "path": "/nodes/api/nodes/{node}/name",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "body": {
+            "name": "Build Box"
+          },
+          "status": 400,
+          "file": "nodes-asked-by-an-admin-with-wrong-values/putNodeName.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "deleteNode",
+          "method": "DELETE",
+          "path": "/nodes/api/nodes/{node}/entry?leaveBehind=perhaps",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "status": 400,
+          "file": "nodes-asked-by-an-admin-with-wrong-values/deleteNode.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "streamUse",
+          "method": "GET",
+          "path": "/nodes/api/use/live",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "status": 426,
+          "file": "nodes-asked-by-an-admin-with-wrong-values/streamUse.json",
           "frozen": {
             "ids": [],
             "instants": [],
@@ -6059,23 +6447,7 @@
             "instants": [],
             "strings": [],
             "listFilteredTo": null
-          },
-          "publishes": [
-            "NodesChanged"
-          ],
-          "events": [
-            {
-              "name": "NodesChanged",
-              "file": "a-join-token-of-the-first-node/join.NodesChanged.json",
-              "frozen": {
-                "ids": [
-                  "$.nodes[*].nodeId"
-                ],
-                "instants": [],
-                "strings": []
-              }
-            }
-          ]
+          }
         }
       ]
     },
@@ -6206,9 +6578,12 @@
       "name": "a join while the service has no database",
       "slug": "a-join-while-the-service-has-no-database",
       "params": {
+        "platform": "linux-amd64",
         "publicKey": "c3BhcmUgICAgICAgICAgICAgICAgICAgICAgICAgICA=",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "signingKey": "hbbeyooSVGSpSqyKD7jaTl9Hzkn3/2eB+KCxbYWEHR8=",
-        "token": "qits_node_AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM"
+        "token": "qits_node_AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM",
+        "version": "2026.0101.000000"
       },
       "dependsOn": [],
       "operations": [
@@ -6223,6 +6598,38 @@
           },
           "status": 503,
           "file": "a-join-while-the-service-has-no-database/join.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "getJoinScriptByHash",
+          "method": "GET",
+          "path": "/join/sh/{sha256}",
+          "status": 503,
+          "responseHeaders": {
+            "Retry-After": "60"
+          },
+          "file": "a-join-while-the-service-has-no-database/getJoinScriptByHash.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "getAgentProgramByVersion",
+          "method": "GET",
+          "path": "/join/nodes-agent/{version}/{platform}",
+          "status": 503,
+          "responseHeaders": {
+            "Retry-After": "60"
+          },
+          "file": "a-join-while-the-service-has-no-database/getAgentProgramByVersion.json",
           "frozen": {
             "ids": [],
             "instants": [],
@@ -6331,7 +6738,9 @@
       "name": "a release of the agent",
       "slug": "a-release-of-the-agent",
       "params": {
-        "platform": "linux-amd64"
+        "platform": "linux-amd64",
+        "sha256": "b54b87187a319e68d4f3bf4878e6732f97bee9283b4e01597824e8017f2a3182",
+        "version": "2026.1224.93000"
       },
       "dependsOn": [],
       "operations": [
@@ -6339,6 +6748,21 @@
           "operationId": "getAgentProgram",
           "method": "GET",
           "path": "/join/nodes-agent/{platform}",
+          "status": 200,
+          "responseHeaders": {
+            "Content-Type": "application/octet-stream"
+          },
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "getAgentProgramByVersion",
+          "method": "GET",
+          "path": "/join/nodes-agent/{version}/{platform}",
           "status": 200,
           "responseHeaders": {
             "Content-Type": "application/octet-stream"
@@ -6364,6 +6788,21 @@
             "strings": [],
             "listFilteredTo": null
           }
+        },
+        {
+          "operationId": "getJoinScriptByHash",
+          "method": "GET",
+          "path": "/join/sh/{sha256}",
+          "status": 200,
+          "responseHeaders": {
+            "Content-Type": "text/x-shellscript; charset=utf-8"
+          },
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
         }
       ]
     },
@@ -6371,7 +6810,8 @@
       "name": "a release of the agent, downloaded too often",
       "slug": "a-release-of-the-agent-downloaded-too-often",
       "params": {
-        "platform": "linux-amd64"
+        "platform": "linux-amd64",
+        "version": "2026.1224.93000"
       },
       "dependsOn": [],
       "operations": [
@@ -6390,6 +6830,22 @@
             "strings": [],
             "listFilteredTo": null
           }
+        },
+        {
+          "operationId": "getAgentProgramByVersion",
+          "method": "GET",
+          "path": "/join/nodes-agent/{version}/{platform}",
+          "status": 429,
+          "responseHeaders": {
+            "Retry-After": "5"
+          },
+          "file": "a-release-of-the-agent-downloaded-too-often/getAgentProgramByVersion.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
         }
       ]
     },
@@ -6397,6 +6853,7 @@
       "name": "no release of the agent",
       "slug": "no-release-of-the-agent",
       "params": {
+        "authorization": "Bearer contract-qits-admin",
         "platform": "linux-amd64"
       },
       "dependsOn": [],
@@ -6426,6 +6883,64 @@
             "Retry-After": "60"
           },
           "file": "no-release-of-the-agent/getJoinScript.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "createJoinToken",
+          "method": "POST",
+          "path": "/nodes/api/join-tokens",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "body": {
+            "target": "laptop"
+          },
+          "status": 503,
+          "responseHeaders": {
+            "Retry-After": "60"
+          },
+          "file": "no-release-of-the-agent/createJoinToken.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "no such join script or agent version",
+      "slug": "no-such-join-script-or-agent-version",
+      "params": {
+        "platform": "linux-amd64",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "version": "2026.0101.000000"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "getJoinScriptByHash",
+          "method": "GET",
+          "path": "/join/sh/{sha256}",
+          "status": 404,
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "getAgentProgramByVersion",
+          "method": "GET",
+          "path": "/join/nodes-agent/{version}/{platform}",
+          "status": 404,
           "frozen": {
             "ids": [],
             "instants": [],
@@ -6772,6 +7287,7 @@
             ],
             "instants": [
               "$.nodes[*].askedAt",
+              "$.nodes[*].behindSince",
               "$.nodes[*].updaterAskedAt",
               "$.stoppedBy.since"
             ],
@@ -6796,6 +7312,7 @@
             ],
             "instants": [
               "$.nodes[*].askedAt",
+              "$.nodes[*].behindSince",
               "$.nodes[*].updaterAskedAt"
             ],
             "strings": [],
@@ -6830,6 +7347,7 @@
             ],
             "instants": [
               "$.nodes[*].askedAt",
+              "$.nodes[*].behindSince",
               "$.nodes[*].updaterAskedAt"
             ],
             "strings": [],
@@ -6870,23 +7388,7 @@
             ],
             "strings": [],
             "listFilteredTo": null
-          },
-          "publishes": [
-            "NodesChanged"
-          ],
-          "events": [
-            {
-              "name": "NodesChanged",
-              "file": "a-target-that-has-not-joined-asked-by-an-admin-for-a-machine-outside/createJoinToken.NodesChanged.json",
-              "frozen": {
-                "ids": [
-                  "$.nodes[*].nodeId"
-                ],
-                "instants": [],
-                "strings": []
-              }
-            }
-          ]
+          }
         }
       ]
     },
@@ -6977,23 +7479,7 @@
             ],
             "strings": [],
             "listFilteredTo": null
-          },
-          "publishes": [
-            "NodesChanged"
-          ],
-          "events": [
-            {
-              "name": "NodesChanged",
-              "file": "a-node-with-allotments-asked-by-an-admin/putAllotmentsState.NodesChanged.json",
-              "frozen": {
-                "ids": [
-                  "$.nodes[*].nodeId"
-                ],
-                "instants": [],
-                "strings": []
-              }
-            }
-          ]
+          }
         },
         {
           "operationId": "putAllotment",
@@ -7014,23 +7500,7 @@
             "instants": [],
             "strings": [],
             "listFilteredTo": null
-          },
-          "publishes": [
-            "NodesChanged"
-          ],
-          "events": [
-            {
-              "name": "NodesChanged",
-              "file": "a-node-with-allotments-asked-by-an-admin/putAllotment.NodesChanged.json",
-              "frozen": {
-                "ids": [
-                  "$.nodes[*].nodeId"
-                ],
-                "instants": [],
-                "strings": []
-              }
-            }
-          ]
+          }
         },
         {
           "operationId": "deleteAllotment",
@@ -7045,23 +7515,7 @@
             "instants": [],
             "strings": [],
             "listFilteredTo": null
-          },
-          "publishes": [
-            "NodesChanged"
-          ],
-          "events": [
-            {
-              "name": "NodesChanged",
-              "file": "a-node-with-allotments-asked-by-an-admin/deleteAllotment.NodesChanged.json",
-              "frozen": {
-                "ids": [
-                  "$.nodes[*].nodeId"
-                ],
-                "instants": [],
-                "strings": []
-              }
-            }
-          ]
+          }
         }
       ]
     },
@@ -7164,23 +7618,7 @@
             ],
             "strings": [],
             "listFilteredTo": null
-          },
-          "publishes": [
-            "NodesChanged"
-          ],
-          "events": [
-            {
-              "name": "NodesChanged",
-              "file": "a-node-in-maintenance-asked-by-an-admin/putNodeMaintenance.NodesChanged.json",
-              "frozen": {
-                "ids": [
-                  "$.nodes[*].nodeId"
-                ],
-                "instants": [],
-                "strings": []
-              }
-            }
-          ]
+          }
         },
         {
           "operationId": "endNodeMaintenance",
@@ -7207,17 +7645,20 @@
             "listFilteredTo": null
           },
           "publishes": [
-            "NodesChanged"
+            "NodeMaintenanceEnded"
           ],
           "events": [
             {
-              "name": "NodesChanged",
-              "file": "a-node-in-maintenance-asked-by-an-admin/endNodeMaintenance.NodesChanged.json",
+              "name": "NodeMaintenanceEnded",
+              "file": "a-node-in-maintenance-asked-by-an-admin/endNodeMaintenance.NodeMaintenanceEnded.json",
               "frozen": {
                 "ids": [
-                  "$.nodes[*].nodeId"
+                  "$.endedBy",
+                  "$.nodeId"
                 ],
-                "instants": [],
+                "instants": [
+                  "$.endedAt"
+                ],
                 "strings": []
               }
             }
@@ -7253,23 +7694,7 @@
             ],
             "strings": [],
             "listFilteredTo": null
-          },
-          "publishes": [
-            "NodesChanged"
-          ],
-          "events": [
-            {
-              "name": "NodesChanged",
-              "file": "a-node-in-maintenance-asked-by-an-admin/addMaintenanceSchedule.NodesChanged.json",
-              "frozen": {
-                "ids": [
-                  "$.nodes[*].nodeId"
-                ],
-                "instants": [],
-                "strings": []
-              }
-            }
-          ]
+          }
         },
         {
           "operationId": "removeMaintenanceSchedule",
@@ -7284,23 +7709,23 @@
             "instants": [],
             "strings": [],
             "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "endMaintenanceOccurrence",
+          "method": "DELETE",
+          "path": "/nodes/api/nodes/{node}/maintenance/schedules/{schedule}/occurrence",
+          "headers": {
+            "Authorization": "{authorization}"
           },
-          "publishes": [
-            "NodesChanged"
-          ],
-          "events": [
-            {
-              "name": "NodesChanged",
-              "file": "a-node-in-maintenance-asked-by-an-admin/removeMaintenanceSchedule.NodesChanged.json",
-              "frozen": {
-                "ids": [
-                  "$.nodes[*].nodeId"
-                ],
-                "instants": [],
-                "strings": []
-              }
-            }
-          ]
+          "status": 409,
+          "file": "a-node-in-maintenance-asked-by-an-admin/endMaintenanceOccurrence.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
         },
         {
           "operationId": "getNode",
@@ -7395,6 +7820,276 @@
             "instants": [
               "$.maintenance[*].until"
             ],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "listNodes",
+          "method": "GET",
+          "path": "/nodes/api/nodes",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "status": 200,
+          "file": "a-node-in-maintenance-asked-by-an-admin/listNodes.json",
+          "frozen": {
+            "ids": [
+              "$[*].id"
+            ],
+            "instants": [
+              "$[*].capabilities.dockerReportedAt",
+              "$[*].joinedAt",
+              "$[*].lastContactAt",
+              "$[*].maintenance.since",
+              "$[*].maintenance.until",
+              "$[*].report.reportedAt"
+            ],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a node whose health check fails, asked by an admin",
+      "slug": "a-node-whose-health-check-fails-asked-by-an-admin",
+      "params": {
+        "authorization": "Bearer contract-qits-admin",
+        "container": "00000000-0000-4000-8000-000000000001",
+        "node": "laptop"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "getNode",
+          "method": "GET",
+          "path": "/nodes/api/nodes/{node}",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "status": 200,
+          "file": "a-node-whose-health-check-fails-asked-by-an-admin/getNode.json",
+          "frozen": {
+            "ids": [
+              "$.id"
+            ],
+            "instants": [
+              "$.capabilities.dockerReportedAt",
+              "$.health.since",
+              "$.joinedAt",
+              "$.lastContactAt",
+              "$.report.reportedAt"
+            ],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "listNodes",
+          "method": "GET",
+          "path": "/nodes/api/nodes",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "status": 200,
+          "file": "a-node-whose-health-check-fails-asked-by-an-admin/listNodes.json",
+          "frozen": {
+            "ids": [
+              "$[*].id"
+            ],
+            "instants": [
+              "$[*].capabilities.dockerReportedAt",
+              "$[*].health.since",
+              "$[*].joinedAt",
+              "$[*].lastContactAt",
+              "$[*].report.reportedAt"
+            ],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a node whose recurring maintenance holds, asked by an admin",
+      "slug": "a-node-whose-recurring-maintenance-holds-asked-by-an-admin",
+      "params": {
+        "authorization": "Bearer contract-qits-admin",
+        "container": "00000000-0000-4000-8000-000000000001",
+        "node": "laptop",
+        "schedule": "00000000-0000-4000-8000-000000000003"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "endMaintenanceOccurrence",
+          "method": "DELETE",
+          "path": "/nodes/api/nodes/{node}/maintenance/schedules/{schedule}/occurrence",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "status": 200,
+          "file": "a-node-whose-recurring-maintenance-holds-asked-by-an-admin/endMaintenanceOccurrence.json",
+          "frozen": {
+            "ids": [
+              "$.node.id",
+              "$.running[*].id",
+              "$.schedules[*].createdBy",
+              "$.schedules[*].id"
+            ],
+            "instants": [
+              "$.nextStartsAt",
+              "$.schedules[*].createdAt",
+              "$.schedules[*].endedAt",
+              "$.schedules[*].nextStartsAt",
+              "$.schedules[*].startedAt"
+            ],
+            "strings": [],
+            "listFilteredTo": null
+          },
+          "publishes": [
+            "NodeMaintenanceEnded"
+          ],
+          "events": [
+            {
+              "name": "NodeMaintenanceEnded",
+              "file": "a-node-whose-recurring-maintenance-holds-asked-by-an-admin/endMaintenanceOccurrence.NodeMaintenanceEnded.json",
+              "frozen": {
+                "ids": [
+                  "$.endedBy",
+                  "$.nodeId"
+                ],
+                "instants": [
+                  "$.endedAt"
+                ],
+                "strings": []
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a node whose recurring maintenance holds, asked by an admin for this occurrence",
+      "slug": "a-node-whose-recurring-maintenance-holds-asked-by-an-admin-for-this-occurrence",
+      "params": {
+        "authorization": "Bearer contract-qits-admin",
+        "container": "00000000-0000-4000-8000-000000000001",
+        "node": "laptop",
+        "schedule": "00000000-0000-4000-8000-000000000003"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "endMaintenanceOccurrence",
+          "method": "DELETE",
+          "path": "/nodes/api/nodes/{node}/maintenance/schedules/{schedule}/occurrence",
+          "query": {
+            "startedAt": "2026-01-05T00:00:00Z"
+          },
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "status": 200,
+          "file": "a-node-whose-recurring-maintenance-holds-asked-by-an-admin-for-this-occurrence/endMaintenanceOccurrence.json",
+          "frozen": {
+            "ids": [
+              "$.node.id",
+              "$.running[*].id",
+              "$.schedules[*].createdBy",
+              "$.schedules[*].id"
+            ],
+            "instants": [
+              "$.nextStartsAt",
+              "$.schedules[*].createdAt",
+              "$.schedules[*].endedAt",
+              "$.schedules[*].nextStartsAt",
+              "$.schedules[*].startedAt"
+            ],
+            "strings": [],
+            "listFilteredTo": null
+          },
+          "publishes": [
+            "NodeMaintenanceEnded"
+          ],
+          "events": [
+            {
+              "name": "NodeMaintenanceEnded",
+              "file": "a-node-whose-recurring-maintenance-holds-asked-by-an-admin-for-this-occurrence/endMaintenanceOccurrence.NodeMaintenanceEnded.json",
+              "frozen": {
+                "ids": [
+                  "$.endedBy",
+                  "$.nodeId"
+                ],
+                "instants": [
+                  "$.endedAt"
+                ],
+                "strings": []
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a node whose recurring maintenance holds, asked by an admin for the occurrence before",
+      "slug": "a-node-whose-recurring-maintenance-holds-asked-by-an-admin-for-the-occurrence-before",
+      "params": {
+        "authorization": "Bearer contract-qits-admin",
+        "container": "00000000-0000-4000-8000-000000000001",
+        "node": "laptop",
+        "schedule": "00000000-0000-4000-8000-000000000003"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "endMaintenanceOccurrence",
+          "method": "DELETE",
+          "path": "/nodes/api/nodes/{node}/maintenance/schedules/{schedule}/occurrence",
+          "query": {
+            "startedAt": "2026-01-04T00:00:00Z"
+          },
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "status": 409,
+          "file": "a-node-whose-recurring-maintenance-holds-asked-by-an-admin-for-the-occurrence-before/endMaintenanceOccurrence.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a node whose recurring maintenance holds, asked by an admin for one that is no time",
+      "slug": "a-node-whose-recurring-maintenance-holds-asked-by-an-admin-for-one-that-is-no-time",
+      "params": {
+        "authorization": "Bearer contract-qits-admin",
+        "container": "00000000-0000-4000-8000-000000000001",
+        "node": "laptop",
+        "schedule": "00000000-0000-4000-8000-000000000003"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "endMaintenanceOccurrence",
+          "method": "DELETE",
+          "path": "/nodes/api/nodes/{node}/maintenance/schedules/{schedule}/occurrence",
+          "query": {
+            "startedAt": "yesterday"
+          },
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "status": 400,
+          "file": "a-node-whose-recurring-maintenance-holds-asked-by-an-admin-for-one-that-is-no-time/endMaintenanceOccurrence.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
             "strings": [],
             "listFilteredTo": null
           }
@@ -8066,6 +8761,22 @@
           },
           "status": 409,
           "file": "a-running-container-asked-by-an-admin/removeContainerVolume.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "deleteNode",
+          "method": "DELETE",
+          "path": "/nodes/api/nodes/{node}/entry",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "status": 409,
+          "file": "a-running-container-asked-by-an-admin/deleteNode.json",
           "frozen": {
             "ids": [],
             "instants": [],
@@ -8892,6 +9603,22 @@
               "$.deleteAt",
               "$.since"
             ],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "deleteNode",
+          "method": "DELETE",
+          "path": "/nodes/api/nodes/{node}/entry",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "status": 409,
+          "file": "a-container-that-was-given-up-asked-by-an-admin/deleteNode.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
             "strings": [],
             "listFilteredTo": null
           }
@@ -9820,6 +10547,22 @@
             "strings": [],
             "listFilteredTo": null
           }
+        },
+        {
+          "operationId": "streamLive",
+          "method": "GET",
+          "path": "/nodes/api/live?of=containers",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "status": 400,
+          "file": "containers-asked-by-an-admin-with-wrong-values/streamLive.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
         }
       ]
     },
@@ -10482,6 +11225,100 @@
           }
         },
         {
+          "operationId": "putAgentContainerUsage",
+          "method": "PUT",
+          "path": "/nodes/api/agent/container-usage",
+          "headers": {
+            "Nodes-Agent-Token": "{agentToken}"
+          },
+          "body": {
+            "node": {
+              "at": "2026-01-05T08:00:00Z",
+              "cores": 4,
+              "cpuMs": 81230400,
+              "memoryBytes": 8331116544,
+              "usedBytes": 2962407424,
+              "readBytes": 5120000,
+              "writeBytes": 10240000
+            },
+            "containers": [
+              {
+                "id": "5a1f0c0000000000000000000000000000000000000000000000000000000000",
+                "name": "nodes-{container}",
+                "container": "{container}",
+                "consumer": "qits-workspaces",
+                "application": null,
+                "service": null,
+                "part": null,
+                "version": null,
+                "environment": null,
+                "instance": null,
+                "startedAt": "2026-01-05T07:59:00Z",
+                "at": "2026-01-05T08:00:00Z",
+                "endedAt": null,
+                "exitCode": null,
+                "memory": {
+                  "currentBytes": 209715200,
+                  "anonBytes": 104857600,
+                  "fileBytes": 104857600,
+                  "inUseBytes": 125829120,
+                  "highestAnonBytes": 115343360,
+                  "highestInUseBytes": 136314880,
+                  "peakBytes": 268435456,
+                  "limitBytes": 536870912,
+                  "kills": 0,
+                  "limitHits": 2,
+                  "outOfMemoryEvents": 0
+                },
+                "cpuMs": 5400,
+                "disk": {
+                  "readBytes": 1048576,
+                  "writeBytes": 2097152
+                }
+              },
+              {
+                "id": "6b00000000000000000000000000000000000000000000000000000000000000",
+                "name": "shop.1.abc",
+                "container": null,
+                "consumer": null,
+                "application": "shop",
+                "service": "dev-shop",
+                "part": null,
+                "version": "2026.105.70000",
+                "environment": "dev",
+                "instance": "shop-1",
+                "startedAt": "2026-01-05T07:00:00Z",
+                "at": "2026-01-05T07:59:55Z",
+                "endedAt": "2026-01-05T07:59:58Z",
+                "exitCode": 137,
+                "memory": {
+                  "currentBytes": null,
+                  "anonBytes": null,
+                  "fileBytes": null,
+                  "inUseBytes": null,
+                  "highestAnonBytes": null,
+                  "highestInUseBytes": null,
+                  "peakBytes": null,
+                  "limitBytes": null,
+                  "kills": 1,
+                  "limitHits": 0,
+                  "outOfMemoryEvents": 0
+                },
+                "cpuMs": null,
+                "disk": null
+              }
+            ]
+          },
+          "status": 204,
+          "file": null,
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
           "operationId": "putAgentContainerLogs",
           "method": "PUT",
           "path": "/nodes/api/agent/container-logs/{question}",
@@ -10506,6 +11343,113 @@
           },
           "status": 204,
           "file": null,
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "containers, asked by the agent of their node, while qits-observability does not answer",
+      "slug": "containers-asked-by-the-agent-of-their-node-while-qits-observability-does-not-answer",
+      "params": {
+        "agentToken": "contract-agent-of-laptop",
+        "container": "00000000-0000-4000-8000-000000000002",
+        "question": "00000000-0000-4000-8000-000000000003",
+        "terminal": "00000000-0000-4000-8000-000000000004"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "putAgentContainerUsage",
+          "method": "PUT",
+          "path": "/nodes/api/agent/container-usage",
+          "headers": {
+            "Nodes-Agent-Token": "{agentToken}"
+          },
+          "body": {
+            "node": {
+              "at": "2026-01-05T08:00:00Z",
+              "cores": 4,
+              "cpuMs": 81230400,
+              "memoryBytes": 8331116544,
+              "usedBytes": 2962407424,
+              "readBytes": 5120000,
+              "writeBytes": 10240000
+            },
+            "containers": [
+              {
+                "id": "5a1f0c0000000000000000000000000000000000000000000000000000000000",
+                "name": "nodes-{container}",
+                "container": "{container}",
+                "consumer": "qits-workspaces",
+                "application": null,
+                "service": null,
+                "part": null,
+                "version": null,
+                "environment": null,
+                "instance": null,
+                "startedAt": "2026-01-05T07:59:00Z",
+                "at": "2026-01-05T08:00:00Z",
+                "endedAt": null,
+                "exitCode": null,
+                "memory": {
+                  "currentBytes": 209715200,
+                  "anonBytes": 104857600,
+                  "fileBytes": 104857600,
+                  "inUseBytes": 125829120,
+                  "highestAnonBytes": 115343360,
+                  "highestInUseBytes": 136314880,
+                  "peakBytes": 268435456,
+                  "limitBytes": 536870912,
+                  "kills": 0,
+                  "limitHits": 2,
+                  "outOfMemoryEvents": 0
+                },
+                "cpuMs": 5400,
+                "disk": {
+                  "readBytes": 1048576,
+                  "writeBytes": 2097152
+                }
+              },
+              {
+                "id": "6b00000000000000000000000000000000000000000000000000000000000000",
+                "name": "shop.1.abc",
+                "container": null,
+                "consumer": null,
+                "application": "shop",
+                "service": "dev-shop",
+                "part": null,
+                "version": "2026.105.70000",
+                "environment": "dev",
+                "instance": "shop-1",
+                "startedAt": "2026-01-05T07:00:00Z",
+                "at": "2026-01-05T07:59:55Z",
+                "endedAt": "2026-01-05T07:59:58Z",
+                "exitCode": 137,
+                "memory": {
+                  "currentBytes": null,
+                  "anonBytes": null,
+                  "fileBytes": null,
+                  "inUseBytes": null,
+                  "highestAnonBytes": null,
+                  "highestInUseBytes": null,
+                  "peakBytes": null,
+                  "limitBytes": null,
+                  "kills": 1,
+                  "limitHits": 0,
+                  "outOfMemoryEvents": 0
+                },
+                "cpuMs": null,
+                "disk": null
+              }
+            ]
+          },
+          "status": 503,
+          "file": "containers-asked-by-the-agent-of-their-node-while-qits-observability-does-not-answer/putAgentContainerUsage.json",
           "frozen": {
             "ids": [],
             "instants": [],
@@ -10600,7 +11544,9 @@
               "tmpfs",
               "swap",
               "process-sandbox",
-              "terminal"
+              "keep-on-pull-failure",
+              "terminal",
+              "cleanup-run"
             ]
           },
           "status": 200,
@@ -10774,6 +11720,26 @@
           }
         },
         {
+          "operationId": "putAgentContainerUsage",
+          "method": "PUT",
+          "path": "/nodes/api/agent/container-usage",
+          "headers": {
+            "Nodes-Agent-Token": "{agentToken}"
+          },
+          "body": {
+            "node": null,
+            "containers": "none"
+          },
+          "status": 400,
+          "file": "containers-asked-by-the-agent-of-their-node-with-wrong-values/putAgentContainerUsage.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
           "operationId": "putAgentContainerLogs",
           "method": "PUT",
           "path": "/nodes/api/agent/container-logs/{question}",
@@ -10836,6 +11802,36 @@
           },
           "status": 400,
           "file": "containers-asked-by-the-agent-of-their-node-with-wrong-values/putAgentServiceComparison.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "putAgentServiceLogs",
+          "method": "PUT",
+          "path": "/nodes/api/agent/service-logs/{question}",
+          "headers": {
+            "Nodes-Agent-Token": "{agentToken}"
+          },
+          "body": {
+            "tasks": [],
+            "lines": [
+              {
+                "at": "2026-01-05T08:00:01Z",
+                "task": "t1k9m3c7r5b8n4d6f0ghw2x5y",
+                "slot": -1,
+                "nodeId": null,
+                "stream": "stdout",
+                "text": "bad"
+              }
+            ],
+            "problem": null
+          },
+          "status": 400,
+          "file": "containers-asked-by-the-agent-of-their-node-with-wrong-values/putAgentServiceLogs.json",
           "frozen": {
             "ids": [],
             "instants": [],
@@ -10977,6 +11973,102 @@
           }
         },
         {
+          "operationId": "putAgentContainerUsage",
+          "method": "PUT",
+          "path": "/nodes/api/agent/container-usage",
+          "headers": {
+            "Nodes-Agent-Token": "{agentToken}"
+          },
+          "body": {
+            "node": {
+              "at": "2026-01-05T08:00:00Z",
+              "cores": 4,
+              "cpuMs": 81230400,
+              "memoryBytes": 8331116544,
+              "usedBytes": 2962407424,
+              "readBytes": 5120000,
+              "writeBytes": 10240000
+            },
+            "containers": [
+              {
+                "id": "5a1f0c0000000000000000000000000000000000000000000000000000000000",
+                "name": "nodes-{container}",
+                "container": "{container}",
+                "consumer": "qits-workspaces",
+                "application": null,
+                "service": null,
+                "part": null,
+                "version": null,
+                "environment": null,
+                "instance": null,
+                "startedAt": "2026-01-05T07:59:00Z",
+                "at": "2026-01-05T08:00:00Z",
+                "endedAt": null,
+                "exitCode": null,
+                "memory": {
+                  "currentBytes": 209715200,
+                  "anonBytes": 104857600,
+                  "fileBytes": 104857600,
+                  "inUseBytes": 125829120,
+                  "highestAnonBytes": 115343360,
+                  "highestInUseBytes": 136314880,
+                  "peakBytes": 268435456,
+                  "limitBytes": 536870912,
+                  "kills": 0,
+                  "limitHits": 2,
+                  "outOfMemoryEvents": 0
+                },
+                "cpuMs": 5400,
+                "disk": {
+                  "readBytes": 1048576,
+                  "writeBytes": 2097152
+                }
+              },
+              {
+                "id": "6b00000000000000000000000000000000000000000000000000000000000000",
+                "name": "shop.1.abc",
+                "container": null,
+                "consumer": null,
+                "application": "shop",
+                "service": "dev-shop",
+                "part": null,
+                "version": "2026.105.70000",
+                "environment": "dev",
+                "instance": "shop-1",
+                "startedAt": "2026-01-05T07:00:00Z",
+                "at": "2026-01-05T07:59:55Z",
+                "endedAt": "2026-01-05T07:59:58Z",
+                "exitCode": 137,
+                "memory": {
+                  "currentBytes": null,
+                  "anonBytes": null,
+                  "fileBytes": null,
+                  "inUseBytes": null,
+                  "highestAnonBytes": null,
+                  "highestInUseBytes": null,
+                  "peakBytes": null,
+                  "limitBytes": null,
+                  "kills": 1,
+                  "limitHits": 0,
+                  "outOfMemoryEvents": 0
+                },
+                "cpuMs": null,
+                "disk": null
+              }
+            ]
+          },
+          "status": 401,
+          "file": "containers-asked-by-the-agent-of-their-node-whose-clock-is-ten-minutes-slow/putAgentContainerUsage.json",
+          "frozen": {
+            "ids": [],
+            "instants": [
+              "$.serverTime"
+            ],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
           "operationId": "putAgentContainerLogs",
           "method": "PUT",
           "path": "/nodes/api/agent/container-logs/{question}",
@@ -11066,6 +12158,46 @@
           },
           "headers": {
             "Nodes-Agent-Token": "{agentToken}"
+          }
+        },
+        {
+          "operationId": "putAgentServiceLogs",
+          "method": "PUT",
+          "path": "/nodes/api/agent/service-logs/{question}",
+          "headers": {
+            "Nodes-Agent-Token": "{agentToken}"
+          },
+          "body": {
+            "tasks": [
+              {
+                "id": "t1k9m3c7r5b8n4d6f0ghw2x5y",
+                "slot": 1,
+                "nodeId": "l4p7t0p1k9m3c7r5b8n4d6f0g",
+                "state": "running",
+                "problem": null
+              }
+            ],
+            "lines": [
+              {
+                "at": "2026-01-05T08:00:01Z",
+                "task": "t1k9m3c7r5b8n4d6f0ghw2x5y",
+                "slot": 1,
+                "nodeId": "l4p7t0p1k9m3c7r5b8n4d6f0g",
+                "stream": "stdout",
+                "text": "listening on :8080"
+              }
+            ],
+            "problem": null
+          },
+          "status": 401,
+          "file": "containers-asked-by-the-agent-of-their-node-whose-clock-is-ten-minutes-slow/putAgentServiceLogs.json",
+          "frozen": {
+            "ids": [],
+            "instants": [
+              "$.serverTime"
+            ],
+            "strings": [],
+            "listFilteredTo": null
           }
         }
       ]
@@ -11196,6 +12328,100 @@
           }
         },
         {
+          "operationId": "putAgentContainerUsage",
+          "method": "PUT",
+          "path": "/nodes/api/agent/container-usage",
+          "headers": {
+            "Nodes-Agent-Token": "{agentToken}"
+          },
+          "body": {
+            "node": {
+              "at": "2026-01-05T08:00:00Z",
+              "cores": 4,
+              "cpuMs": 81230400,
+              "memoryBytes": 8331116544,
+              "usedBytes": 2962407424,
+              "readBytes": 5120000,
+              "writeBytes": 10240000
+            },
+            "containers": [
+              {
+                "id": "5a1f0c0000000000000000000000000000000000000000000000000000000000",
+                "name": "nodes-{container}",
+                "container": "{container}",
+                "consumer": "qits-workspaces",
+                "application": null,
+                "service": null,
+                "part": null,
+                "version": null,
+                "environment": null,
+                "instance": null,
+                "startedAt": "2026-01-05T07:59:00Z",
+                "at": "2026-01-05T08:00:00Z",
+                "endedAt": null,
+                "exitCode": null,
+                "memory": {
+                  "currentBytes": 209715200,
+                  "anonBytes": 104857600,
+                  "fileBytes": 104857600,
+                  "inUseBytes": 125829120,
+                  "highestAnonBytes": 115343360,
+                  "highestInUseBytes": 136314880,
+                  "peakBytes": 268435456,
+                  "limitBytes": 536870912,
+                  "kills": 0,
+                  "limitHits": 2,
+                  "outOfMemoryEvents": 0
+                },
+                "cpuMs": 5400,
+                "disk": {
+                  "readBytes": 1048576,
+                  "writeBytes": 2097152
+                }
+              },
+              {
+                "id": "6b00000000000000000000000000000000000000000000000000000000000000",
+                "name": "shop.1.abc",
+                "container": null,
+                "consumer": null,
+                "application": "shop",
+                "service": "dev-shop",
+                "part": null,
+                "version": "2026.105.70000",
+                "environment": "dev",
+                "instance": "shop-1",
+                "startedAt": "2026-01-05T07:00:00Z",
+                "at": "2026-01-05T07:59:55Z",
+                "endedAt": "2026-01-05T07:59:58Z",
+                "exitCode": 137,
+                "memory": {
+                  "currentBytes": null,
+                  "anonBytes": null,
+                  "fileBytes": null,
+                  "inUseBytes": null,
+                  "highestAnonBytes": null,
+                  "highestInUseBytes": null,
+                  "peakBytes": null,
+                  "limitBytes": null,
+                  "kills": 1,
+                  "limitHits": 0,
+                  "outOfMemoryEvents": 0
+                },
+                "cpuMs": null,
+                "disk": null
+              }
+            ]
+          },
+          "status": 401,
+          "file": "containers-asked-by-the-agent-of-their-node-with-a-token-that-was-used/putAgentContainerUsage.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
           "operationId": "putAgentContainerLogs",
           "method": "PUT",
           "path": "/nodes/api/agent/container-logs/{question}",
@@ -11279,6 +12505,44 @@
           },
           "headers": {
             "Nodes-Agent-Token": "{agentToken}"
+          }
+        },
+        {
+          "operationId": "putAgentServiceLogs",
+          "method": "PUT",
+          "path": "/nodes/api/agent/service-logs/{question}",
+          "headers": {
+            "Nodes-Agent-Token": "{agentToken}"
+          },
+          "body": {
+            "tasks": [
+              {
+                "id": "t1k9m3c7r5b8n4d6f0ghw2x5y",
+                "slot": 1,
+                "nodeId": "l4p7t0p1k9m3c7r5b8n4d6f0g",
+                "state": "running",
+                "problem": null
+              }
+            ],
+            "lines": [
+              {
+                "at": "2026-01-05T08:00:01Z",
+                "task": "t1k9m3c7r5b8n4d6f0ghw2x5y",
+                "slot": 1,
+                "nodeId": "l4p7t0p1k9m3c7r5b8n4d6f0g",
+                "stream": "stdout",
+                "text": "listening on :8080"
+              }
+            ],
+            "problem": null
+          },
+          "status": 401,
+          "file": "containers-asked-by-the-agent-of-their-node-with-a-token-that-was-used/putAgentServiceLogs.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
           }
         }
       ]
@@ -11409,6 +12673,100 @@
           }
         },
         {
+          "operationId": "putAgentContainerUsage",
+          "method": "PUT",
+          "path": "/nodes/api/agent/container-usage",
+          "headers": {
+            "Nodes-Agent-Token": "{agentToken}"
+          },
+          "body": {
+            "node": {
+              "at": "2026-01-05T08:00:00Z",
+              "cores": 4,
+              "cpuMs": 81230400,
+              "memoryBytes": 8331116544,
+              "usedBytes": 2962407424,
+              "readBytes": 5120000,
+              "writeBytes": 10240000
+            },
+            "containers": [
+              {
+                "id": "5a1f0c0000000000000000000000000000000000000000000000000000000000",
+                "name": "nodes-{container}",
+                "container": "{container}",
+                "consumer": "qits-workspaces",
+                "application": null,
+                "service": null,
+                "part": null,
+                "version": null,
+                "environment": null,
+                "instance": null,
+                "startedAt": "2026-01-05T07:59:00Z",
+                "at": "2026-01-05T08:00:00Z",
+                "endedAt": null,
+                "exitCode": null,
+                "memory": {
+                  "currentBytes": 209715200,
+                  "anonBytes": 104857600,
+                  "fileBytes": 104857600,
+                  "inUseBytes": 125829120,
+                  "highestAnonBytes": 115343360,
+                  "highestInUseBytes": 136314880,
+                  "peakBytes": 268435456,
+                  "limitBytes": 536870912,
+                  "kills": 0,
+                  "limitHits": 2,
+                  "outOfMemoryEvents": 0
+                },
+                "cpuMs": 5400,
+                "disk": {
+                  "readBytes": 1048576,
+                  "writeBytes": 2097152
+                }
+              },
+              {
+                "id": "6b00000000000000000000000000000000000000000000000000000000000000",
+                "name": "shop.1.abc",
+                "container": null,
+                "consumer": null,
+                "application": "shop",
+                "service": "dev-shop",
+                "part": null,
+                "version": "2026.105.70000",
+                "environment": "dev",
+                "instance": "shop-1",
+                "startedAt": "2026-01-05T07:00:00Z",
+                "at": "2026-01-05T07:59:55Z",
+                "endedAt": "2026-01-05T07:59:58Z",
+                "exitCode": 137,
+                "memory": {
+                  "currentBytes": null,
+                  "anonBytes": null,
+                  "fileBytes": null,
+                  "inUseBytes": null,
+                  "highestAnonBytes": null,
+                  "highestInUseBytes": null,
+                  "peakBytes": null,
+                  "limitBytes": null,
+                  "kills": 1,
+                  "limitHits": 0,
+                  "outOfMemoryEvents": 0
+                },
+                "cpuMs": null,
+                "disk": null
+              }
+            ]
+          },
+          "status": 401,
+          "file": "containers-of-a-node-that-was-removed-asked-by-its-agent/putAgentContainerUsage.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
           "operationId": "putAgentContainerLogs",
           "method": "PUT",
           "path": "/nodes/api/agent/container-logs/{question}",
@@ -11492,6 +12850,44 @@
           },
           "headers": {
             "Nodes-Agent-Token": "{agentToken}"
+          }
+        },
+        {
+          "operationId": "putAgentServiceLogs",
+          "method": "PUT",
+          "path": "/nodes/api/agent/service-logs/{question}",
+          "headers": {
+            "Nodes-Agent-Token": "{agentToken}"
+          },
+          "body": {
+            "tasks": [
+              {
+                "id": "t1k9m3c7r5b8n4d6f0ghw2x5y",
+                "slot": 1,
+                "nodeId": "l4p7t0p1k9m3c7r5b8n4d6f0g",
+                "state": "running",
+                "problem": null
+              }
+            ],
+            "lines": [
+              {
+                "at": "2026-01-05T08:00:01Z",
+                "task": "t1k9m3c7r5b8n4d6f0ghw2x5y",
+                "slot": 1,
+                "nodeId": "l4p7t0p1k9m3c7r5b8n4d6f0g",
+                "stream": "stdout",
+                "text": "listening on :8080"
+              }
+            ],
+            "problem": null
+          },
+          "status": 401,
+          "file": "containers-of-a-node-that-was-removed-asked-by-its-agent/putAgentServiceLogs.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
           }
         }
       ]
@@ -11631,6 +13027,103 @@
           }
         },
         {
+          "operationId": "putAgentContainerUsage",
+          "method": "PUT",
+          "path": "/nodes/api/agent/container-usage",
+          "headers": {
+            "Nodes-Agent-Token": "{agentToken}"
+          },
+          "body": {
+            "node": {
+              "at": "2026-01-05T08:00:00Z",
+              "cores": 4,
+              "cpuMs": 81230400,
+              "memoryBytes": 8331116544,
+              "usedBytes": 2962407424,
+              "readBytes": 5120000,
+              "writeBytes": 10240000
+            },
+            "containers": [
+              {
+                "id": "5a1f0c0000000000000000000000000000000000000000000000000000000000",
+                "name": "nodes-{container}",
+                "container": "{container}",
+                "consumer": "qits-workspaces",
+                "application": null,
+                "service": null,
+                "part": null,
+                "version": null,
+                "environment": null,
+                "instance": null,
+                "startedAt": "2026-01-05T07:59:00Z",
+                "at": "2026-01-05T08:00:00Z",
+                "endedAt": null,
+                "exitCode": null,
+                "memory": {
+                  "currentBytes": 209715200,
+                  "anonBytes": 104857600,
+                  "fileBytes": 104857600,
+                  "inUseBytes": 125829120,
+                  "highestAnonBytes": 115343360,
+                  "highestInUseBytes": 136314880,
+                  "peakBytes": 268435456,
+                  "limitBytes": 536870912,
+                  "kills": 0,
+                  "limitHits": 2,
+                  "outOfMemoryEvents": 0
+                },
+                "cpuMs": 5400,
+                "disk": {
+                  "readBytes": 1048576,
+                  "writeBytes": 2097152
+                }
+              },
+              {
+                "id": "6b00000000000000000000000000000000000000000000000000000000000000",
+                "name": "shop.1.abc",
+                "container": null,
+                "consumer": null,
+                "application": "shop",
+                "service": "dev-shop",
+                "part": null,
+                "version": "2026.105.70000",
+                "environment": "dev",
+                "instance": "shop-1",
+                "startedAt": "2026-01-05T07:00:00Z",
+                "at": "2026-01-05T07:59:55Z",
+                "endedAt": "2026-01-05T07:59:58Z",
+                "exitCode": 137,
+                "memory": {
+                  "currentBytes": null,
+                  "anonBytes": null,
+                  "fileBytes": null,
+                  "inUseBytes": null,
+                  "highestAnonBytes": null,
+                  "highestInUseBytes": null,
+                  "peakBytes": null,
+                  "limitBytes": null,
+                  "kills": 1,
+                  "limitHits": 0,
+                  "outOfMemoryEvents": 0
+                },
+                "cpuMs": null,
+                "disk": null
+              }
+            ]
+          },
+          "status": 429,
+          "responseHeaders": {
+            "Retry-After": "5"
+          },
+          "file": "containers-asked-too-often-by-the-agent-of-their-node/putAgentContainerUsage.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
           "operationId": "putAgentContainerLogs",
           "method": "PUT",
           "path": "/nodes/api/agent/container-logs/{question}",
@@ -11720,6 +13213,47 @@
           },
           "headers": {
             "Nodes-Agent-Token": "{agentToken}"
+          },
+          "responseHeaders": {
+            "Retry-After": "5"
+          }
+        },
+        {
+          "operationId": "putAgentServiceLogs",
+          "method": "PUT",
+          "path": "/nodes/api/agent/service-logs/{question}",
+          "headers": {
+            "Nodes-Agent-Token": "{agentToken}"
+          },
+          "body": {
+            "tasks": [
+              {
+                "id": "t1k9m3c7r5b8n4d6f0ghw2x5y",
+                "slot": 1,
+                "nodeId": "l4p7t0p1k9m3c7r5b8n4d6f0g",
+                "state": "running",
+                "problem": null
+              }
+            ],
+            "lines": [
+              {
+                "at": "2026-01-05T08:00:01Z",
+                "task": "t1k9m3c7r5b8n4d6f0ghw2x5y",
+                "slot": 1,
+                "nodeId": "l4p7t0p1k9m3c7r5b8n4d6f0g",
+                "stream": "stdout",
+                "text": "listening on :8080"
+              }
+            ],
+            "problem": null
+          },
+          "status": 429,
+          "file": "containers-asked-too-often-by-the-agent-of-their-node/putAgentServiceLogs.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
           },
           "responseHeaders": {
             "Retry-After": "5"
@@ -11855,6 +13389,44 @@
           },
           "headers": {
             "Nodes-Agent-Token": "{agentToken}"
+          }
+        },
+        {
+          "operationId": "putAgentServiceLogs",
+          "method": "PUT",
+          "path": "/nodes/api/agent/service-logs/{question}",
+          "headers": {
+            "Nodes-Agent-Token": "{agentToken}"
+          },
+          "body": {
+            "tasks": [
+              {
+                "id": "t1k9m3c7r5b8n4d6f0ghw2x5y",
+                "slot": 1,
+                "nodeId": "l4p7t0p1k9m3c7r5b8n4d6f0g",
+                "state": "running",
+                "problem": null
+              }
+            ],
+            "lines": [
+              {
+                "at": "2026-01-05T08:00:01Z",
+                "task": "t1k9m3c7r5b8n4d6f0ghw2x5y",
+                "slot": 1,
+                "nodeId": "l4p7t0p1k9m3c7r5b8n4d6f0g",
+                "stream": "stdout",
+                "text": "listening on :8080"
+              }
+            ],
+            "problem": null
+          },
+          "status": 404,
+          "file": "no-such-container-asked-by-the-agent-of-a-node/putAgentServiceLogs.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
           }
         }
       ]
@@ -12494,6 +14066,22 @@
           },
           "status": 409,
           "file": "a-healthy-service-asked-by-an-admin/rollBackService.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "deleteNode",
+          "method": "DELETE",
+          "path": "/nodes/api/nodes/{node}/entry",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "status": 409,
+          "file": "a-healthy-service-asked-by-an-admin/deleteNode.json",
           "frozen": {
             "ids": [],
             "instants": [],
@@ -14265,6 +15853,160 @@
             "strings": [],
             "listFilteredTo": null
           }
+        },
+        {
+          "operationId": "putService",
+          "method": "PUT",
+          "path": "/nodes/api/services/{service}",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "body": {
+            "consumer": "qits-deployments",
+            "swarm": "{swarm}",
+            "name": "dev-example",
+            "deployment": "deployment-1",
+            "replicas": 1,
+            "image": "registry.example.org/example:1",
+            "project": "qits",
+            "component": "example",
+            "directories": [
+              {
+                "name": "data",
+                "path": "/srv-data"
+              }
+            ]
+          },
+          "status": 409,
+          "file": "a-swarm-whose-manager-has-an-older-agent-asked-by-an-admin/putService.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a service whose directory another one mounts, asked by an admin",
+      "slug": "a-service-whose-directory-another-one-mounts-asked-by-an-admin",
+      "params": {
+        "authorization": "Bearer contract-qits-admin",
+        "node": "laptop",
+        "service": "00000000-0000-4000-8000-000000000002",
+        "swarm": "laptop"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "putService",
+          "method": "PUT",
+          "path": "/nodes/api/services/{service}",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "body": {
+            "consumer": "qits-deployments",
+            "swarm": "{swarm}",
+            "name": "dev-other",
+            "deployment": "deployment-1",
+            "replicas": 1,
+            "image": "registry.example.org/example:1",
+            "project": "qits",
+            "component": "example",
+            "directories": [
+              {
+                "name": "data",
+                "path": "/srv-data"
+              }
+            ]
+          },
+          "status": 409,
+          "file": "a-service-whose-directory-another-one-mounts-asked-by-an-admin/putService.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a swarm without services, asked by a service of the project qits for a directory of another project",
+      "slug": "a-swarm-without-services-asked-by-a-service-of-the-project-qits-for-a-directory-of-another-project",
+      "params": {
+        "authorization": "Bearer contract-service-of-qits",
+        "node": "laptop",
+        "service": "00000000-0000-4000-8000-000000000001",
+        "swarm": "laptop"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "putService",
+          "method": "PUT",
+          "path": "/nodes/api/services/{service}",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "body": {
+            "consumer": "qits-workspaces",
+            "swarm": "{swarm}",
+            "name": "dev-example",
+            "deployment": "deployment-1",
+            "replicas": 1,
+            "image": "registry.example.org/example:1",
+            "project": "other",
+            "component": "example",
+            "directories": [
+              {
+                "name": "data",
+                "path": "/srv-data"
+              }
+            ]
+          },
+          "status": 403,
+          "file": "a-swarm-without-services-asked-by-a-service-of-the-project-qits-for-a-directory-of-another-project/putService.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "compareService",
+          "method": "POST",
+          "path": "/nodes/api/services/comparison",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "body": {
+            "consumer": "qits-workspaces",
+            "swarm": "{swarm}",
+            "name": "dev-example",
+            "deployment": "deployment-1",
+            "replicas": 1,
+            "image": "registry.example.org/example:1",
+            "project": "other",
+            "component": "example",
+            "directories": [
+              {
+                "name": "data",
+                "path": "/srv-data"
+              }
+            ]
+          },
+          "status": 403,
+          "file": "a-swarm-without-services-asked-by-a-service-of-the-project-qits-for-a-directory-of-another-project/compareService.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
         }
       ]
     },
@@ -14846,6 +16588,22 @@
           },
           "status": 409,
           "file": "a-service-that-was-removed-asked-by-an-admin/rollBackService.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "getServiceLogs",
+          "method": "GET",
+          "path": "/nodes/api/services/{service}/logs",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "status": 409,
+          "file": "a-service-that-was-removed-asked-by-an-admin/getServiceLogs.json",
           "frozen": {
             "ids": [],
             "instants": [],
@@ -16811,6 +18569,22 @@
             "strings": [],
             "listFilteredTo": null
           }
+        },
+        {
+          "operationId": "getServiceLogs",
+          "method": "GET",
+          "path": "/nodes/api/services/{service}/logs",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "status": 503,
+          "file": "a-healthy-service-in-a-swarm-that-is-away-asked-by-an-admin/getServiceLogs.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
         }
       ]
     },
@@ -18002,6 +19776,22 @@
             "strings": [],
             "listFilteredTo": null
           }
+        },
+        {
+          "operationId": "getServiceLogs",
+          "method": "GET",
+          "path": "/nodes/api/services/{service}/logs",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "status": 404,
+          "file": "no-such-service-asked-by-an-admin/getServiceLogs.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
         }
       ]
     },
@@ -18750,6 +20540,22 @@
             "strings": [],
             "listFilteredTo": null
           }
+        },
+        {
+          "operationId": "getServiceLogs",
+          "method": "GET",
+          "path": "/nodes/api/services/{service}/logs?limit=0",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "status": 400,
+          "file": "services-asked-by-an-admin-with-wrong-values/getServiceLogs.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
         }
       ]
     },
@@ -19187,6 +20993,20 @@
           },
           "status": 401,
           "file": "services-asked-without-a-sign-in/rollBackService.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "getServiceLogs",
+          "method": "GET",
+          "path": "/nodes/api/services/{service}/logs",
+          "headers": {},
+          "status": 401,
+          "file": null,
           "frozen": {
             "ids": [],
             "instants": [],
@@ -19676,6 +21496,22 @@
             "strings": [],
             "listFilteredTo": null
           }
+        },
+        {
+          "operationId": "getServiceLogs",
+          "method": "GET",
+          "path": "/nodes/api/services/{service}/logs",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "status": 403,
+          "file": null,
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
         }
       ]
     },
@@ -19831,7 +21667,8 @@
                       "error": null,
                       "exitCode": null,
                       "image": "registry.example.org/example:1",
-                      "container": "3f1c0a9be27d4586b1c0f3e2d4a5968778695a4d2e3f0c1b6854d72eb9a0c1f3"
+                      "container": "3f1c0a9be27d4586b1c0f3e2d4a5968778695a4d2e3f0c1b6854d72eb9a0c1f3",
+                      "deployment": "deployment-1"
                     }
                   ],
                   "result": {
@@ -19887,7 +21724,9 @@
                 "existing-secret",
                 "healthy-since",
                 "image-here",
-                "live"
+                "live",
+                "service-directories",
+                "service-logs"
               ]
             },
             "memory": null
@@ -20155,7 +21994,8 @@
                       "error": null,
                       "exitCode": null,
                       "image": "registry.example.org/example:1",
-                      "container": "3f1c0a9be27d4586b1c0f3e2d4a5968778695a4d2e3f0c1b6854d72eb9a0c1f3"
+                      "container": "3f1c0a9be27d4586b1c0f3e2d4a5968778695a4d2e3f0c1b6854d72eb9a0c1f3",
+                      "deployment": "deployment-1"
                     }
                   ],
                   "result": {
@@ -20211,7 +22051,9 @@
                 "existing-secret",
                 "healthy-since",
                 "image-here",
-                "live"
+                "live",
+                "service-directories",
+                "service-logs"
               ]
             },
             "memory": null
@@ -20627,23 +22469,7 @@
             ],
             "strings": [],
             "listFilteredTo": null
-          },
-          "publishes": [
-            "NodesChanged"
-          ],
-          "events": [
-            {
-              "name": "NodesChanged",
-              "file": "a-node-with-a-subnet-for-a-swarm-asked-by-an-admin/putSwarmSubnet.NodesChanged.json",
-              "frozen": {
-                "ids": [
-                  "$.nodes[*].nodeId"
-                ],
-                "instants": [],
-                "strings": []
-              }
-            }
-          ]
+          }
         },
         {
           "operationId": "createNodeSwarm",
@@ -20666,23 +22492,7 @@
             ],
             "strings": [],
             "listFilteredTo": null
-          },
-          "publishes": [
-            "NodesChanged"
-          ],
-          "events": [
-            {
-              "name": "NodesChanged",
-              "file": "a-node-with-a-subnet-for-a-swarm-asked-by-an-admin/createNodeSwarm.NodesChanged.json",
-              "frozen": {
-                "ids": [
-                  "$.nodes[*].nodeId"
-                ],
-                "instants": [],
-                "strings": []
-              }
-            }
-          ]
+          }
         }
       ]
     },
@@ -20812,23 +22622,7 @@
             ],
             "strings": [],
             "listFilteredTo": null
-          },
-          "publishes": [
-            "NodesChanged"
-          ],
-          "events": [
-            {
-              "name": "NodesChanged",
-              "file": "a-node-whose-subnet-for-a-swarm-conflicts-asked-by-an-admin/putSwarmSubnet.NodesChanged.json",
-              "frozen": {
-                "ids": [
-                  "$.nodes[*].nodeId"
-                ],
-                "instants": [],
-                "strings": []
-              }
-            }
-          ]
+          }
         },
         {
           "operationId": "createNodeSwarm",
@@ -20977,23 +22771,7 @@
             ],
             "strings": [],
             "listFilteredTo": null
-          },
-          "publishes": [
-            "NodesChanged"
-          ],
-          "events": [
-            {
-              "name": "NodesChanged",
-              "file": "a-node-whose-switch-to-a-swarm-failed-asked-by-an-admin/createNodeSwarm.NodesChanged.json",
-              "frozen": {
-                "ids": [
-                  "$.nodes[*].nodeId"
-                ],
-                "instants": [],
-                "strings": []
-              }
-            }
-          ]
+          }
         }
       ]
     },
@@ -21085,23 +22863,7 @@
             ],
             "strings": [],
             "listFilteredTo": null
-          },
-          "publishes": [
-            "NodesChanged"
-          ],
-          "events": [
-            {
-              "name": "NodesChanged",
-              "file": "a-node-without-a-subnet-for-a-swarm-asked-by-an-admin/putSwarmSubnet.NodesChanged.json",
-              "frozen": {
-                "ids": [
-                  "$.nodes[*].nodeId"
-                ],
-                "instants": [],
-                "strings": []
-              }
-            }
-          ]
+          }
         },
         {
           "operationId": "createNodeSwarm",
@@ -21446,23 +23208,7 @@
             ],
             "strings": [],
             "listFilteredTo": null
-          },
-          "publishes": [
-            "NodesChanged"
-          ],
-          "events": [
-            {
-              "name": "NodesChanged",
-              "file": "a-network-that-can-be-shared-asked-by-an-admin-about-its-node/putShare.NodesChanged.json",
-              "frozen": {
-                "ids": [
-                  "$.nodes[*].nodeId"
-                ],
-                "instants": [],
-                "strings": []
-              }
-            }
-          ]
+          }
         },
         {
           "operationId": "deleteShare",
@@ -21635,23 +23381,7 @@
             ],
             "strings": [],
             "listFilteredTo": null
-          },
-          "publishes": [
-            "NodesChanged"
-          ],
-          "events": [
-            {
-              "name": "NodesChanged",
-              "file": "a-shared-network-that-nobody-uses-asked-by-an-admin-about-its-node/putShare.NodesChanged.json",
-              "frozen": {
-                "ids": [
-                  "$.nodes[*].nodeId"
-                ],
-                "instants": [],
-                "strings": []
-              }
-            }
-          ]
+          }
         },
         {
           "operationId": "putShareUploadLimit",
@@ -21678,23 +23408,7 @@
             ],
             "strings": [],
             "listFilteredTo": null
-          },
-          "publishes": [
-            "NodesChanged"
-          ],
-          "events": [
-            {
-              "name": "NodesChanged",
-              "file": "a-shared-network-that-nobody-uses-asked-by-an-admin-about-its-node/putShareUploadLimit.NodesChanged.json",
-              "frozen": {
-                "ids": [
-                  "$.nodes[*].nodeId"
-                ],
-                "instants": [],
-                "strings": []
-              }
-            }
-          ]
+          }
         },
         {
           "operationId": "deleteShare",
@@ -21710,23 +23424,7 @@
             "instants": [],
             "strings": [],
             "listFilteredTo": null
-          },
-          "publishes": [
-            "NodesChanged"
-          ],
-          "events": [
-            {
-              "name": "NodesChanged",
-              "file": "a-shared-network-that-nobody-uses-asked-by-an-admin-about-its-node/deleteShare.NodesChanged.json",
-              "frozen": {
-                "ids": [
-                  "$.nodes[*].nodeId"
-                ],
-                "instants": [],
-                "strings": []
-              }
-            }
-          ]
+          }
         }
       ]
     },
@@ -21790,23 +23488,7 @@
             ],
             "strings": [],
             "listFilteredTo": null
-          },
-          "publishes": [
-            "NodesChanged"
-          ],
-          "events": [
-            {
-              "name": "NodesChanged",
-              "file": "a-shared-network-that-nobody-uses-asked-by-an-admin/putShareUse.NodesChanged.json",
-              "frozen": {
-                "ids": [
-                  "$.nodes[*].nodeId"
-                ],
-                "instants": [],
-                "strings": []
-              }
-            }
-          ]
+          }
         }
       ]
     },
@@ -21849,6 +23531,22 @@
           },
           "status": 409,
           "file": "a-shared-network-that-a-node-uses-asked-by-an-admin-about-its-node/deleteShare.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "deleteNode",
+          "method": "DELETE",
+          "path": "/nodes/api/nodes/{node}/entry",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "status": 409,
+          "file": "a-shared-network-that-a-node-uses-asked-by-an-admin-about-its-node/deleteNode.json",
           "frozen": {
             "ids": [],
             "instants": [],
@@ -21923,7 +23621,8 @@
       "params": {
         "authorization": "Bearer contract-qits-admin",
         "node": "laptop",
-        "other": "platform"
+        "other": "platform",
+        "trial": "00000000-0000-4000-8000-000000000001"
       },
       "dependsOn": [],
       "operations": [
@@ -21962,7 +23661,8 @@
             "Authorization": "{authorization}"
           },
           "body": {
-            "state": "on"
+            "state": "on",
+            "id": "{trial}"
           },
           "status": 200,
           "file": "a-shared-network-whose-trial-has-passed-asked-by-an-admin/putShareUse.json",
@@ -21982,23 +23682,7 @@
             ],
             "strings": [],
             "listFilteredTo": null
-          },
-          "publishes": [
-            "NodesChanged"
-          ],
-          "events": [
-            {
-              "name": "NodesChanged",
-              "file": "a-shared-network-whose-trial-has-passed-asked-by-an-admin/putShareUse.NodesChanged.json",
-              "frozen": {
-                "ids": [
-                  "$.nodes[*].nodeId"
-                ],
-                "instants": [],
-                "strings": []
-              }
-            }
-          ]
+          }
         }
       ]
     },
@@ -22243,23 +23927,7 @@
             "instants": [],
             "strings": [],
             "listFilteredTo": null
-          },
-          "publishes": [
-            "NodesChanged"
-          ],
-          "events": [
-            {
-              "name": "NodesChanged",
-              "file": "a-trial-of-a-shared-network-asked-by-the-agent-of-the-node/putAgentReport.NodesChanged.json",
-              "frozen": {
-                "ids": [
-                  "$.nodes[*].nodeId"
-                ],
-                "instants": [],
-                "strings": []
-              }
-            }
-          ]
+          }
         }
       ]
     },
@@ -22351,23 +24019,7 @@
             "instants": [],
             "strings": [],
             "listFilteredTo": null
-          },
-          "publishes": [
-            "NodesChanged"
-          ],
-          "events": [
-            {
-              "name": "NodesChanged",
-              "file": "a-node-that-shares-a-network-asked-by-its-agent/putAgentReport.NodesChanged.json",
-              "frozen": {
-                "ids": [
-                  "$.nodes[*].nodeId"
-                ],
-                "instants": [],
-                "strings": []
-              }
-            }
-          ]
+          }
         }
       ]
     },
@@ -22590,6 +24242,406 @@
           },
           "status": 200,
           "file": "a-node-with-unused-images-asked-by-its-agent/putAgentContainers.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a node that cleans up on request, asked by an admin for a dry run",
+      "slug": "a-node-that-cleans-up-on-request-asked-by-an-admin-for-a-dry-run",
+      "params": {
+        "authorization": "Bearer contract-qits-admin",
+        "node": "laptop"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "runCleanup",
+          "method": "POST",
+          "path": "/nodes/api/nodes/{node}/cleanup/runs",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "body": {
+            "dryRun": true,
+            "unusedFor": "1h"
+          },
+          "status": 200,
+          "file": "a-node-that-cleans-up-on-request-asked-by-an-admin-for-a-dry-run/runCleanup.json",
+          "frozen": {
+            "ids": [
+              "$.askedBy",
+              "$.id",
+              "$.node.id"
+            ],
+            "instants": [
+              "$.askedAt",
+              "$.endedAt",
+              "$.lookedAt"
+            ],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a node that cleans up on request, asked by an admin to remove",
+      "slug": "a-node-that-cleans-up-on-request-asked-by-an-admin-to-remove",
+      "params": {
+        "authorization": "Bearer contract-qits-admin",
+        "node": "laptop"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "runCleanup",
+          "method": "POST",
+          "path": "/nodes/api/nodes/{node}/cleanup/runs",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "body": {
+            "dryRun": false,
+            "unusedFor": "1h"
+          },
+          "status": 200,
+          "file": "a-node-that-cleans-up-on-request-asked-by-an-admin-to-remove/runCleanup.json",
+          "frozen": {
+            "ids": [
+              "$.askedBy",
+              "$.id",
+              "$.node.id"
+            ],
+            "instants": [
+              "$.askedAt",
+              "$.lookedAt"
+            ],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a node that was cleaned up on request, asked by an admin",
+      "slug": "a-node-that-was-cleaned-up-on-request-asked-by-an-admin",
+      "params": {
+        "authorization": "Bearer contract-qits-admin",
+        "node": "laptop"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "listCleanupRuns",
+          "method": "GET",
+          "path": "/nodes/api/nodes/{node}/cleanup/runs",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "status": 200,
+          "file": "a-node-that-was-cleaned-up-on-request-asked-by-an-admin/listCleanupRuns.json",
+          "frozen": {
+            "ids": [
+              "$.runs[*].id",
+              "$.runs[*].node.id"
+            ],
+            "instants": [
+              "$.runs[*].askedAt",
+              "$.runs[*].endedAt",
+              "$.runs[*].lookedAt"
+            ],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a node that cleans up already, asked by an admin",
+      "slug": "a-node-that-cleans-up-already-asked-by-an-admin",
+      "params": {
+        "authorization": "Bearer contract-qits-admin",
+        "node": "laptop"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "runCleanup",
+          "method": "POST",
+          "path": "/nodes/api/nodes/{node}/cleanup/runs",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "body": {
+            "dryRun": false,
+            "unusedFor": "1h"
+          },
+          "status": 409,
+          "file": "a-node-that-cleans-up-already-asked-by-an-admin/runCleanup.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a node whose agent only reports what is unused, asked by an admin",
+      "slug": "a-node-whose-agent-only-reports-what-is-unused-asked-by-an-admin",
+      "params": {
+        "authorization": "Bearer contract-qits-admin",
+        "node": "laptop"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "runCleanup",
+          "method": "POST",
+          "path": "/nodes/api/nodes/{node}/cleanup/runs",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "body": {
+            "dryRun": false,
+            "unusedFor": "1h"
+          },
+          "status": 409,
+          "file": "a-node-whose-agent-only-reports-what-is-unused-asked-by-an-admin/runCleanup.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a node whose agent cannot clean up on request yet, asked by an admin",
+      "slug": "a-node-whose-agent-cannot-clean-up-on-request-yet-asked-by-an-admin",
+      "params": {
+        "authorization": "Bearer contract-qits-admin",
+        "node": "laptop"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "runCleanup",
+          "method": "POST",
+          "path": "/nodes/api/nodes/{node}/cleanup/runs",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "body": {
+            "dryRun": false,
+            "unusedFor": "1h"
+          },
+          "status": 409,
+          "file": "a-node-whose-agent-cannot-clean-up-on-request-yet-asked-by-an-admin/runCleanup.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a clean-up that was asked for, asked by the agent of its node",
+      "slug": "a-clean-up-that-was-asked-for-asked-by-the-agent-of-its-node",
+      "params": {
+        "agentToken": "contract-agent-of-laptop",
+        "node": "00000000-0000-4000-8000-000000000001",
+        "run": "00000000-0000-4000-8000-000000000002"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "getAgentContainers",
+          "method": "GET",
+          "path": "/nodes/api/agent/containers",
+          "headers": {
+            "Nodes-Agent-Token": "{agentToken}"
+          },
+          "status": 200,
+          "responseHeaders": {
+            "ETag": "\"523cbf3c6cb15f6699696afe75e27ad1\""
+          },
+          "file": "a-clean-up-that-was-asked-for-asked-by-the-agent-of-its-node/getAgentContainers.json",
+          "frozen": {
+            "ids": [
+              "$.cleanup.run.id",
+              "$.network.id"
+            ],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "putAgentContainers",
+          "method": "PUT",
+          "path": "/nodes/api/agent/containers",
+          "headers": {
+            "Nodes-Agent-Token": "{agentToken}"
+          },
+          "body": {
+            "agentVersion": "2026.1224.93000",
+            "sealingKey": "YSBzZWFsaW5nIGtleSAgICAgICAgICAgICAgICAgICA=",
+            "revision": 0,
+            "docker": {
+              "version": "29.1",
+              "swarm": "none",
+              "kvm": false,
+              "architecture": "amd64",
+              "swarmNodeId": null
+            },
+            "containers": [],
+            "volumes": [],
+            "directories": true,
+            "volumeNames": [],
+            "containerNetworks": [],
+            "taskContainers": [],
+            "swarm": null,
+            "subnets": {
+              "swarmState": "inactive",
+              "swarmRange": null,
+              "networks": [
+                {
+                  "name": "bridge",
+                  "driver": "bridge",
+                  "scope": "local",
+                  "subnets": [
+                    "172.17.0.0/16"
+                  ]
+                },
+                {
+                  "name": "host",
+                  "driver": "host",
+                  "scope": "local",
+                  "subnets": []
+                }
+              ],
+              "localNetworks": [
+                {
+                  "interface": "eth0",
+                  "subnet": "192.168.1.0/24"
+                }
+              ],
+              "newSwarm": null
+            },
+            "cleanup": {
+              "lookedAt": "2026-01-05T08:00:00Z",
+              "found": [
+                {
+                  "kind": "image",
+                  "id": "sha256:8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4",
+                  "name": "registry.qits.example.org/qits/example:1",
+                  "sizeBytes": 734003200,
+                  "ownBytes": 209715200,
+                  "state": "due",
+                  "unusedForSeconds": 90600
+                },
+                {
+                  "kind": "image",
+                  "id": "sha256:1f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4",
+                  "name": "registry.qits.example.org/qits/example:3",
+                  "sizeBytes": 734003200,
+                  "ownBytes": 209715200,
+                  "state": "in-use",
+                  "unusedForSeconds": 0
+                },
+                {
+                  "kind": "image",
+                  "id": "sha256:2f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4",
+                  "name": "registry.qits.example.org/qits/other:7",
+                  "sizeBytes": 104857600,
+                  "ownBytes": null,
+                  "state": "newest",
+                  "unusedForSeconds": 90600
+                },
+                {
+                  "kind": "image",
+                  "id": "sha256:3f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4",
+                  "name": "registry.qits.example.org/qits/example:2",
+                  "sizeBytes": 734003200,
+                  "ownBytes": 209715200,
+                  "state": "previous",
+                  "unusedForSeconds": 605400
+                },
+                {
+                  "kind": "container",
+                  "id": "4f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4",
+                  "name": "nodes-0c000000-0000-4000-8000-000000000002",
+                  "sizeBytes": 4096,
+                  "ownBytes": 4096,
+                  "state": "waiting",
+                  "unusedForSeconds": 1800
+                }
+              ],
+              "others": {
+                "mirrored": {
+                  "count": 4,
+                  "sizeBytes": 1073741824
+                },
+                "foreign": {
+                  "count": 2,
+                  "sizeBytes": 536870912
+                }
+              },
+              "removals": [
+                {
+                  "id": "0f000000-0000-4000-8000-000000000004",
+                  "kind": "container",
+                  "name": "nodes-0c000000-0000-4000-8000-000000000001",
+                  "at": "2026-01-05T07:59:00Z",
+                  "freedBytes": 4096,
+                  "problem": null
+                },
+                {
+                  "id": "0f000000-0000-4000-8000-000000000001",
+                  "kind": "image",
+                  "name": "registry.qits.example.org/qits/another:1",
+                  "at": "2026-01-05T07:50:00Z",
+                  "freedBytes": null,
+                  "problem": "conflict: unable to delete the image, as another one is made from it"
+                }
+              ],
+              "run": {
+                "id": "{run}",
+                "state": "running",
+                "lookedAt": "2026-01-05T08:00:00Z",
+                "things": [
+                  {
+                    "kind": "image",
+                    "id": "sha256:8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4",
+                    "name": "registry.qits.example.org/qits/example:1",
+                    "ownBytes": 209715200,
+                    "unusedForSeconds": 90600
+                  }
+                ],
+                "removed": 0,
+                "freedBytes": 0,
+                "failed": 0,
+                "problem": null
+              }
+            },
+            "memory": null,
+            "abilities": [
+              "cleanup-run"
+            ]
+          },
+          "status": 200,
+          "file": "a-clean-up-that-was-asked-for-asked-by-the-agent-of-its-node/putAgentContainers.json",
           "frozen": {
             "ids": [],
             "instants": [],
@@ -23716,23 +25768,7 @@
             "instants": [],
             "strings": [],
             "listFilteredTo": null
-          },
-          "publishes": [
-            "NodesChanged"
-          ],
-          "events": [
-            {
-              "name": "NodesChanged",
-              "file": "an-entrance-for-devices-asked-by-an-admin/deleteDeviceEntrance.NodesChanged.json",
-              "frozen": {
-                "ids": [
-                  "$.nodes[*].nodeId"
-                ],
-                "instants": [],
-                "strings": []
-              }
-            }
-          ]
+          }
         },
         {
           "operationId": "deleteShare",
@@ -23746,6 +25782,38 @@
           "frozen": {
             "ids": [],
             "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "an entrance for devices whose node joined with new keys, asked by an admin",
+      "slug": "an-entrance-for-devices-whose-node-joined-with-new-keys-asked-by-an-admin",
+      "params": {
+        "authorization": "Bearer contract-qits-admin",
+        "device": "00000000-0000-4000-8000-000000000001",
+        "node": "laptop",
+        "other": "platform",
+        "owner": "00000000-0000-4000-8000-000000000002"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "getDeviceEntrance",
+          "method": "GET",
+          "path": "/nodes/api/device-entrance",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "status": 200,
+          "file": "an-entrance-for-devices-whose-node-joined-with-new-keys-asked-by-an-admin/getDeviceEntrance.json",
+          "frozen": {
+            "ids": [],
+            "instants": [
+              "$.lost.at"
+            ],
             "strings": [],
             "listFilteredTo": null
           }
@@ -23786,23 +25854,7 @@
             ],
             "strings": [],
             "listFilteredTo": null
-          },
-          "publishes": [
-            "NodesChanged"
-          ],
-          "events": [
-            {
-              "name": "NodesChanged",
-              "file": "a-node-that-can-be-the-entrance-for-devices-asked-by-an-admin/putDeviceEntrance.NodesChanged.json",
-              "frozen": {
-                "ids": [
-                  "$.nodes[*].nodeId"
-                ],
-                "instants": [],
-                "strings": []
-              }
-            }
-          ]
+          }
         },
         {
           "operationId": "deleteDeviceEntrance",
@@ -24109,23 +26161,7 @@
             "instants": [],
             "strings": [],
             "listFilteredTo": null
-          },
-          "publishes": [
-            "NodesChanged"
-          ],
-          "events": [
-            {
-              "name": "NodesChanged",
-              "file": "an-entrance-for-devices-asked-by-the-agent-of-its-node/putAgentReport.NodesChanged.json",
-              "frozen": {
-                "ids": [
-                  "$.nodes[*].nodeId"
-                ],
-                "instants": [],
-                "strings": []
-              }
-            }
-          ]
+          }
         }
       ]
     },
@@ -24855,7 +26891,8 @@
           "frozen": {
             "ids": [],
             "instants": [
-              "$.images[*].createdAt"
+              "$.images[*].createdAt",
+              "$.lookedAt"
             ],
             "strings": [],
             "listFilteredTo": null
@@ -24918,6 +26955,55 @@
       ]
     },
     {
+      "name": "a removed node whose machine had images, asked by an admin",
+      "slug": "a-removed-node-whose-machine-had-images-asked-by-an-admin",
+      "params": {
+        "authorization": "Bearer contract-qits-admin",
+        "node": "laptop"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "listNodeImages",
+          "method": "GET",
+          "path": "/nodes/api/nodes/{node}/images",
+          "status": 200,
+          "file": "a-removed-node-whose-machine-had-images-asked-by-an-admin/listNodeImages.json",
+          "frozen": {
+            "ids": [],
+            "instants": [
+              "$.images[*].createdAt",
+              "$.lookedAt",
+              "$.removedAt"
+            ],
+            "strings": [],
+            "listFilteredTo": null
+          },
+          "headers": {
+            "Authorization": "{authorization}"
+          }
+        },
+        {
+          "operationId": "listImagePins",
+          "method": "GET",
+          "path": "/nodes/api/pins/images",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "status": 200,
+          "file": "a-removed-node-whose-machine-had-images-asked-by-an-admin/listImagePins.json",
+          "frozen": {
+            "ids": [],
+            "instants": [
+              "$.generatedAt"
+            ],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
       "name": "a node with managed platform objects, asked by its agent",
       "slug": "a-node-with-managed-platform-objects-asked-by-its-agent",
       "params": {
@@ -24959,7 +27045,8 @@
               "tmpfs",
               "swap",
               "process-sandbox",
-              "terminal"
+              "terminal",
+              "cleanup-run"
             ],
             "volumeNames": [],
             "containerNetworks": [],
@@ -25442,6 +27529,435 @@
           "body": {
             "kind": "GLANCES",
             "shell": "sh"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a healthy service whose manager answers about logs, asked by an admin",
+      "slug": "a-healthy-service-whose-manager-answers-about-logs-asked-by-an-admin",
+      "params": {
+        "authorization": "Bearer contract-qits-admin",
+        "node": "laptop",
+        "service": "00000000-0000-4000-8000-000000000001",
+        "swarm": "laptop"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "getServiceLogs",
+          "method": "GET",
+          "path": "/nodes/api/services/{service}/logs",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "status": 200,
+          "file": "a-healthy-service-whose-manager-answers-about-logs-asked-by-an-admin/getServiceLogs.json",
+          "frozen": {
+            "ids": [],
+            "instants": [
+              "$.lines[*].at"
+            ],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a healthy service whose manager does not answer about logs, asked by an admin",
+      "slug": "a-healthy-service-whose-manager-does-not-answer-about-logs-asked-by-an-admin",
+      "params": {
+        "authorization": "Bearer contract-qits-admin",
+        "node": "laptop",
+        "service": "00000000-0000-4000-8000-000000000001",
+        "swarm": "laptop"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "getServiceLogs",
+          "method": "GET",
+          "path": "/nodes/api/services/{service}/logs",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "status": 504,
+          "file": "a-healthy-service-whose-manager-does-not-answer-about-logs-asked-by-an-admin/getServiceLogs.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a healthy service whose manager has an older agent, asked by an admin",
+      "slug": "a-healthy-service-whose-manager-has-an-older-agent-asked-by-an-admin",
+      "params": {
+        "authorization": "Bearer contract-qits-admin",
+        "node": "laptop",
+        "service": "00000000-0000-4000-8000-000000000001",
+        "swarm": "laptop"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "getServiceLogs",
+          "method": "GET",
+          "path": "/nodes/api/services/{service}/logs",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "status": 409,
+          "file": "a-healthy-service-whose-manager-has-an-older-agent-asked-by-an-admin/getServiceLogs.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a question about service logs, asked by the agent of the manager",
+      "slug": "a-question-about-service-logs-asked-by-the-agent-of-the-manager",
+      "params": {
+        "agentToken": "contract-agent-of-laptop",
+        "service": "00000000-0000-4000-8000-000000000002",
+        "question": "00000000-0000-4000-8000-000000000001"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "getAgentContainers",
+          "method": "GET",
+          "path": "/nodes/api/agent/containers",
+          "headers": {
+            "Nodes-Agent-Token": "{agentToken}"
+          },
+          "status": 200,
+          "file": "a-question-about-service-logs-asked-by-the-agent-of-the-manager/getAgentContainers.json",
+          "frozen": {
+            "ids": [
+              "$.network.id",
+              "$.serviceLogs[*].id",
+              "$.serviceLogs[*].service",
+              "$.services[*].id"
+            ],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          },
+          "responseHeaders": {
+            "ETag": "\"1bb6a3ef868207a48f1a9ded1aef969d\""
+          }
+        },
+        {
+          "operationId": "putAgentServiceLogs",
+          "method": "PUT",
+          "path": "/nodes/api/agent/service-logs/{question}",
+          "headers": {
+            "Nodes-Agent-Token": "{agentToken}"
+          },
+          "body": {
+            "tasks": [
+              {
+                "id": "t1k9m3c7r5b8n4d6f0ghw2x5y",
+                "slot": 1,
+                "nodeId": "l4p7t0p1k9m3c7r5b8n4d6f0g",
+                "state": "running",
+                "problem": null
+              }
+            ],
+            "lines": [
+              {
+                "at": "2026-01-05T08:00:01Z",
+                "task": "t1k9m3c7r5b8n4d6f0ghw2x5y",
+                "slot": 1,
+                "nodeId": "l4p7t0p1k9m3c7r5b8n4d6f0g",
+                "stream": "stdout",
+                "text": "listening on :8080"
+              }
+            ],
+            "problem": null
+          },
+          "status": 204,
+          "file": null,
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a node to create or rename whose name another has, asked by an admin",
+      "slug": "a-node-to-create-or-rename-whose-name-another-has-asked-by-an-admin",
+      "params": {
+        "authorization": "Bearer contract-qits-admin",
+        "node": "laptop",
+        "other": "platform"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "createNode",
+          "method": "POST",
+          "path": "/nodes/api/nodes",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "body": {
+            "name": "{other}"
+          },
+          "status": 409,
+          "file": "a-node-to-create-or-rename-whose-name-another-has-asked-by-an-admin/createNode.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "putNodeName",
+          "method": "PUT",
+          "path": "/nodes/api/nodes/{node}/name",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "body": {
+            "name": "{other}"
+          },
+          "status": 409,
+          "file": "a-node-to-create-or-rename-whose-name-another-has-asked-by-an-admin/putNodeName.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "createJoinToken",
+          "method": "POST",
+          "path": "/nodes/api/join-tokens",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "body": {
+            "target": "{other}",
+            "create": true
+          },
+          "status": 409,
+          "file": "a-node-to-create-or-rename-whose-name-another-has-asked-by-an-admin/createJoinToken.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "nodes without the one that is to be created, asked by an admin",
+      "slug": "nodes-without-the-one-that-is-to-be-created-asked-by-an-admin",
+      "params": {
+        "authorization": "Bearer contract-qits-admin",
+        "node": "buildbox"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "createNode",
+          "method": "POST",
+          "path": "/nodes/api/nodes",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "body": {
+            "name": "{node}"
+          },
+          "status": 201,
+          "file": "nodes-without-the-one-that-is-to-be-created-asked-by-an-admin/createNode.json",
+          "frozen": {
+            "ids": [
+              "$.id"
+            ],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a node that has allotments, asked by an admin who deletes it",
+      "slug": "a-node-that-has-allotments-asked-by-an-admin-who-deletes-it",
+      "params": {
+        "authorization": "Bearer contract-qits-admin",
+        "node": "laptop"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "deleteNode",
+          "method": "DELETE",
+          "path": "/nodes/api/nodes/{node}/entry",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "status": 409,
+          "file": "a-node-that-has-allotments-asked-by-an-admin-who-deletes-it/deleteNode.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "the stream of use, asked by a page of another origin",
+      "slug": "the-stream-of-use-asked-by-a-page-of-another-origin",
+      "params": {
+        "authorization": "Bearer contract-qits-admin"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "streamUse",
+          "method": "GET",
+          "path": "/nodes/api/use/live",
+          "headers": {
+            "Authorization": "{authorization}",
+            "Connection": "Upgrade",
+            "Upgrade": "websocket",
+            "Origin": "https://elsewhere.example.org"
+          },
+          "status": 403,
+          "file": null,
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "as many streams of use as one caller can have, asked by an admin",
+      "slug": "as-many-streams-of-use-as-one-caller-can-have-asked-by-an-admin",
+      "params": {
+        "authorization": "Bearer contract-qits-admin"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "streamUse",
+          "method": "GET",
+          "path": "/nodes/api/use/live",
+          "headers": {
+            "Authorization": "{authorization}",
+            "Connection": "Upgrade",
+            "Upgrade": "websocket"
+          },
+          "status": 503,
+          "file": "as-many-streams-of-use-as-one-caller-can-have-asked-by-an-admin/streamUse.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    }
+  ],
+  "scenarios": [
+    {
+      "name": "container-oom-killed",
+      "events": [
+        {
+          "name": "NodeContainerOomKilled",
+          "file": "events/container-oom-killed.NodeContainerOomKilled.json",
+          "frozen": {
+            "ids": [
+              "$.containerId",
+              "$.nodeId"
+            ],
+            "instants": [
+              "$.killedAt"
+            ],
+            "strings": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "maintenance-over",
+      "events": [
+        {
+          "name": "NodeMaintenanceEnded",
+          "file": "events/maintenance-over.NodeMaintenanceEnded.json",
+          "frozen": {
+            "ids": [
+              "$.nodeId"
+            ],
+            "instants": [
+              "$.endedAt"
+            ],
+            "strings": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "node-back",
+      "events": [
+        {
+          "name": "NodeBack",
+          "file": "events/node-back.NodeBack.json",
+          "frozen": {
+            "ids": [
+              "$.nodeId"
+            ],
+            "instants": [
+              "$.backAt",
+              "$.lostSince",
+              "$.maintenance.since",
+              "$.maintenance.until"
+            ],
+            "strings": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "node-lost",
+      "events": [
+        {
+          "name": "NodeLost",
+          "file": "events/node-lost.NodeLost.json",
+          "frozen": {
+            "ids": [
+              "$.nodeId"
+            ],
+            "instants": [
+              "$.lastContactAt",
+              "$.maintenance.since",
+              "$.maintenance.until"
+            ],
+            "strings": []
           }
         }
       ]

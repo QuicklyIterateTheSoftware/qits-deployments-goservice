@@ -1,0 +1,10 @@
+{
+  "consumer": "qits-workspaces",
+  "containerId": "00000000-0000-4000-8000-000000000001",
+  "killedAt": "2026-01-01T00:00:00Z",
+  "memoryMb": 2048,
+  "nodeId": "00000000-0000-4000-8000-000000000002",
+  "nodeName": "laptop",
+  "reference": "workspace 17",
+  "runs": false
+}

@@ -42,7 +42,9 @@
       "existing-secret",
       "healthy-since",
       "image-here",
-      "live"
+      "live",
+      "service-directories",
+      "service-logs"
     ],
     "unmanaged": []
   }

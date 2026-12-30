@@ -1,0 +1,4 @@
+{
+  "code": "agent-too-old",
+  "message": "the agent of the swarm's acting manager does not support service directories yet: ask again when it is updated"
+}

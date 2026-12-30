@@ -29,9 +29,8 @@ type Crash struct {
 // change of the service ended, such as a restart, another scale or the next deployment, and what ended
 // with its node. False while that is not known.
 //
-// nodes-control does not say which deployment a task is of. Those of the version that is live have its image and ended
-// after it was live. So a task of the version before counts as one of this only when both have the same image, and it
-// failed later than this one was live.
+// Tasks are matched to the live deployment by their deployment label (via taskOfLive), falling back to
+// image matching when nodes-control does not report a task deployment.
 func (d *Driver) Crashes(ctx context.Context, service, deploymentID string, created, active time.Time) ([]Crash, bool) {
 	service = d.LiveName(ctx, service)
 	where, err := d.lookAt(ctx, service)
@@ -54,7 +53,7 @@ func (d *Driver) Crashes(ctx context.Context, service, deploymentID string, crea
 	updated := svc.Live.UpdatedAt
 	var crashes []Crash
 	for _, t := range svc.Tasks {
-		if t.Since == nil || !slices.Contains([]string{"failed", "rejected", "complete"}, t.State) || !t.Since.After(since) || !sameImage(t.Image, svc.Live.Image) {
+		if t.Since == nil || !slices.Contains([]string{"failed", "rejected", "complete"}, t.State) || !t.Since.After(since) || !taskOfLive(svc, t) {
 			continue
 		}
 		if updated.After(active) && t.Since.After(updated.Add(-clockSkew)) {
@@ -75,6 +74,33 @@ func (d *Driver) Crashes(ctx context.Context, service, deploymentID string, crea
 	}
 	slices.SortFunc(crashes, func(a, b Crash) int { return a.At.Compare(b.At) })
 	return crashes, true
+}
+
+// taskDeployment is the deployment id that tasks of svc's current template carry.
+// For a kept deployment, svc.Live.Labels moves to the new deployment while
+// ContainerSpec.Labels stays on the earlier deployment that started the tasks.
+func taskDeployment(svc nodescontrol.Service) string {
+	if svc.Inspect != nil {
+		if dep := svc.Inspect.Spec.TaskTemplate.ContainerSpec.Labels[domain.LabelDeployment]; dep != "" {
+			return dep
+		}
+	}
+	if svc.Live != nil {
+		return svc.Live.Labels[domain.LabelDeployment]
+	}
+	return ""
+}
+
+// taskOfLive reports whether task t belongs to svc's live deployment.
+// When nodes-control reports t.Deployment and svc has a deployment id, they are compared directly.
+// Otherwise (pre-nodes-135 agent or a service without deployment labels), it falls back to sameImage.
+func taskOfLive(svc nodescontrol.Service, t nodescontrol.Task) bool {
+	if t.Deployment != nil {
+		if want := taskDeployment(svc); want != "" {
+			return *t.Deployment == want
+		}
+	}
+	return svc.Live != nil && sameImage(t.Image, svc.Live.Image)
 }
 
 // sameImage reports whether both are the same image. Swarm may have added the digest to one of them.

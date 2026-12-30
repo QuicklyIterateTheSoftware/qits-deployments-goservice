@@ -316,10 +316,10 @@ func nodesControlPact(t *testing.T) contracts.ConsumerPact {
 			}),
 		// Once it is back there is no version before any more. The result and what runs say that it is (StandingOf).
 		row(appReleased, "a service whose version before was put back"+by, "getService", "", nil,
-			append(slices.Clone(service), "result.operation", "result.deployment", "result.outcome", "live.labels", "live.image", "tasks[].wanted", "tasks[].state", "tasks[].image"),
+			append(slices.Clone(service), "result.operation", "result.deployment", "result.outcome", "live.labels", "live.image", "tasks[].wanted", "tasks[].state", "tasks[].image", "tasks[].deployment"),
 			func(ctx context.Context, c *nodescontrol.Client, p map[string]string) error {
 				s, _, err := c.Get(ctx, p["service"])
-				if err == nil && (s.VersionBefore != nil || len(s.Tasks) != 1 || s.Tasks[0].Wanted != "running" || s.Tasks[0].State != "running" || s.Live == nil || s.Result == nil || s.Result.Operation != nodescontrol.OperationDeploy ||
+				if err == nil && (s.VersionBefore != nil || len(s.Tasks) != 1 || s.Tasks[0].Wanted != "running" || s.Tasks[0].State != "running" || s.Tasks[0].Deployment == nil || *s.Tasks[0].Deployment != "deployment-1" || s.Live == nil || s.Result == nil || s.Result.Operation != nodescontrol.OperationDeploy ||
 					s.Result.Deployment == nil || *s.Result.Deployment != "rollback-1" || s.Result.Outcome != nodescontrol.OutcomeHealthy) {
 					err = fmt.Errorf("it reads %+v", s)
 				}

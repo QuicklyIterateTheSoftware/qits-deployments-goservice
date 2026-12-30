@@ -213,7 +213,7 @@ func standing(svc nodescontrol.Service, before, failed string) (Standing, error)
 	}
 	has, broke := svc.Live.Labels[domain.LabelDeployment], r.Outcome == nodescontrol.OutcomeFailed
 	runs := slices.ContainsFunc(svc.Tasks, func(t nodescontrol.Task) bool {
-		return t.Wanted == "running" && t.State == "running" && sameImage(t.Image, svc.Live.Image)
+		return t.Wanted == "running" && t.State == "running" && taskOfLive(svc, t)
 	})
 	switch {
 	case has == before && runs:
