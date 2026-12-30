@@ -87,8 +87,10 @@ func TestAHangingNodesControlIsAskedOnceForAllAndNotAgainForAWhile(t *testing.T)
 			t.Fatal("each waits for a question of its own")
 		}
 	}
+	soon, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
 	for range 26 {
-		if p := d.Observe(context.Background(), "dev-a"); !p.Unanswered {
+		if p := d.Observe(soon, "dev-a"); !p.Unanswered {
 			t.Fatalf("%+v", p)
 		}
 	}
