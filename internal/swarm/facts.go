@@ -32,6 +32,8 @@ const factsHold = time.Minute
 type facts struct {
 	place
 	others map[string]*place // by the id of the swarm
+	// last are the services of the platform's own swarm as they were said last, while it is silent.
+	last map[string]fact
 }
 
 // place is a swarm and what runs there.
@@ -326,7 +328,7 @@ func (d *Driver) lookNow(ctx context.Context) (*facts, error) {
 		}
 	}
 	if f.silent != nil {
-		f.services = nil // nobody may read them by mistake
+		f.last, f.services = f.services, nil // nobody may read them by mistake
 	}
 	return f, f.silent
 }
@@ -617,6 +619,10 @@ func (r InReach) LabelledServices(ctx context.Context) ([]domain.LabelledService
 // labels, and not while the swarm is silent. unsaid are those of which nothing was ever said. It is for who asks what is
 // taken already, such as a host.
 func (d *Driver) LastSaid(ctx context.Context) (said []domain.LabelledService, unsaid []domain.UnknownService, ok bool) {
+	if all, err := d.look(ctx); err != nil && all != nil {
+		said, unsaid = d.lastSaidOfAll(all)
+		return said, unsaid, true
+	}
 	said, dark, ok := d.ServicesInReach(ctx)
 	if !ok || len(dark) == 0 {
 		return said, nil, ok
@@ -638,6 +644,41 @@ func (d *Driver) LastSaid(ctx context.Context) (said []domain.LabelledService, u
 	}
 	slices.SortFunc(said, func(a, b domain.LabelledService) int { return strings.Compare(a.Service, b.Service) })
 	return said, unsaid, true
+}
+
+// lastSaidOfAll is LastSaid while the platform's own swarm is silent, and with it maybe others.
+func (d *Driver) lastSaidOfAll(all *facts) (said []domain.LabelledService, unsaid []domain.UnknownService) {
+	list := d.list(all) // has only those elsewhere
+	listed := map[string]bool{}
+	for _, f := range list {
+		listed[f.name] = true
+	}
+	add := func(f fact) {
+		switch {
+		case f.svc != nil && f.svc.Consumer != nodescontrol.Consumer || f.leaves():
+		case f.live == nil:
+			unsaid = append(unsaid, d.unknown(f))
+		default:
+			said = append(said, domain.LabelledService{Service: f.name, Labels: f.labels()})
+		}
+	}
+	for _, f := range list {
+		add(f.fact)
+	}
+	for name, f := range all.last {
+		if !d.elsewhere(name, all.swarm.ID) {
+			listed[name] = true
+			add(f)
+		}
+	}
+	for _, h := range d.Nodes.Homes.Away() {
+		if !listed[h.Service] && !d.elsewhere(h.Service, all.swarm.ID) {
+			unsaid = append(unsaid, d.unknown(fact{name: h.Service}))
+		}
+	}
+	slices.SortFunc(said, func(a, b domain.LabelledService) int { return strings.Compare(a.Service, b.Service) })
+	slices.SortFunc(unsaid, func(a, b domain.UnknownService) int { return strings.Compare(a.Service, b.Service) })
+	return said, unsaid
 }
 
 // KnownServices are the services with their labels, by name, and those that are there and of which that is not known,

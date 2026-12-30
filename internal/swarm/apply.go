@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/url"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"strings"
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/homes"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
 )
 
@@ -24,6 +26,12 @@ func (d *Driver) Apply(ctx context.Context, s ServiceSpec) (ApplyOutcome, error)
 		outcome, err = d.applyNodes(ctx, s, home, fresh)
 	}
 	if err != nil {
+		if s.PutsBack && errors.Is(err, ErrNotKnown) && (fresh || home.State == homes.Docker || home.State == "") {
+			// Nothing serves meanwhile, and nobody deploys it again. When its definition could be made, it is kept already.
+			if _, kept := d.Nodes.replacing.Load(s.ServiceName); !kept {
+				d.Nodes.replacing.Store(s.ServiceName, replacement{spec: s, undefined: true})
+			}
+		}
 		err = d.redactedError(s, err)
 	}
 	return outcome, err

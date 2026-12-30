@@ -507,6 +507,7 @@ func (d *Driver) finishRemoval(ctx context.Context, home homes.Home, pace Pace) 
 	case err != nil:
 		return notKnown{fmt.Errorf("it is not known whether %s is gone: %w", home.Service, err)}
 	case !there:
+		d.Nodes.replacing.Delete(home.Service)
 		if home.Swarm == "" {
 			d.Nodes.ranIn.Delete(home.Service)
 		} else {

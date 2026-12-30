@@ -183,6 +183,7 @@ func (d *Driver) RemoveService(ctx context.Context, name string) error {
 			return fmt.Errorf("%s was not removed: %w", name, err)
 		}
 		if d.serviceMissing(ctx, name) {
+			d.Nodes.replacing.Delete(name)
 			return nil
 		}
 		var err error

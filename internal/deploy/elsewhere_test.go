@@ -233,3 +233,78 @@ func TestASwarmThatFallsSilentDuringARemovalForgetsNothing(t *testing.T) {
 		t.Fatalf("%+v", home)
 	}
 }
+
+// While the platform's own swarm is silent, the hosts of its services stay taken for one elsewhere.
+func TestAHostStaysTakenWhileThePlatformsOwnSwarmIsSilent(t *testing.T) {
+	for name, unsaid := range map[string]bool{"as it was said last": false, "of a service of which nothing was said": true} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			other := h.docker.Elsewhere("swarm-2", "workstation")
+			h.atNodes("first")
+			h.spec("1.0.0", "host: taken\n"+plain)
+			h.announce(rel{app: "a", version: "1.0.0"})
+			h.isNow("a", "1.0.0 ACTIVE")
+			other.Put("dev-b", h.running100("b"))
+			h.docker.Service("dev-a").Unknown = unsaid
+			h.docker.Silent(time.Now().Add(-10 * time.Minute))
+			h.spec("2.0.0", "host: taken\n"+plain)
+			h.announce(rel{app: "b", version: "2.0.0"})
+			h.isNow("b", "2.0.0 FAILED")
+			mustContain(t, deref(h.deployments("b")[0].Detail), "`taken` is claimed by both")
+			h.spec("3.0.0", "host: free\n"+plain)
+			h.announce(rel{app: "b", version: "3.0.0"})
+			h.isNow("b", "3.0.0 ACTIVE")
+		})
+	}
+}
+
+// The predecessor comes back also when nodes-control, just then, does not say what its definition needs, or its swarm is
+// silent. Nobody else would ask for it again.
+func TestAPredecessorIsRestoredOnceItsDefinitionCanBeMade(t *testing.T) {
+	for name, silence := range map[string]func(h *harness, other *fakeDocker, on bool){
+		"the shares are not said": func(h *harness, _ *fakeDocker, on bool) {
+			if on {
+				h.nodes.NoShares = true // the swarm asks for the outcome with the lock held
+				return
+			}
+			h.nodes.Set(func() { h.nodes.NoShares = false })
+		},
+		"its swarm is silent": func(_ *harness, other *fakeDocker, on bool) {
+			since := time.Time{}
+			if on {
+				since = time.Now().Add(-10 * time.Minute)
+			}
+			other.Silent(since)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			other := h.docker.Elsewhere("swarm-2", "workstation")
+			h.atNodes("a")
+			other.Put("dev-b", h.running100("b"))
+			h.docker.Outcome = func(image string) (string, string) {
+				if strings.HasSuffix(image, "/c:2.0.0") {
+					silence(h, other, true)
+					return "rollback_completed", "never healthy"
+				}
+				return "completed", ""
+			}
+			h.spec("2.0.0", "application: c\nrenamed_from: b\nupdate_order: stop-first\n"+plain)
+			h.announce(rel{app: "c", version: "2.0.0"})
+			h.isNow("c", "2.0.0 FAILED")
+			h.goOn()
+			if other.Service("dev-b") != nil {
+				t.Fatal("the test silences nothing")
+			}
+			silence(h, other, false)
+			h.goOn()
+			if home := h.homeOf("b"); home.State != homes.Nodes || home.Swarm != "swarm-2" || other.Service("dev-b") == nil || h.docker.Service("dev-b") != nil {
+				t.Fatalf("%+v, there %v", home, other.Service("dev-b") != nil)
+			}
+			defined := len(h.nodes.Defined())
+			if h.goOn(); len(h.nodes.Defined()) != defined {
+				t.Error("it was requested twice")
+			}
+		})
+	}
+}

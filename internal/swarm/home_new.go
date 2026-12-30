@@ -264,6 +264,8 @@ func (d *Driver) wouldTake(ctx context.Context, home homes.Home, req nodescontro
 type replacement struct {
 	spec ServiceSpec
 	req  nodescontrol.Request
+	// undefined says that spec could not be made into req yet, as nodes-control or the swarm did not say what it takes.
+	undefined bool
 	// requested is when it was. It is kept until its deployment has a result, so that one that is older and
 	// waits too is not requested over it.
 	requested time.Time
@@ -293,6 +295,10 @@ func (d *Driver) finishReplacements(ctx context.Context, pace Pace) {
 			return false
 		}
 		name, prepared := service.(string), r.(replacement)
+		if prepared.undefined {
+			d.putBack(ctx, prepared.spec)
+			return ctx.Err() == nil
+		}
 		home := d.Nodes.Homes.Of(name)
 		if !d.noCopy(ctx, name) {
 			return true // the deployment itself goes on with it
@@ -319,6 +325,20 @@ func (d *Driver) finishReplacements(ctx context.Context, pace Pace) {
 		}
 		return true
 	})
+}
+
+// putBack tries once more to request a version whose definition could not be made. It is kept until that is decided.
+func (d *Driver) putBack(ctx context.Context, s ServiceSpec) {
+	_, err := d.Apply(ctx, s)
+	if errors.Is(err, ErrNotKnown) || ctx.Err() != nil {
+		return
+	}
+	d.Nodes.replacing.Delete(s.ServiceName) // nobody waits for its result
+	if err != nil {
+		d.log().Warn("a service that was removed for a successor that failed was refused, and does not run", "service", s.ServiceName, "error", err)
+		return
+	}
+	d.log().Info("a service that was removed for a successor that failed is requested", "service", s.ServiceName)
 }
 
 // HandStarted is nil for the labels of a service that this deployer has not made, and that says which
