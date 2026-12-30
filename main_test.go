@@ -195,6 +195,9 @@ func TestTheServiceIsPrivate(t *testing.T) {
 	if s.Exposure != spec.ExposurePrivate || s.PublicName || len(s.Publishes) != 0 {
 		t.Fatalf("exposure %s, public name %v, published ports %v", s.Exposure, s.PublicName, s.Publishes)
 	}
+	if len(s.Binds) != 0 {
+		t.Fatalf("it mounts %v of its machine", s.Binds)
+	}
 }
 
 func TestMux(t *testing.T) {
