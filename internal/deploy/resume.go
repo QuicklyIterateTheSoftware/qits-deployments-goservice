@@ -522,6 +522,42 @@ func (e *Engine) settleAdopted(ctx context.Context, a adoptedRow, conv swarm.Con
 			} else if newer != nil {
 				return e.supersedeIfInFlight(tctx, r.ID, supersededByDetail(*newer), now) || stopping(tctx)
 			}
+			predecessor, renamed := "", false
+			if swap != nil {
+				predecessor, renamed = swap.Predecessor, true
+			} else {
+				if a.declared == nil {
+					stored, err := e.readStoredSpec(tctx, r.ID)
+					if err != nil {
+						e.log().Error("could not read the stored definition of an adopted deployment", "application", r.ApplicationName, "deployment", r.ID, "error", err)
+						return stopping(tctx)
+					}
+					if stored != nil {
+						a.declared = &stored.spec
+					}
+				}
+				if a.declared != nil {
+					predecessor = renamedPredecessorOf(r.ApplicationName, *a.declared)
+				}
+				if predecessor != "" {
+					if a.tier.ID == "" && r.EnvironmentID != nil {
+						if tier, err := store.New(e.Pool).GetEnvironmentByID(tctx, *r.EnvironmentID); err == nil {
+							a.tier = tier
+						} else if !errors.Is(err, pgx.ErrNoRows) {
+							e.log().Error("could not read the environment of an adopted rename", "application", r.ApplicationName, "deployment", r.ID, "error", err)
+							return stopping(tctx)
+						}
+					}
+					if a.tier.ID != "" {
+						rename, err := e.renameOf(tctx, r.ID, r.ApplicationName, a.tier, predecessor, nil)
+						if err != nil {
+							e.log().Error("could not check whether an adopted deployment renames a deployed predecessor", "application", r.ApplicationName, "deployment", r.ID, "error", err)
+							return stopping(tctx)
+						}
+						renamed = rename != nil
+					}
+				}
+			}
 			// Read before the row changes, as the observation does. A row that cannot be announced yet
 			// is left the way sweepInFlight leaves one whose service cannot be read: the observation
 			// recovers and announces it, also after another restart.
@@ -534,7 +570,9 @@ func (e *Engine) settleAdopted(ctx context.Context, a adoptedRow, conv swarm.Con
 			}
 			access, ok := e.liveServiceAccess(tctx, service)
 			ok = ok && live
-			if !ok && swap != nil {
+			if !ok && (swap != nil || renamed || (predecessor != "" && a.tier.ID != "" && e.retirementOwed(tctx, retirement{
+				predecessor: predecessor, successor: r.ApplicationName, successorService: service, tier: a.tier,
+			}))) {
 				looked = true
 				if stopping(tctx) {
 					return true
@@ -587,10 +625,10 @@ func (e *Engine) settleAdopted(ctx context.Context, a adoptedRow, conv swarm.Con
 			verdict := newVerdict(r.ID, r.CausationID, now, e.adoptedEvent(tctx, r, access, now))
 			verdict.cleanup = &cleanup{}
 			verdicts := []pendingVerdict{verdict}
-			if swap != nil {
+			if predecessor != "" && a.tier.ID != "" {
 				// As the cutover of a process that was not interrupted.
-				verdict.cleanup = &cleanup{Predecessor: swap.Predecessor, Renamed: true, Endpoints: true}
-				verdicts = []pendingVerdict{newVerdict(r.ID, r.CausationID, now, replacedEvent(r.ID, swap.Predecessor, a.tier, access.exposure, now)), verdict}
+				verdict.cleanup = &cleanup{Predecessor: predecessor, Renamed: renamed, Endpoints: true}
+				verdicts = []pendingVerdict{newVerdict(r.ID, r.CausationID, now, replacedEvent(r.ID, predecessor, a.tier, access.exposure, now)), verdict}
 			}
 			wctx, done := outlivingStop(tctx)
 			err := domain.InTx(wctx, e.Pool, func(tx pgx.Tx) error {
@@ -618,15 +656,12 @@ func (e *Engine) settleAdopted(ctx context.Context, a adoptedRow, conv swarm.Con
 				}); err != nil {
 					return err
 				}
-				if err := access.record(wctx, tq, r.ID); err != nil {
+				if err := tq.RecordDeploymentAccess(wctx, store.RecordDeploymentAccessParams{
+					DeploymentID: r.ID, Exposure: access.exposure, PublicName: access.publicName != nil && *access.publicName, Replaces: strPtrOrNil(predecessor),
+				}); err != nil {
 					return err
 				}
 				if swap != nil {
-					if err := tq.RecordDeploymentAccess(wctx, store.RecordDeploymentAccessParams{
-						DeploymentID: r.ID, Exposure: access.exposure, PublicName: access.publicName != nil && *access.publicName, Replaces: &swap.Predecessor,
-					}); err != nil {
-						return err
-					}
 					if err := tq.UpdateDeploymentContainerName(wctx, store.UpdateDeploymentContainerNameParams{ID: r.ID, ContainerName: &service}); err != nil {
 						return err
 					}

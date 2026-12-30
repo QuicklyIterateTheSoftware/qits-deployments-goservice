@@ -45,18 +45,30 @@ func (e *Engine) dropOldSpecs(ctx context.Context) {
 // storedSpec is the definition that a deployment began with, nil when none is stored: a version before this
 // one queued it.
 func (e *Engine) storedSpec(ctx context.Context, depID string) *begun {
-	row, err := store.New(e.Pool).GetPreparedSpec(ctx, depID)
-	b := &begun{commitSha: row.CommitSha}
-	if err == nil {
-		err = json.Unmarshal(row.Spec, &b.spec)
-	}
+	b, err := e.readStoredSpec(ctx, depID)
 	if err != nil {
-		if !errors.Is(err, pgx.ErrNoRows) {
-			e.log().Warn("the stored deployments.yml could not be read; the git host is asked", "deployment", depID, "error", err)
-		}
+		e.log().Warn("the stored deployments.yml could not be read; the git host is asked", "deployment", depID, "error", err)
 		return nil
 	}
 	return b
+}
+
+// readStoredSpec reads the definition that a deployment began with, returning a DB error if the
+// read failed. Returns (nil, nil) when no definition is stored or it cannot be decoded.
+func (e *Engine) readStoredSpec(ctx context.Context, depID string) (*begun, error) {
+	row, err := store.New(e.Pool).GetPreparedSpec(ctx, depID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	b := &begun{commitSha: row.CommitSha}
+	if err := json.Unmarshal(row.Spec, &b.spec); err != nil {
+		e.log().Warn("the stored deployments.yml could not be decoded", "deployment", depID, "error", err)
+		return nil, nil
+	}
+	return b, nil
 }
 
 // missesDefinition says why a release without a deployments.yml, or with an empty one, is not deployed with the
