@@ -593,8 +593,10 @@ func TestAMoveGoesBackWhenTheNewNodeFallsAsleep(t *testing.T) {
 						m.look()
 					}
 				}
-				if step == stepSwitchingBack {
-					m.hasty()
+				if step == stepSwitchingBack { // the time of the step is over
+					if _, err := m.pool.Exec(m.ctx, `UPDATE pd_move SET deadline = now()`); err != nil {
+						t.Fatal(err)
+					}
 				}
 				if m.until(step); m.leads() != swarmtest.Elsewhere {
 					t.Fatalf("the name leads to %s", m.leads())
@@ -750,4 +752,27 @@ func TestADeploymentWithoutARequestWaitsForAMove(t *testing.T) {
 	m.goOn()
 	m.isNow("b", "3.0.0 FAILED")
 	mustContain(t, deref(m.deployments("b")[0].Detail), "no release request is on record")
+}
+
+// nodes-control knows what was moved by the words of the move. The version before comes back there all the same.
+func TestAReleaseThatFailsAfterAMoveIsUndoneThere(t *testing.T) {
+	m := newMoving(t)
+	m.begin()
+	m.isMoved()
+	m.other.Outcome = func(image string) (string, string) {
+		if strings.HasSuffix(image, ":2.0.0") {
+			return "rollback_completed", "never healthy"
+		}
+		return "completed", ""
+	}
+	m.spec("2.0.0", movable)
+	m.announce(rel{app: "b", version: "2.0.0"})
+	m.goOn()
+	svc := m.other.Service("dev-b")
+	if m.docker.Service("dev-b") != nil || svc == nil || !strings.HasSuffix(svc.Image, ":1.0.0") || m.leads() != swarmtest.Elsewhere {
+		t.Fatalf("%s, %+v", m.state("b"), svc)
+	}
+	if rows := m.deployments("b"); rows[0].Status == "ACTIVE" || rows[1].Status != "ACTIVE" {
+		t.Fatalf("%s, %s", rows[0].Status, rows[1].Status)
+	}
 }

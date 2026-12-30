@@ -944,10 +944,6 @@ func (n *Nodes) put(in *Docker, raw []byte, id string, s *NodeService, busy bool
 		refuse(http.StatusConflict, nodescontrol.CodeUpdateRunning)
 		return
 	}
-	if s != nil && s.decided(req.Deployment) {
-		done(s)
-		return
-	}
 	for other, svc := range n.Services {
 		if other != id && svc.Name == req.Name && n.of(svc) == in && !n.Lost {
 			refuse(http.StatusConflict, "name-taken")
@@ -996,28 +992,6 @@ func (n *Nodes) put(in *Docker, raw []byte, id string, s *NodeService, busy bool
 	}
 	in.Mu.Unlock()
 	n.outcome(res, state, message)
-}
-
-// decided reports whether a definition of that deployment has its result: another one with it changes nothing (contract,
-// section 16.1). The last one that was healthy is taken again while the newest failed.
-func (s *NodeService) decided(deployment string) bool {
-	newest := true
-	lastHealthy := ""
-	failed := false
-	has := false
-	for _, r := range s.Results {
-		if r.Operation != nodescontrol.OperationDeploy || r.Deployment == nil {
-			continue
-		}
-		if newest {
-			failed, newest = r.Outcome == nodescontrol.OutcomeFailed, false
-		}
-		if lastHealthy == "" && r.Outcome == nodescontrol.OutcomeHealthy {
-			lastHealthy = *r.Deployment
-		}
-		has = has || *r.Deployment == deployment && r.Outcome != nodescontrol.OutcomePending
-	}
-	return has && !(failed && lastHealthy == deployment)
 }
 
 func (n *Nodes) swarms(w http.ResponseWriter, silent bool) {
