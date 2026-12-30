@@ -688,7 +688,8 @@ func (s *Service) CheckRollout(ctx context.Context) {
 	if s.Driver == nil || s.QueueRedeploy == nil {
 		return
 	}
-	svcs, ok := s.Driver.LabelledServices(ctx)
+	// Each service with a public name is looked at for itself. One in a silent swarm has its turn when it is known again.
+	svcs, _, ok := s.Driver.ServicesInReach(ctx)
 	if !ok {
 		return
 	}

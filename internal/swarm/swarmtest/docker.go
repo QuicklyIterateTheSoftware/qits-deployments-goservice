@@ -69,7 +69,10 @@ type Node struct {
 
 // Docker is the swarm. What nodes-control changes in it is kept in memory, and in Calls.
 type Docker struct {
-	Mu sync.Mutex // hold it to touch the fields while a deployer may run
+	ID string // how nodes-control knows the swarm
+	// SaidAt is when its manager last said what runs, now while it is zero. It is not reached since.
+	SaidAt time.Time
+	Mu     sync.Mutex // hold it to touch the fields while a deployer may run
 	// Calls are the changes and the questions for an image, told as commands of the Docker command line, which is how
 	// people read them: service create, update, scale and rm with the flags for what is asked for, and pull.
 	Calls    [][]string
@@ -94,9 +97,24 @@ type Docker struct {
 
 // New is a swarm without services.
 func New() *Docker {
-	f := &Docker{Services: map[string]*Service{}, Digests: map[string]string{}, Self: "dev-qits-deployments-goservice", Upstream: []string{"185.12.64.1"}}
+	f := &Docker{ID: SwarmID, Services: map[string]*Service{}, Digests: map[string]string{}, Self: "dev-qits-deployments-goservice", Upstream: []string{"185.12.64.1"}}
 	f.Control = &Nodes{docker: f, Services: map[string]*NodeService{}, Outcome: "healthy"}
 	return f
+}
+
+// Elsewhere is another swarm of the same nodes-control, on the node of that name. What is put there has a home that names
+// the swarm.
+func (f *Docker) Elsewhere(id, node string) *Docker {
+	other := &Docker{ID: id, Services: map[string]*Service{}, Digests: f.Digests, Nodes: map[string]Node{node: {State: "ready", Availability: "active"}}, Control: f.Control}
+	f.Control.Set(func() { f.Control.others = append(f.Control.others, other) })
+	return other
+}
+
+// Silent has the manager of the swarm say nothing since that time; the zero time ends it.
+func (f *Docker) Silent(since time.Time) {
+	f.Mu.Lock()
+	defer f.Mu.Unlock()
+	f.SaidAt = since
 }
 
 // Fail is a command that was refused with msg.
@@ -153,7 +171,7 @@ func (f *Docker) End(service, state, message string) {
 	}
 	svc.UpdateState, svc.UpdateMsg, svc.TaskDep = state, message, svc.DeploymentID
 	f.Mu.Unlock()
-	f.Control.ended(service, state, message)
+	f.Control.ended(f, service, state, message)
 }
 
 // Revert is Swarm putting the version before back.
@@ -189,7 +207,7 @@ func (f *Docker) Put(name string, svc *Service) {
 	f.Services[name] = svc
 	f.Mu.Unlock()
 	if !svc.ByHand {
-		f.Control.adopt(name, svc)
+		f.Control.adopt(f, name, svc)
 	}
 }
 

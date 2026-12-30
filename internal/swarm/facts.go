@@ -1,11 +1,14 @@
 package swarm
 
-// What runs in the swarm, as nodes-control says it (qits-5768): this service has no access to Docker. The acting
-// manager reports what Swarm has every few seconds, and nodes-control says when it last did (contract, 16.3).
+// What runs in the swarms, as nodes-control says it (qits-5768): this service has no access to Docker. The acting
+// manager of each reports what Swarm has every few seconds, and nodes-control says when it last did (contract, 16.3).
 //
 // What is not known is never taken for "there is none": a report that is too old, a service whose facts are
 // missing, and a nodes-control that does not answer are all an error or a false here. Nothing is changed or
 // removed on such an answer. It is asked again.
+//
+// A service runs in the platform's own swarm, or in the one that its home names (qits-5935). What cannot be read of
+// that one makes only the services there unknown.
 
 import (
 	"cmp"
@@ -25,10 +28,17 @@ import (
 // factsHold is how old a report of the acting manager may be. It reports every few seconds.
 const factsHold = time.Minute
 
-// facts are what one look at nodes-control said of this swarm.
+// facts are what one look at nodes-control said: of the platform's own swarm, and of each other one that a home names.
 type facts struct {
+	place
+	others map[string]*place // by the id of the swarm
+}
+
+// place is a swarm and what runs there.
+type place struct {
 	swarm    nodescontrol.Swarm
 	services map[string]fact // by name in Docker
+	silent   error           // why it is not known what runs there; services are then what was said last
 }
 
 // fact is what is known of one service.
@@ -82,10 +92,11 @@ type lookup struct {
 	err   error
 }
 
-// look asks nodes-control once what runs. An answer is used again for Pace.Fresh, which is less than it may be old
-// anyway, unless this process has asked for a change since. That there was none is remembered for Pace.Failed, so that
-// who asks for many services does not wait for each. Who asks at the same moment shares one question, which goes on
-// when one of them leaves.
+// look asks nodes-control once what runs. An error means that it is not known for the platform's own swarm. There may
+// be facts all the same, of other ones: lookAt has those. An answer is used again for Pace.Fresh, which is less than it
+// may be old anyway, unless this process has asked for a change since. That there was none is remembered for
+// Pace.Failed, so that who asks for many services does not wait for each. Who asks at the same moment shares one
+// question, which goes on when one of them leaves.
 func (d *Driver) look(ctx context.Context) (*facts, error) {
 	n := d.Nodes
 	if !d.HasNodes() {
@@ -95,7 +106,7 @@ func (d *Driver) look(ctx context.Context) (*facts, error) {
 	changes := n.changes.Load()
 	l := n.looked
 	switch {
-	case l != nil && l.err != nil && time.Since(l.at) < n.Pace.Failed:
+	case l != nil && l.err != nil && (l.facts == nil || l.after == changes) && time.Since(l.at) < n.Pace.Failed:
 	case l != nil && l.err == nil && l.after == changes && time.Since(l.at) < n.Pace.Fresh:
 	case n.looking != nil && n.looking.after == changes:
 		l = n.looking
@@ -120,15 +131,17 @@ func (d *Driver) lookUp(ctx context.Context, l *lookup) {
 	n.lookMu.Lock()
 	defer n.lookMu.Unlock()
 	defer close(l.done)
+	l.facts = f
 	if l.at = time.Now(); err != nil {
 		l.err = notKnown{fmt.Errorf("it is not known what runs: %w", err)}
-	} else {
-		l.facts = f
 	}
 	if n.looking != l {
 		return // a change was asked for since, and a later question is under way or has its answer
 	}
 	n.looked, n.looking = l, nil
+	if f != nil {
+		d.tellOfSilent(f.others)
+	}
 	if err == nil {
 		if n.blindTold {
 			d.log().Info("it is known again what runs", "after", time.Since(n.blindSince).Round(time.Second).String())
@@ -145,15 +158,115 @@ func (d *Driver) lookUp(ctx context.Context, l *lookup) {
 	}
 }
 
-// lookPatiently is look for the deploy worker, which waits a little for nodes-control rather than to begin again.
-func (d *Driver) lookPatiently(ctx context.Context) (f *facts, err error) {
-	if !d.HasNodes() {
-		return d.look(ctx)
-	}
-	err = d.ask(ctx, d.Nodes.Pace, func() (err error) { f, err = d.look(ctx); return err })
-	return f, err
+// silence is since when another swarm than the platform's own says nothing, and whether that was told.
+type silence struct {
+	since time.Time
+	told  bool
 }
 
+// tellOfSilent says once of each other swarm that it has said nothing for long, and once that it does again. The
+// caller holds lookMu.
+func (d *Driver) tellOfSilent(others map[string]*place) {
+	n := d.Nodes
+	for id, p := range others {
+		was, silent := n.silent[id]
+		switch {
+		case p.silent == nil && was.told:
+			d.log().Info("it is known again what runs in a swarm", "swarm", id, "node", p.swarm.NodeName(), "after", time.Since(was.since).Round(time.Second).String())
+			fallthrough
+		case p.silent == nil:
+			delete(n.silent, id)
+			continue
+		case !silent:
+			was.since = time.Now()
+		}
+		if !was.told && time.Since(was.since) > n.Pace.Away {
+			was.told = true
+			d.log().Warn("it is not known what runs in a swarm, so its services stay as they are and their deployments wait; those elsewhere go on, and it is asked again",
+				"swarm", id, "node", p.swarm.NodeName(), "since", was.since.UTC(), "error", p.silent)
+		}
+		if n.silent == nil {
+			n.silent = map[string]silence{}
+		}
+		n.silent[id] = was
+	}
+}
+
+// silentSwarm is the error for a service in another swarm than the platform's own, of which it is not known what runs
+// there. nodes-control itself answers, so nobody waits on the worker for the swarm.
+type silentSwarm struct{ notKnown }
+
+func isSilentSwarm(err error) bool {
+	var s silentSwarm
+	return errors.As(err, &s)
+}
+
+// elsewhere reports whether a service is at home in another swarm than own, the platform's.
+func (d *Driver) elsewhere(service, own string) bool {
+	id := d.Nodes.Homes.Of(service).Swarm
+	return id != "" && id != own
+}
+
+// placeOf is where a service runs, or would, and what is known there. all and err are the answer of look.
+func (d *Driver) placeOf(all *facts, err error, service string) (*place, error) {
+	switch {
+	case all == nil:
+		return nil, err
+	case !d.elsewhere(service, all.swarm.ID):
+		return &all.place, err
+	}
+	id := d.Nodes.Homes.Of(service).Swarm
+	p := all.others[id]
+	if p == nil {
+		return nil, silentSwarm{notKnown{fmt.Errorf("it is not known yet what runs in the swarm %s", id)}}
+	}
+	if p.silent != nil {
+		return nil, silentSwarm{notKnown{fmt.Errorf("it is not known what runs in the swarm of %s, %s: %w", service, cmp.Or(p.swarm.NodeName(), id), p.silent)}}
+	}
+	return p, nil
+}
+
+// lookAt is look for one service: the swarm where it runs, or would.
+func (d *Driver) lookAt(ctx context.Context, service string) (*place, error) {
+	all, err := d.look(ctx)
+	return d.placeOf(all, err, service)
+}
+
+// lookPatiently is look and lookAt for the deploy worker, which waits a little for nodes-control rather than to begin
+// again. It does not wait for another swarm than the platform's own, nor for that one with a service of another. When
+// all has nothing of the platform's own swarm, that is because it is not known.
+func (d *Driver) lookPatiently(ctx context.Context, service string) (all *facts, p *place, err error) {
+	if !d.HasNodes() {
+		_, err = d.look(ctx)
+		return nil, nil, err
+	}
+	err = d.ask(ctx, d.Nodes.Pace, func() (err error) {
+		if all, err = d.look(ctx); all != nil && d.elsewhere(service, all.swarm.ID) {
+			return nil
+		}
+		return err
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	p, err = d.placeOf(all, nil, service)
+	return all, p, err
+}
+
+// says is nil when the acting manager of a swarm has said lately what runs there. now is the clock of nodes-control.
+func says(swarm nodescontrol.Swarm, now time.Time) error {
+	switch {
+	case swarm.LiveAt == nil && !slices.Contains(swarm.Abilities, nodescontrol.AbilityLive):
+		return errors.New("the agent of the acting manager is too old to say what runs: it has to be updated")
+	case swarm.LiveAt == nil:
+		return errors.New("the acting manager has not said yet what runs")
+	case now.Sub(*swarm.LiveAt) > factsHold:
+		return fmt.Errorf("the acting manager last said what runs at %s", swarm.LiveAt.UTC().Format(time.RFC3339))
+	}
+	return nil
+}
+
+// lookNow makes the same calls for one swarm as for several.
 func (d *Driver) lookNow(ctx context.Context) (*facts, error) {
 	n := d.Nodes
 	swarms, now, err := n.Client.Swarms(ctx)
@@ -164,50 +277,135 @@ func (d *Driver) lookNow(ctx context.Context) (*facts, error) {
 	if err != nil {
 		return nil, err
 	}
-	switch {
-	case swarm.LiveAt == nil && !slices.Contains(swarm.Abilities, nodescontrol.AbilityLive):
-		return nil, errors.New("the agent of the acting manager is too old to say what runs: it has to be updated")
-	case swarm.LiveAt == nil:
-		return nil, errors.New("the acting manager has not said yet what runs")
-	case now.Sub(*swarm.LiveAt) > factsHold:
-		return nil, fmt.Errorf("the acting manager last said what runs at %s", swarm.LiveAt.UTC().Format(time.RFC3339))
+	f := &facts{place: place{swarm: swarm, silent: says(swarm, now)}, others: map[string]*place{}}
+	ids := []string{swarm.ID}
+	for _, h := range n.Homes.All() {
+		if h.Swarm == "" || slices.Contains(ids, h.Swarm) {
+			continue
+		}
+		ids = append(ids, h.Swarm)
+		p := &place{swarm: nodescontrol.Swarm{ID: h.Swarm}, silent: errors.New("nodes-control does not know this swarm")}
+		if i := slices.IndexFunc(swarms, func(s nodescontrol.Swarm) bool { return s.ID == h.Swarm }); i >= 0 {
+			p.swarm, p.silent = swarms[i], says(swarms[i], now)
+		}
+		f.others[h.Swarm] = p
 	}
-	services, err := n.Client.Services(ctx, swarm.ID)
+	if f.silent != nil && len(f.others) == 0 {
+		return nil, f.silent
+	}
+	services, err := n.Client.Services(ctx, ids...)
 	if err != nil {
 		return nil, err
 	}
-	f := &facts{swarm: swarm, services: map[string]fact{}}
-	for _, u := range swarm.Unmanaged {
-		f.services[u.Name] = fact{name: u.Name, live: u.Live, application: u.Application}
+	f.gather(services)
+	for _, p := range f.others {
+		p.gather(services)
 	}
-	ids := map[string]bool{}
-	for i := range services {
-		s := &services[i]
-		ids[s.ID] = true
-		if s.Name == nil || s.Live == nil && notThere(*s) {
-			continue // one without a name is being taken over
-		}
-		if _, there := f.services[*s.Name]; there && s.State == nodescontrol.StateGone {
-			continue // it runs without the label of nodes-control
-		}
-		f.services[*s.Name] = fact{name: *s.Name, svc: s, live: s.Live}
+	known := map[string]bool{}
+	for _, s := range services {
+		known[s.ID] = true
 	}
-	lost := func(h homes.Home) bool { return h.ID != "" && !ids[h.ID] && h.State != homes.TakingOver }
+	lost := func(h homes.Home) bool { return h.ID != "" && !known[h.ID] && h.State != homes.TakingOver }
 	if slices.ContainsFunc(n.Homes.Away(), lost) {
 		orphans, err := n.Client.OrphanServices(ctx)
 		if err != nil {
 			return nil, err
 		}
-		for id, name := range orphans {
-			if _, there := f.services[name]; !there && !ids[id] && slices.ContainsFunc(n.Homes.Away(), func(h homes.Home) bool { return h.ID == id }) {
-				f.services[name] = fact{name: name, orphan: true}
+		for _, h := range n.Homes.Away() {
+			name, orphan := orphans[h.ID]
+			if !orphan || known[h.ID] {
+				continue
+			}
+			p := &f.place
+			if other := f.others[h.Swarm]; other != nil {
+				p = other
+			}
+			if _, there := p.services[name]; !there {
+				p.services[name] = fact{name: name, orphan: true}
 			}
 		}
 	}
-	return f, nil
+	if f.silent != nil {
+		f.services = nil // nobody may read them by mistake
+	}
+	return f, f.silent
 }
 
-// swarmID is how nodes-control knows this swarm.
+// gather sets what runs in p, of all services that nodes-control has.
+func (p *place) gather(services []nodescontrol.Service) {
+	p.services = map[string]fact{}
+	for _, u := range p.swarm.Unmanaged {
+		p.services[u.Name] = fact{name: u.Name, live: u.Live, application: u.Application}
+	}
+	for i := range services {
+		s := &services[i]
+		if s.Swarm != p.swarm.ID || s.Name == nil || s.Live == nil && notThere(*s) {
+			continue // one without a name is being taken over
+		}
+		if _, there := p.services[*s.Name]; there && s.State == nodescontrol.StateGone {
+			continue // it runs without the label of nodes-control
+		}
+		p.services[*s.Name] = fact{name: *s.Name, svc: s, live: s.Live}
+	}
+}
+
+// listed is a service of the platform. dark says that the swarm that it runs in is another one than the platform's own
+// and silent: the fact is then what was said last, and it is not even known whether the service is there.
+type listed struct {
+	fact
+	dark bool
+}
+
+// list are the services of the platform by name: those in its own swarm, and in another one those that are at home there.
+// What else runs there is not this deployer's. So is a service in the platform's own swarm whose namesake is at home
+// elsewhere: it is seen again once that one has no home any more.
+func (d *Driver) list(all *facts) []listed {
+	var out []listed
+	for name, f := range all.services {
+		if !d.elsewhere(name, all.swarm.ID) {
+			out = append(out, listed{fact: f})
+		}
+	}
+	for _, h := range d.Nodes.Homes.All() {
+		if !d.elsewhere(h.Service, all.swarm.ID) {
+			continue
+		}
+		p, err := d.placeOf(all, nil, h.Service)
+		if err != nil {
+			f := fact{name: h.Service}
+			if silent := all.others[h.Swarm]; silent != nil {
+				if last, said := silent.services[h.Service]; said {
+					f = last
+				}
+			}
+			out = append(out, listed{fact: f, dark: true})
+		} else if f, there := p.services[h.Service]; there {
+			out = append(out, listed{fact: f})
+		}
+	}
+	slices.SortFunc(out, func(a, b listed) int { return strings.Compare(a.name, b.name) })
+	return out
+}
+
+// NodesOf says the node in whose swarm a service runs, "" while that is not known. A silent swarm has it too. It asks
+// nodes-control once for all.
+func (d *Driver) NodesOf(ctx context.Context) func(service string) string {
+	all, _ := d.look(ctx)
+	return func(service string) string {
+		if all == nil {
+			return ""
+		}
+		if !d.elsewhere(service, all.swarm.ID) {
+			return all.swarm.NodeName()
+		}
+		if p := all.others[d.Nodes.Homes.Of(service).Swarm]; p != nil {
+			return p.swarm.NodeName()
+		}
+		return ""
+	}
+}
+
+// swarmID is how nodes-control knows the platform's own swarm.
 func (d *Driver) swarmID(ctx context.Context) (string, error) {
 	n := d.Nodes
 	if n == nil {
@@ -233,8 +431,18 @@ func (d *Driver) swarmID(ctx context.Context) (string, error) {
 	return swarm.ID, nil
 }
 
-// findSwarm is the swarm that this service deploys to: the one that is set, else the only one. Of several it is the one
-// with a service that is at home there by this deployer's own table, else the one with this deployer's own service. Another
+// swarmIDOf is how nodes-control knows the swarm that a service runs in, or would.
+func (d *Driver) swarmIDOf(ctx context.Context, service string) (string, error) {
+	if d.Nodes != nil {
+		if id := d.Nodes.Homes.Of(service).Swarm; id != "" {
+			return id, nil
+		}
+	}
+	return d.swarmID(ctx)
+}
+
+// findSwarm is the platform's own swarm: the one that is set, else the only one. Of several it is the one
+// with a service that is at home there by this deployer's own table, as one whose home names no swarm, else the one with this deployer's own service. Another
 // platform may have a service of that name, so two of them are no answer.
 func (d *Driver) findSwarm(ctx context.Context, swarms []nodescontrol.Swarm) (none nodescontrol.Swarm, _ error) {
 	n := d.Nodes
@@ -246,7 +454,7 @@ func (d *Driver) findSwarm(ctx context.Context, swarms []nodescontrol.Swarm) (no
 	}
 	if want == "" {
 		var byHome, byName, byHand []string
-		away := n.Homes.Away()
+		away := slices.DeleteFunc(n.Homes.Away(), func(h homes.Home) bool { return h.Swarm != "" })
 		for _, s := range swarms {
 			services, err := n.Client.Services(ctx, s.ID)
 			if err != nil {
@@ -318,24 +526,30 @@ func (d *Driver) CompareSecrets(ctx context.Context, s ServiceSpec) (map[string]
 // changed has the next look ask again, since this process asked for a change.
 func (d *Driver) changed() { d.Nodes.changes.Add(1) }
 
-// find is what is known of the service of exactly this name.
+// find is what is known of the service of exactly this name, where it runs.
 func (d *Driver) find(ctx context.Context, name string) (f fact, there bool, err error) {
-	all, err := d.look(ctx)
+	p, err := d.lookAt(ctx, name)
 	if err != nil {
 		return fact{}, false, err
 	}
-	f, there = all.services[name]
+	f, there = p.services[name]
 	return f, there, nil
 }
 
 // findLive is find for the service or its hand-started copy, when only that is there.
 func (d *Driver) findLive(ctx context.Context, name string) (f fact, there bool, err error) {
-	all, err := d.look(ctx)
+	all, lookErr := d.look(ctx) // one for both: the copy may go while its successor comes
+	p, err := d.placeOf(all, lookErr, name)
 	if err != nil {
 		return fact{}, false, err
 	}
-	f, there = all.services[name]
-	if twin, has := all.services[copyOf(name)]; has && (!there || f.leaves()) {
+	if f, there = p.services[name]; there && !f.leaves() {
+		return f, true, nil
+	}
+	if p, err = d.placeOf(all, lookErr, copyOf(name)); err != nil {
+		return fact{}, false, err
+	}
+	if twin, has := p.services[copyOf(name)]; has {
 		return twin, true, nil
 	}
 	return f, there, nil
@@ -362,21 +576,74 @@ func (d *Driver) LiveName(ctx context.Context, name string) string {
 }
 
 // LabelledServices are all services with their labels, by name. False while they are not known in full: one that is
-// left out looks removed, and its certificate unused. KnownServices is for who can do without one.
+// left out looks removed, and its certificate unused. It is for who needs every service of the platform. ServicesInReach
+// is for who can do without those of a silent swarm, and KnownServices for who looks for one.
 func (d *Driver) LabelledServices(ctx context.Context) ([]domain.LabelledService, bool) {
+	known, dark, ok := d.ServicesInReach(ctx)
+	if len(dark) > 0 {
+		d.log().Warn("what a service has is not known, so nothing is concluded from the list of services", "service", domain.UnknownNames(dark))
+		return nil, false
+	}
+	return known, ok
+}
+
+// ServicesInReach are the services with their labels, by name, and apart from them those in a swarm that says nothing:
+// none of these may be taken for removed. False while it is not known which services there are, or what one has in a
+// swarm that does answer.
+func (d *Driver) ServicesInReach(ctx context.Context) (known []domain.LabelledService, dark []domain.UnknownService, ok bool) {
 	known, unknown, ok := d.KnownServices(ctx)
 	if !ok {
+		return nil, nil, false
+	}
+	near := slices.DeleteFunc(slices.Clone(unknown), func(u domain.UnknownService) bool { return u.Dark })
+	if len(near) > 0 {
+		d.log().Warn("what a service has is not known, so nothing is concluded from the list of services", "service", domain.UnknownNames(near))
+		return nil, nil, false
+	}
+	return known, unknown, true
+}
+
+// InReach is a driver whose list leaves out the services of a silent swarm. It is for who looks at each service for
+// itself, and concludes nothing from one that is missing.
+type InReach struct{ *Driver }
+
+// LabelledServices are the known ones of ServicesInReach.
+func (r InReach) LabelledServices(ctx context.Context) ([]domain.LabelledService, bool) {
+	known, _, ok := r.ServicesInReach(ctx)
+	return known, ok
+}
+
+// LastSaid is a driver whose list has the services of a silent swarm with the labels that they had last. Only this
+// deployer changes them, and not while the swarm is silent. It is for who asks what is taken already, such as a host.
+type LastSaid struct{ *Driver }
+
+// LabelledServices are those of ServicesInReach, and the others as they were last. One of which nothing was ever said
+// is left out, and named in the log.
+func (l LastSaid) LabelledServices(ctx context.Context) ([]domain.LabelledService, bool) {
+	known, dark, ok := l.ServicesInReach(ctx)
+	if !ok || len(dark) == 0 {
+		return known, ok
+	}
+	all, err := l.look(ctx)
+	if err != nil {
 		return nil, false
 	}
-	if len(unknown) > 0 {
-		d.log().Warn("what a service has is not known, so nothing is concluded from the list of services", "service", domain.UnknownNames(unknown))
-		return nil, false
+	for _, f := range l.list(all) {
+		if i := slices.IndexFunc(dark, func(u domain.UnknownService) bool { return u.Service == f.name }); i >= 0 && f.live != nil {
+			known = append(known, domain.LabelledService{Service: f.name, Labels: f.labels()})
+			dark = slices.Delete(dark, i, i+1)
+		}
 	}
+	if len(dark) > 0 {
+		l.log().Warn("nothing was ever said of what a service has in a swarm that is silent, so what it takes is not known", "service", domain.UnknownNames(dark))
+	}
+	slices.SortFunc(known, func(a, b domain.LabelledService) int { return strings.Compare(a.Service, b.Service) })
 	return known, true
 }
 
-// KnownServices are the services with their labels, by name, and those that are there and of which that is not known.
-// None of the latter may be taken for removed. False while it is not known which services there are.
+// KnownServices are the services with their labels, by name, and those that are there and of which that is not known,
+// with all that are at home in a silent swarm. None of the latter may be taken for removed. False while it is not known
+// which services there are.
 func (d *Driver) KnownServices(ctx context.Context) (known []domain.LabelledService, unknown []domain.UnknownService, ok bool) {
 	all, err := d.look(ctx)
 	if err != nil {
@@ -384,26 +651,24 @@ func (d *Driver) KnownServices(ctx context.Context) (known []domain.LabelledServ
 		return nil, nil, false
 	}
 	known = make([]domain.LabelledService, 0, len(all.services))
-	for name, f := range all.services {
+	for _, f := range d.list(all) {
 		switch {
+		case f.dark:
+			u := d.unknown(f.fact)
+			u.Dark = true
+			unknown = append(unknown, u)
 		case f.svc != nil && f.svc.Consumer != nodescontrol.Consumer || f.leaves():
 		case f.live == nil:
-			unknown = append(unknown, d.unknown(f))
+			unknown = append(unknown, d.unknown(f.fact))
 		default:
-			known = append(known, domain.LabelledService{Service: name, Labels: f.labels()})
+			known = append(known, domain.LabelledService{Service: f.name, Labels: f.labels()})
 		}
 	}
-	slices.SortFunc(known, func(a, b domain.LabelledService) int { return strings.Compare(a.Service, b.Service) })
-	sortUnknown(unknown)
 	return known, unknown, true
 }
 
 func (d *Driver) unknown(f fact) domain.UnknownService {
 	return domain.UnknownService{Service: f.name, Application: cmp.Or(d.Nodes.Homes.Of(f.name).Application, f.application)}
-}
-
-func sortUnknown(unknown []domain.UnknownService) {
-	slices.SortFunc(unknown, func(a, b domain.UnknownService) int { return strings.Compare(a.Service, b.Service) })
 }
 
 // serviceLabels are the labels of a service. False while they are not known.
@@ -412,19 +677,19 @@ func (d *Driver) serviceLabels(ctx context.Context, service string) (map[string]
 	return f.labels(), err == nil && there && f.live != nil
 }
 
-// NotAtNodes are the services that nodes-control does not have. False while they are not known.
+// NotAtNodes are the services that nodes-control does not have. False while they are not known. Those of a silent swarm
+// are left out.
 func (d *Driver) NotAtNodes(ctx context.Context) ([]string, bool) {
 	all, err := d.look(ctx)
 	if err != nil {
 		return nil, false
 	}
 	var out []string
-	for name, f := range all.services {
-		if !f.has() {
-			out = append(out, name)
+	for _, f := range d.list(all) {
+		if !f.dark && !f.has() {
+			out = append(out, f.name)
 		}
 	}
-	slices.Sort(out)
 	return out, true
 }
 
@@ -594,7 +859,7 @@ func (d *Driver) inspected(ctx context.Context, service string) (svc nodescontro
 		if err == nil {
 			err = notKnown{fmt.Errorf("nodes-control does not say yet what the service %s is made of", service)}
 		}
-		if !errors.Is(err, ErrNotKnown) || time.Now().After(until) || d.Nodes.quiet.Load() {
+		if !errors.Is(err, ErrNotKnown) || isSilentSwarm(err) || time.Now().After(until) || d.Nodes.quiet.Load() {
 			return svc, err
 		}
 		if !pause(ctx, d.Nodes.Pace.Poll) {
@@ -666,12 +931,16 @@ func (d *Driver) PublishedPorts(ctx context.Context) (out []PublishedPort, unkno
 	if err != nil {
 		return nil, nil, false
 	}
-	for name, f := range all.services {
+	for _, f := range d.list(all) {
+		if f.dark {
+			unknown = append(unknown, d.unknown(f.fact))
+			continue
+		}
 		if f.leaves() {
 			continue
 		}
 		if f.live == nil || slices.ContainsFunc(f.live.Ports, func(p nodescontrol.LivePort) bool { return p.Published == nil }) {
-			unknown = append(unknown, d.unknown(f))
+			unknown = append(unknown, d.unknown(f.fact))
 		}
 		if f.live == nil {
 			continue
@@ -681,13 +950,12 @@ func (d *Driver) PublishedPorts(ctx context.Context) (out []PublishedPort, unkno
 				continue
 			}
 			out = append(out, PublishedPort{
-				Service: name, EnvironmentID: strings.TrimSpace(f.labels()[domain.LabelEnvironment]), Application: strings.TrimSpace(f.labels()[domain.LabelAppName]),
+				Service: f.name, EnvironmentID: strings.TrimSpace(f.labels()[domain.LabelEnvironment]), Application: strings.TrimSpace(f.labels()[domain.LabelAppName]),
 				Port: port{published: *p.Published, protocol: p.Protocol}.key(),
 			})
 		}
 	}
 	slices.SortFunc(out, func(a, b PublishedPort) int { return strings.Compare(a.Service+a.Port, b.Service+b.Port) })
-	sortUnknown(unknown)
 	return out, unknown, true
 }
 
@@ -696,11 +964,12 @@ func (d *Driver) PublishedPorts(ctx context.Context) (out []PublishedPort, unkno
 func (d *Driver) AttachedNetworks(ctx context.Context, services []string) map[string]map[string]bool {
 	out := map[string]map[string]bool{}
 	all, err := d.look(ctx)
-	if err != nil {
-		return out
-	}
 	for _, name := range services {
-		if nets, known := networksOf(all.services[name].live); known {
+		p, err := d.placeOf(all, err, name)
+		if err != nil {
+			continue
+		}
+		if nets, known := networksOf(p.services[name].live); known {
 			out[name] = nets
 		}
 	}
@@ -732,7 +1001,8 @@ func (d *Driver) InspectDNS(ctx context.Context, service string) ([]string, bool
 	return f.live.DNS, true
 }
 
-// resolver is the one service of the first resolver application that has one, and its address in the private network.
+// resolver is the one service of the first resolver application that has one, and its address in the private network. It
+// is in the platform's own swarm, and serves the services there.
 func (d *Driver) resolver(all *facts) (f fact, address, app string, ok bool) {
 	for _, app := range d.Cfg.ResolverApplications {
 		var found []fact
@@ -803,9 +1073,15 @@ func (d *Driver) MayBeUpdating(ctx context.Context, service string) bool {
 	return err != nil || !there || f.svc == nil || underWay(*f.svc)
 }
 
-// VolumeExists asks whether a machine of the swarm has the named volume. It is unknown while a machine cannot say.
+// VolumeExists asks whether a machine of the platform's own swarm has the named volume. It is unknown while a machine
+// cannot say.
 func (d *Driver) VolumeExists(ctx context.Context, name string) (VolumeState, string) {
-	swarmID, err := d.swarmID(ctx)
+	return d.volumeExistsFor(ctx, "", name)
+}
+
+// volumeExistsFor is VolumeExists for the swarm that a service runs in, or would.
+func (d *Driver) volumeExistsFor(ctx context.Context, service, name string) (VolumeState, string) {
+	swarmID, err := d.swarmIDOf(ctx, service)
 	if err != nil {
 		return VolumeUnknown, err.Error()
 	}
@@ -816,11 +1092,11 @@ func (d *Driver) VolumeExists(ctx context.Context, name string) (VolumeState, st
 	if len(nodes) > 0 {
 		return VolumePresent, ""
 	}
-	all, err := d.look(ctx)
+	p, err := d.lookAt(ctx, service)
 	if err != nil {
 		return VolumeUnknown, err.Error()
 	}
-	for _, n := range all.swarm.Nodes {
+	for _, n := range p.swarm.Nodes {
 		if n.Node == nil {
 			return VolumeUnknown, "the machine " + n.Hostname + " has no agent that says which volumes it has"
 		}

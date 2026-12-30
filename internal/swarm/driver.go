@@ -179,7 +179,7 @@ func (d *Driver) RemoveService(ctx context.Context, name string) error {
 	}
 	home := d.Nodes.Homes.Of(name)
 	if home.State == homes.Docker {
-		if _, err := d.lookPatiently(ctx); err != nil {
+		if _, _, err := d.lookPatiently(ctx, name); err != nil {
 			return fmt.Errorf("%s was not removed: %w", name, err)
 		}
 		if d.serviceMissing(ctx, name) {
@@ -201,9 +201,14 @@ func (d *Driver) RemoveEnvironmentContainers(ctx context.Context, environmentID 
 	} else if own != "" {
 		return fmt.Errorf("refusing to remove the services of environment %s: own service %s is one of them", environmentID, own)
 	}
-	services, ok := d.LabelledServices(ctx)
+	services, dark, ok := d.ServicesInReach(ctx)
 	if !ok {
 		return notKnown{fmt.Errorf("it is not known which services environment %s has", environmentID)}
+	}
+	for _, u := range dark {
+		if u.MayBeIn(environmentID) {
+			return notKnown{fmt.Errorf("it is not known whether environment %s still has the service %s, as its swarm says nothing", environmentID, u.Service)}
+		}
 	}
 	for _, s := range services {
 		if s.Label(domain.LabelEnvironment) != environmentID {

@@ -33,11 +33,11 @@ type Crash struct {
 // after it was live. So a task of the version before counts as one of this only when both have the same image, and it
 // failed later than this one was live.
 func (d *Driver) Crashes(ctx context.Context, service, deploymentID string, created, active time.Time) ([]Crash, bool) {
-	all, err := d.look(ctx)
+	service = d.LiveName(ctx, service)
+	where, err := d.lookAt(ctx, service)
 	if err != nil {
 		return nil, false
 	}
-	service = d.LiveName(ctx, service)
 	svc, err := d.detail(ctx, service)
 	if err != nil || svc.Live == nil {
 		return nil, false
@@ -60,7 +60,7 @@ func (d *Driver) Crashes(ctx context.Context, service, deploymentID string, crea
 		if updated.After(active) && t.Since.After(updated.Add(-clockSkew)) {
 			continue
 		}
-		left, known := nodeLeft(all.swarm, t)
+		left, known := nodeLeft(where.swarm, t)
 		if !known {
 			return nil, false
 		}

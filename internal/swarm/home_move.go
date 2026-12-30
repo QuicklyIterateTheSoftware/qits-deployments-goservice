@@ -66,7 +66,7 @@ func Blocks(c nodescontrol.Comparison) string {
 // MoveToNodes has nodes-control take over the live service of s. The caller has compared. An error that is
 // ErrNotKnown leaves it to FinishMoves; after any other the service is not at nodes-control, and its home has the problem.
 func (d *Driver) MoveToNodes(ctx context.Context, s ServiceSpec, by string) error {
-	if _, err := d.lookPatiently(ctx); err != nil {
+	if _, _, err := d.lookPatiently(ctx, s.ServiceName); err != nil {
 		return fmt.Errorf("nothing was changed: %w", err)
 	}
 	live := d.LiveName(ctx, s.ServiceName)
@@ -86,7 +86,7 @@ func (d *Driver) MoveToNodes(ctx context.Context, s ServiceSpec, by string) erro
 	}
 	labels := f.labels()
 	home := homes.Home{Service: live, Application: s.ApplicationID, State: homes.TakingOver, ID: ids.New().String(), ChangedBy: by,
-		TakeoverKey: takeoverKey(labels, s.ApplicationID)}
+		TakeoverKey: takeoverKey(labels, s.ApplicationID), Swarm: d.Nodes.Homes.Of(live).Swarm}
 	if err := d.Nodes.Homes.Set(ctx, home); err != nil {
 		return err
 	}
@@ -152,7 +152,7 @@ func (d *Driver) FinishMoves(ctx context.Context) {
 // a second time.
 func (d *Driver) finishTakeover(ctx context.Context, home homes.Home, pace Pace) error {
 	defer d.changed()
-	swarmID, err := d.swarmID(ctx)
+	swarmID, err := d.swarmIDOf(ctx, home.Service)
 	if err != nil {
 		return notKnown{err}
 	}

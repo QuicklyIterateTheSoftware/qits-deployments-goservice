@@ -36,11 +36,11 @@ func (d *Driver) homeFor(ctx context.Context, s ServiceSpec) (home homes.Home, f
 	if home, away := d.away(s.ServiceName); away {
 		return home, false, nil
 	}
-	all, err := d.lookPatiently(ctx)
+	_, where, err := d.lookPatiently(ctx, s.ServiceName)
 	if err != nil {
 		return home, false, fmt.Errorf("%s was not changed: %w", s.ServiceName, err)
 	}
-	if f, there := all.services[s.ServiceName]; there && f.svc != nil && f.svc.State == nodescontrol.StateEnding {
+	if f, there := where.services[s.ServiceName]; there && f.svc != nil && f.svc.State == nodescontrol.StateEnding {
 		return home, false, notKnown{fmt.Errorf("nodes-control still removes another service %s, %s", s.ServiceName, f.svc.ID)}
 	} else if there && f.svc != nil {
 		return home, false, fmt.Errorf("nodes-control has the service %s as %s, which this deployer does not know as its own; it was not changed", s.ServiceName, f.svc.ID)
@@ -48,10 +48,11 @@ func (d *Driver) homeFor(ctx context.Context, s ServiceSpec) (home homes.Home, f
 		return home, false, notAtNodes(s.ServiceName)
 	}
 	twin := copyOf(s.ServiceName)
-	if _, there := all.services[twin]; there && d.isOwnName(twin) {
+	if _, there := where.services[twin]; there && d.isOwnName(twin) {
 		return home, false, notAtNodes(twin)
 	}
-	home = homes.Home{Service: s.ServiceName, Application: s.ApplicationID, State: homes.Nodes, ID: ids.New().String(), ChangedBy: deployer}
+	home = homes.Home{Service: s.ServiceName, Application: s.ApplicationID, State: homes.Nodes, ID: ids.New().String(), ChangedBy: deployer,
+		Swarm: d.Nodes.Homes.Of(s.ServiceName).Swarm}
 	return home, true, d.Nodes.Homes.Set(ctx, home)
 }
 
@@ -336,6 +337,12 @@ func (d *Driver) Retake(ctx context.Context, s ServiceSpec, by string) error {
 			if err := d.handBack(ctx, home.Service, by); err != nil {
 				return err
 			}
+		case home.Swarm != "":
+			// Its row says where it runs.
+			home.State, home.ID = homes.Docker, ""
+			if err := d.Nodes.Homes.Set(ctx, home); err != nil {
+				return err
+			}
 		default:
 			if err := d.Nodes.Homes.Forget(ctx, home.Service); err != nil {
 				return err
@@ -412,7 +419,7 @@ func (d *Driver) putNodes(ctx context.Context, s ServiceSpec, home homes.Home, f
 	}
 	otherwise := fmt.Errorf("%s runs without the label %s, so nodes-control does not write it, and it was not changed: if that is not meant, take it over again (`qits deployments homes move --to nodes`), and then deploy", home.Service, nodescontrol.LabelID)
 	if !fresh {
-		if _, err := d.lookPatiently(ctx); err != nil {
+		if _, _, err := d.lookPatiently(ctx, home.Service); err != nil {
 			return err
 		}
 		f, there, err := d.find(ctx, home.Service)

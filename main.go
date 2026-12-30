@@ -223,9 +223,9 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 	topoSvc := &topology.Service{Pool: pool, Driver: driver, Log: log}
 	settingsSvc := &settings.Service{Pool: pool}
 	readsSvc := &reads.Service{Pool: pool}
-	hostChecker := &hostclaims.Checker{Pool: pool, Reader: driver, Log: log}
+	hostChecker := &hostclaims.Checker{Pool: pool, Reader: swarm.LastSaid{Driver: driver}, Log: log}
 	splitChecker := &splitcheck.Checker{
-		Driver: driver, FlatNetwork: swarmCfg.FlatNetwork, PrivateNetwork: swarmCfg.PrivateNetwork,
+		Driver: swarm.InReach{Driver: driver}, FlatNetwork: swarmCfg.FlatNetwork, PrivateNetwork: swarmCfg.PrivateNetwork,
 		Every: 10 * time.Minute, Log: log,
 	}
 	resProv := &resources.Provisioner{

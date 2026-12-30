@@ -111,9 +111,12 @@ func (s *Service) aHost(ctx context.Context) (string, error) {
 	return Host(slugs[0], s.Domain), nil
 }
 
+// ingresses are the public ingresses that run. False while that is not known: also when there is none among the services
+// that are known, and one in a silent swarm may be it.
 func (s *Service) ingresses(ctx context.Context) ([]domain.LabelledService, bool) {
-	services, ok := s.Driver.LabelledServices(ctx)
-	return slices.DeleteFunc(slices.Clone(services), func(l domain.LabelledService) bool { return l.Label(domain.LabelPublicIngress) != "true" }), ok
+	services, dark, ok := s.Driver.ServicesInReach(ctx)
+	found := slices.DeleteFunc(services, func(l domain.LabelledService) bool { return l.Label(domain.LabelPublicIngress) != "true" })
+	return found, ok && (len(found) > 0 || len(dark) == 0)
 }
 
 // Running is a public host, "" when there is none, and whether an ingress is deployed at all. The ingress

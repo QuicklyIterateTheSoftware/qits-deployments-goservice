@@ -80,6 +80,15 @@ type LabelledService struct {
 type UnknownService struct {
 	Service     string
 	Application string // <environment id>:<name>, "" when that is not known either
+	// Dark says that it is at home in another swarm than the platform's own, which says nothing now. So it is not even
+	// known whether it still is there.
+	Dark bool
+}
+
+// MayBeIn reports whether the service may be one of an environment.
+func (u UnknownService) MayBeIn(envID string) bool {
+	env, _, known := strings.Cut(u.Application, ":")
+	return !known || env == envID
 }
 
 // MayBeOf reports whether the service may be the one of a place, which is recorded under the name recorded.

@@ -128,7 +128,7 @@ func (d *Driver) DroppedMounts(ctx context.Context, s ServiceSpec, service strin
 
 // liveMounts is what a service, or its hand-started copy, mounts, and whether no deployment made it.
 func (d *Driver) liveMounts(ctx context.Context, service string) (live map[string]mount, byHand, there bool, err error) {
-	if _, err := d.lookPatiently(ctx); err != nil {
+	if _, _, err := d.lookPatiently(ctx, service); err != nil {
 		return nil, false, false, err
 	}
 	name := d.LiveName(ctx, service)

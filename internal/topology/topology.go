@@ -418,7 +418,8 @@ func (s *Service) refuseRenameInUse(ctx context.Context, q *store.Queries, env s
 	if s.Driver == nil {
 		return nil
 	}
-	// A stopped service, or one whose deployment failed, has no such row and exists all the same.
+	// A stopped service, or one whose deployment failed, has no such row and exists all the same. All of them are needed:
+	// one in a swarm that says nothing now would be cut off too.
 	services, ok := s.Driver.LabelledServices(ctx)
 	if !ok {
 		return domain.BadGateway("nodes-control did not say what runs in environment " + env.Name + ", so it was not renamed: try again")

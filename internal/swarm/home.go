@@ -48,7 +48,7 @@ var usualPace = Pace{
 type NodesHome struct {
 	Homes  *homes.Homes
 	Client *nodescontrol.Client
-	// Swarm is how nodes-control knows this swarm. Empty is found out (findSwarm).
+	// Swarm is how nodes-control knows the platform's own swarm. Empty is found out (findSwarm).
 	Swarm string
 	// Username and Password are what a node pulls an image of the platform's registry with.
 	Username string
@@ -71,6 +71,7 @@ type NodesHome struct {
 	looking    *lookup      // the last one that was begun, nil once it has ended
 	blindSince time.Time    // when look began to fail
 	blindTold  bool
+	silent     map[string]silence // of the other swarms that say nothing, by id
 
 	// quiet is true from when nodes-control used up a patience until it answers again. Meanwhile nothing has
 	// patience with it, so that a silence holds the deploy worker once and not once for each service.
@@ -181,7 +182,7 @@ func (d *Driver) homeOfLive(ctx context.Context, name string) (homes.Home, error
 	if away {
 		return home, nil
 	}
-	if _, err := d.lookPatiently(ctx); err != nil {
+	if _, _, err := d.lookPatiently(ctx, name); err != nil {
 		return home, err
 	}
 	f, there, err := d.findLive(ctx, name)
@@ -288,13 +289,13 @@ func (d *Driver) NodesAnswer(ctx context.Context) bool {
 }
 
 // ReadyAtNodes reports whether a request for a service would be begun and decided now: it is in no move, nodes-control
-// answers and says what runs, a manager of the swarm calls it, and nothing is under way there.
+// answers and says what runs in its swarm, a manager of the swarm calls it, and nothing is under way there.
 func (d *Driver) ReadyAtNodes(ctx context.Context, service string) bool {
 	home, away := d.away(service)
 	if away && home.State != homes.Nodes || !d.NodesAnswer(ctx) {
 		return false
 	}
-	if _, err := d.look(ctx); err != nil || !away {
+	if _, err := d.lookAt(ctx, home.Service); err != nil || !away {
 		return err == nil
 	}
 	svc, found, err := d.Nodes.Client.Get(ctx, home.ID)
@@ -520,12 +521,12 @@ func (d *Driver) finishRemoval(ctx context.Context, home homes.Home, pace Pace) 
 }
 
 // settled looks at a service until it is as nodes-control has confirmed: the swarm says so a moment later. It gives up
-// after Pace.LabelsGone, with what was seen last.
+// after Pace.LabelsGone, with what was seen last, and at once when another swarm than the platform's own is silent.
 func (d *Driver) settled(ctx context.Context, service string, as func(f fact, there bool) bool) (f fact, there bool, err error) {
 	for until := time.Now().Add(d.Nodes.Pace.LabelsGone); ; {
 		d.changed()
 		f, there, err = d.find(ctx, service)
-		if err == nil && as(f, there) || time.Now().After(until) {
+		if err == nil && as(f, there) || isSilentSwarm(err) || time.Now().After(until) {
 			return f, there, err
 		}
 		if !pause(ctx, d.Nodes.Pace.Poll) {

@@ -47,11 +47,11 @@ func (d *Driver) definition(ctx context.Context, s ServiceSpec, live string) (ou
 	if err != nil {
 		return out, err
 	}
-	all, err := d.lookPatiently(ctx)
+	all, where, err := d.lookPatiently(ctx, live)
 	if err != nil {
 		return out, err
 	}
-	f, exists := all.services[live]
+	f, exists := where.services[live]
 	out.lost = exists && f.orphan
 	liveLabels, liveEnv := map[string]string{}, map[string]string{}
 	var in *nodescontrol.Inspect
@@ -80,7 +80,7 @@ func (d *Driver) definition(ctx context.Context, s ServiceSpec, live string) (ou
 	wantsDNS := s.Exposure == spec.ExposurePrivate && !isResolverApp(s.ApplicationName, s.Access.DNSResolver, d.Cfg.ResolverApplications)
 	files, hasCert := certificateFiles(s, liveSecrets)
 	req := nodescontrol.Request{
-		Consumer: nodescontrol.Consumer, Swarm: all.swarm.ID, Name: live, Deployment: s.DeploymentID,
+		Consumer: nodescontrol.Consumer, Swarm: where.swarm.ID, Name: live, Deployment: s.DeploymentID,
 		Replicas: s.Replicas, Image: s.ImageRef, RegistryLogin: d.registryLogin(s.ImageRef), Init: true,
 		Labels: map[string]string{}, ContainerLabels: map[string]string{},
 		Capabilities: s.CapAdd, SecretFiles: files,

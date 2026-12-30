@@ -28,7 +28,8 @@ const SwarmID = "swarm-1"
 // NodeService is a service as nodes-control has it.
 type NodeService struct {
 	Name, Application string
-	last              string // the body of the last definition
+	in                *Docker // the swarm, nil for the first one
+	last              string  // the body of the last definition
 	defined           bool
 	Results           []nodescontrol.Result // the newest first
 	Ending            bool                  // it is removed, and no manager has confirmed that
@@ -38,7 +39,8 @@ type NodeService struct {
 type Nodes struct {
 	server *httptest.Server
 	docker *Docker
-	placed func(name, id string) // stores the home of a service that a test puts there
+	others []*Docker                    // the swarms beside it
+	placed func(name, id, swarm string) // stores the home of a service that a test puts there
 
 	mu sync.Mutex
 
@@ -73,6 +75,24 @@ type Nodes struct {
 	// Before and After are called with the number of each call, before it is taken up and before it is answered.
 	Before, After func(call int)
 	Beside        []string // the services that were made while their hand-started copy was there
+}
+
+// of is the swarm of a service.
+func (n *Nodes) of(s *NodeService) *Docker {
+	if s == nil || s.in == nil {
+		return n.docker
+	}
+	return s.in
+}
+
+// swarm is the one with that id, the first one when there is none.
+func (n *Nodes) swarm(id string) *Docker {
+	for _, other := range n.others {
+		if other.ID == id {
+			return other
+		}
+	}
+	return n.docker
 }
 
 type tokens struct{}
@@ -111,28 +131,32 @@ func (f *Docker) Connect(t testing.TB, d *swarm.Driver, h *homes.Homes) {
 	d.UseNodes(&swarm.NodesHome{Homes: h, Client: nodescontrol.New(url, "", tokens{}), Username: "deployer", Password: "pull-secret", Pace: Pace(),
 		KeepCopies: []string{"qits-oci-postgresql-private", "nodes-control"}})
 	d.Registry = &swarm.Registry{BaseURL: url, HTTP: http.DefaultClient}
-	store := func(name, id string) {
-		f.Mu.Lock()
+	store := func(name, id, swarm string) {
+		in := f.Control.swarm(swarm)
+		in.Mu.Lock()
 		application := ""
-		if svc := f.Services[name]; svc != nil {
+		if svc := in.Services[name]; svc != nil {
 			application = cmp.Or(svc.Labels[domain.LabelApplication], svc.Labels[domain.LabelEnvironment]+":"+cmp.Or(svc.Labels[domain.LabelAppName], strings.TrimPrefix(name, "dev-")))
 		}
-		f.Mu.Unlock()
-		if err := h.Set(context.Background(), homes.Home{Service: name, Application: application, State: homes.Nodes, ID: id, ChangedBy: "test"}); err != nil {
+		in.Mu.Unlock()
+		if err := h.Set(context.Background(), homes.Home{Service: name, Application: application, State: homes.Nodes, ID: id, ChangedBy: "test", Swarm: swarm}); err != nil {
 			t.Error(err)
 		}
 	}
 	n := f.Control
 	n.mu.Lock()
 	n.placed = store
-	there := map[string]string{}
+	there, swarms := map[string]string{}, map[string]string{}
 	for id, s := range n.Services {
 		there[s.Name] = id
+		if s.in != nil {
+			swarms[s.Name] = s.in.ID
+		}
 	}
 	n.mu.Unlock()
 	for name, id := range there {
 		if h.Of(name).State == homes.Docker {
-			store(name, id)
+			store(name, id, swarms[name])
 		}
 	}
 }
@@ -159,13 +183,17 @@ func Listing(t testing.TB, services func() ([]domain.LabelledService, bool)) *sw
 }
 
 // adopt has nodes-control have a service that runs already.
-func (n *Nodes) adopt(name string, svc *Service) {
+func (n *Nodes) adopt(in *Docker, name string, svc *Service) {
 	n.mu.Lock()
 	id := ""
 	for other, s := range n.Services {
-		if s.Name == name {
+		if s.Name == name && n.of(s) == in {
 			id = other
 		}
+	}
+	swarm := in.ID
+	if in == n.docker {
+		in, swarm = nil, ""
 	}
 	if id == "" {
 		id = ids.New().String()
@@ -175,13 +203,13 @@ func (n *Nodes) adopt(name string, svc *Service) {
 	if svc.UpdateState == "updating" {
 		outcome = nodescontrol.OutcomePending
 	}
-	n.Services[id] = &NodeService{Name: name, Application: svc.Labels[domain.LabelApplication], defined: true, Results: []nodescontrol.Result{
+	n.Services[id] = &NodeService{Name: name, in: in, Application: svc.Labels[domain.LabelApplication], defined: true, Results: []nodescontrol.Result{
 		{Generation: 1, Operation: nodescontrol.OperationDeploy, Deployment: &deployment, Outcome: outcome}}}
 	placed := n.placed
+	n.label(n.of(n.Services[id]), name, id)
 	n.mu.Unlock()
-	n.Label(name, id)
 	if placed != nil {
-		placed(name, id)
+		placed(name, id, swarm)
 	}
 }
 
@@ -225,7 +253,7 @@ func (n *Nodes) Forget(id string, label bool) {
 	delete(n.Services, id)
 	n.mu.Unlock()
 	if s != nil && !label {
-		n.Label(s.Name, "")
+		n.label(n.of(s), s.Name, "")
 	}
 }
 
@@ -235,9 +263,10 @@ func (n *Nodes) End(id string, gone bool) {
 	defer n.mu.Unlock()
 	s := n.Services[id]
 	if s.Ending = true; gone {
-		n.docker.Mu.Lock()
-		delete(n.docker.Services, s.Name)
-		n.docker.Mu.Unlock()
+		in := n.of(s)
+		in.Mu.Lock()
+		delete(in.Services, s.Name)
+		in.Mu.Unlock()
 		delete(n.Services, id)
 	}
 }
@@ -249,23 +278,24 @@ func (n *Nodes) Finish(id, outcome string) {
 	s := n.Services[id]
 	s.Results[0].Outcome = outcome
 	if s.Results[0].Operation == nodescontrol.OperationTakeover && outcome == nodescontrol.OutcomeHealthy {
-		n.Label(s.Name, id)
+		n.label(n.of(s), s.Name, id)
 	}
 	if outcome == nodescontrol.OutcomeHealthy && s.last != "" {
 		var req nodescontrol.Request
 		_ = json.Unmarshal([]byte(s.last), &req)
-		n.docker.Mu.Lock()
+		in := n.of(s)
+		in.Mu.Lock()
 		n.apply(id, s, req, false)
-		n.docker.Mu.Unlock()
+		in.Mu.Unlock()
 	}
 }
 
 // ended is the end of an update of the swarm.
-func (n *Nodes) ended(service, state, message string) {
+func (n *Nodes) ended(in *Docker, service, state, message string) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	for _, s := range n.Services {
-		if s.Name == service && len(s.Results) > 0 {
+		if s.Name == service && n.of(s) == in && len(s.Results) > 0 {
 			n.outcome(&s.Results[0], state, message)
 		}
 	}
@@ -287,9 +317,9 @@ func (n *Nodes) outcome(r *nodescontrol.Result, state, message string) {
 	}
 }
 
-// apply is the agent making the service what is defined. The caller holds both locks.
+// apply is the agent making the service what is defined. The caller holds the locks of n and of the swarm.
 func (n *Nodes) apply(id string, s *NodeService, req nodescontrol.Request, settle bool) (state, message string) {
-	f := n.docker
+	f := n.of(s)
 	svc := f.Services[s.Name]
 	made := svc == nil
 	if made {
@@ -363,18 +393,20 @@ func (f *Docker) dnsOf(req nodescontrol.Request) []string {
 	return append([]string{address}, f.Upstream...)
 }
 
-func (n *Nodes) sameDNS(req nodescontrol.Request) bool {
-	n.docker.Mu.Lock()
-	defer n.docker.Mu.Unlock()
-	svc := n.docker.Services[req.Name]
-	return svc != nil && slices.Equal(svc.DNS, n.docker.dnsOf(req))
+func (n *Nodes) sameDNS(in *Docker, req nodescontrol.Request) bool {
+	in.Mu.Lock()
+	defer in.Mu.Unlock()
+	svc := in.Services[req.Name]
+	return svc != nil && slices.Equal(svc.DNS, in.dnsOf(req))
 }
 
 // Label writes the label of nodes-control on a service, or takes it off without an id.
-func (n *Nodes) Label(name, id string) {
-	n.docker.Mu.Lock()
-	defer n.docker.Mu.Unlock()
-	if svc := n.docker.Services[name]; svc != nil && id != "" {
+func (n *Nodes) Label(name, id string) { n.label(n.docker, name, id) }
+
+func (n *Nodes) label(in *Docker, name, id string) {
+	in.Mu.Lock()
+	defer in.Mu.Unlock()
+	if svc := in.Services[name]; svc != nil && id != "" {
 		svc.Labels[nodescontrol.LabelID] = id
 		svc.ByHand = false
 	} else if svc != nil {
@@ -506,15 +538,16 @@ func (n *Nodes) serve(w http.ResponseWriter, r *http.Request) {
 		refuse(http.StatusForbidden, "forbidden")
 		return
 	}
+	in := n.docker // the swarm of the service that is asked for
 	// scripted asks the script of the swarm, which may wait or call the deployer.
 	scripted := func(args ...string) (Result, bool) {
 		n.mu.Unlock()
 		defer n.mu.Lock()
-		return n.docker.scripted(args...)
+		return in.scripted(args...)
 	}
 	change := func(args ...string) bool {
 		n.mu.Unlock()
-		res, ok := n.docker.run(args...)
+		res, ok := in.run(args...)
 		n.mu.Lock()
 		if ok && res.ExitCode != 0 {
 			w.WriteHeader(http.StatusBadRequest)
@@ -530,29 +563,33 @@ func (n *Nodes) serve(w http.ResponseWriter, r *http.Request) {
 		n.swarms(w, answered && res.ExitCode != 0)
 		return
 	case path == "services":
-		n.docker.Mu.Lock()
-		defer n.docker.Mu.Unlock()
 		out := []map[string]any{}
 		for id, s := range n.Services {
 			if !n.Lost {
+				d := n.of(s)
+				d.Mu.Lock()
 				out = append(out, n.show(id, s, false))
+				d.Mu.Unlock()
 			}
 		}
 		_ = json.NewEncoder(w).Encode(out)
 		return
 	case path == "orphans":
-		n.docker.Mu.Lock()
-		defer n.docker.Mu.Unlock()
 		out := []map[string]string{}
-		for name, svc := range n.docker.Services {
-			if id := svc.Labels[nodescontrol.LabelID]; id != "" && (n.Lost || n.Services[id] == nil) {
-				out = append(out, map[string]string{"kind": "service", "id": id, "name": name})
+		for _, d := range append([]*Docker{n.docker}, n.others...) {
+			d.Mu.Lock()
+			for name, svc := range d.Services {
+				if id := svc.Labels[nodescontrol.LabelID]; id != "" && (n.Lost || n.Services[id] == nil) {
+					out = append(out, map[string]string{"kind": "service", "id": id, "name": name})
+				}
 			}
+			d.Mu.Unlock()
 		}
 		_ = json.NewEncoder(w).Encode(out)
 		return
 	case strings.HasSuffix(path, "/volumes"):
 		name := r.URL.Query().Get("name")
+		in = n.swarm(strings.TrimSuffix(strings.TrimPrefix(path, "swarms/"), "/volumes"))
 		res, answered := scripted("volume", "ls", "--filter", "name="+name)
 		if answered && res.ExitCode != 0 {
 			refuse(http.StatusServiceUnavailable, "")
@@ -575,6 +612,11 @@ func (n *Nodes) serve(w http.ResponseWriter, r *http.Request) {
 	if n.Lost {
 		s = nil
 	}
+	var of struct{ Swarm string } // a definition and a takeover name it
+	_ = json.Unmarshal(raw, &of)
+	if in = n.of(s); s == nil {
+		in = n.swarm(of.Swarm)
+	}
 	if r.Method != http.MethodGet {
 		n.Calls = append(n.Calls, strings.TrimSpace(r.Method+" "+sub))
 	}
@@ -590,8 +632,8 @@ func (n *Nodes) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	show := func() any {
-		n.docker.Mu.Lock()
-		defer n.docker.Mu.Unlock()
+		in.Mu.Lock()
+		defer in.Mu.Unlock()
 		return n.show(id, s, true)
 	}
 	begin := func(operation, deployment string) { n.begin(s, operation, deployment) }
@@ -610,9 +652,9 @@ func (n *Nodes) serve(w http.ResponseWriter, r *http.Request) {
 	case sub == "takeover":
 		n.Keys = append(n.Keys, lever.Application)
 		if s == nil {
-			s = &NodeService{Application: lever.Application}
-			n.docker.Mu.Lock()
-			for name, svc := range n.docker.Services {
+			s = &NodeService{Application: lever.Application, in: in}
+			in.Mu.Lock()
+			for name, svc := range in.Services {
 				if svc.Labels[domain.LabelApplication] == lever.Application {
 					if s.Name != "" {
 						s.Name = ""
@@ -621,7 +663,7 @@ func (n *Nodes) serve(w http.ResponseWriter, r *http.Request) {
 					s.Name = name
 				}
 			}
-			n.docker.Mu.Unlock()
+			in.Mu.Unlock()
 			if s.Name == "" {
 				refuse(http.StatusNotFound, "unknown-service")
 				return
@@ -629,12 +671,12 @@ func (n *Nodes) serve(w http.ResponseWriter, r *http.Request) {
 			n.Services[id] = s
 			begin(nodescontrol.OperationTakeover, "")
 			if n.Outcome == nodescontrol.OutcomeHealthy {
-				n.Label(s.Name, id)
+				n.label(in, s.Name, id)
 			}
 		}
 		answer(http.StatusCreated, show)
 	case r.Method == http.MethodPut && sub == "":
-		n.put(raw, id, s, busy, refuse, change, func(now *NodeService) { s = now; answer(http.StatusOK, show) })
+		n.put(in, raw, id, s, busy, refuse, change, func(now *NodeService) { s = now; answer(http.StatusOK, show) })
 	case s == nil:
 		refuse(http.StatusNotFound, "unknown-service")
 	case r.Method == http.MethodGet && sub == "":
@@ -669,39 +711,39 @@ func (n *Nodes) serve(w http.ResponseWriter, r *http.Request) {
 			}
 			begin("scale", lever.Deployment)
 		}
-		n.docker.Mu.Lock()
-		if svc := n.docker.Services[s.Name]; svc != nil {
+		in.Mu.Lock()
+		if svc := in.Services[s.Name]; svc != nil {
 			if svc.Replicas, svc.Tasks = lever.Replicas, "Running"; lever.Replicas == 0 {
 				svc.Tasks = ""
 			}
 		}
-		n.docker.Mu.Unlock()
+		in.Mu.Unlock()
 		answer(http.StatusOK, show)
 	case sub == "rollback":
 		if !repeated {
 			if !change("service", "rollback", s.Name) {
 				return
 			}
-			n.docker.Mu.Lock()
-			if svc := n.docker.Services[s.Name]; svc != nil && svc.Previous != nil {
-				n.docker.Revert(svc)
+			in.Mu.Lock()
+			if svc := in.Services[s.Name]; svc != nil && svc.Previous != nil {
+				in.Revert(svc)
 				svc.UpdateState, svc.Tasks = "completed", "Running 1 second ago"
 			}
-			n.docker.Mu.Unlock()
+			in.Mu.Unlock()
 			begin(nodescontrol.OperationDeploy, lever.Deployment)
 		}
 		answer(http.StatusOK, show)
 	case sub == "handback":
-		n.Label(s.Name, "")
+		n.label(in, s.Name, "")
 		delete(n.Services, id)
 		answer(http.StatusAccepted, nil)
 	case r.Method == http.MethodDelete:
 		if !change("service", "rm", s.Name) {
 			return
 		}
-		n.docker.Mu.Lock()
-		delete(n.docker.Services, s.Name)
-		n.docker.Mu.Unlock()
+		in.Mu.Lock()
+		delete(in.Services, s.Name)
+		in.Mu.Unlock()
 		delete(n.Services, id)
 		answer(http.StatusAccepted, nil)
 	default:
@@ -719,7 +761,7 @@ func (n *Nodes) begin(s *NodeService, operation, deployment string) *nodescontro
 	return &s.Results[0]
 }
 
-func (n *Nodes) put(raw []byte, id string, s *NodeService, busy bool, refuse func(int, string), change func(...string) bool, done func(*NodeService)) {
+func (n *Nodes) put(in *Docker, raw []byte, id string, s *NodeService, busy bool, refuse func(int, string), change func(...string) bool, done func(*NodeService)) {
 	var req nodescontrol.Request
 	_ = json.Unmarshal(raw, &req)
 	if s != nil && string(raw) == s.last {
@@ -731,27 +773,27 @@ func (n *Nodes) put(raw []byte, id string, s *NodeService, busy bool, refuse fun
 		return
 	}
 	for other, svc := range n.Services {
-		if other != id && svc.Name == req.Name && !n.Lost {
+		if other != id && svc.Name == req.Name && n.of(svc) == in && !n.Lost {
 			refuse(http.StatusConflict, "name-taken")
 			return
 		}
 	}
 	verb := "update"
-	if there := n.docker.Service(req.Name); there == nil {
+	if there := in.Service(req.Name); there == nil {
 		verb = "create"
 	} else if there.ByHand {
 		refuse(http.StatusConflict, "name-taken")
 		return
 	}
-	if n.docker.Service("qits_"+req.Name) != nil {
+	if in.Service("qits_"+req.Name) != nil {
 		n.Beside = append(n.Beside, req.Name)
 	}
-	kept := s != nil && len(s.Results) > 0 && s.Results[0].Outcome == nodescontrol.OutcomeHealthy && n.same(s.last, string(raw)) && n.sameDNS(req)
+	kept := s != nil && len(s.Results) > 0 && s.Results[0].Outcome == nodescontrol.OutcomeHealthy && n.same(s.last, string(raw)) && n.sameDNS(in, req)
 	if !change(command(verb, req.Name, req, kept || n.Keeps)...) {
 		return
 	}
 	if s == nil {
-		s = &NodeService{Name: req.Name}
+		s = &NodeService{Name: req.Name, in: in}
 		n.Services[id], n.Lost = s, false
 	}
 	n.Bodies = append(n.Bodies, req)
@@ -762,34 +804,44 @@ func (n *Nodes) put(raw []byte, id string, s *NodeService, busy bool, refuse fun
 	if n.Outcome != nodescontrol.OutcomeHealthy {
 		return
 	}
-	n.docker.Mu.Lock()
+	in.Mu.Lock()
 	state, message := "completed", ""
 	if res.Kept {
-		svc := n.docker.Services[s.Name]
+		svc := in.Services[s.Name]
 		task, image := svc.TaskDep, svc.Image
 		n.apply(id, s, req, false)
 		svc.TaskDep, svc.Image = task, image
 	} else {
 		state, message = n.apply(id, s, req, true)
-		if n.docker.Healthy != nil && n.docker.Healthy(req.Image) && state == "updating" {
+		if in.Healthy != nil && in.Healthy(req.Image) && state == "updating" {
 			since := time.Now().UTC()
 			res.HealthySince = &since
 		}
 	}
-	n.docker.Mu.Unlock()
+	in.Mu.Unlock()
 	n.outcome(res, state, message)
 }
 
 func (n *Nodes) swarms(w http.ResponseWriter, silent bool) {
-	n.docker.Mu.Lock()
-	defer n.docker.Mu.Unlock()
+	out := []any{n.oneSwarm(n.docker, n.Stale || silent)}
+	for _, other := range n.others {
+		out = append(out, n.oneSwarm(other, false))
+	}
+	_ = json.NewEncoder(w).Encode(out)
+}
+
+func (n *Nodes) oneSwarm(in *Docker, silent bool) map[string]any {
+	in.Mu.Lock()
+	defer in.Mu.Unlock()
 	now := time.Now().UTC()
 	live := &now
-	if n.Stale || silent {
+	if silent {
 		long := now.Add(-time.Hour)
 		live = &long
+	} else if !in.SaidAt.IsZero() {
+		live = &in.SaidAt
 	}
-	out := map[string]any{"id": SwarmID, "liveAt": live, "upstreamDns": n.docker.Upstream, "abilities": []string{nodescontrol.AbilityLive}}
+	out := map[string]any{"id": in.ID, "liveAt": live, "upstreamDns": in.Upstream, "abilities": []string{nodescontrol.AbilityLive}}
 	if n.OldAgent {
 		out["liveAt"], out["abilities"] = nil, []string{}
 	}
@@ -797,31 +849,31 @@ func (n *Nodes) swarms(w http.ResponseWriter, silent bool) {
 		out["liveAt"] = nil
 	}
 	nodes := []map[string]any{}
-	for id, node := range n.docker.Nodes {
+	for id, node := range in.Nodes {
 		one := map[string]any{"id": id, "hostname": id, "state": node.State, "availability": node.Availability, "changedAt": node.UpdatedAt, "node": map[string]string{"id": id}}
 		if node.NoAgent {
 			one["node"] = nil
 		}
 		nodes = append(nodes, one)
 	}
-	if n.docker.Nodes == nil {
+	if in.Nodes == nil {
 		nodes = append(nodes, map[string]any{"id": "n1", "hostname": "n1", "state": "ready", "availability": "active", "changedAt": now.Add(-24 * time.Hour), "node": map[string]string{"id": "n1"}})
 	}
 	unmanaged := []map[string]any{}
-	for name, svc := range n.docker.Services {
+	for name, svc := range in.Services {
 		if svc.Labels[nodescontrol.LabelID] == "" {
 			unmanaged = append(unmanaged, map[string]any{"name": name, "application": svc.Labels[domain.LabelApplication], "image": svc.Image, "live": svc.live()})
 		}
 	}
 	out["nodes"], out["unmanaged"] = nodes, unmanaged
-	_ = json.NewEncoder(w).Encode([]any{out})
+	return out
 }
 
-// show is a service. The caller holds both locks.
+// show is a service. The caller holds the locks of n and of the swarm.
 func (n *Nodes) show(id string, s *NodeService, whole bool) map[string]any {
-	out := map[string]any{"id": id, "consumer": nodescontrol.Consumer, "swarm": SwarmID, "name": s.Name, "state": "running", "wanted": "running",
+	out := map[string]any{"id": id, "consumer": nodescontrol.Consumer, "swarm": n.of(s).ID, "name": s.Name, "state": "running", "wanted": "running",
 		"generation": len(s.Results), "environment": map[string]string{}, "secretNames": []string{}, "running": 0, "live": nil, "image": nil}
-	svc := n.docker.Services[s.Name]
+	svc := n.of(s).Services[s.Name]
 	if svc != nil {
 		if s.defined {
 			out["environment"], out["secretNames"] = svc.environment()
@@ -835,7 +887,7 @@ func (n *Nodes) show(id string, s *NodeService, whole bool) map[string]any {
 	switch {
 	case s.Ending:
 		out["state"], out["wanted"] = nodescontrol.StateEnding, "ended"
-	case n.SwarmAway:
+	case n.SwarmAway, !n.of(s).SaidAt.IsZero():
 		out["state"] = nodescontrol.StateSwarmAway
 	case svc == nil || svc.ByHand:
 		out["state"], out["running"], out["live"] = nodescontrol.StateGone, 0, nil
@@ -903,7 +955,7 @@ func (n *Nodes) compare(w http.ResponseWriter, r *http.Request, raw []byte, refu
 	_ = json.Unmarshal(raw, &req)
 	yes, no := true, false
 	c := nodescontrol.Comparison{Swarm: req.Swarm, Name: req.Name, Found: &yes, ReplacesTasks: &no, Changes: []nodescontrol.Change{}}
-	svc := n.docker.Service(req.Name)
+	svc := n.swarm(req.Swarm).Service(req.Name)
 	switch {
 	case n.Comparison != nil:
 		c = *n.Comparison
@@ -911,13 +963,14 @@ func (n *Nodes) compare(w http.ResponseWriter, r *http.Request, raw []byte, refu
 	case svc == nil:
 		c.Found = &no
 	default:
-		n.docker.Mu.Lock()
+		in := n.swarm(req.Swarm)
+		in.Mu.Lock()
 		live := map[string]string{}
 		for _, kv := range svc.Env {
 			k, v, _ := strings.Cut(kv, "=")
 			live[k] = v
 		}
-		n.docker.Mu.Unlock()
+		in.Mu.Unlock()
 		for _, k := range slices.Sorted(maps.Keys(req.Secrets)) {
 			if had, there := live[k]; !there {
 				c.Changes = append(c.Changes, nodescontrol.Change{Field: "secrets", Name: ptr(k), Change: "added"})

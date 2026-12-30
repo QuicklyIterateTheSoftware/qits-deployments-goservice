@@ -108,7 +108,12 @@ func (m *Manager) ForDeploy(ctx context.Context, appName, serviceName string, tl
 	// Going on without a certificate takes a live service's away, so it needs an answer that there
 	// is none to lose. Services that cannot be listed are no such answer, for qits-certificates
 	// either (Java deployed that one without a certificate).
-	live, listed := m.liveServices(ctx)
+	live, dark, listed := m.liveServices(ctx)
+	if appName == m.certsApp() {
+		listed = listed && !slices.ContainsFunc(dark, func(u domain.UnknownService) bool { return u.Service == serviceName })
+	} else if !anyHasCertificate(live) {
+		listed = listed && len(dark) == 0
+	}
 	if !listed {
 		return nil, "", domain.NotReached(fmt.Errorf("[certificate unavailable: %w; the live services could not be listed, so whether one holds a certificate is unknown; nothing was changed, the running service keeps its certificate]", err))
 	}
@@ -151,8 +156,8 @@ func (m *Manager) KeepTrusted(ctx context.Context, envID, app, service string, o
 		return nil
 	}
 	const only = "[certificate unavailable: qits-certificates has only a temporary certificate for %s until Let's Encrypt has issued one, and nobody outside the platform trusts it; "
-	live, listed := m.liveServices(ctx)
-	if !listed {
+	live, dark, listed := m.liveServices(ctx)
+	if !listed || slices.ContainsFunc(dark, func(u domain.UnknownService) bool { return u.Service == service || u.MayBeOf(envID, app, service) }) {
 		return fmt.Errorf(only+"the live services could not be listed, so whether a trusted one would be replaced is not known; %w, nothing was changed]", app, errKeepsTrusted)
 	}
 	for _, s := range live {
@@ -176,14 +181,14 @@ func (m *Manager) WillHold(ctx context.Context, tlsMode spec.TLSMode) bool {
 	if tlsMode != spec.TLSWildcard {
 		return tlsMode == spec.TLSOwn
 	}
-	live, listed := m.liveServices(ctx)
-	return !listed || anyHasCertificate(live)
+	live, dark, listed := m.liveServices(ctx)
+	return !listed || anyHasCertificate(live) || len(dark) > 0
 }
 
 // HoldsOwn reports whether the live service carries tls=own. False when it does not exist or the
-// services cannot be listed.
+// services cannot be listed, or its swarm is silent.
 func (m *Manager) HoldsOwn(ctx context.Context, service string) bool {
-	live, _ := m.liveServices(ctx)
+	live, _, _ := m.liveServices(ctx)
 	return slices.ContainsFunc(live, func(s domain.LabelledService) bool {
 		return s.Service == service && s.Label(domain.LabelTLS) == string(spec.TLSOwn)
 	})
@@ -218,13 +223,17 @@ func (m *Manager) owe(appName string) {
 }
 
 // Release deletes an app's own certificate unless another live service of appName still uses
-// tls: own. While the services cannot be listed that is unknown, so the drop is only owed.
+// tls: own. While the services cannot be listed, or one of appName is in a silent swarm, that is unknown, so the drop is
+// only owed.
 func (m *Manager) Release(ctx context.Context, appName, exceptService string) {
 	if m.Client == nil {
 		return
 	}
-	live, listed := m.liveServices(ctx)
-	if !listed {
+	live, dark, listed := m.liveServices(ctx)
+	if !listed || slices.ContainsFunc(dark, func(u domain.UnknownService) bool {
+		_, app, known := strings.Cut(u.Application, ":")
+		return u.Service != exceptService && (!known || app == appName)
+	}) {
 		m.owe(appName)
 		m.log().Warn("the live services could not be listed, so the own certificate is kept; the next deployment of the application tries again", "application", appName)
 		return
@@ -359,6 +368,7 @@ type certRollout struct {
 	set, serial string
 	why         func(rolloutTarget) string
 	at          time.Time
+	placed      map[string]bool // the services, by rolloutTarget.key, that it was decided for
 }
 
 // owedRollout is the redeploy one service is owed for a certificate. It is settled once the service
@@ -380,7 +390,7 @@ func (m *Manager) rolloutTargets(ctx context.Context, set, targetSerial string, 
 	}
 	m.rolloutMu.Lock()
 	defer m.rolloutMu.Unlock()
-	m.unplaced = append(m.unplaced, certRollout{set: set, serial: swarm.CanonicalSerial(targetSerial), why: whyFn, at: storedNow()})
+	m.unplaced = append(m.unplaced, certRollout{set: set, serial: swarm.CanonicalSerial(targetSerial), why: whyFn, at: storedNow(), placed: map[string]bool{}})
 	m.settleRollouts(ctx, false)
 }
 
@@ -399,7 +409,7 @@ func (m *Manager) RetryRollouts(ctx context.Context) {
 
 // settleRollouts owes the new certificates to the services they concern and queues what is due.
 func (m *Manager) settleRollouts(ctx context.Context, onWorker bool) {
-	targets, err := m.targets(ctx)
+	targets, dark, err := m.targets(ctx)
 	if err != nil {
 		m.log().Warn("the services to roll a certificate out to could not be read; the next tick tries again", "error", err)
 		return
@@ -409,6 +419,10 @@ func (m *Manager) settleRollouts(ctx context.Context, onWorker bool) {
 	}
 	for _, c := range m.unplaced {
 		for _, t := range targets {
+			if c.placed[t.key] {
+				continue
+			}
+			c.placed[t.key] = true
 			if t.set != c.set || c.why(t) == "" || m.owed[t.key].serial == c.serial {
 				continue
 			}
@@ -418,9 +432,18 @@ func (m *Manager) settleRollouts(ctx context.Context, onWorker bool) {
 			m.owed[t.key] = owedRollout{certRollout: c}
 		}
 	}
-	m.unplaced = nil
+	// A certificate waits for the services of a silent swarm, and is not decided a second time for the others.
+	m.unplaced = slices.DeleteFunc(m.unplaced, func(c certRollout) bool {
+		return !slices.ContainsFunc(dark, func(key string) bool { return !c.placed[key] })
+	})
 
 	left := map[string]owedRollout{}
+	for _, key := range dark { // what one is owed stays so
+		if o, ok := m.owed[key]; ok {
+			left[key] = o
+			delete(m.owed, key)
+		}
+	}
 	for _, t := range targets {
 		o, ok := m.owed[t.key]
 		if !ok || o.set != t.set {
@@ -490,21 +513,24 @@ func (m *Manager) settleRollout(ctx context.Context, t rolloutTarget, o owedRoll
 	return o, true
 }
 
-// targets lists the live services that take a new certificate by a redeploy.
-func (m *Manager) targets(ctx context.Context) ([]rolloutTarget, error) {
-	svcs, ok := m.Driver.LabelledServices(ctx)
+// targets lists the live services that take a new certificate by a redeploy. dark are the keys of the services in a
+// silent swarm, any of which may be one.
+func (m *Manager) targets(ctx context.Context) (out []rolloutTarget, dark []string, _ error) {
+	svcs, unknown, ok := m.Driver.ServicesInReach(ctx)
 	if !ok {
-		return nil, errors.New("the live services could not be listed")
+		return nil, nil, errors.New("the live services could not be listed")
 	}
 	envs, err := store.New(m.Pool).ListEnvironments(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	for _, u := range unknown {
+		dark = append(dark, strings.Replace(u.Application, ":", "|", 1))
 	}
 	envByID := make(map[string]string, len(envs))
 	for _, e := range envs {
 		envByID[e.ID] = e.Name
 	}
-	var out []rolloutTarget
 	for _, svc := range svcs {
 		if svc.Label(domain.LabelCertificateReload) == string(spec.CertReloadMemory) {
 			continue
@@ -532,19 +558,19 @@ func (m *Manager) targets(ctx context.Context) ([]rolloutTarget, error) {
 			keepsTrusted: svc.Label(domain.LabelPublicIngress) == "true" && runsTrusted(svc),
 		})
 	}
-	return out, nil
+	return out, dark, nil
 }
 
 // storedNow is the time as the database keeps it, to compare with a row's.
 func storedNow() time.Time { return time.Now().UTC().Truncate(time.Microsecond) }
 
-// liveServices lists the live services; false means the runtime could not say. Without a driver
-// there are none.
-func (m *Manager) liveServices(ctx context.Context) ([]domain.LabelledService, bool) {
+// liveServices lists the live services, and apart from them those in a silent swarm; false means the runtime could not
+// say. Without a driver there are none.
+func (m *Manager) liveServices(ctx context.Context) (live []domain.LabelledService, dark []domain.UnknownService, _ bool) {
 	if m.Driver == nil {
-		return nil, true
+		return nil, nil, true
 	}
-	return m.Driver.LabelledServices(ctx)
+	return m.Driver.ServicesInReach(ctx)
 }
 
 func heldSerial(live []domain.LabelledService, serviceName string) string {

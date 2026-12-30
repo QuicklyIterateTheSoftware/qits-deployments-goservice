@@ -387,6 +387,10 @@ type Inspect struct {
 // Swarm is a swarm as nodes-control shows it, the fields this service reads.
 type Swarm struct {
 	ID string `json:"id"`
+	// ActingManager is the node that speaks for the swarm, nil when none does.
+	ActingManager *struct {
+		Target string `json:"target"`
+	} `json:"actingManager"`
 	// LiveAt is when the acting manager last said what Swarm has, by the clock of nodes-control. It stands still
 	// while Swarm is silent.
 	LiveAt      *time.Time         `json:"liveAt"`
@@ -394,6 +398,19 @@ type Swarm struct {
 	UpstreamDNS []string           `json:"upstreamDns"`
 	Abilities   []string           `json:"abilities"`
 	Unmanaged   []UnmanagedService `json:"unmanaged"`
+}
+
+// NodeName is the name of the swarm's node, as nodes-control has it. Of several it is all their hostnames.
+func (s Swarm) NodeName() string {
+	if len(s.Nodes) < 2 && s.ActingManager != nil && s.ActingManager.Target != "" {
+		return s.ActingManager.Target
+	}
+	names := make([]string, len(s.Nodes))
+	for i, n := range s.Nodes {
+		names[i] = n.Hostname
+	}
+	slices.Sort(names)
+	return strings.Join(names, ", ")
 }
 
 // AbilityLive is that the acting manager's agent says what Swarm has.
@@ -469,12 +486,12 @@ func (c *Client) Swarms(ctx context.Context) (out []Swarm, now time.Time, err er
 	return out, time.Now(), err
 }
 
-// Services are the services of a swarm that nodes-control has, without their tasks and inspect.
-func (c *Client) Services(ctx context.Context, swarm string) (out []Service, err error) {
+// Services are the services of these swarms that nodes-control has, without their tasks and inspect.
+func (c *Client) Services(ctx context.Context, swarms ...string) (out []Service, err error) {
 	if err := c.do(ctx, http.MethodGet, "/nodes/api/services", nil, nil, &out, http.StatusOK); err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(out, func(s Service) bool { return s.Swarm != swarm }), nil
+	return slices.DeleteFunc(out, func(s Service) bool { return !slices.Contains(swarms, s.Swarm) }), nil
 }
 
 // VolumeNodes are the machines of a swarm that have a volume of this name.

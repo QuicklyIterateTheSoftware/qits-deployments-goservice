@@ -72,7 +72,7 @@ func (d *Driver) resolvePrivateVolumes(ctx context.Context, s ServiceSpec, liveM
 			continue
 		}
 		pinned := ownPrivateVolume(predecessor, v)
-		state, detail := d.VolumeExists(ctx, own)
+		state, detail := d.volumeExistsFor(ctx, s.ServiceName, own)
 		if state == VolumeUnknown {
 			return nil, unknownVolume(s, own, detail)
 		}
@@ -82,7 +82,7 @@ func (d *Driver) resolvePrivateVolumes(ctx context.Context, s ServiceSpec, liveM
 			out[v.Target] = own
 			continue
 		}
-		state, detail = d.VolumeExists(ctx, pinned)
+		state, detail = d.volumeExistsFor(ctx, s.ServiceName, pinned)
 		if state == VolumeUnknown {
 			return nil, unknownVolume(s, pinned, detail)
 		}

@@ -131,12 +131,19 @@ func PlanResolverMove(live, wanted []string) ResolverMovePlan {
 	}
 }
 
-// ResolverDrift evaluates DNS drift across all private non-resolver labelled services.
+// ResolverDrift evaluates DNS drift across all private non-resolver labelled services in the platform's own swarm. One
+// elsewhere cannot have the resolver of this swarm as its server, so it is left out, silent or not.
 func (d *Driver) ResolverDrift(ctx context.Context) (none ResolverDriftDTO, _ bool) {
 	services, unknown, ok := d.KnownServices(ctx)
 	if !ok {
 		return none, false
 	}
+	own, err := d.swarmID(ctx)
+	if err != nil {
+		return none, false
+	}
+	services = slices.DeleteFunc(services, func(s domain.LabelledService) bool { return d.elsewhere(s.Service, own) })
+	unknown = slices.DeleteFunc(unknown, func(u domain.UnknownService) bool { return d.elsewhere(u.Service, own) })
 	wanted, upstreamMissing := d.WantedDNS(ctx)
 	var why *string
 	if len(wanted) == 0 {
