@@ -20,7 +20,7 @@ func (d *Driver) AwaitConverged(ctx context.Context, s ServiceSpec, timeout time
 func (d *Driver) AwaitWatched(ctx context.Context, s ServiceSpec, timeout time.Duration, healthy func()) ConvergeResult {
 	home := d.HomeOf(s.ServiceName)
 	if home.State == homes.Docker {
-		return notThere(s)
+		return notAtNodesResult(s)
 	}
 	return d.awaitNodes(ctx, s, home, timeout, healthy)
 }
@@ -34,12 +34,12 @@ func (d *Driver) ResumeConverged(ctx context.Context, s ServiceSpec, timeout tim
 func (d *Driver) ResultNow(ctx context.Context, s ServiceSpec) ConvergeResult {
 	home := d.HomeOf(s.ServiceName)
 	if home.State == homes.Docker {
-		return notThere(s)
+		return notAtNodesResult(s)
 	}
 	return d.awaitResult(ctx, s, home, time.Time{}, "nodes-control has no result yet", nil)
 }
 
-func notThere(s ServiceSpec) ConvergeResult {
+func notAtNodesResult(s ServiceSpec) ConvergeResult {
 	why := "nodes-control does not have the service " + s.ServiceName
 	return ConvergeResult{Status: ConvergeFailed, Detail: why, Event: why}
 }
