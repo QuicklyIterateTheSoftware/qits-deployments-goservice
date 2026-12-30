@@ -329,7 +329,7 @@ func TestARetryNeedsNoGitHost(t *testing.T) {
 		}
 		h.isNow("a", "1.0.0 ACTIVE")
 		got := h.nodes.Defined()
-		if len(got) != 1 || len(got[0].Volumes) != 1 || deref(h.deployments("a")[0].CommitSha) != "sha-1.0.0" {
+		if len(got) != 1 || len(got[0].Directories) != 1 || got[0].Directories[0].Path != "/data" || got[0].Project != "qits" || got[0].Component != "a" || deref(h.deployments("a")[0].CommitSha) != "sha-1.0.0" {
 			t.Fatalf("restarts %v: requested %+v", restarts, got)
 		}
 		// The next one drops what is over, and what is live keeps its own.

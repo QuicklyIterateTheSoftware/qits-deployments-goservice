@@ -66,8 +66,9 @@ func TestEachWayToAWriteAsksNodesControl(t *testing.T) {
 			h.spec("2.0.0", plain+"volumes: private:data:/data\nupdate_order: stop-first\n")
 			h.announce(rel{app: "a", version: "2.0.0"})
 			version(h, "2.0.0 ACTIVE")
-			if got := h.nodes.Defined()[0].Volumes; len(got) != 1 || got[0].Path != "/data" {
-				h.t.Fatalf("%+v", got)
+			def := h.nodes.Defined()[0]
+			if len(def.Directories) != 1 || def.Directories[0].Path != "/data" || def.Project != "qits" || def.Component != "a" {
+				h.t.Fatalf("%+v", def)
 			}
 		}, []string{"PUT"}},
 		{"a redeploy", func(h *harness) {

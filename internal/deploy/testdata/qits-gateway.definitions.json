@@ -69,9 +69,11 @@
       "mode": "host"
     }
   ],
-  "volumes": [
+  "project": "qits",
+  "component": "qits-gateway",
+  "directories": [
     {
-      "name": "qits-gateway-state",
+      "name": "state",
       "path": "/state"
     }
   ],
@@ -168,9 +170,11 @@
       "mode": "host"
     }
   ],
-  "volumes": [
+  "project": "qits",
+  "component": "qits-gateway",
+  "directories": [
     {
-      "name": "qits-gateway-state",
+      "name": "state",
       "path": "/state"
     }
   ],
@@ -267,9 +271,11 @@
       "mode": "host"
     }
   ],
-  "volumes": [
+  "project": "qits",
+  "component": "qits-gateway",
+  "directories": [
     {
-      "name": "qits-gateway-state",
+      "name": "state",
       "path": "/state"
     }
   ],
