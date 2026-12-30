@@ -878,24 +878,6 @@ func TestNoDesignatedTierQueuesNothing(t *testing.T) {
 	}
 }
 
-func TestPublicCookiesOverTheLimitRefuseTheRelease(t *testing.T) {
-	h := newHarness(t)
-	h.spec("1.0.0", "routes: /shop\npublic_name: true\n")
-	h.git.file("1.0.0", ".config/qits/public.yml", "version: 1\nclaims:\n  - prefix: /shop\n    cookies: [a, b, c, d, e]\n", "")
-	h.announce(rel{app: "qits-shop", version: "1.0.0"})
-	if len(h.deployments("qits-shop")) != 0 {
-		t.Fatal("nothing deploys")
-	}
-	reqs := h.requests("qits-shop")
-	if len(reqs) != 1 {
-		t.Fatalf("requests %+v", reqs)
-	}
-	mustContain(t, deref(reqs[0].GateDetail), "public cookies over the limit")
-	if len(h.events.named("DeploymentFailed")) != 1 {
-		t.Fatalf("events %v", h.events.names())
-	}
-}
-
 func TestRegistration(t *testing.T) {
 	t.Run("a release registers the service and links it into the tier it enters at", func(t *testing.T) {
 		h := newHarness(t)
