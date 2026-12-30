@@ -619,12 +619,13 @@ func TestAMoveGoesBackWhenTheNewNodeFallsAsleep(t *testing.T) {
 
 				m.e.MoveTimes.Silent = 20 * time.Millisecond
 				if wakes != "later" {
-					m.docker.Silent(time.Now().Add(-10 * time.Minute))
+					// Its agent calls, and Docker says nothing: it reads as running, as it was last.
+					m.nodes.Set(func() { m.nodes.Stale = true })
 					m.lookFor(100 * time.Millisecond)
 					if now := m.last(); now.Step != step {
 						t.Fatalf("it went to %s, and nobody knows whether the old copy runs", now.Step)
 					}
-					m.docker.Silent(time.Time{})
+					m.nodes.Set(func() { m.nodes.Stale = false })
 				}
 				end := m.until(stepDone)
 				if deref(end.Result) != resultFailed {
