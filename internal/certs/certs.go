@@ -351,14 +351,15 @@ func (m *Manager) OnExpiring(ctx context.Context, ev CertificateExpiringPayload)
 
 // rolloutTarget is one live service a certificate may be rolled out to.
 type rolloutTarget struct {
-	key    string // its environment and application
-	app    string
-	envID  string
-	env    string
-	set    string   // the certificate set it uses
-	serial string   // the certificate it holds, "" for none
-	hosts  []string // the names it serves
-	pinned bool     // it has a tls label: only a new task sees a new certificate
+	service string // its name in the swarm; one application may have two for a while
+	key     string // its environment and application
+	app     string
+	envID   string
+	env     string
+	set     string   // the certificate set it uses
+	serial  string   // the certificate it holds, "" for none
+	hosts   []string // the names it serves
+	pinned  bool     // it has a tls label: only a new task sees a new certificate
 	// keepsTrusted is the public ingress with a trusted certificate: no temporary one replaces it.
 	keepsTrusted bool
 }
@@ -368,7 +369,7 @@ type certRollout struct {
 	set, serial string
 	why         func(rolloutTarget) string
 	at          time.Time
-	placed      map[string]bool // the services, by rolloutTarget.key, that it was decided for
+	placed      map[string]bool // the services, by name, that it was decided for
 }
 
 // owedRollout is the redeploy one service is owed for a certificate. It is settled once the service
@@ -419,10 +420,10 @@ func (m *Manager) settleRollouts(ctx context.Context, onWorker bool) {
 	}
 	for _, c := range m.unplaced {
 		for _, t := range targets {
-			if c.placed[t.key] {
+			if c.placed[t.service] {
 				continue
 			}
-			c.placed[t.key] = true
+			c.placed[t.service] = true
 			if t.set != c.set || c.why(t) == "" || m.owed[t.key].serial == c.serial {
 				continue
 			}
@@ -434,11 +435,12 @@ func (m *Manager) settleRollouts(ctx context.Context, onWorker bool) {
 	}
 	// A certificate waits for the services of a silent swarm, and is not decided a second time for the others.
 	m.unplaced = slices.DeleteFunc(m.unplaced, func(c certRollout) bool {
-		return !slices.ContainsFunc(dark, func(key string) bool { return !c.placed[key] })
+		return !slices.ContainsFunc(dark, func(u domain.UnknownService) bool { return !c.placed[u.Service] })
 	})
 
 	left := map[string]owedRollout{}
-	for _, key := range dark { // what one is owed stays so
+	for _, u := range dark { // what one is owed stays so
+		key := strings.Replace(u.Application, ":", "|", 1)
 		if o, ok := m.owed[key]; ok {
 			left[key] = o
 			delete(m.owed, key)
@@ -446,8 +448,8 @@ func (m *Manager) settleRollouts(ctx context.Context, onWorker bool) {
 	}
 	for _, t := range targets {
 		o, ok := m.owed[t.key]
-		if !ok || o.set != t.set {
-			continue
+		if !ok || o.set != t.set || o.why(t) == "" {
+			continue // another service of the application may be the one that it is owed for
 		}
 		delete(m.owed, t.key)
 		// Off the worker, a queued redeploy without a row may only be waiting for its turn.
@@ -466,9 +468,6 @@ func (m *Manager) settleRollouts(ctx context.Context, onWorker bool) {
 // settleRollout queues the redeploy t is owed if it is due, and reports whether it is still owed.
 func (m *Manager) settleRollout(ctx context.Context, t rolloutTarget, o owedRollout) (owedRollout, bool) {
 	why := o.why(t)
-	if why == "" {
-		return o, false
-	}
 	rows, err := store.New(m.Pool).ListDeploymentsForPlaceDesc(ctx, store.ListDeploymentsForPlaceDescParams{
 		ApplicationName: t.app, EnvironmentID: &t.envID,
 	})
@@ -513,19 +512,16 @@ func (m *Manager) settleRollout(ctx context.Context, t rolloutTarget, o owedRoll
 	return o, true
 }
 
-// targets lists the live services that take a new certificate by a redeploy. dark are the keys of the services in a
-// silent swarm, any of which may be one.
-func (m *Manager) targets(ctx context.Context) (out []rolloutTarget, dark []string, _ error) {
-	svcs, unknown, ok := m.Driver.ServicesInReach(ctx)
+// targets lists the live services that take a new certificate by a redeploy. dark are the services in a silent swarm,
+// any of which may be one.
+func (m *Manager) targets(ctx context.Context) (out []rolloutTarget, dark []domain.UnknownService, _ error) {
+	svcs, dark, ok := m.Driver.ServicesInReach(ctx)
 	if !ok {
 		return nil, nil, errors.New("the live services could not be listed")
 	}
 	envs, err := store.New(m.Pool).ListEnvironments(ctx)
 	if err != nil {
 		return nil, nil, err
-	}
-	for _, u := range unknown {
-		dark = append(dark, strings.Replace(u.Application, ":", "|", 1))
 	}
 	envByID := make(map[string]string, len(envs))
 	for _, e := range envs {
@@ -552,7 +548,7 @@ func (m *Manager) targets(ctx context.Context) (out []rolloutTarget, dark []stri
 			set = app
 		}
 		out = append(out, rolloutTarget{
-			key: envID + "|" + app, app: app, envID: envID, env: envName, set: set,
+			service: svc.Service, key: envID + "|" + app, app: app, envID: envID, env: envName, set: set,
 			serial: svc.Label(domain.LabelCertificateSerial), pinned: pinned,
 			hosts:        strings.Split(svc.Label(domain.LabelServedHosts), ","),
 			keepsTrusted: svc.Label(domain.LabelPublicIngress) == "true" && runsTrusted(svc),

@@ -98,3 +98,32 @@ func TestWhatASilentSwarmMayHoldIsNotTakenForMissing(t *testing.T) {
 		t.Errorf("%v", err)
 	}
 }
+
+// One application has two services for a while, and each its own kind of certificate.
+func TestANewCertificateReachesTheSecondServiceOfAnApplication(t *testing.T) {
+	for name, order := range map[string][2]string{"own first": {"own", "wildcard"}, "own last": {"wildcard", "own"}} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			r := newRollout(t)
+			a, b := r.service("one", "", "aa", order[0]), r.service("one", "", "aa", order[1])
+			a.Service, b.Service = "dev-a-one", "dev-b-one"
+			r.script(a, b)
+			r.m.OnIssued(ctx, issued("bb", ""))
+			assertRedeployed(t, r, "one")
+			r.later()
+			r.m.OnIssued(ctx, issued("cc", "one"))
+			r.m.OnIssued(ctx, issued("dd", "another"))
+			assertRedeployed(t, r, "one", "one")
+		})
+	}
+}
+
+// Of two services on the same kind the first has the new certificate already.
+func TestAServiceWithTheNewCertificateDoesNotSettleItForTheSecondOne(t *testing.T) {
+	r := newRollout(t)
+	a, b := r.service("one", "", "bb", "wildcard"), r.service("one", "", "aa", "wildcard")
+	a.Service, b.Service = "dev-a-one", "dev-b-one"
+	r.script(a, b)
+	r.m.OnIssued(context.Background(), issued("bb", ""))
+	assertRedeployed(t, r, "one")
+}
