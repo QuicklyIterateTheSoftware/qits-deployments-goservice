@@ -450,3 +450,35 @@ func TestAHeldRedeployNeverUndoesAReleaseThatIsStillWatched(t *testing.T) {
 		t.Fatalf("applied %d times", n)
 	}
 }
+
+func TestMakeWayFlushesPendingSettlementsWhenNoWatchesRemain(t *testing.T) {
+	h := newHarness(t)
+	if len(h.e.watches) != 0 {
+		t.Fatalf("expected no watches, got %d", len(h.e.watches))
+	}
+	flushedA, flushedB := 0, 0
+	h.e.deferSettlement("dep-a", h.env.ID, "a", func(context.Context) bool {
+		flushedA++
+		return true
+	})
+	h.e.deferSettlement("dep-b", h.env.ID, "b", func(context.Context) bool {
+		flushedB++
+		return true
+	})
+	if !h.e.hasPendingSettlements() {
+		t.Fatal("expected pending settlements")
+	}
+
+	h.e.makeWay(h.ctx, "a", h.env, "", "2.0.0", spec.Spec{})
+	if flushedA != 1 || flushedB != 0 {
+		t.Fatalf("flushed a=%d b=%d, want a=1 b=0", flushedA, flushedB)
+	}
+	if !h.e.hasPendingSettlements() {
+		t.Fatal("unrelated settlement for b should still be pending")
+	}
+
+	h.e.makeWay(h.ctx, "b", h.env, "", "2.0.0", spec.Spec{})
+	if flushedB != 1 || h.e.hasPendingSettlements() {
+		t.Fatalf("flushed b=%d, hasPending=%v, want b=1 hasPending=false", flushedB, h.e.hasPendingSettlements())
+	}
+}

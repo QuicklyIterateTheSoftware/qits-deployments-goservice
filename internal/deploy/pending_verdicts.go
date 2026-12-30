@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"go.opentelemetry.io/otel/metric"
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
@@ -76,7 +77,44 @@ const (
 	verdictActive  = "DeploymentActive"
 	verdictFailed  = "DeploymentFailed"
 	verdictSkipped = "DeploymentSkipped"
+
+	// MetricPendingVerdictAge is the age in seconds of the oldest stuck row in pd_pending_verdict,
+	// or 0 when none is waiting. .config/qits/observability.yml has a rule on it (qits-5848).
+	MetricPendingVerdictAge = "qits.deployments.pending.verdict.age"
 )
+
+// errUnreadableVerdict marks a row in pd_pending_verdict whose event this version cannot decode or does
+// not know (for example after rolling back to an older deployer). settleVerdicts passes over it so it does
+// not hold back later verdicts, while leaving the row in place so it is not lost and raises the age alarm.
+var errUnreadableVerdict = errors.New("unreadable pending verdict")
+
+// RegisterGauges registers the deployer's OpenTelemetry gauges on meter.
+func (e *Engine) RegisterGauges(meter metric.Meter) error {
+	age, err := meter.Float64ObservableGauge(MetricPendingVerdictAge, metric.WithUnit("s"),
+		metric.WithDescription("Age in seconds of the oldest stuck row in pd_pending_verdict (0 when empty)"))
+	if err != nil {
+		return err
+	}
+	_, err = meter.RegisterCallback(func(ctx context.Context, o metric.Observer) error {
+		if e.Pool == nil {
+			return nil
+		}
+		qctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		oldest, err := store.New(e.Pool).OldestStuckPendingVerdict(qctx)
+		if errors.Is(err, pgx.ErrNoRows) {
+			o.ObserveFloat64(age, 0)
+			return nil
+		}
+		if err != nil {
+			e.log().Warn("could not read the oldest pending verdict for its metric", "error", err)
+			return nil
+		}
+		o.ObserveFloat64(age, max(0, time.Since(oldest).Seconds()))
+		return nil
+	}, age)
+	return err
+}
 
 // announceVerdict publishes the event under the id and the time it was stored with. Sent a second time it
 // is the same event to qits-events, which then answers 200 and tells nobody.
@@ -89,26 +127,26 @@ func (e *Engine) announceVerdict(ctx context.Context, v store.PdPendingVerdict) 
 	case verdictActive:
 		var ev domain.DeploymentActiveEvent
 		if err := json.Unmarshal(v.Payload, &ev); err != nil {
-			return err
+			return fmt.Errorf("%w: %w", errUnreadableVerdict, err)
 		}
 		ev.EventID, ev.OccurredAt = v.ID, v.OccurredAt
 		return e.Announcer.DeploymentActive(ctx, ev)
 	case verdictFailed:
 		var ev domain.DeploymentFailedEvent
 		if err := json.Unmarshal(v.Payload, &ev); err != nil {
-			return err
+			return fmt.Errorf("%w: %w", errUnreadableVerdict, err)
 		}
 		ev.EventID, ev.OccurredAt = v.ID, v.OccurredAt
 		return e.Announcer.DeploymentFailed(ctx, ev)
 	case verdictSkipped:
 		var ev domain.DeploymentSkippedEvent
 		if err := json.Unmarshal(v.Payload, &ev); err != nil {
-			return err
+			return fmt.Errorf("%w: %w", errUnreadableVerdict, err)
 		}
 		ev.EventID, ev.OccurredAt = v.ID, v.OccurredAt
 		return e.Announcer.DeploymentSkipped(ctx, ev)
 	}
-	return fmt.Errorf("event %q is no verdict on a deployment", *v.EventName)
+	return fmt.Errorf("%w: event %q is no verdict on a deployment", errUnreadableVerdict, *v.EventName)
 }
 
 // settleVerdicts announces every recorded verdict that is not announced yet, in their order, and cleans up
@@ -126,6 +164,10 @@ func (e *Engine) settleVerdicts(ctx context.Context) {
 	for _, v := range rows {
 		if v.EventName != nil {
 			if err := e.announceVerdict(wctx, v); err != nil {
+				if errors.Is(err, errUnreadableVerdict) {
+					e.log().Warn("a verdict cannot be read by this version and is passed over", "event", *v.EventName, "deployment", deref(v.DeploymentID), "error", err)
+					continue
+				}
 				// The later ones wait: who hears them keeps the state of the last one.
 				e.log().Warn("a verdict could not be announced; it is tried again", "event", *v.EventName, "deployment", deref(v.DeploymentID), "error", err)
 				return

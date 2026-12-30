@@ -10,6 +10,7 @@ package deploy
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -54,10 +55,16 @@ type failedDeployment struct {
 	cert        *swarm.ResourceBinding // the certificate that this try got, for what it may have to put back
 }
 
+func sanitizeText(s string) string {
+	return strings.ReplaceAll(strings.ToValidUTF8(s, "?"), "\x00", "")
+}
+
 // recordFailure settles a row as failed and announces it. Every deployment that fails comes by here, so one that has
 // stopped the predecessor of a rename for itself brings that back first (failSwap). A process that is being stopped does
 // neither: it cannot tell a failure from its own end.
 func (e *Engine) recordFailure(ctx context.Context, f failedDeployment) {
+	f.detail = sanitizeText(f.detail)
+	f.event = sanitizeText(f.event)
 	if stopping(ctx) {
 		e.log().Info("this process is being stopped, so a deployment is left to the next one",
 			"application", f.row.ApplicationName, "deployment", f.row.ID, "seen", firstLineOf(f.event))

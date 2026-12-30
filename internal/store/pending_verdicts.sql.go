@@ -52,6 +52,32 @@ func (q *Queries) ListPendingVerdicts(ctx context.Context) ([]PdPendingVerdict, 
 	return items, nil
 }
 
+const oldestStuckPendingVerdict = `-- name: OldestStuckPendingVerdict :one
+SELECT v.occurred_at
+FROM pd_pending_verdict v
+WHERE v.event_name IS NOT NULL
+   OR NOT EXISTS (
+       SELECT 1
+       FROM pd_deployment cur
+       JOIN pd_deployment newer
+         ON newer.application_name = cur.application_name
+        AND newer.environment_id IS NOT DISTINCT FROM cur.environment_id
+       WHERE cur.id = v.deployment_id
+         AND cur.status = 'ACTIVE'
+         AND newer.status = 'STARTING'
+         AND newer.seq > cur.seq
+   )
+ORDER BY v.occurred_at ASC
+LIMIT 1
+`
+
+func (q *Queries) OldestStuckPendingVerdict(ctx context.Context) (time.Time, error) {
+	row := q.db.QueryRow(ctx, oldestStuckPendingVerdict)
+	var occurred_at time.Time
+	err := row.Scan(&occurred_at)
+	return occurred_at, err
+}
+
 const recordPendingVerdict = `-- name: RecordPendingVerdict :exec
 INSERT INTO pd_pending_verdict (id, deployment_id, event_name, payload, causation_id, occurred_at, cleanup)
 VALUES ($1, $2, $3, $4, $5, $6, $7)

@@ -361,10 +361,16 @@ func TestTheRulesReadTheGauges(t *testing.T) {
 	if err := yaml.Unmarshal(raw, &file); err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 4 || len(file.Rules) != 4 {
-		t.Fatalf("gauges %v, rules %v", got, file.Rules)
-	}
+	var edgeRules []struct{ Metric string }
 	for _, r := range file.Rules {
+		if strings.HasPrefix(r.Metric, "qits.public.edge.") {
+			edgeRules = append(edgeRules, r)
+		}
+	}
+	if len(got) != 4 || len(edgeRules) != 4 {
+		t.Fatalf("gauges %v, rules %v", got, edgeRules)
+	}
+	for _, r := range edgeRules {
 		if got[r.Metric] != 1 {
 			t.Errorf("the rule on %s reads %v", r.Metric, got)
 		}

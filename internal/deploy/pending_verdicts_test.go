@@ -5,13 +5,19 @@ package deploy
 
 import (
 	"io"
+	"os"
 	"slices"
 	"testing"
 	"time"
 
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
+	"gopkg.in/yaml.v3"
+
 	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
+	"qits.wohlben.eu/qits-integrations-golib/ids"
 )
 
 func (h *harness) pendingVerdicts() (n int) {
@@ -306,5 +312,163 @@ func TestAVerdictOfADeploymentThatIsGoneIsStillAnnounced(t *testing.T) {
 	h.wantEvents("DeploymentActive", 1)
 	if h.pendingVerdicts() != 0 {
 		t.Fatal("it is kept")
+	}
+}
+
+func TestPendingVerdictAgeGaugeAndRule(t *testing.T) {
+	h := newHarness(t)
+	reader := sdkmetric.NewManualReader()
+	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	t.Cleanup(func() { _ = provider.Shutdown(h.ctx) })
+	if err := h.e.RegisterGauges(provider.Meter("test")); err != nil {
+		t.Fatal(err)
+	}
+	age := func() float64 {
+		t.Helper()
+		var rm metricdata.ResourceMetrics
+		if err := reader.Collect(h.ctx, &rm); err != nil {
+			t.Fatal(err)
+		}
+		for _, sm := range rm.ScopeMetrics {
+			for _, m := range sm.Metrics {
+				if m.Name == MetricPendingVerdictAge {
+					pts := m.Data.(metricdata.Gauge[float64]).DataPoints
+					if len(pts) == 1 {
+						return pts[0].Value
+					}
+				}
+			}
+		}
+		t.Fatalf("metric %s not observed", MetricPendingVerdictAge)
+		return 0
+	}
+
+	// Empty table reports 0.
+	if got := age(); got != 0 {
+		t.Fatalf("empty table age = %v, want 0", got)
+	}
+
+	// Cleanup-only row waiting on a newer STARTING deployment of the same place does not raise the gauge.
+	active := h.seedDeployment(depSeed{app: "qits-a", status: "ACTIVE", version: "1.0.0", container: "dev-qits-a"})
+	starting := h.seedDeployment(depSeed{app: "qits-a", status: "STARTING", version: "2.0.0", container: "dev-qits-a"})
+	cleanupID := ids.New().String()
+	if _, err := h.pool.Exec(h.ctx,
+		`INSERT INTO pd_pending_verdict (id, deployment_id, event_name, payload, occurred_at, cleanup) VALUES ($1, $2, NULL, NULL, $3, '{"endpoints":true}')`,
+		cleanupID, active.ID, time.Now().Add(-15*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if got := age(); got != 0 {
+		t.Fatalf("cleanup waiting on newer STARTING age = %v, want 0", got)
+	}
+
+	// An unannounced verdict row raises the gauge with its age in seconds.
+	verdictID := ids.New().String()
+	if _, err := h.pool.Exec(h.ctx,
+		`INSERT INTO pd_pending_verdict (id, deployment_id, event_name, payload, occurred_at) VALUES ($1, $2, 'DeploymentFailed', '{}', $3)`,
+		verdictID, starting.ID, time.Now().Add(-12*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if got := age(); got < 700 || got > 780 {
+		t.Fatalf("unannounced verdict age = %v, want ~720s", got)
+	}
+
+	// Removing the unannounced verdict and ending the newer STARTING deployment exposes the stuck cleanup row.
+	if _, err := h.pool.Exec(h.ctx, `DELETE FROM pd_pending_verdict WHERE id = $1`, verdictID); err != nil {
+		t.Fatal(err)
+	}
+	h.becomesStatus(starting.ID, "FAILED")
+	if got := age(); got < 850 || got > 960 {
+		t.Fatalf("stuck cleanup age = %v, want ~900s", got)
+	}
+
+	// Verify observability.yml declares the 10-minute rule for this gauge.
+	raw, err := os.ReadFile("../../.config/qits/observability.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file struct {
+		Rules []struct {
+			ID          string  `yaml:"id"`
+			Description string  `yaml:"description"`
+			Metric      string  `yaml:"metric"`
+			Aggregation string  `yaml:"aggregation"`
+			Window      string  `yaml:"window"`
+			Warn        float64 `yaml:"warn"`
+			Crit        float64 `yaml:"crit"`
+		} `yaml:"rules"`
+	}
+	if err := yaml.Unmarshal(raw, &file); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, r := range file.Rules {
+		if r.Metric == MetricPendingVerdictAge {
+			found = true
+			if r.ID != "pending-verdict-age" || r.Aggregation != "max" || r.Window != "5m" || r.Warn != 60 || r.Crit != 600 {
+				t.Fatalf("unexpected rule %+v", r)
+			}
+			if len(r.Description) == 0 || len(r.Description) > 280 {
+				t.Fatalf("rule description length = %d, want 1..280", len(r.Description))
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("no observability rule for %s", MetricPendingVerdictAge)
+	}
+}
+
+func TestUnreadableVerdictIsPassedOverWithoutBlockingLaterVerdicts(t *testing.T) {
+	for name, tc := range map[string]struct {
+		eventName string
+		payload   string
+	}{
+		"unknown event name": {"DeploymentFromTheFuture", `{}`},
+		"corrupt payload":    {verdictFailed, `{"applicationName":123}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			poisonID := ids.New().String()
+			if _, err := h.pool.Exec(h.ctx,
+				`INSERT INTO pd_pending_verdict (id, deployment_id, event_name, payload, occurred_at) VALUES ($1, NULL, $2, $3::jsonb, $4)`,
+				poisonID, tc.eventName, tc.payload, time.Now().Add(-time.Minute)); err != nil {
+				t.Fatal(err)
+			}
+			row := h.seedDeployment(depSeed{app: "a", status: "STARTING", version: "2.0.0", container: "dev-a"})
+			h.e.recordFailure(h.ctx, failedDeployment{row: row, tierName: "dev", status: "FAILED", detail: "boom", event: "boom"})
+			h.wantVerdict("DeploymentFailed", map[string]any{"deploymentId": row.ID, "version": "2.0.0"})
+			// The unreadable row stays in pd_pending_verdict so it is not silently lost and still alerts.
+			if n := h.pendingVerdicts(); n != 1 {
+				t.Fatalf("pending verdicts = %d, want 1 (the unreadable row)", n)
+			}
+			// A subsequent settleVerdicts passes over it again without re-sending the already-settled verdict.
+			h.e.settleVerdicts(h.ctx)
+			h.wantEvents("DeploymentFailed", 1)
+			if n := h.pendingVerdicts(); n != 1 {
+				t.Fatalf("pending verdicts after second settle = %d, want 1", n)
+			}
+		})
+	}
+}
+
+func TestRecordFailureSanitizesInvalidUTF8AndNUL(t *testing.T) {
+	h := newHarness(t)
+	row := h.seedDeployment(depSeed{app: "a", status: "STARTING", version: "2.0.0", container: "dev-a"})
+	h.e.recordFailure(h.ctx, failedDeployment{
+		row:      row,
+		tierName: "dev",
+		status:   "FAILED",
+		detail:   "bad\x00byte\xff\xfeend",
+		event:    "evt\x00\xff",
+	})
+	got := h.deployment(row.ID)
+	if got.Status != "FAILED" {
+		t.Fatalf("status = %s, want FAILED", got.Status)
+	}
+	if deref(got.Detail) != "badbyte?end" {
+		t.Fatalf("stored detail = %q, want %q", deref(got.Detail), "badbyte?end")
+	}
+	h.wantVerdict("DeploymentFailed", map[string]any{"deploymentId": row.ID, "detail": "evt?"})
+	if h.pendingVerdicts() != 0 {
+		t.Fatalf("pending verdicts = %d, want 0", h.pendingVerdicts())
 	}
 }

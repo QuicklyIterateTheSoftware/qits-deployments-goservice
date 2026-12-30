@@ -47,3 +47,16 @@ rules:
     aggregation: max
     window: 10m
     crit: 0
+
+  # A verdict that waits in pd_pending_verdict (qits-5848): either it could not be announced to qits-events,
+  # this version cannot read it, or its cleaning up did not finish (cleanup rows waiting on a newer STARTING
+  # deployment of the same place are excluded). A ticket at 10 minutes.
+  - id: pending-verdict-age
+    description: >-
+      A deployment verdict has waited in pd_pending_verdict for over 10 minutes, holding release requests in
+      DEPLOYING or leaving cleanup undone. Check the deployer's WARN logs for pending verdicts.
+    metric: qits.deployments.pending.verdict.age
+    aggregation: max
+    window: 5m
+    warn: 60
+    crit: 600

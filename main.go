@@ -270,6 +270,9 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 		OwedSweepEvery: cfg.OwedSweepInterval, HoldSweepEvery: cfg.HoldSweepInterval,
 		DropSweepEvery: cfg.DatabaseDropSweepInterval, CrashCheckEvery: 20 * time.Second, NodesCheckEvery: 10 * time.Second, Log: log,
 	})
+	if err := engine.RegisterGauges(otel.Meter("qits-deployments-goservice/deploy")); err != nil {
+		log.Warn("no alarm for stuck verdicts: their gauge could not be registered", "error", err)
+	}
 	readsSvc.Projects = engine.ProjectDirectory
 	repositoryNames := &repositorynames.Service{Pool: pool, GitHost: githostClient, Log: telemetry.Logger("repository-names")}
 	githostClient.NameOf = repositoryNames.NameOf
