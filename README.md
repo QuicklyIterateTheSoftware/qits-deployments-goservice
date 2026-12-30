@@ -165,6 +165,9 @@ what runs. This service decides what runs, sends nodes-control the complete defi
 - **What runs** it reads from `GET /nodes/api/swarms` and `GET /nodes/api/services`. "Not known" is never "none": while
   nodes-control does not answer, or the manager of the swarm has said nothing for a minute, nothing is concluded,
   changed or removed. It is asked again, and a WARN says it when that lasts.
+  A failure is remembered for 3 s, and all who ask at the same moment share one question.
+- **When it says nothing of one service,** the homes list, a retirement, the DNS check and the open ports go on. That
+  service is named, and never taken for removed: what may concern it waits, such as its own retirement.
 - **The image** is asked for at the registry before anything is changed. When the registry does not answer, the
   deployment waits. One of a service that the registry itself needs goes on.
 - **Networks** are part of a definition. nodes-control creates a missing one and removes it when nobody uses it. A new
