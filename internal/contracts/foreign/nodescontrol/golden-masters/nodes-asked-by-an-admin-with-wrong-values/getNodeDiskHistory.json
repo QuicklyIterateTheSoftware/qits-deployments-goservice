@@ -1,0 +1,4 @@
+{
+  "code": "invalid-request",
+  "message": "hours is 0, not 1 to 240"
+}

@@ -130,3 +130,19 @@ func TestSharePortOpenToReadsOpenAndRestrictedPorts(t *testing.T) {
 		t.Error("restricted or closed port opened to wrong node")
 	}
 }
+
+func TestServiceDecodesTaskDeploymentAndInspectContainerLabels(t *testing.T) {
+	body := `{"id":"svc-1","tasks":[{"id":"t1","wanted":"running","state":"running","image":"app:1","deployment":"dep-1"},{"id":"t2","wanted":"shutdown","state":"failed","image":"app:1","deployment":null}],"inspect":{"Spec":{"TaskTemplate":{"ContainerSpec":{"Labels":{"qits.platform.deployments.deployment":"dep-0"}}}}}}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(body)) }))
+	defer srv.Close()
+	got, found, err := New(srv.URL, "", token{}).Get(context.Background(), "svc-1")
+	if err != nil || !found {
+		t.Fatalf("found=%v err=%v", found, err)
+	}
+	if len(got.Tasks) != 2 || got.Tasks[0].Deployment == nil || *got.Tasks[0].Deployment != "dep-1" || got.Tasks[1].Deployment != nil {
+		t.Fatalf("tasks=%+v", got.Tasks)
+	}
+	if got.Inspect == nil || got.Inspect.Spec.TaskTemplate.ContainerSpec.Labels["qits.platform.deployments.deployment"] != "dep-0" {
+		t.Fatalf("inspect=%+v", got.Inspect)
+	}
+}

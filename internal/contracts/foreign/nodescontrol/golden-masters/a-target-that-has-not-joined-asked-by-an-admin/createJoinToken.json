@@ -1,6 +1,6 @@
 {
   "token": "qits_node_qk1.k5nC4XPuYsk.AwMDAwMDAwMDAwMDAwMDAwAAAABpW32Q.gPgMsbP8t9p2DDBC1-0wLi22vq6wOIfhYsZjEV8pGzHv1fSXB6iERn3iOFwf70H_BmYHtqbu_hiUKE7nK4gyDA~AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM.MStQhjcN9gZFt19DnzZt_GB601qY-lPiQ6noh8N85mQ",
-  "line": "curl --proto '=https' -fsSL https://nodes.example.org/join/sh | sudo env QITS_NODES_TOKEN='qits_node_qk1.k5nC4XPuYsk.AwMDAwMDAwMDAwMDAwMDAwAAAABpW32Q.gPgMsbP8t9p2DDBC1-0wLi22vq6wOIfhYsZjEV8pGzHv1fSXB6iERn3iOFwf70H_BmYHtqbu_hiUKE7nK4gyDA~AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM.MStQhjcN9gZFt19DnzZt_GB601qY-lPiQ6noh8N85mQ' sh",
+  "line": "(t=$(mktemp); trap 'rm -f \"$t\"' EXIT; curl --proto '=https' -fsSL https://nodes.example.org/join/sh/b54b87187a319e68d4f3bf4878e6732f97bee9283b4e01597824e8017f2a3182 -o \"$t\" && printf '%s  %s\\n' 'b54b87187a319e68d4f3bf4878e6732f97bee9283b4e01597824e8017f2a3182' \"$t\" | sha256sum -c - && sudo env QITS_NODES_TOKEN='qits_node_qk1.k5nC4XPuYsk.AwMDAwMDAwMDAwMDAwMDAwAAAABpW32Q.gPgMsbP8t9p2DDBC1-0wLi22vq6wOIfhYsZjEV8pGzHv1fSXB6iERn3iOFwf70H_BmYHtqbu_hiUKE7nK4gyDA~AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM.MStQhjcN9gZFt19DnzZt_GB601qY-lPiQ6noh8N85mQ' sh \"$t\")",
   "expiresAt": "2026-01-01T00:00:00Z",
   "node": {
     "id": "00000000-0000-4000-8000-000000000001",
@@ -18,6 +18,7 @@
     "usableMemoryMb": null,
     "allotmentsApply": false,
     "maintenance": null,
+    "health": null,
     "proxy": false,
     "report": null,
     "capabilities": {

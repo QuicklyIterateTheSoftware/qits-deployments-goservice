@@ -355,12 +355,13 @@ type Task struct {
 		ID       string `json:"id"`
 		Hostname string `json:"hostname"`
 	} `json:"node"`
-	Wanted   string     `json:"wanted"`
-	State    string     `json:"state"`
-	Since    *time.Time `json:"since"`
-	Error    *string    `json:"error"`
-	Image    string     `json:"image"`
-	ExitCode *int       `json:"exitCode"`
+	Wanted     string     `json:"wanted"`
+	State      string     `json:"state"`
+	Since      *time.Time `json:"since"`
+	Error      *string    `json:"error"`
+	Image      string     `json:"image"`
+	Deployment *string    `json:"deployment"`
+	ExitCode   *int       `json:"exitCode"`
 }
 
 // Inspect is what this service reads of `docker service inspect`.
@@ -368,6 +369,7 @@ type Inspect struct {
 	Spec struct {
 		TaskTemplate struct {
 			ContainerSpec struct {
+				Labels map[string]string
 				Mounts []struct {
 					Type, Source, Target string
 					ReadOnly             bool

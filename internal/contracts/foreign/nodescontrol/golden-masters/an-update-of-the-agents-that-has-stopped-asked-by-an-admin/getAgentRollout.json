@@ -25,7 +25,8 @@
       "askedAt": "2026-01-01T00:00:00Z",
       "updatedBy": "runner",
       "updaterAskedAt": "2026-01-01T00:00:00Z",
-      "waiting": null
+      "waiting": null,
+      "behindSince": "2026-01-01T00:00:00Z"
     },
     {
       "node": {
@@ -38,7 +39,8 @@
       "askedAt": "2026-01-01T00:00:00Z",
       "updatedBy": "runner",
       "updaterAskedAt": null,
-      "waiting": null
+      "waiting": null,
+      "behindSince": null
     }
   ],
   "summary": "stopped: the agent of 2026.1225.1, build 0ddc168365351843108c01fd0d22800366b9c51c6ebd1e86edfcf10203b70614\nlaptop was told to install it at 2026-01-01T00:00:00Z: it did not stay up and was put back"

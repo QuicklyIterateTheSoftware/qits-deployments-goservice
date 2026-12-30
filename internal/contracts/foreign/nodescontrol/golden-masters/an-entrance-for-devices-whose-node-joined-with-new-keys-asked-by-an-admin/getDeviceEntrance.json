@@ -1,0 +1,13 @@
+{
+  "node": null,
+  "endpoint": null,
+  "publicKey": null,
+  "setAt": null,
+  "setBy": null,
+  "problem": "the entrance is off since 2026-01-01T00:00:00Z, because laptop joined again with new keys. The configs of before do not work any more: set the entrance again, then every device needs a new one",
+  "lost": {
+    "node": "laptop",
+    "reason": "new-keys",
+    "at": "2026-01-01T00:00:00Z"
+  }
+}

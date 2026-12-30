@@ -1,4 +1,4 @@
 {
   "code": "system-unavailable",
-  "message": "the target is not known here, and qits-system cannot be asked now"
+  "message": "no node has this name or id, and qits-system cannot be asked now whether a target has it. A new machine needs no target: create its node"
 }

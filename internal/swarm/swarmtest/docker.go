@@ -31,6 +31,7 @@ type Service struct {
 	StartedAt   string // of the last update; a test may set it to anything
 	Tasks       string // begins with "Running" while the wanted tasks run, or with the state of the one that is to
 	TaskDep     string // the deployment of the tasks that run
+	TemplateDep string // the deployment in ContainerSpec.Labels; defaults to DeploymentID when empty
 	Previous    *Service
 	Replicas    int
 	Labels      map[string]string
@@ -56,9 +57,10 @@ type Service struct {
 
 // Task is a task. At, Err and ExitCode are of one that ended.
 type Task struct {
-	Node, State, Err, Image string // Image is the service's when it is empty
-	At                      time.Time
-	ExitCode                int
+	Node, State, Err, Image, Deployment string // Image is the service's when it is empty
+	NoDeployment                        bool   // emit deployment: null
+	At                                  time.Time
+	ExitCode                            int
 }
 
 // Node is a node of the swarm.
@@ -195,7 +197,7 @@ func (f *Docker) Revert(svc *Service) {
 	if p == nil {
 		return
 	}
-	svc.Image, svc.DeploymentID, svc.Labels, svc.Env, svc.Ports, svc.DNS, svc.TaskDep, svc.Previous = p.Image, p.DeploymentID, p.Labels, p.Env, p.Ports, p.DNS, p.DeploymentID, nil
+	svc.Image, svc.DeploymentID, svc.Labels, svc.Env, svc.Ports, svc.DNS, svc.TaskDep, svc.TemplateDep, svc.Previous = p.Image, p.DeploymentID, p.Labels, p.Env, p.Ports, p.DNS, p.DeploymentID, p.DeploymentID, nil
 }
 
 // Put adds a service that runs already. nodes-control has it, and a deployment made it, unless it is ByHand.
@@ -333,9 +335,13 @@ func (s *Service) inspect() map[string]any {
 	for _, name := range slices.Sorted(maps.Keys(s.Secrets)) {
 		secrets = append(secrets, map[string]any{"SecretName": name, "File": map[string]any{"Name": s.Secrets[name]}})
 	}
+	containerLabels := map[string]string{}
+	if dep := cmp.Or(s.TemplateDep, s.DeploymentID); dep != "" {
+		containerLabels[domain.LabelDeployment] = dep
+	}
 	return map[string]any{"Spec": map[string]any{
 		"TaskTemplate": map[string]any{
-			"ContainerSpec": map[string]any{"Mounts": mounts, "Secrets": secrets, "StopGracePeriod": 10 * time.Second},
+			"ContainerSpec": map[string]any{"Labels": containerLabels, "Mounts": mounts, "Secrets": secrets, "StopGracePeriod": 10 * time.Second},
 			"Networks":      []map[string]any{{"Aliases": s.Aliases}},
 		},
 		"UpdateConfig": map[string]any{"Order": cmp.Or(s.Order, "stop-first")},

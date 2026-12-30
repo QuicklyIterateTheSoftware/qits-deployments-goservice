@@ -1,0 +1,26 @@
+{
+  "node": {
+    "id": "00000000-0000-4000-8000-000000000001",
+    "target": "laptop"
+  },
+  "holds": true,
+  "maintenance": {
+    "since": "2026-01-01T00:00:00Z",
+    "until": "2026-01-01T00:00:00Z",
+    "reason": "kernel upgrade",
+    "containers": "stop"
+  },
+  "nextStartsAt": null,
+  "window": {
+    "startsAt": "2026-01-01T00:00:00Z",
+    "until": "2026-01-01T00:00:00Z",
+    "reason": "kernel upgrade",
+    "containers": "stop",
+    "setBy": "00000000-0000-4000-8000-000000000002",
+    "setAt": "2026-01-01T00:00:00Z",
+    "holds": true
+  },
+  "schedules": [],
+  "running": [],
+  "stopped": []
+}

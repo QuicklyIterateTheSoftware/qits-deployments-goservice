@@ -1,0 +1,4 @@
+{
+  "code": "unavailable",
+  "message": "live: too many streams are open: 16 of one caller"
+}
