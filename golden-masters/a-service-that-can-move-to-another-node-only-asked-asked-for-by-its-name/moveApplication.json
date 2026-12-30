@@ -1,0 +1,15 @@
+{
+  "id": null,
+  "applicationName": "contract-app",
+  "environmentName": "dev",
+  "service": "dev-contract-app",
+  "from": "n1",
+  "to": "workstation",
+  "step": "checking",
+  "since": null,
+  "waiting": null,
+  "result": null,
+  "reason": null,
+  "startedAt": null,
+  "startedBy": null
+}

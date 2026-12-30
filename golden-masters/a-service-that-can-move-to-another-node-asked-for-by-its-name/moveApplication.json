@@ -1,0 +1,15 @@
+{
+  "id": "00000000-0000-4000-8000-000000000002",
+  "applicationName": "contract-app",
+  "environmentName": "dev",
+  "service": "dev-contract-app",
+  "from": "n1",
+  "to": "workstation",
+  "step": "checking",
+  "since": "2026-01-01T00:00:00Z",
+  "waiting": null,
+  "result": null,
+  "reason": null,
+  "startedAt": "2026-01-01T00:00:00Z",
+  "startedBy": "an-operator"
+}
