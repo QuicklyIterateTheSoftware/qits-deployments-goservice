@@ -331,7 +331,7 @@ func (s *Service) Preview(ctx context.Context, app, env, extras string) (Preview
 		case slices.Contains(liveSecrets, k) && !secretsKnown:
 			unknown = append(unknown, k)
 		case slices.Contains(liveSecrets, k) && changedSecrets[k]:
-			changed = append(changed, PreviewChangeDTO{Key: k, Secret: true})
+			changed = append(changed, PreviewChangeDTO{Key: k, From: nil, To: nil, Secret: true})
 		case slices.Contains(liveSecrets, k), nextVal == runVal:
 			unchanged++
 		default:
