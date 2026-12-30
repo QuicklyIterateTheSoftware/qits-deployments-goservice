@@ -273,6 +273,7 @@ func nodesControlPact(t *testing.T) contracts.ConsumerPact {
 		put(appReleased, healthy, ""),
 		put(appReleased, updating, nodescontrol.CodeUpdateRunning),
 		put(appReleased, "a service that was removed"+by, nodescontrol.CodeEnded),
+		put(appReleased, "a swarm service past the allotment, asked by a service of the project qits", nodescontrol.CodeNoSpace),
 		put(move, "a service that was taken over"+by, ""),
 		put(appReleased, "a healthy service in a swarm that is away"+by, ""),
 		putThere(appReleased, "a service that nobody requested"+by),

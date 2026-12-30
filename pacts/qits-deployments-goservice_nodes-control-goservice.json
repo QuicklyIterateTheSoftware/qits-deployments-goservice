@@ -5020,6 +5020,222 @@
         "references": {
           "qits-call": {
             "app": "nodes-control-goservice",
+            "operationId": "putService"
+          },
+          "qits-trigger": {
+            "app": "qits-deployments-goservice",
+            "event": "SoftwareRelease",
+            "kind": "event"
+          }
+        }
+      },
+      "description": "SoftwareRelease: putService a swarm service past the allotment, asked by a service of the project qits",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "a swarm service past the allotment, asked by a service of the project qits",
+          "params": {
+            "authorization": "Bearer contract-service-of-qits",
+            "node": "laptop",
+            "service": "00000000-0000-4000-8000-000000000001",
+            "swarm": "laptop"
+          }
+        }
+      ],
+      "request": {
+        "body": {
+          "content": {
+            "binds": [
+              {
+                "path": "/etc/ssl/certs",
+                "readOnly": true,
+                "source": "/etc/ssl/certs"
+              }
+            ],
+            "capabilities": [
+              "NET_ADMIN"
+            ],
+            "consumer": "qits-deployments",
+            "containerLabels": {
+              "qits.platform.deployments.deployment": "deployment-2"
+            },
+            "deployment": "deployment-2",
+            "dns": {
+              "resolver": {
+                "network": "example-net",
+                "service": "dev-dns"
+              }
+            },
+            "environment": {
+              "OTEL_RESOURCE_ATTRIBUTES": "service.version=2",
+              "OTEL_SERVICE_NAME": "example"
+            },
+            "health": {
+              "command": "curl -fsS http://localhost:8080/ready || exit 1",
+              "intervalSeconds": 3,
+              "retries": 3,
+              "startPeriodSeconds": 60
+            },
+            "image": "registry.example.org/example:2",
+            "init": true,
+            "labels": {
+              "qits.platform.deployments.application": "dev:example"
+            },
+            "memoryMb": 256,
+            "name": "dev-example",
+            "networks": [
+              {
+                "aliases": [
+                  "example"
+                ],
+                "name": "example-net"
+              }
+            ],
+            "ports": [
+              {
+                "mode": "host",
+                "protocol": "tcp",
+                "published": 18080,
+                "target": 8080
+              }
+            ],
+            "registryLogin": {
+              "password": "not-a-real-password",
+              "username": "puller"
+            },
+            "replicas": 1,
+            "secretFiles": [
+              {
+                "content": "not-a-real-key",
+                "labels": {
+                  "app": "example"
+                },
+                "mode": 292,
+                "path": "tls.key",
+                "secret": "example-tls-1-key"
+              }
+            ],
+            "secrets": {
+              "TOKEN": "not-a-real-token"
+            },
+            "stopGraceSeconds": 10,
+            "swarm": "laptop",
+            "sysctls": {
+              "net.core.somaxconn": "1024"
+            },
+            "timeoutSeconds": 180,
+            "update": {
+              "monitorSeconds": 30,
+              "order": "stop-first"
+            },
+            "volatile": {
+              "containerLabels": [
+                "qits.platform.deployments.deployment"
+              ],
+              "environment": [
+                "OTEL_RESOURCE_ATTRIBUTES"
+              ]
+            },
+            "volumes": [
+              {
+                "name": "example-data",
+                "path": "/data"
+              }
+            ]
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "generators": {
+          "header": {
+            "Authorization": {
+              "expression": "${authorization}",
+              "type": "ProviderState"
+            }
+          },
+          "path": {
+            "expression": "/nodes/api/services/${service}",
+            "type": "ProviderState"
+          }
+        },
+        "headers": {
+          "Authorization": [
+            "Bearer contract-service-of-qits"
+          ],
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "header": {
+            "Authorization": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "path": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "type"
+              }
+            ]
+          }
+        },
+        "method": "PUT",
+        "path": "/nodes/api/services/00000000-0000-4000-8000-000000000001"
+      },
+      "response": {
+        "body": {
+          "content": {
+            "code": "no-space",
+            "message": "no space available: 512 MiB were asked for on the node laptop, for 1 of the tasks of dev-example, and the most that qits-workspaces can have there for it is 81 MiB. Its allotment there is the reason: 1 %, which is 81 MiB, and its other containers and services have 0 MiB of it"
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "body": {
+            "$.message": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "header": {
+            "Content-Type": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "application/json.*"
+                }
+              ]
+            }
+          }
+        },
+        "status": 409
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    },
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "nodes-control-goservice",
             "operationId": "rollBackService"
           },
           "qits-trigger": {

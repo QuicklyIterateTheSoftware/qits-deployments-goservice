@@ -560,7 +560,19 @@ func (e *Engine) Retire(ctx context.Context, applicationID string, keepDatabase 
 	}
 	newest := deps[0]
 	if newest.Status == "QUEUED" || newest.Status == "STARTING" {
-		return RetireResponse{}, domain.Conflict(fmt.Sprintf("the newest deployment of %s is %s, so the deploy worker still has work for this application: retire it once that deployment has settled", applicationID, newest.Status))
+		waitingOnSwap := false
+		if envID != nil && !slices.ContainsFunc(deps, func(d store.PdDeployment) bool { return d.Status == "STARTING" }) {
+			swap, err := oneSwap(store.New(e.Pool).GetRenameSwap(ctx, store.GetRenameSwapParams{
+				EnvironmentID: *envID, Predecessor: appName,
+			}))
+			if err != nil {
+				return RetireResponse{}, err
+			}
+			waitingOnSwap = swap != nil
+		}
+		if !waitingOnSwap {
+			return RetireResponse{}, domain.Conflict(fmt.Sprintf("the newest deployment of %s is %s, so the deploy worker still has work for this application: retire it once that deployment has settled", applicationID, newest.Status))
+		}
 	}
 	if envID == nil {
 		return RetireResponse{}, domain.NotFound("No such environment: platform")
@@ -714,6 +726,7 @@ func (e *Engine) executeRetire(ctx context.Context, appName string, tier store.P
 		Navigation:      []domain.NavigationEntryEvent{},
 		PublicName:      access.publicName,
 	})
+	var decommissionedQueued []string
 	if err := domain.InTx(ctx, e.Pool, func(tx pgx.Tx) error {
 		tq := store.New(tx)
 		deps, err := tq.ListDeploymentsForPlaceDesc(ctx, store.ListDeploymentsForPlaceDescParams{
@@ -722,14 +735,24 @@ func (e *Engine) executeRetire(ctx context.Context, appName string, tier store.P
 		if err != nil {
 			return err
 		}
+		swap, err := oneSwap(tq.GetRenameSwap(ctx, store.GetRenameSwapParams{
+			EnvironmentID: tier.ID, Predecessor: appName,
+		}))
+		if err != nil {
+			return err
+		}
 		deployed := deployedRows(deps)
 		for i, d := range deps {
-			if (i == 0 && d.Status != "DECOMMISSIONED") || d.Status == "SPEC_UNREADABLE" || deployed[d.ID] {
+			isSwapPred := swap != nil && d.ID == swap.PredecessorDeployment && d.Status != "DECOMMISSIONED"
+			if (i == 0 && d.Status != "DECOMMISSIONED") || d.Status == "SPEC_UNREADABLE" || d.Status == "QUEUED" || deployed[d.ID] || isSwapPred {
 				detail := replaceLeadingStamp(deref(d.Detail), stamp)
 				if err := tq.UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
 					ID: d.ID, Status: "DECOMMISSIONED", Detail: &detail, FinishedAt: &now,
 				}); err != nil {
 					return err
+				}
+				if d.Status == "QUEUED" {
+					decommissionedQueued = append(decommissionedQueued, d.ID)
 				}
 			}
 		}
@@ -737,6 +760,9 @@ func (e *Engine) executeRetire(ctx context.Context, appName string, tier store.P
 	}); err != nil {
 		e.log().Error("a retirement could not be recorded, so only the services were removed; retire the application again", "application", appName, "environment", tier.Name, "error", err)
 		return
+	}
+	for _, id := range decommissionedQueued {
+		e.dropHeldRedeploy(id)
 	}
 	e.settleVerdicts(ctx)
 	if e.Topology != nil {

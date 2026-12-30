@@ -364,9 +364,19 @@ func (e *Engine) undoSwap(ctx context.Context, row store.PdDeployment, swap stor
 				" was refused — " + pred + " is NOT serving: " + err.Error(), true
 		}
 		restored, err := e.predecessorSpec(ctx, tier, row, swap, last, cert)
-		if errors.Is(err, errNoCertificate) && !stopping(ctx) && time.Since(e.since(swap.OpenedAt)) > RedeployRetryDeadline {
-			// Its clients reach it by TLS only, so without a certificate it would not serve either.
+		if errors.Is(err, errSpecUnrecoverable) {
+			e.certRefusedAt.Delete(row.ID)
 			return refused(err)
+		}
+		if errors.Is(err, errNoCertificate) && !stopping(ctx) {
+			first, _ := e.certRefusedAt.LoadOrStore(row.ID, time.Now())
+			if time.Since(first.(time.Time)) > RedeployRetryDeadline {
+				e.certRefusedAt.Delete(row.ID)
+				// Its clients reach it by TLS only, so without a certificate it would not serve either.
+				return refused(err)
+			}
+		} else if !stopping(ctx) {
+			e.certRefusedAt.Delete(row.ID)
 		}
 		if err != nil {
 			return unknown(fmt.Errorf("what its predecessor needs could not be read: %w", err))
@@ -439,18 +449,40 @@ func (e *Engine) handedToPredecessor(ctx context.Context, tier store.PdEnvironme
 	return bindings, env, secret, nil
 }
 
-// swapSpec is the definition that the deployment in charge of a swap began with.
-func (e *Engine) swapSpec(ctx context.Context, row store.PdDeployment) (s spec.Spec, err error) {
-	stored, err := store.New(e.Pool).GetPreparedSpec(ctx, row.ID)
+// errSpecUnrecoverable marks that neither the successor nor the predecessor has a stored definition or a
+// released version on record, so no retry can recover a specification.
+var errSpecUnrecoverable = errors.New("neither deployment has a stored definition or released version")
+
+// swapSpec is the definition that the deployment in charge of a swap began with, falling back to the
+// predecessor's own definition when the deployment in charge has no row or stored definition.
+func (e *Engine) swapSpec(ctx context.Context, row, last store.PdDeployment) (s spec.Spec, err error) {
+	q := store.New(e.Pool)
+	stored, err := q.GetPreparedSpec(ctx, row.ID)
 	if err == nil {
 		return s, json.Unmarshal(stored.Spec, &s)
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return s, err
 	}
+	if deref(row.Version) != "" {
+		readCtx, cancel := context.WithTimeout(ctx, restorePlanTimeout)
+		defer cancel()
+		s, _, _, err = e.declaredBy(readCtx, row)
+		return s, err
+	}
+	stored, err = q.GetPreparedSpec(ctx, last.ID)
+	if err == nil {
+		return s, json.Unmarshal(stored.Spec, &s)
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return s, err
+	}
+	if deref(last.Version) == "" {
+		return s, errSpecUnrecoverable
+	}
 	readCtx, cancel := context.WithTimeout(ctx, restorePlanTimeout)
 	defer cancel()
-	s, _, _, err = e.declaredBy(readCtx, row)
+	s, _, _, err = e.declaredBy(readCtx, last)
 	return s, err
 }
 
@@ -478,7 +510,7 @@ func (e *Engine) predecessorImage(ctx context.Context, swap store.PdRenameSwap, 
 // not have it. After an error the predecessor is not to be requested, as it would lack something.
 func (e *Engine) predecessorSpec(ctx context.Context, tier store.PdEnvironment, row store.PdDeployment, swap store.PdRenameSwap, last store.PdDeployment, cert *swarm.ResourceBinding) (swarm.ServiceSpec, error) {
 	pred := swap.Predecessor
-	s, err := e.swapSpec(ctx, row)
+	s, err := e.swapSpec(ctx, row, last)
 	if err != nil {
 		return swarm.ServiceSpec{}, fmt.Errorf("the definition of %s: %w", swap.Successor, err)
 	}
@@ -497,14 +529,19 @@ func (e *Engine) predecessorSpec(ctx context.Context, tier store.PdEnvironment, 
 		DNSResolver:       s.DNSResolver,
 		CertificateReload: s.CertificateReload,
 	}
+	var certSerial string
 	if e.Certs != nil && s.TLS != spec.TLSNone {
-		project, err := e.projectOfRow(ctx, row)
+		projectRow := row
+		if deref(row.Version) == "" {
+			projectRow = last
+		}
+		project, err := e.projectOfRow(ctx, projectRow)
 		if err != nil {
 			return swarm.ServiceSpec{}, err
 		}
 		access.ServedHosts = e.Certs.ServedHosts(project, tier.Name, deref(last.BrowserHost))
 		if cert == nil {
-			cert, _, err = e.Certs.ForRename(ctx, pred, swap.Successor, swap.PredecessorService, s.TLS, access.ServedHosts)
+			cert, certSerial, err = e.Certs.ForRename(ctx, pred, swap.Successor, swap.PredecessorService, s.TLS, access.ServedHosts)
 			if err != nil && !domain.IsNotReached(err) {
 				err = fmt.Errorf("%w: %w", errNoCertificate, err)
 			}
@@ -513,6 +550,9 @@ func (e *Engine) predecessorSpec(ctx context.Context, tier store.PdEnvironment, 
 			}
 		}
 		if cert != nil {
+			if certSerial == "" {
+				certSerial = cert.Values["SERIAL"]
+			}
 			bindings = append(bindings, *cert)
 		}
 	}
@@ -546,6 +586,7 @@ func (e *Engine) predecessorSpec(ctx context.Context, tier store.PdEnvironment, 
 		Publishes:            s.Publishes,
 		Routing:              routingOfRow(last),
 		Access:               access,
+		CertificateSerial:    certSerial,
 		Resources:            bindings,
 		ExtraEnv:             extraEnv,
 		SecretEnvKeys:        secretKeys,

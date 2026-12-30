@@ -654,6 +654,9 @@ func TestARestoreAfterARestartHasWhatThePredecessorNeeds(t *testing.T) {
 	for _, want := range []string{"GREETING=hello", "qits-tls-", "the-client-secret"} {
 		mustContain(t, made, want)
 	}
+	if got := h.docker.Service(oldSvc).Labels[domain.LabelCertificateSerial]; got != "0A:0B" {
+		t.Errorf("restored predecessor certificate serial = %q, want 0A:0B", got)
+	}
 }
 
 // Somebody is told of a predecessor that does not come back.
@@ -739,4 +742,71 @@ func TestAFailedRenameRestoresNothingBesideALaterDeployment(t *testing.T) {
 	if now := h.deployment(d.ID); now.Status != "SUPERSEDED" || h.count(createOf(oldSvc)) != 0 || h.docker.Service(oldSvc) != nil || len(h.openSwaps()) != 0 {
 		t.Errorf("%s: %s", now.Status, deref(now.Detail))
 	}
+}
+
+// In-process TLS restore also preserves the certificate serial label on the restored predecessor.
+func TestAnInProcessTLSRestoreSetsCertificateSerial(t *testing.T) {
+	h := newRenameHarness(t)
+	h.certSrv.handle(jsonReply(http.StatusOK, map[string]any{"serial": "0A:0B", "names": []string{"*.qits.wohlben.eu"}, "chain": "CERT", "key": "KEY"}))
+	h.docker.Put("dev-other", &fakeSvc{Tasks: "Running", Labels: map[string]string{domain.LabelCertificateSerial: "01"}})
+	pred := h.deployPredecessor(idpOnly)
+	h.docker.ResetCalls()
+	h.events.reset()
+	h.failConvergence(newSvc, nil)
+	h.spec(newVer, "application: "+newApp+"\nrenamed_from: "+oldApp+"\ntls: wildcard\n"+swapFirst)
+	h.announce(rel{app: newApp, version: newVer})
+	h.wantUndone(pred)
+	if got := h.docker.Service(oldSvc).Labels[domain.LabelCertificateSerial]; got != "0A:0B" {
+		t.Errorf("restored predecessor certificate serial = %q, want 0A:0B", got)
+	}
+}
+
+// A later try fails while nodes-control is silent, after an earlier try already requested the successor:
+// failSwap must not remove the healthy successor or record failure until nodes-control answers.
+func TestAFailSwapWaitsWhenNodesControlIsSilent(t *testing.T) {
+	h := newRenameHarness(t)
+	h.beginSwap(true)
+	h.docker.SetScript(func(a []string) (swarmRes, bool) {
+		if createOf(newSvc)(a) {
+			go h.nodes.Set(func() { h.nodes.Down = true })
+			h.nodes.Lose = true
+		}
+		return swarmRes{}, false
+	})
+	h.drain()
+	d := h.deployments(newApp)[0]
+	if d.Status != "QUEUED" || h.docker.Service(newSvc) == nil {
+		t.Fatalf("set up wrongly: %s: %s", d.Status, deref(d.Detail))
+	}
+	// Keep nodes-control down so RequestedAtNodes returns known == false.
+	h.e.recordFailure(h.ctx, failedDeployment{row: d, tierName: h.env.Name, status: "FAILED", detail: "[x]", event: "[x]"})
+	if h.docker.Service(newSvc) == nil || h.count(isCall("service", "rm", newSvc)) != 0 {
+		t.Fatalf("healthy successor was removed while nodes-control was silent")
+	}
+	if cur := h.deployment(d.ID); cur.Status != "QUEUED" {
+		t.Fatalf("status = %s, want QUEUED while nodes-control is silent", cur.Status)
+	}
+	if swaps := h.openSwaps(); len(swaps) != 1 || swaps[0].FailedStatus != nil {
+		t.Fatalf("swap mutated while nodes-control was silent: %+v", swaps)
+	}
+	if h.nodesWaits() != 1 {
+		t.Fatalf("expected 1 nodes wait, got %d", h.nodesWaits())
+	}
+	h.nodes.Set(func() { h.nodes.Lose, h.nodes.Down = false, false })
+	h.driver.NodesAnswer(h.ctx)
+	h.goOn()
+	h.wantSwapped()
+}
+
+// When the predecessor row is GONE while a swap is open and the successor goes live, renameOf uses the
+// swap record so the predecessor is still retired.
+func TestAGonePredecessorIsRetiredWhenSwapSuccessorGoesLive(t *testing.T) {
+	h := newRenameHarness(t)
+	h.beginSwap(true)
+	h.stopAt(isCall("service", "rm", oldSvc))
+	h.sql("UPDATE pd_deployment SET status = 'GONE' WHERE application_name = $1", oldApp)
+	h.restarted()
+	h.goOn()
+	h.observed()
+	h.wantSwapped()
 }

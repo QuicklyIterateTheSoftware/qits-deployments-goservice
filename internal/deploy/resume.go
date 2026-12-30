@@ -466,6 +466,13 @@ func (e *Engine) watchOwn(ctx context.Context, adopted []adoptedRow) {
 	}
 }
 
+func (e *Engine) adoptedGoneGrace() time.Duration {
+	if e.AdoptedGoneGrace > 0 {
+		return e.AdoptedGoneGrace
+	}
+	return defaultAdoptedGoneGrace
+}
+
 func (e *Engine) settleAdopted(ctx context.Context, a adoptedRow, conv swarm.ConvergeResult) {
 	r := a.row
 	service := *r.ContainerName
@@ -482,6 +489,7 @@ func (e *Engine) settleAdopted(ctx context.Context, a adoptedRow, conv swarm.Con
 	}
 	now := settlingTime()
 	looked := false // for the service of a rename that is healthy
+	var goneSince time.Time
 	try := func(tctx context.Context) bool {
 		if stopping(tctx) {
 			return true
@@ -578,13 +586,20 @@ func (e *Engine) settleAdopted(ctx context.Context, a adoptedRow, conv swarm.Con
 					return true
 				}
 				if !live && e.Driver.ServiceGone(tctx, service) {
-					why := "[" + service + " was healthy, and is gone since]"
-					e.recordFailure(tctx, failedDeployment{row: r, tierName: a.tier.Name, variant: e.variantOf(tctx, r), status: "FAILED", detail: why, event: why, decided: true})
-					return true
+					if goneSince.IsZero() {
+						goneSince = time.Now()
+					} else if time.Since(goneSince) >= e.adoptedGoneGrace() {
+						why := "[" + service + " was healthy, and is gone since]"
+						e.recordFailure(tctx, failedDeployment{row: r, tierName: a.tier.Name, variant: e.variantOf(tctx, r), status: "FAILED", detail: why, event: why, decided: true})
+						return true
+					}
+				} else {
+					goneSince = time.Time{}
 				}
 				e.nodesWaitBegins(tctx, r, service)
 				return false // its predecessor is still to be retired, which the observation does not do
 			}
+			goneSince = time.Time{}
 			if !ok {
 				detail := interruptedDetail + "\n[" + service + " runs this deployment, but its access could not be read: the observation settles and announces it]"
 				e.log().Warn("an adopted deployment could not be announced yet; the observation does it", "application", r.ApplicationName, "service", service)

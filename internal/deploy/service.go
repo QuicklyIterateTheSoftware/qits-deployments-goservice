@@ -56,6 +56,9 @@ const (
 	// restartPatience is the least time that a file which was not readable before a start is asked for
 	// after it.
 	restartPatience = 10 * time.Minute
+	// defaultAdoptedGoneGrace is how long an adopted healthy rename successor must remain continuously
+	// absent before it is treated as gone and undone.
+	defaultAdoptedGoneGrace = 2 * time.Minute
 )
 
 var (
@@ -198,7 +201,10 @@ type Engine struct {
 	// refusing new unpersisted levers, draining accepted ones, and updating itself anyway; zero
 	// uses DefaultOwnUpdateMaxDefer.
 	OwnUpdateMaxDefer time.Duration
-	Log               *slog.Logger
+	// AdoptedGoneGrace bounds how long an adopted healthy rename successor must remain continuously
+	// absent before it is treated as gone and undone; zero uses defaultAdoptedGoneGrace.
+	AdoptedGoneGrace time.Duration
+	Log              *slog.Logger
 
 	Tips       *ReleaseTips
 	Observer   *Observer
@@ -224,6 +230,8 @@ type Engine struct {
 	unanswered sync.Map
 	// waitedFor are the results of a rename under way that the worker has waited for once (resultOnce).
 	waitedFor sync.Map
+	// certRefusedAt is when qits-certificates first refused a certificate for a rename restore, by deployment id.
+	certRefusedAt sync.Map
 	// heldRedeploys are the redeploys whose spec could not be read yet, by deployment id.
 	heldRedeploys map[string]redeployJob
 	// pendingSettlements are terminal deployment status updates that failed against postgres and are
