@@ -3147,7 +3147,7 @@
       "name": "a deployed application with backup declarations",
       "slug": "a-deployed-application-with-backup-declarations",
       "params": {
-        "grantId": "0123456789abcdef"
+        "grantId": "00000000-0000-4000-8000-000000000001"
       },
       "dependsOn": [],
       "operations": [

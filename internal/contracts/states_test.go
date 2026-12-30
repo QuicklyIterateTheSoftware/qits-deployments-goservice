@@ -46,6 +46,8 @@ type staticToken string
 
 func (s staticToken) Token(context.Context) (string, error) { return string(s), nil }
 
+const contractBackupGrantID = "00000000-0000-4000-8000-000000000001"
+
 type fakeBackupPg struct{}
 
 func (*fakeBackupPg) Configured() bool { return true }
@@ -65,11 +67,11 @@ func (*fakeBackupPg) CreateBackupAccess(_ context.Context, envName string, dbs [
 		outDBs = append(outDBs, resources.BackupDatabaseSize{Database: d.Database, SizeBytes: 65536, ExcludedTables: tables})
 	}
 	return resources.BackupAccessGrant{
-		GrantID:         "0123456789abcdef",
+		GrantID:         contractBackupGrantID,
 		EnvironmentName: envName,
 		Host:            resources.ServerHost(envName),
 		Port:            resources.PostgresPort,
-		RoleName:        resources.BackupRolePrefix + "0123456789abcdef",
+		RoleName:        resources.BackupRoleName(contractBackupGrantID),
 		Password:        "contract-backup-password",
 		ExpiresAt:       time.Now().UTC().Add(ttl).Truncate(time.Second),
 		Databases:       outDBs,
@@ -1072,7 +1074,7 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 		b.blobs["/githost/api/projects/qits/repositories"] = `{"repositories":[{"id":"repo-contract","name":"qits-contract-service","component":"qits-contract"}]}`
 		b.blobs["/qits/qits-contract-service/blob/sha-backup-1/.config/qits/backup.yml"] = "copies: { daily: 7, weekly: 4 }\ndatabases: true\nfiles:\n  data: { copies: { daily: 7, monthly: 12 } }\n"
 		b.blobs["/qits/qits-contract-service/blob/sha-backup-1/docs/entities.json"] = `{"formatVersion":3,"entities":[{"table":"ephemeral_log","backedUp":false,"backupExcludedReason":"ephemeral logs"}]}`
-		return map[string]string{"grantId": "0123456789abcdef"}, false
+		return map[string]string{"grantId": contractBackupGrantID}, false
 	}
 
 	t.Fatalf("unknown provider state %q", state)
