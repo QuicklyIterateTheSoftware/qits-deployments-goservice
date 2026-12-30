@@ -175,6 +175,9 @@ type ServiceSpec struct {
 	// PublicEndpointPort is the port there. A service takes another one with its
 	// next deployment, also with an unchanged image. Nothing deploys a service because of it.
 	PublicEndpointPort int
+	// PublicSessionHost is the DNS name carrying the active public ingress IPv4 address(es)
+	// (sessions.ingress.public.<domain>) so services keep a session at each ingress (qits-5943 / qits-5995).
+	PublicSessionHost  string
 	TrustAnchorsPEM    string
 	TrustAnchorsDigest string
 	CertificateSerial  string

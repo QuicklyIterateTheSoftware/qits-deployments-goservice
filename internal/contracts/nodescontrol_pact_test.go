@@ -138,17 +138,35 @@ func nodesControlPact(t *testing.T) contracts.ConsumerPact {
 	}
 	// machines are the nodes that a service can move to.
 	machines := func(trigger contracts.Trigger) contracts.GoldenRow {
-		r := row(trigger, "nodes"+by, "listNodes", "", nil, []string{"[].id", "[].target", "[].name", "[].joinedAt", "[].lastContactAt", "[].maintenance", "[].capabilities.architecture"},
+		r := row(trigger, "nodes"+by, "listNodes", "", nil, []string{"[].id", "[].kind", "[].target", "[].name", "[].joinedAt", "[].lastContactAt", "[].publicAddresses", "[].maintenance", "[].capabilities.architecture"},
 			func(ctx context.Context, c *nodescontrol.Client, _ map[string]string) error {
 				got, now, err := c.Nodes(ctx)
 				if err == nil && (now.IsZero() || !slices.ContainsFunc(got, func(n nodescontrol.Node) bool {
-					return n.ID != "" && n.Target != "" && n.JoinedAt != nil && n.LastContactAt != nil && n.Capabilities != nil
+					return n.ID != "" && n.Kind != "" && n.Target != "" && n.JoinedAt != nil && n.LastContactAt != nil && n.Capabilities != nil
 				})) {
 					err = fmt.Errorf("the nodes read %+v", got)
 				}
 				return err
 			})
 		r.KeepsElements = []string{"$"} // a node that has not joined yet has no times
+		return r
+	}
+	pinEndpoint := func(trigger contracts.Trigger, state, code string) contracts.GoldenRow {
+		var reads []string
+		if code == "" {
+			reads = []string{"id", "kind", "target", "name", "publicAddresses[].address", "publicEndpoint.managementPort", "publicEndpoint.certFingerprint", "publicEndpoint.pinnedAt", "publicEndpoint.enrollExpiresAt"}
+		}
+		r := row(trigger, state, "pinPublicEndpoint", code, nil, reads,
+			func(ctx context.Context, c *nodescontrol.Client, p map[string]string) error {
+				got, err := c.PinPublicEndpoint(ctx, p["node"], p["certDer"], p["hmac"])
+				if err == nil && code == "" && (!got.IsPublicEndpoint() || got.PinnedFingerprint() == "" || len(got.IPv4Addresses()) == 0) {
+					return fmt.Errorf("pinned node read %+v", got)
+				}
+				return err
+			})
+		if code == "" {
+			r.AnyLength = []string{"publicAddresses"}
+		}
 		return r
 	}
 	get := func(trigger contracts.Trigger, state string, known bool) contracts.GoldenRow {
@@ -369,6 +387,10 @@ func nodesControlPact(t *testing.T) contracts.ConsumerPact {
 		ending(another, "a service that was removed"+by),
 		// The new node is silent: the removal is taken all the same.
 		end(another, "a healthy service in a swarm that is away"+by, "removeService", true),
+		// Moving public-ingress to a public-endpoint node enrolls and pins its certificate (qits-5995).
+		pinEndpoint(another, "an unpinned public-endpoint"+by, ""),
+		pinEndpoint(another, "an unpinned public-endpoint, asked with a wrong hmac", nodescontrol.CodeHMACMismatch),
+		pinEndpoint(another, "a pinned public-endpoint"+by, nodescontrol.CodeEnrollmentNotOpen),
 		end(retire, healthy, "removeService", true),
 		end(retire, unknown, "removeService", false),
 	)

@@ -4,10 +4,13 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"net"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/names"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
@@ -17,6 +20,11 @@ import (
 // nodesProject is the project that names the machines: public.<node>.nodes.<domain> are the public
 // addresses an admin recorded for one (nodes-control-goservice). A node there has the name that swarm has.
 const nodesProject = "nodes"
+
+// Target is what the public hosts point to: the public name of node, or the platform host without one.
+func (s *Service) Target(node string) string {
+	return s.target(node)
+}
 
 // target is what the public hosts point to: the public name of node, or the platform host without one.
 func (s *Service) target(node string) string {
@@ -30,9 +38,23 @@ func (s *Service) target(node string) string {
 // they point to only for a name at which the ingress answers right now. So they stay where they are
 // until the node's public address is recorded and qits-dns serves it, while the ingress is dark, and
 // while DNS, nodes-control or a certificate fails.
+//
+// CheckTarget pauses during any open move (qits-5995), and leaves pd_public_ingress_node untouched
+// when it points to a standalone public-endpoint node.
 func (s *Service) CheckTarget(ctx context.Context) error {
 	if s.Driver == nil || s.Domain == "" {
 		return nil
+	}
+	q := store.New(s.Pool)
+	if _, err := q.OpenMove(ctx); err == nil {
+		return nil // paused while a move is under way
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	if _, ok, err := s.ActivePublicEndpoint(ctx); err != nil {
+		return err
+	} else if ok {
+		return nil // standalone public-endpoint manages its own target via moves
 	}
 	services, ok := s.ingresses(ctx)
 	if !ok || len(services) != 1 {
@@ -42,7 +64,6 @@ func (s *Service) CheckTarget(ctx context.Context) error {
 	if err != nil || host == "" {
 		return err // without a host there is no name either
 	}
-	q := store.New(s.Pool)
 	now, err := q.GetPublicIngressNode(ctx)
 	if err != nil {
 		return err

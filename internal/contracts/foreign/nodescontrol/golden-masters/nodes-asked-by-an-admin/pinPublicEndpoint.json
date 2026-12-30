@@ -1,0 +1,4 @@
+{
+  "code": "invalid-request",
+  "message": "certDer must be standard base64 of a DER-encoded X.509 certificate"
+}

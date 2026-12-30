@@ -1,0 +1,4 @@
+{
+  "code": "public-endpoint-unsupported",
+  "message": "this operation does not apply to a public-endpoint node"
+}

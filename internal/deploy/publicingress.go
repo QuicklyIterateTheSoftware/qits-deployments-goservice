@@ -71,6 +71,9 @@ func (e *Engine) handPublicEndpoints(ctx context.Context, svc *swarm.ServiceSpec
 	if has {
 		svc.PublicEndpointHost = publicingress.Host(project.Slug, e.PlatformDomain)
 		svc.PublicEndpointPort = e.publicEndpointPort(ctx, tier)
+		if e.PlatformDomain != "" {
+			svc.PublicSessionHost = publicingress.SessionHost(e.PlatformDomain)
+		}
 	}
 	return nil
 }

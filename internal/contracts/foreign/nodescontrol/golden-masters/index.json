@@ -1883,6 +1883,26 @@
             "strings": [],
             "listFilteredTo": null
           }
+        },
+        {
+          "operationId": "pinPublicEndpoint",
+          "method": "PUT",
+          "path": "/nodes/api/public-endpoints/laptop/pin",
+          "status": 400,
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          },
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "body": {
+            "certDer": "not-base64!!!",
+            "hmac": "bad"
+          },
+          "file": "nodes-asked-by-an-admin/pinPublicEndpoint.json"
         }
       ]
     },
@@ -8887,6 +8907,65 @@
       ]
     },
     {
+      "name": "a container with usage series, asked by an admin",
+      "slug": "a-container-with-usage-series-asked-by-an-admin",
+      "params": {
+        "authorization": "Bearer contract-qits-admin",
+        "container": "00000000-0000-4000-8000-000000000001"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "getContainerUsage",
+          "method": "GET",
+          "path": "/nodes/api/containers/{container}/usage",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "status": 200,
+          "file": "a-container-with-usage-series-asked-by-an-admin/getContainerUsage.json",
+          "frozen": {
+            "ids": [
+              "$.containerId"
+            ],
+            "instants": [
+              "$.endedAt",
+              "$.points[*].at"
+            ],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a container with usage series, asked by another service",
+      "slug": "a-container-with-usage-series-asked-by-another-service",
+      "params": {
+        "authorization": "Bearer contract-service-of-qits",
+        "container": "00000000-0000-4000-8000-000000000001"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "getContainerUsage",
+          "method": "GET",
+          "path": "/nodes/api/containers/{container}/usage",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "status": 403,
+          "file": "a-container-with-usage-series-asked-by-another-service/getContainerUsage.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
       "name": "a stopped container, asked by an admin",
       "slug": "a-stopped-container-asked-by-an-admin",
       "params": {
@@ -10210,6 +10289,22 @@
           }
         },
         {
+          "operationId": "getContainerUsage",
+          "method": "GET",
+          "path": "/nodes/api/containers/{container}/usage",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "status": 404,
+          "file": "no-such-container-asked-by-an-admin/getContainerUsage.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
           "operationId": "stopContainer",
           "method": "POST",
           "path": "/nodes/api/containers/{container}/stop",
@@ -10563,6 +10658,25 @@
             "strings": [],
             "listFilteredTo": null
           }
+        },
+        {
+          "operationId": "getContainerUsage",
+          "method": "GET",
+          "path": "/nodes/api/containers/{container}/usage",
+          "query": {
+            "from": "not-a-time"
+          },
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "status": 400,
+          "file": "containers-asked-by-an-admin-with-wrong-values/getContainerUsage.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
         }
       ]
     },
@@ -10789,6 +10903,19 @@
             "strings": [],
             "listFilteredTo": null
           }
+        },
+        {
+          "operationId": "getContainerUsage",
+          "method": "GET",
+          "path": "/nodes/api/containers/{container}/usage",
+          "status": 401,
+          "file": "containers-asked-without-a-sign-in/getContainerUsage.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
         }
       ]
     },
@@ -10993,6 +11120,22 @@
           "operationId": "getContainerLogs",
           "method": "GET",
           "path": "/nodes/api/containers/{container}/logs",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "status": 403,
+          "file": null,
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "getContainerUsage",
+          "method": "GET",
+          "path": "/nodes/api/containers/{container}/usage",
           "headers": {
             "Authorization": "{authorization}"
           },
@@ -11546,7 +11689,8 @@
               "process-sandbox",
               "keep-on-pull-failure",
               "terminal",
-              "cleanup-run"
+              "cleanup-run",
+              "managed-directories"
             ]
           },
           "status": 200,
@@ -27879,6 +28023,801 @@
             "strings": [],
             "listFilteredTo": null
           }
+        }
+      ]
+    },
+    {
+      "name": "a signed public-ingress release, asked by an admin",
+      "slug": "a-signed-public-ingress-release-asked-by-an-admin",
+      "params": {
+        "authorization": "Bearer contract-qits-admin",
+        "certDer": "MIHmMIGZoAMCAQICAWMwBQYDK2VwMB0xGzAZBgNVBAMTEmNvbnRyYWN0LW1nbXQtaG9zdDAeFw0yNTAxMDEwMDAwMDBaFw0zNTAxMDEwMDAwMDBaMB0xGzAZBgNVBAMTEmNvbnRyYWN0LW1nbXQtaG9zdDAqMAUGAytlcAMhAMaCJjfH0xDsV2J74AuiWdJTdJ9Kr2REcM/75To19zJCMAUGAytlcANBAGGPDuU9IWBkmgVba0k0d5mzdEJVnPhthrj163ENNZdhyHDWPLu7nLzawcxqyoNDlxGtTGgqhGWv0qMwj9JnQgs="
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "createPublicEndpoint",
+          "method": "POST",
+          "path": "/nodes/api/public-endpoints",
+          "status": 201,
+          "frozen": {
+            "ids": [
+              "$.node.id"
+            ],
+            "instants": [
+              "$.enrollExpiresAt",
+              "$.node.publicEndpoint.enrollExpiresAt"
+            ],
+            "strings": [],
+            "listFilteredTo": null
+          },
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "body": {
+            "name": "edge-eu",
+            "addresses": [
+              "203.0.113.10"
+            ],
+            "outside": true
+          },
+          "file": "a-signed-public-ingress-release-asked-by-an-admin/createPublicEndpoint.json"
+        },
+        {
+          "operationId": "pinPublicEndpoint",
+          "method": "PUT",
+          "path": "/nodes/api/public-endpoints/laptop/pin",
+          "status": 409,
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          },
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "body": {
+            "certDer": "{certDer}",
+            "hmac": "0000000000000000000000000000000000000000000000000000000000000000"
+          },
+          "file": "a-signed-public-ingress-release-asked-by-an-admin/pinPublicEndpoint.json"
+        }
+      ]
+    },
+    {
+      "name": "a signed public-ingress release, asked without sign-in",
+      "slug": "a-signed-public-ingress-release-asked-without-sign-in",
+      "params": {},
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "createPublicEndpoint",
+          "method": "POST",
+          "path": "/nodes/api/public-endpoints",
+          "status": 401,
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          },
+          "body": {
+            "name": "edge-eu",
+            "addresses": [
+              "203.0.113.10"
+            ]
+          },
+          "file": null
+        }
+      ]
+    },
+    {
+      "name": "a signed public-ingress release, asked without role",
+      "slug": "a-signed-public-ingress-release-asked-without-role",
+      "params": {
+        "authorization": "Bearer contract-no-role"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "createPublicEndpoint",
+          "method": "POST",
+          "path": "/nodes/api/public-endpoints",
+          "status": 403,
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          },
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "body": {
+            "name": "edge-eu",
+            "addresses": [
+              "203.0.113.10"
+            ]
+          },
+          "file": null
+        }
+      ]
+    },
+    {
+      "name": "a signed public-ingress release without a public address, asked by an admin",
+      "slug": "a-signed-public-ingress-release-without-a-public-address-asked-by-an-admin",
+      "params": {
+        "authorization": "Bearer contract-qits-admin",
+        "certDer": "MIHmMIGZoAMCAQICAWMwBQYDK2VwMB0xGzAZBgNVBAMTEmNvbnRyYWN0LW1nbXQtaG9zdDAeFw0yNTAxMDEwMDAwMDBaFw0zNTAxMDEwMDAwMDBaMB0xGzAZBgNVBAMTEmNvbnRyYWN0LW1nbXQtaG9zdDAqMAUGAytlcAMhAMaCJjfH0xDsV2J74AuiWdJTdJ9Kr2REcM/75To19zJCMAUGAytlcANBAGGPDuU9IWBkmgVba0k0d5mzdEJVnPhthrj163ENNZdhyHDWPLu7nLzawcxqyoNDlxGtTGgqhGWv0qMwj9JnQgs="
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "createPublicEndpoint",
+          "method": "POST",
+          "path": "/nodes/api/public-endpoints",
+          "status": 409,
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          },
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "body": {
+            "name": "edge-eu",
+            "addresses": [
+              "203.0.113.10"
+            ],
+            "outside": true
+          },
+          "file": "a-signed-public-ingress-release-without-a-public-address-asked-by-an-admin/createPublicEndpoint.json"
+        },
+        {
+          "operationId": "pinPublicEndpoint",
+          "method": "PUT",
+          "path": "/nodes/api/public-endpoints/nowhere/pin",
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "body": {
+            "certDer": "{certDer}",
+            "hmac": "0000000000000000000000000000000000000000000000000000000000000000"
+          },
+          "status": 404,
+          "file": "a-signed-public-ingress-release-without-a-public-address-asked-by-an-admin/pinPublicEndpoint.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "no signed public-ingress release, asked by an admin",
+      "slug": "no-signed-public-ingress-release-asked-by-an-admin",
+      "params": {
+        "authorization": "Bearer contract-qits-admin"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "createPublicEndpoint",
+          "method": "POST",
+          "path": "/nodes/api/public-endpoints",
+          "status": 503,
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          },
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "body": {
+            "name": "edge-eu",
+            "addresses": [
+              "203.0.113.10"
+            ],
+            "outside": false
+          },
+          "file": "no-signed-public-ingress-release-asked-by-an-admin/createPublicEndpoint.json"
+        }
+      ]
+    },
+    {
+      "name": "the gateway limit is reached for public endpoints, asked by an admin",
+      "slug": "the-gateway-limit-is-reached-for-public-endpoints-asked-by-an-admin",
+      "params": {
+        "authorization": "Bearer contract-qits-admin"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "createPublicEndpoint",
+          "method": "POST",
+          "path": "/nodes/api/public-endpoints",
+          "status": 409,
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          },
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "body": {
+            "name": "edge-extra",
+            "addresses": [
+              "203.0.113.99"
+            ],
+            "outside": false
+          },
+          "file": "the-gateway-limit-is-reached-for-public-endpoints-asked-by-an-admin/createPublicEndpoint.json"
+        }
+      ]
+    },
+    {
+      "name": "an unpinned public-endpoint, asked by an admin",
+      "slug": "an-unpinned-public-endpoint-asked-by-an-admin",
+      "params": {
+        "authorization": "Bearer contract-qits-admin",
+        "certDer": "MIHmMIGZoAMCAQICAWMwBQYDK2VwMB0xGzAZBgNVBAMTEmNvbnRyYWN0LW1nbXQtaG9zdDAeFw0yNTAxMDEwMDAwMDBaFw0zNTAxMDEwMDAwMDBaMB0xGzAZBgNVBAMTEmNvbnRyYWN0LW1nbXQtaG9zdDAqMAUGAytlcAMhAMaCJjfH0xDsV2J74AuiWdJTdJ9Kr2REcM/75To19zJCMAUGAytlcANBAGGPDuU9IWBkmgVba0k0d5mzdEJVnPhthrj163ENNZdhyHDWPLu7nLzawcxqyoNDlxGtTGgqhGWv0qMwj9JnQgs=",
+        "hmac": "31f6ef00d6f5492daa223eb33d92f4244e0a8786145626be12a6bafa99ae3dc5",
+        "node": "edge-eu",
+        "version": "2026.1230.150000"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "createPublicEndpoint",
+          "method": "POST",
+          "path": "/nodes/api/public-endpoints",
+          "status": 409,
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          },
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "body": {
+            "name": "edge-eu",
+            "addresses": [
+              "203.0.113.10"
+            ],
+            "outside": false
+          },
+          "file": "an-unpinned-public-endpoint-asked-by-an-admin/createPublicEndpoint.json"
+        },
+        {
+          "operationId": "getPublicIngressProgram",
+          "method": "GET",
+          "path": "/join/public-ingress/{version}/linux-amd64",
+          "status": 200,
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          },
+          "file": null
+        },
+        {
+          "operationId": "pinPublicEndpoint",
+          "method": "PUT",
+          "path": "/nodes/api/public-endpoints/{node}/pin",
+          "status": 200,
+          "frozen": {
+            "ids": [
+              "$.id"
+            ],
+            "instants": [
+              "$.publicEndpoint.pinnedAt"
+            ],
+            "strings": [],
+            "listFilteredTo": null
+          },
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "body": {
+            "certDer": "{certDer}",
+            "hmac": "{hmac}"
+          },
+          "file": "an-unpinned-public-endpoint-asked-by-an-admin/pinPublicEndpoint.json"
+        },
+        {
+          "operationId": "removeNode",
+          "method": "DELETE",
+          "path": "/nodes/api/nodes/{node}",
+          "status": 409,
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          },
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "file": "an-unpinned-public-endpoint-asked-by-an-admin/removeNode.json"
+        },
+        {
+          "operationId": "revokeJoinToken",
+          "method": "DELETE",
+          "path": "/nodes/api/nodes/{node}/join-token",
+          "status": 409,
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          },
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "file": "an-unpinned-public-endpoint-asked-by-an-admin/revokeJoinToken.json"
+        },
+        {
+          "operationId": "putAllowedPorts",
+          "method": "PUT",
+          "path": "/nodes/api/nodes/{node}/allowed-ports",
+          "status": 409,
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          },
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "body": {
+            "ports": []
+          },
+          "file": "an-unpinned-public-endpoint-asked-by-an-admin/putAllowedPorts.json"
+        },
+        {
+          "operationId": "putMemoryLimit",
+          "method": "PUT",
+          "path": "/nodes/api/nodes/{node}/memory-limit",
+          "status": 409,
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          },
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "body": {
+            "memoryLimitMb": 256
+          },
+          "file": "an-unpinned-public-endpoint-asked-by-an-admin/putMemoryLimit.json"
+        },
+        {
+          "operationId": "putUsableMemory",
+          "method": "PUT",
+          "path": "/nodes/api/nodes/{node}/usable-memory",
+          "status": 409,
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          },
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "body": {
+            "usableMemoryMb": 1024
+          },
+          "file": "an-unpinned-public-endpoint-asked-by-an-admin/putUsableMemory.json"
+        },
+        {
+          "operationId": "deleteUsableMemory",
+          "method": "DELETE",
+          "path": "/nodes/api/nodes/{node}/usable-memory",
+          "status": 409,
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          },
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "file": "an-unpinned-public-endpoint-asked-by-an-admin/deleteUsableMemory.json"
+        },
+        {
+          "operationId": "putProxy",
+          "method": "PUT",
+          "path": "/nodes/api/nodes/{node}/proxy",
+          "status": 409,
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          },
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "body": {
+            "state": "on"
+          },
+          "file": "an-unpinned-public-endpoint-asked-by-an-admin/putProxy.json"
+        },
+        {
+          "operationId": "putShareUploadLimit",
+          "method": "PUT",
+          "path": "/nodes/api/nodes/{node}/share/upload-limit",
+          "status": 409,
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          },
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "body": {
+            "megabitsPerSecond": 10
+          },
+          "file": "an-unpinned-public-endpoint-asked-by-an-admin/putShareUploadLimit.json"
+        },
+        {
+          "operationId": "putAllotment",
+          "method": "PUT",
+          "path": "/nodes/api/nodes/{node}/allotments/svc",
+          "status": 409,
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          },
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "body": {
+            "percent": 50
+          },
+          "file": "an-unpinned-public-endpoint-asked-by-an-admin/putAllotment.json"
+        },
+        {
+          "operationId": "deleteAllotment",
+          "method": "DELETE",
+          "path": "/nodes/api/nodes/{node}/allotments/svc",
+          "status": 409,
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          },
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "file": "an-unpinned-public-endpoint-asked-by-an-admin/deleteAllotment.json"
+        },
+        {
+          "operationId": "putAllotmentsState",
+          "method": "PUT",
+          "path": "/nodes/api/nodes/{node}/allotments",
+          "status": 409,
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          },
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "body": {
+            "state": "on"
+          },
+          "file": "an-unpinned-public-endpoint-asked-by-an-admin/putAllotmentsState.json"
+        },
+        {
+          "operationId": "putNodeMaintenance",
+          "method": "PUT",
+          "path": "/nodes/api/nodes/{node}/maintenance",
+          "status": 409,
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          },
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "body": {
+            "reason": "test"
+          },
+          "file": "an-unpinned-public-endpoint-asked-by-an-admin/putNodeMaintenance.json"
+        },
+        {
+          "operationId": "endNodeMaintenance",
+          "method": "DELETE",
+          "path": "/nodes/api/nodes/{node}/maintenance",
+          "status": 409,
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          },
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "file": "an-unpinned-public-endpoint-asked-by-an-admin/endNodeMaintenance.json"
+        },
+        {
+          "operationId": "addMaintenanceSchedule",
+          "method": "POST",
+          "path": "/nodes/api/nodes/{node}/maintenance/schedules",
+          "status": 409,
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          },
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "body": {
+            "days": [
+              "monday"
+            ],
+            "start": "03:00",
+            "end": "04:00",
+            "zone": "UTC",
+            "reason": "test"
+          },
+          "file": "an-unpinned-public-endpoint-asked-by-an-admin/addMaintenanceSchedule.json"
+        },
+        {
+          "operationId": "removeMaintenanceSchedule",
+          "method": "DELETE",
+          "path": "/nodes/api/nodes/{node}/maintenance/schedules/00000000-0000-0000-0000-000000000001",
+          "status": 409,
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          },
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "file": "an-unpinned-public-endpoint-asked-by-an-admin/removeMaintenanceSchedule.json"
+        }
+      ]
+    },
+    {
+      "name": "an unpinned public-endpoint, asked with a wrong hmac",
+      "slug": "an-unpinned-public-endpoint-asked-with-a-wrong-hmac",
+      "params": {
+        "authorization": "Bearer contract-qits-admin",
+        "certDer": "MIHmMIGZoAMCAQICAWMwBQYDK2VwMB0xGzAZBgNVBAMTEmNvbnRyYWN0LW1nbXQtaG9zdDAeFw0yNTAxMDEwMDAwMDBaFw0zNTAxMDEwMDAwMDBaMB0xGzAZBgNVBAMTEmNvbnRyYWN0LW1nbXQtaG9zdDAqMAUGAytlcAMhAMaCJjfH0xDsV2J74AuiWdJTdJ9Kr2REcM/75To19zJCMAUGAytlcANBAGGPDuU9IWBkmgVba0k0d5mzdEJVnPhthrj163ENNZdhyHDWPLu7nLzawcxqyoNDlxGtTGgqhGWv0qMwj9JnQgs=",
+        "hmac": "0000000000000000000000000000000000000000000000000000000000000000",
+        "node": "edge-eu"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "createPublicEndpoint",
+          "method": "POST",
+          "path": "/nodes/api/public-endpoints",
+          "status": 400,
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          },
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "body": {
+            "name": "BAD_NAME",
+            "addresses": [
+              "203.0.113.10"
+            ],
+            "outside": false
+          },
+          "file": "an-unpinned-public-endpoint-asked-with-a-wrong-hmac/createPublicEndpoint.json"
+        },
+        {
+          "operationId": "pinPublicEndpoint",
+          "method": "PUT",
+          "path": "/nodes/api/public-endpoints/{node}/pin",
+          "status": 403,
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          },
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "body": {
+            "certDer": "{certDer}",
+            "hmac": "{hmac}"
+          },
+          "file": "an-unpinned-public-endpoint-asked-with-a-wrong-hmac/pinPublicEndpoint.json"
+        },
+        {
+          "operationId": "getPublicIngressProgram",
+          "method": "GET",
+          "path": "/join/public-ingress/2026.0101.000000/linux-amd64",
+          "status": 404,
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          },
+          "file": null
+        }
+      ]
+    },
+    {
+      "name": "an unpinned public-endpoint, asked without sign-in",
+      "slug": "an-unpinned-public-endpoint-asked-without-sign-in",
+      "params": {
+        "certDer": "MIHmMIGZoAMCAQICAWMwBQYDK2VwMB0xGzAZBgNVBAMTEmNvbnRyYWN0LW1nbXQtaG9zdDAeFw0yNTAxMDEwMDAwMDBaFw0zNTAxMDEwMDAwMDBaMB0xGzAZBgNVBAMTEmNvbnRyYWN0LW1nbXQtaG9zdDAqMAUGAytlcAMhAMaCJjfH0xDsV2J74AuiWdJTdJ9Kr2REcM/75To19zJCMAUGAytlcANBAGGPDuU9IWBkmgVba0k0d5mzdEJVnPhthrj163ENNZdhyHDWPLu7nLzawcxqyoNDlxGtTGgqhGWv0qMwj9JnQgs=",
+        "hmac": "0000000000000000000000000000000000000000000000000000000000000000",
+        "node": "edge-eu"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "pinPublicEndpoint",
+          "method": "PUT",
+          "path": "/nodes/api/public-endpoints/{node}/pin",
+          "status": 401,
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          },
+          "body": {
+            "certDer": "{certDer}",
+            "hmac": "{hmac}"
+          },
+          "file": null
+        }
+      ]
+    },
+    {
+      "name": "an unpinned public-endpoint, asked without role",
+      "slug": "an-unpinned-public-endpoint-asked-without-role",
+      "params": {
+        "authorization": "Bearer contract-no-role",
+        "certDer": "MIHmMIGZoAMCAQICAWMwBQYDK2VwMB0xGzAZBgNVBAMTEmNvbnRyYWN0LW1nbXQtaG9zdDAeFw0yNTAxMDEwMDAwMDBaFw0zNTAxMDEwMDAwMDBaMB0xGzAZBgNVBAMTEmNvbnRyYWN0LW1nbXQtaG9zdDAqMAUGAytlcAMhAMaCJjfH0xDsV2J74AuiWdJTdJ9Kr2REcM/75To19zJCMAUGAytlcANBAGGPDuU9IWBkmgVba0k0d5mzdEJVnPhthrj163ENNZdhyHDWPLu7nLzawcxqyoNDlxGtTGgqhGWv0qMwj9JnQgs=",
+        "hmac": "0000000000000000000000000000000000000000000000000000000000000000",
+        "node": "edge-eu"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "pinPublicEndpoint",
+          "method": "PUT",
+          "path": "/nodes/api/public-endpoints/{node}/pin",
+          "status": 403,
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          },
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "body": {
+            "certDer": "{certDer}",
+            "hmac": "{hmac}"
+          },
+          "file": null
+        }
+      ]
+    },
+    {
+      "name": "a pinned public-endpoint, asked by an admin",
+      "slug": "a-pinned-public-endpoint-asked-by-an-admin",
+      "params": {
+        "authorization": "Bearer contract-qits-admin",
+        "certDer": "MIHmMIGZoAMCAQICAWMwBQYDK2VwMB0xGzAZBgNVBAMTEmNvbnRyYWN0LW1nbXQtaG9zdDAeFw0yNTAxMDEwMDAwMDBaFw0zNTAxMDEwMDAwMDBaMB0xGzAZBgNVBAMTEmNvbnRyYWN0LW1nbXQtaG9zdDAqMAUGAytlcAMhAMaCJjfH0xDsV2J74AuiWdJTdJ9Kr2REcM/75To19zJCMAUGAytlcANBAGGPDuU9IWBkmgVba0k0d5mzdEJVnPhthrj163ENNZdhyHDWPLu7nLzawcxqyoNDlxGtTGgqhGWv0qMwj9JnQgs=",
+        "hmac": "31f6ef00d6f5492daa223eb33d92f4244e0a8786145626be12a6bafa99ae3dc5",
+        "node": "edge-eu"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "pinPublicEndpoint",
+          "method": "PUT",
+          "path": "/nodes/api/public-endpoints/{node}/pin",
+          "status": 409,
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          },
+          "headers": {
+            "Authorization": "{authorization}"
+          },
+          "body": {
+            "certDer": "{certDer}",
+            "hmac": "{hmac}"
+          },
+          "file": "a-pinned-public-endpoint-asked-by-an-admin/pinPublicEndpoint.json"
+        }
+      ]
+    },
+    {
+      "name": "an unpinned public-endpoint while downloads are rate limited",
+      "slug": "an-unpinned-public-endpoint-while-downloads-are-rate-limited",
+      "params": {
+        "version": "2026.1230.150000"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "getPublicIngressProgram",
+          "method": "GET",
+          "path": "/join/public-ingress/{version}/linux-amd64",
+          "status": 429,
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          },
+          "file": "an-unpinned-public-endpoint-while-downloads-are-rate-limited/getPublicIngressProgram.json"
+        }
+      ]
+    },
+    {
+      "name": "an unpinned public-endpoint while the store is unavailable",
+      "slug": "an-unpinned-public-endpoint-while-the-store-is-unavailable",
+      "params": {
+        "version": "2026.1230.150000"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "getPublicIngressProgram",
+          "method": "GET",
+          "path": "/join/public-ingress/{version}/linux-amd64",
+          "status": 503,
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          },
+          "file": "an-unpinned-public-endpoint-while-the-store-is-unavailable/getPublicIngressProgram.json"
         }
       ]
     }

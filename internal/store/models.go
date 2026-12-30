@@ -194,6 +194,11 @@ type PdMove struct {
 	Reason          string
 	CreatedAt       time.Time
 	CreatedBy       string
+	Kind            string
+	FromKind        string
+	ToKind          string
+	FromPublicNode  string
+	ToPublicNode    string
 }
 
 type PdNodesWait struct {

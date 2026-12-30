@@ -1,0 +1,4 @@
+{
+  "code": "outside-unavailable",
+  "message": "a public-endpoint outside cannot be invited now: this service has no public address. Set outside=false for the SSH fallback"
+}

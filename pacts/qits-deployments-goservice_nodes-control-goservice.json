@@ -6586,9 +6586,11 @@
               },
               "id": "00000000-0000-4000-8000-000000000001",
               "joinedAt": "2026-01-01T00:00:00Z",
+              "kind": "node",
               "lastContactAt": "2026-01-01T00:00:00Z",
               "maintenance": null,
               "name": "laptop",
+              "publicAddresses": [],
               "target": "laptop"
             },
             {
@@ -6597,9 +6599,16 @@
               },
               "id": "00000000-0000-4000-8000-000000000002",
               "joinedAt": "2026-01-01T00:00:00Z",
+              "kind": "node",
               "lastContactAt": "2026-01-01T00:00:00Z",
               "maintenance": null,
               "name": "platform",
+              "publicAddresses": [
+                {
+                  "address": "203.0.113.7",
+                  "port": 27812
+                }
+              ],
               "target": "platform"
             },
             {
@@ -6608,9 +6617,11 @@
               },
               "id": "00000000-0000-4000-8000-000000000003",
               "joinedAt": null,
+              "kind": "node",
               "lastContactAt": null,
               "maintenance": null,
               "name": "spare",
+              "publicAddresses": [],
               "target": "spare"
             }
           ],
@@ -6647,6 +6658,14 @@
                 {
                   "match": "regex",
                   "regex": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2}(\\.\\d{1,9})?)?(Z|[+-]\\d{2}:?\\d{2})$"
+                }
+              ]
+            },
+            "$[0].kind": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
                 }
               ]
             },
@@ -6701,6 +6720,14 @@
                 }
               ]
             },
+            "$[1].kind": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
             "$[1].lastContactAt": {
               "combine": "AND",
               "matchers": [
@@ -6715,6 +6742,32 @@
               "matchers": [
                 {
                   "match": "type"
+                }
+              ]
+            },
+            "$[1].publicAddresses": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type",
+                  "max": 1,
+                  "min": 1
+                }
+              ]
+            },
+            "$[1].publicAddresses[*].address": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$[1].publicAddresses[*].port": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "number"
                 }
               ]
             },
@@ -6740,6 +6793,14 @@
                 {
                   "match": "regex",
                   "regex": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+                }
+              ]
+            },
+            "$[2].kind": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
                 }
               ]
             },
@@ -7630,6 +7691,534 @@
           }
         },
         "status": 200
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    },
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "nodes-control-goservice",
+            "operationId": "pinPublicEndpoint"
+          },
+          "qits-trigger": {
+            "app": "qits-deployments-goservice",
+            "kind": "operation",
+            "operationId": "moveApplication"
+          }
+        }
+      },
+      "description": "moveApplication: pinPublicEndpoint a pinned public-endpoint, asked by an admin",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "a pinned public-endpoint, asked by an admin",
+          "params": {
+            "authorization": "Bearer contract-qits-admin",
+            "certDer": "MIHmMIGZoAMCAQICAWMwBQYDK2VwMB0xGzAZBgNVBAMTEmNvbnRyYWN0LW1nbXQtaG9zdDAeFw0yNTAxMDEwMDAwMDBaFw0zNTAxMDEwMDAwMDBaMB0xGzAZBgNVBAMTEmNvbnRyYWN0LW1nbXQtaG9zdDAqMAUGAytlcAMhAMaCJjfH0xDsV2J74AuiWdJTdJ9Kr2REcM/75To19zJCMAUGAytlcANBAGGPDuU9IWBkmgVba0k0d5mzdEJVnPhthrj163ENNZdhyHDWPLu7nLzawcxqyoNDlxGtTGgqhGWv0qMwj9JnQgs=",
+            "hmac": "31f6ef00d6f5492daa223eb33d92f4244e0a8786145626be12a6bafa99ae3dc5",
+            "node": "edge-eu"
+          }
+        }
+      ],
+      "request": {
+        "body": {
+          "content": {
+            "certDer": "MIHmMIGZoAMCAQICAWMwBQYDK2VwMB0xGzAZBgNVBAMTEmNvbnRyYWN0LW1nbXQtaG9zdDAeFw0yNTAxMDEwMDAwMDBaFw0zNTAxMDEwMDAwMDBaMB0xGzAZBgNVBAMTEmNvbnRyYWN0LW1nbXQtaG9zdDAqMAUGAytlcAMhAMaCJjfH0xDsV2J74AuiWdJTdJ9Kr2REcM/75To19zJCMAUGAytlcANBAGGPDuU9IWBkmgVba0k0d5mzdEJVnPhthrj163ENNZdhyHDWPLu7nLzawcxqyoNDlxGtTGgqhGWv0qMwj9JnQgs=",
+            "hmac": "31f6ef00d6f5492daa223eb33d92f4244e0a8786145626be12a6bafa99ae3dc5"
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "generators": {
+          "body": {
+            "$.certDer": {
+              "expression": "${certDer}",
+              "type": "ProviderState"
+            },
+            "$.hmac": {
+              "expression": "${hmac}",
+              "type": "ProviderState"
+            }
+          },
+          "header": {
+            "Authorization": {
+              "expression": "${authorization}",
+              "type": "ProviderState"
+            }
+          },
+          "path": {
+            "expression": "/nodes/api/public-endpoints/${node}/pin",
+            "type": "ProviderState"
+          }
+        },
+        "headers": {
+          "Authorization": [
+            "Bearer contract-qits-admin"
+          ],
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "body": {
+            "$.certDer": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.hmac": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "header": {
+            "Authorization": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "path": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "type"
+              }
+            ]
+          }
+        },
+        "method": "PUT",
+        "path": "/nodes/api/public-endpoints/edge-eu/pin"
+      },
+      "response": {
+        "body": {
+          "content": {
+            "code": "enrollment-not-open",
+            "message": "this public-endpoint has no open enrollment"
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "body": {
+            "$.message": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "header": {
+            "Content-Type": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "application/json.*"
+                }
+              ]
+            }
+          }
+        },
+        "status": 409
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    },
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "nodes-control-goservice",
+            "operationId": "pinPublicEndpoint"
+          },
+          "qits-trigger": {
+            "app": "qits-deployments-goservice",
+            "kind": "operation",
+            "operationId": "moveApplication"
+          }
+        }
+      },
+      "description": "moveApplication: pinPublicEndpoint an unpinned public-endpoint, asked by an admin",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "an unpinned public-endpoint, asked by an admin",
+          "params": {
+            "authorization": "Bearer contract-qits-admin",
+            "certDer": "MIHmMIGZoAMCAQICAWMwBQYDK2VwMB0xGzAZBgNVBAMTEmNvbnRyYWN0LW1nbXQtaG9zdDAeFw0yNTAxMDEwMDAwMDBaFw0zNTAxMDEwMDAwMDBaMB0xGzAZBgNVBAMTEmNvbnRyYWN0LW1nbXQtaG9zdDAqMAUGAytlcAMhAMaCJjfH0xDsV2J74AuiWdJTdJ9Kr2REcM/75To19zJCMAUGAytlcANBAGGPDuU9IWBkmgVba0k0d5mzdEJVnPhthrj163ENNZdhyHDWPLu7nLzawcxqyoNDlxGtTGgqhGWv0qMwj9JnQgs=",
+            "hmac": "31f6ef00d6f5492daa223eb33d92f4244e0a8786145626be12a6bafa99ae3dc5",
+            "node": "edge-eu",
+            "version": "2026.1230.150000"
+          }
+        }
+      ],
+      "request": {
+        "body": {
+          "content": {
+            "certDer": "MIHmMIGZoAMCAQICAWMwBQYDK2VwMB0xGzAZBgNVBAMTEmNvbnRyYWN0LW1nbXQtaG9zdDAeFw0yNTAxMDEwMDAwMDBaFw0zNTAxMDEwMDAwMDBaMB0xGzAZBgNVBAMTEmNvbnRyYWN0LW1nbXQtaG9zdDAqMAUGAytlcAMhAMaCJjfH0xDsV2J74AuiWdJTdJ9Kr2REcM/75To19zJCMAUGAytlcANBAGGPDuU9IWBkmgVba0k0d5mzdEJVnPhthrj163ENNZdhyHDWPLu7nLzawcxqyoNDlxGtTGgqhGWv0qMwj9JnQgs=",
+            "hmac": "31f6ef00d6f5492daa223eb33d92f4244e0a8786145626be12a6bafa99ae3dc5"
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "generators": {
+          "body": {
+            "$.certDer": {
+              "expression": "${certDer}",
+              "type": "ProviderState"
+            },
+            "$.hmac": {
+              "expression": "${hmac}",
+              "type": "ProviderState"
+            }
+          },
+          "header": {
+            "Authorization": {
+              "expression": "${authorization}",
+              "type": "ProviderState"
+            }
+          },
+          "path": {
+            "expression": "/nodes/api/public-endpoints/${node}/pin",
+            "type": "ProviderState"
+          }
+        },
+        "headers": {
+          "Authorization": [
+            "Bearer contract-qits-admin"
+          ],
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "body": {
+            "$.certDer": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.hmac": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "header": {
+            "Authorization": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "path": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "type"
+              }
+            ]
+          }
+        },
+        "method": "PUT",
+        "path": "/nodes/api/public-endpoints/edge-eu/pin"
+      },
+      "response": {
+        "body": {
+          "content": {
+            "id": "00000000-0000-4000-8000-000000000001",
+            "kind": "public-endpoint",
+            "name": "edge-eu",
+            "publicAddresses": [
+              {
+                "address": "203.0.113.10"
+              }
+            ],
+            "publicEndpoint": {
+              "certFingerprint": "91efd07d0c8304119439e47cb892e5374005fb932e89e2e9dfe3ef1e3546813b",
+              "enrollExpiresAt": null,
+              "managementPort": 8443,
+              "pinnedAt": "2026-01-01T00:00:00Z"
+            },
+            "target": "edge-eu"
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "body": {
+            "$.id": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+                }
+              ]
+            },
+            "$.kind": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.name": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.publicAddresses": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type",
+                  "min": 0
+                }
+              ]
+            },
+            "$.publicAddresses[*].address": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.publicEndpoint.certFingerprint": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.publicEndpoint.managementPort": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "number"
+                }
+              ]
+            },
+            "$.publicEndpoint.pinnedAt": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2}(\\.\\d{1,9})?)?(Z|[+-]\\d{2}:?\\d{2})$"
+                }
+              ]
+            },
+            "$.target": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "header": {
+            "Content-Type": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "application/json.*"
+                }
+              ]
+            }
+          }
+        },
+        "status": 200
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    },
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "nodes-control-goservice",
+            "operationId": "pinPublicEndpoint"
+          },
+          "qits-trigger": {
+            "app": "qits-deployments-goservice",
+            "kind": "operation",
+            "operationId": "moveApplication"
+          }
+        }
+      },
+      "description": "moveApplication: pinPublicEndpoint an unpinned public-endpoint, asked with a wrong hmac",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "an unpinned public-endpoint, asked with a wrong hmac",
+          "params": {
+            "authorization": "Bearer contract-qits-admin",
+            "certDer": "MIHmMIGZoAMCAQICAWMwBQYDK2VwMB0xGzAZBgNVBAMTEmNvbnRyYWN0LW1nbXQtaG9zdDAeFw0yNTAxMDEwMDAwMDBaFw0zNTAxMDEwMDAwMDBaMB0xGzAZBgNVBAMTEmNvbnRyYWN0LW1nbXQtaG9zdDAqMAUGAytlcAMhAMaCJjfH0xDsV2J74AuiWdJTdJ9Kr2REcM/75To19zJCMAUGAytlcANBAGGPDuU9IWBkmgVba0k0d5mzdEJVnPhthrj163ENNZdhyHDWPLu7nLzawcxqyoNDlxGtTGgqhGWv0qMwj9JnQgs=",
+            "hmac": "0000000000000000000000000000000000000000000000000000000000000000",
+            "node": "edge-eu"
+          }
+        }
+      ],
+      "request": {
+        "body": {
+          "content": {
+            "certDer": "MIHmMIGZoAMCAQICAWMwBQYDK2VwMB0xGzAZBgNVBAMTEmNvbnRyYWN0LW1nbXQtaG9zdDAeFw0yNTAxMDEwMDAwMDBaFw0zNTAxMDEwMDAwMDBaMB0xGzAZBgNVBAMTEmNvbnRyYWN0LW1nbXQtaG9zdDAqMAUGAytlcAMhAMaCJjfH0xDsV2J74AuiWdJTdJ9Kr2REcM/75To19zJCMAUGAytlcANBAGGPDuU9IWBkmgVba0k0d5mzdEJVnPhthrj163ENNZdhyHDWPLu7nLzawcxqyoNDlxGtTGgqhGWv0qMwj9JnQgs=",
+            "hmac": "0000000000000000000000000000000000000000000000000000000000000000"
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "generators": {
+          "body": {
+            "$.certDer": {
+              "expression": "${certDer}",
+              "type": "ProviderState"
+            },
+            "$.hmac": {
+              "expression": "${hmac}",
+              "type": "ProviderState"
+            }
+          },
+          "header": {
+            "Authorization": {
+              "expression": "${authorization}",
+              "type": "ProviderState"
+            }
+          },
+          "path": {
+            "expression": "/nodes/api/public-endpoints/${node}/pin",
+            "type": "ProviderState"
+          }
+        },
+        "headers": {
+          "Authorization": [
+            "Bearer contract-qits-admin"
+          ],
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "body": {
+            "$.certDer": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$.hmac": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "header": {
+            "Authorization": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "path": {
+            "combine": "AND",
+            "matchers": [
+              {
+                "match": "type"
+              }
+            ]
+          }
+        },
+        "method": "PUT",
+        "path": "/nodes/api/public-endpoints/edge-eu/pin"
+      },
+      "response": {
+        "body": {
+          "content": {
+            "code": "hmac-mismatch",
+            "message": "the enrollment HMAC does not match"
+          },
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "body": {
+            "$.message": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "header": {
+            "Content-Type": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "application/json.*"
+                }
+              ]
+            }
+          }
+        },
+        "status": 403
       },
       "transport": "http",
       "type": "Synchronous/HTTP"

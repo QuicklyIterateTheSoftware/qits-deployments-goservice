@@ -39,6 +39,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicedge"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicingress"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/publicmgmt"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/reads"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/repositorynames"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/resources"
@@ -241,14 +242,17 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 		Pool: pool, GitHost: githostClient, Projects: projectsClient, Egress: egressClient, Log: log,
 	}
 	endpointsSvc := &endpoints.Service{Pool: pool, GitHost: githostClient, Published: driver.PublishedPorts, Domain: cfg.Domain, Log: log}
+	workloadCert := &trust.Workload{URL: trust.WorkloadURL(), Tokens: tokens}
 	publicIngress := &publicingress.Service{
 		Pool: pool, Served: endpointsSvc.Served, Domain: cfg.Domain, Driver: driver,
+		Artifacts:    artifactsClient,
+		Mgmt:         &publicmgmt.Client{Certificate: workloadCert.GetClientCertificate},
 		TrustAnchors: func() string { return os.Getenv(domain.EnvTrustAnchors) },
 		Log:          log,
 	}
 	publicEdge := &publicedge.Service{
 		Declared: endpointsSvc.PlatformPaths, Running: publicIngress.Running, Domain: cfg.Domain,
-		Certificate: &trust.Workload{URL: trust.WorkloadURL(), Tokens: tokens},
+		Certificate: workloadCert,
 		Log:         telemetry.Logger("public-edge"),
 	}
 	endpointsSvc.Live = publicEdge.Live
@@ -260,6 +264,8 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 		CertificatesApp: strings.TrimSpace(os.Getenv("QITS_DEPLOYMENTS_CERTIFICATES_APPLICATION")),
 		Log:             log,
 	}
+	publicIngress.Certs = certMgr
+	certMgr.OnPublicIngressCertIssued = publicIngress.CheckPublicEndpoint
 
 	engine := deploy.NewEngine(&deploy.Engine{
 		Pool: pool, Driver: driver,
@@ -267,6 +273,7 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 		Resources: resProv, DBDrops: dbDropsSvc, Egress: egressSvc, Endpoints: endpointsSvc, PublicIngress: publicIngress,
 		Certs: certMgr, Announcer: announcer, GitHost: githostClient, Artifacts: artifactsClient,
 		Projects: projectsClient, Release: releaseClient, Toggles: toggleValues, DNS: &peers.DNSClient{BaseURL: cfg.DNSURL, Tokens: tokens, HTTP: httpClient}, PlatformDomain: cfg.Domain, NodesControl: cfg.NodesControl(),
+		AskPublicStatus: publicEdge.AskAtAddress,
 		ImageRepository: cfg.ImageRepository, PullRetryDelays: cfg.PullRetryDelays, ObserveEvery: cfg.ObserveInterval,
 		OwedSweepEvery: cfg.OwedSweepInterval, HoldSweepEvery: cfg.HoldSweepInterval,
 		DropSweepEvery: cfg.DatabaseDropSweepInterval, CrashCheckEvery: 20 * time.Second, NodesCheckEvery: 10 * time.Second, Log: log,

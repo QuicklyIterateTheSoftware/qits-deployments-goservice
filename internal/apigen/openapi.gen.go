@@ -141,8 +141,9 @@ type MoveRequest struct {
 	Check *bool `json:"check,omitempty"`
 }
 
-// MoveStep: What the move does now. switching-back, draining-back and removing are the way
-// back
+// MoveStep: What the move does now. registering is used for public-ingress moves while
+// services register at the new ingress. switching-back, draining-back and removing are the
+// way back
 type MoveStep struct{ isMoveStep string }
 
 // The values of MoveStep. There are no others: the zero MoveStep is no value, and is not written.
@@ -150,6 +151,7 @@ var (
 	MoveStepChecking      = MoveStep{"checking"}
 	MoveStepStarting      = MoveStep{"starting"}
 	MoveStepTesting       = MoveStep{"testing"}
+	MoveStepRegistering   = MoveStep{"registering"}
 	MoveStepSwitching     = MoveStep{"switching"}
 	MoveStepDraining      = MoveStep{"draining"}
 	MoveStepEnding        = MoveStep{"ending"}
@@ -168,6 +170,8 @@ func ParseMoveStep(s string) (MoveStep, error) {
 		return MoveStepStarting, nil
 	case "testing":
 		return MoveStepTesting, nil
+	case "registering":
+		return MoveStepRegistering, nil
 	case "switching":
 		return MoveStepSwitching, nil
 	case "draining":

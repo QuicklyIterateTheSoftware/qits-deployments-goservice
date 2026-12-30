@@ -952,7 +952,8 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 		} {
 			at := now.Add(time.Duration(i-3) * time.Minute)
 			move := store.InsertMoveParams{ID: ids.New().String(), ApplicationName: m.app, EnvironmentID: "env", EnvironmentName: "dev", Service: "dev-" + m.app,
-				Node: "node-2", FromNode: "n1", ToNode: "workstation", Step: m.step, StepSince: at, CreatedAt: at, CreatedBy: "an-operator"}
+				Node: "node-2", FromNode: "n1", ToNode: "workstation", Step: m.step, StepSince: at, CreatedAt: at, CreatedBy: "an-operator",
+				Kind: "service", FromKind: "node", ToKind: "node"}
 			if err := q.InsertMove(ctx, move); err != nil {
 				t.Fatal(err)
 			}

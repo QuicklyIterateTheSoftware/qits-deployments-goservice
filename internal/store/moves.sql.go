@@ -11,7 +11,7 @@ import (
 )
 
 const getMove = `-- name: GetMove :one
-SELECT id, application_name, environment_id, environment_name, service, node, from_node, from_swarm, from_id, from_address, to_node, to_swarm, to_id, to_address, own_swarm, word_start, word_name, word_back, step, step_since, deadline, silent_since, told, result, reason, created_at, created_by FROM pd_move WHERE id = $1
+SELECT id, application_name, environment_id, environment_name, service, node, from_node, from_swarm, from_id, from_address, to_node, to_swarm, to_id, to_address, own_swarm, word_start, word_name, word_back, step, step_since, deadline, silent_since, told, result, reason, created_at, created_by, kind, from_kind, to_kind, from_public_node, to_public_node FROM pd_move WHERE id = $1
 `
 
 func (q *Queries) GetMove(ctx context.Context, id string) (PdMove, error) {
@@ -45,14 +45,20 @@ func (q *Queries) GetMove(ctx context.Context, id string) (PdMove, error) {
 		&i.Reason,
 		&i.CreatedAt,
 		&i.CreatedBy,
+		&i.Kind,
+		&i.FromKind,
+		&i.ToKind,
+		&i.FromPublicNode,
+		&i.ToPublicNode,
 	)
 	return i, err
 }
 
 const insertMove = `-- name: InsertMove :exec
 INSERT INTO pd_move (id, application_name, environment_id, environment_name, service, node, from_node, from_swarm, from_id,
-                     from_address, to_node, to_swarm, to_id, own_swarm, word_start, word_name, word_back, step, step_since, created_at, created_by)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
+                     from_address, to_node, to_swarm, to_id, own_swarm, word_start, word_name, word_back, step, step_since,
+                     created_at, created_by, kind, from_kind, to_kind, from_public_node, to_public_node)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26)
 `
 
 type InsertMoveParams struct {
@@ -77,6 +83,11 @@ type InsertMoveParams struct {
 	StepSince       time.Time
 	CreatedAt       time.Time
 	CreatedBy       string
+	Kind            string
+	FromKind        string
+	ToKind          string
+	FromPublicNode  string
+	ToPublicNode    string
 }
 
 func (q *Queries) InsertMove(ctx context.Context, arg InsertMoveParams) error {
@@ -102,12 +113,17 @@ func (q *Queries) InsertMove(ctx context.Context, arg InsertMoveParams) error {
 		arg.StepSince,
 		arg.CreatedAt,
 		arg.CreatedBy,
+		arg.Kind,
+		arg.FromKind,
+		arg.ToKind,
+		arg.FromPublicNode,
+		arg.ToPublicNode,
 	)
 	return err
 }
 
 const listMoves = `-- name: ListMoves :many
-SELECT id, application_name, environment_id, environment_name, service, node, from_node, from_swarm, from_id, from_address, to_node, to_swarm, to_id, to_address, own_swarm, word_start, word_name, word_back, step, step_since, deadline, silent_since, told, result, reason, created_at, created_by FROM pd_move ORDER BY created_at DESC, id DESC LIMIT $1
+SELECT id, application_name, environment_id, environment_name, service, node, from_node, from_swarm, from_id, from_address, to_node, to_swarm, to_id, to_address, own_swarm, word_start, word_name, word_back, step, step_since, deadline, silent_since, told, result, reason, created_at, created_by, kind, from_kind, to_kind, from_public_node, to_public_node FROM pd_move ORDER BY created_at DESC, id DESC LIMIT $1
 `
 
 func (q *Queries) ListMoves(ctx context.Context, limit int32) ([]PdMove, error) {
@@ -147,6 +163,11 @@ func (q *Queries) ListMoves(ctx context.Context, limit int32) ([]PdMove, error) 
 			&i.Reason,
 			&i.CreatedAt,
 			&i.CreatedBy,
+			&i.Kind,
+			&i.FromKind,
+			&i.ToKind,
+			&i.FromPublicNode,
+			&i.ToPublicNode,
 		); err != nil {
 			return nil, err
 		}
@@ -159,7 +180,7 @@ func (q *Queries) ListMoves(ctx context.Context, limit int32) ([]PdMove, error) 
 }
 
 const openMove = `-- name: OpenMove :one
-SELECT id, application_name, environment_id, environment_name, service, node, from_node, from_swarm, from_id, from_address, to_node, to_swarm, to_id, to_address, own_swarm, word_start, word_name, word_back, step, step_since, deadline, silent_since, told, result, reason, created_at, created_by FROM pd_move WHERE result IS NULL
+SELECT id, application_name, environment_id, environment_name, service, node, from_node, from_swarm, from_id, from_address, to_node, to_swarm, to_id, to_address, own_swarm, word_start, word_name, word_back, step, step_since, deadline, silent_since, told, result, reason, created_at, created_by, kind, from_kind, to_kind, from_public_node, to_public_node FROM pd_move WHERE result IS NULL
 `
 
 func (q *Queries) OpenMove(ctx context.Context) (PdMove, error) {
@@ -193,6 +214,11 @@ func (q *Queries) OpenMove(ctx context.Context) (PdMove, error) {
 		&i.Reason,
 		&i.CreatedAt,
 		&i.CreatedBy,
+		&i.Kind,
+		&i.FromKind,
+		&i.ToKind,
+		&i.FromPublicNode,
+		&i.ToPublicNode,
 	)
 	return i, err
 }

@@ -1,0 +1,46 @@
+{
+  "node": {
+    "id": "00000000-0000-4000-8000-000000000001",
+    "kind": "public-endpoint",
+    "publicEndpoint": {
+      "managementPort": 8443,
+      "certFingerprint": null,
+      "pinnedAt": null,
+      "enrollExpiresAt": "2026-01-01T00:00:00Z",
+      "pinnedVersion": "2026.1230.150000"
+    },
+    "target": "edge-eu",
+    "name": "edge-eu",
+    "nameProblem": null,
+    "address": null,
+    "publicKey": null,
+    "joinedAt": null,
+    "lastContactAt": null,
+    "joinTokenExpiresAt": null,
+    "publicAddresses": [
+      {
+        "address": "203.0.113.10"
+      }
+    ],
+    "allowedPorts": [],
+    "memoryLimitMb": 128,
+    "usableMemoryMb": null,
+    "allotmentsApply": false,
+    "maintenance": null,
+    "health": null,
+    "proxy": false,
+    "report": null,
+    "capabilities": {
+      "gateway": false,
+      "docker": false,
+      "dockerSwarm": "none",
+      "dockerReportedAt": null,
+      "kvm": false,
+      "architecture": ""
+    }
+  },
+  "enrollToken": "qits_pe_AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM",
+  "enrollExpiresAt": "2026-01-01T00:00:00Z",
+  "pinnedVersion": "2026.1230.150000",
+  "line": "(t=$(mktemp); trap 'rm -f \"$t\"' EXIT; curl --proto '=https' -fsSL -H 'Qits-Key: qk1.k5nC4XPuYsk.AwMDAwMDAwMDAwMDAwMDAwAAAABpW32Q.gPgMsbP8t9p2DDBC1-0wLi22vq6wOIfhYsZjEV8pGzHv1fSXB6iERn3iOFwf70H_BmYHtqbu_hiUKE7nK4gyDA' https://nodes.public.example.org:8443/join/sh/b0964c3c384f6710c95bb9e0f4c5c4eec8617351cd1222488aac57c149783367 -o \"$t\" && printf '%s  %s\\n' 'b0964c3c384f6710c95bb9e0f4c5c4eec8617351cd1222488aac57c149783367' \"$t\" | sha256sum -c - && sudo env QITS_PUBLIC_ENDPOINT_TOKEN='qits_pe_AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM' QITS_PUBLIC_ENDPOINT_KEY='qk1.k5nC4XPuYsk.AwMDAwMDAwMDAwMDAwMDAwAAAABpW32Q.gPgMsbP8t9p2DDBC1-0wLi22vq6wOIfhYsZjEV8pGzHv1fSXB6iERn3iOFwf70H_BmYHtqbu_hiUKE7nK4gyDA' QITS_PUBLIC_ENDPOINT_FILES='https://nodes.public.example.org:8443/join' sh \"$t\")"
+}

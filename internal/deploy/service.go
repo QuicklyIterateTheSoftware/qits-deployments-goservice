@@ -30,6 +30,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/projects"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/projectslugs"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicingress"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/publicmgmt"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/reads"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/resources"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/settings"
@@ -195,6 +196,10 @@ type Engine struct {
 	DNS *peers.DNSClient
 	// Reach asks a service at an address by its name, as who calls it does. Nil is reachService.
 	Reach func(ctx context.Context, name, path, address string) error
+	// PublicReach verifies TLS on port 443/8443 of a public-ingress candidate (tests override).
+	PublicReach func(ctx context.Context, host, address string, port int) error
+	// AskPublicStatus queries a Swarm public-ingress's status at ip:8443 over ALPN public-ingress/1.
+	AskPublicStatus func(ctx context.Context, address, serverName string) (publicmgmt.RegisterStatus, error)
 	// MoveTimes are how long the steps of a move may take; those of usualMoveTimes when zero.
 	MoveTimes MoveTimes
 	// OwnUpdateMaxDefer bounds how long an own-service update waits behind queued work before

@@ -73,6 +73,130 @@ func (c *ArtifactsClient) Purge(ctx context.Context, application, project string
 	return payload.Removed, nil
 }
 
+// DaemonVersion is one version entry returned by GET /artifacts/api/repositories/daemons/daemons/{daemon}/versions.
+type DaemonVersion struct {
+	Version string `json:"version"`
+	Digest  string `json:"digest"`
+}
+
+// ListDaemonVersions returns published versions of daemon (newest first) from qits-artifacts.
+func (c *ArtifactsClient) ListDaemonVersions(ctx context.Context, daemon string) ([]DaemonVersion, error) {
+	if c == nil || strings.TrimSpace(c.BaseURL) == "" {
+		return nil, domain.NotReached(fmt.Errorf("qits-artifacts is not configured"))
+	}
+	client := c.HTTP
+	if client == nil {
+		client = &http.Client{Timeout: 15 * time.Second}
+	}
+	tok, err := mintBearer(ctx, c.Tokens)
+	if err != nil {
+		return nil, err
+	}
+	target := strings.TrimRight(c.BaseURL, "/") + "/artifacts/api/repositories/daemons/daemons/" + url.PathEscape(daemon) + "/versions"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Accept", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, domain.NotReached(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, nil
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, domain.NotReached(err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("qits-artifacts answered %d for %s versions: %s", resp.StatusCode, daemon, strings.TrimSpace(string(body)))
+	}
+	var payload struct {
+		Versions []DaemonVersion `json:"versions"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return nil, err
+	}
+	return payload.Versions, nil
+}
+
+// LatestSignedPublicIngress returns the newest version that has both public-ingress-linux-<arch>
+// and public-ingress-linux-<arch>.sig published in qits-artifacts.
+func (c *ArtifactsClient) LatestSignedPublicIngress(ctx context.Context, arch string) (string, error) {
+	daemon := "public-ingress-linux-" + arch
+	bins, err := c.ListDaemonVersions(ctx, daemon)
+	if err != nil {
+		return "", err
+	}
+	sigs, err := c.ListDaemonVersions(ctx, daemon+".sig")
+	if err != nil {
+		return "", err
+	}
+	sigSet := make(map[string]bool, len(sigs))
+	for _, s := range sigs {
+		sigSet[s.Version] = true
+	}
+	for _, b := range bins {
+		if sigSet[b.Version] {
+			return b.Version, nil
+		}
+	}
+	return "", fmt.Errorf("no signed %s release is published in qits-artifacts", daemon)
+}
+
+// DownloadDaemon opens a streaming GET /artifacts/daemons/{daemon}/{version} response.
+// The caller must close the returned ReadCloser.
+func (c *ArtifactsClient) DownloadDaemon(ctx context.Context, daemon, version string) (io.ReadCloser, int64, error) {
+	if c == nil || strings.TrimSpace(c.BaseURL) == "" {
+		return nil, 0, domain.NotReached(fmt.Errorf("qits-artifacts is not configured"))
+	}
+	client := c.HTTP
+	if client == nil {
+		client = &http.Client{Timeout: 2 * time.Minute}
+	}
+	tok, err := mintBearer(ctx, c.Tokens)
+	if err != nil {
+		return nil, 0, err
+	}
+	target := strings.TrimRight(c.BaseURL, "/") + "/artifacts/daemons/" + url.PathEscape(daemon) + "/" + url.PathEscape(version)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, 0, domain.NotReached(err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+		return nil, 0, fmt.Errorf("qits-artifacts answered %d for %s@%s: %s", resp.StatusCode, daemon, version, strings.TrimSpace(string(body)))
+	}
+	return resp.Body, resp.ContentLength, nil
+}
+
+// DownloadDaemonSignature fetches the base64-encoded Ed25519 signature for daemon@version.
+func (c *ArtifactsClient) DownloadDaemonSignature(ctx context.Context, daemon, version string) (string, error) {
+	rc, _, err := c.DownloadDaemon(ctx, daemon+".sig", version)
+	if err != nil {
+		return "", err
+	}
+	defer rc.Close()
+	raw, err := io.ReadAll(io.LimitReader(rc, 4096))
+	if err != nil {
+		return "", err
+	}
+	sig := strings.TrimSpace(string(raw))
+	if sig == "" {
+		return "", fmt.Errorf("empty signature for %s@%s", daemon, version)
+	}
+	return sig, nil
+}
+
 // EgressClient reads and pushes grant tables to qits-egress-service.
 type EgressClient struct {
 	BaseURL string // .../egress/api

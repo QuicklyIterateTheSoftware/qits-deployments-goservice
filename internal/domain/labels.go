@@ -74,6 +74,7 @@ const (
 	EnvPublicEndpointTable = "QITS_PUBLIC_ENDPOINT_TABLE"
 	EnvPublicEndpointHost  = "QITS_PUBLIC_ENDPOINT_HOST"
 	EnvPublicEndpointPort  = "QITS_PUBLIC_ENDPOINT_PORT"
+	EnvPublicSessionHost   = "QITS_PUBLIC_SESSION_HOST"
 )
 
 // IdpRegistrarKeys are the settings of qits-idp that name who may write what the credential of a service

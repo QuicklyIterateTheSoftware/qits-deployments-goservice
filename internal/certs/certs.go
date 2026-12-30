@@ -27,13 +27,14 @@ const DedupeWindow = 30 * time.Minute
 
 // Manager fetches certificates for deployments and triggers rolling redeploys on certificate events.
 type Manager struct {
-	Pool            *db.Pool
-	Client          *peers.CertificatesClient
-	Driver          *swarm.Driver
-	PlatformDomain  string
-	CertificatesApp string // default "qits-certificates-goservice"
-	QueueRedeploy   func(ctx context.Context, app, envName, why string) error
-	Log             *slog.Logger
+	Pool                      *db.Pool
+	Client                    *peers.CertificatesClient
+	Driver                    *swarm.Driver
+	PlatformDomain            string
+	CertificatesApp           string // default "qits-certificates-goservice"
+	QueueRedeploy             func(ctx context.Context, app, envName, why string) error
+	OnPublicIngressCertIssued func(ctx context.Context)
+	Log                       *slog.Logger
 
 	mu sync.Mutex
 	// owedDrops are the applications whose own certificate is still to be deleted: the next
@@ -296,6 +297,9 @@ func (m *Manager) OnIssued(ctx context.Context, ev CertificateIssuedPayload) {
 	if set == "" {
 		set = "wildcard"
 	}
+	if set == spec.PublicIngressApplication && !ev.Temporary && m.OnPublicIngressCertIssued != nil {
+		m.OnPublicIngressCertIssued(ctx)
+	}
 	// The names of the certificate this one replaces.
 	previous := slices.DeleteFunc(slices.Clone(ev.Names), func(n string) bool { return slices.Contains(ev.AddedNames, n) })
 	previous = append(previous, ev.RemovedNames...)
@@ -349,6 +353,9 @@ func (m *Manager) OnExpiring(ctx context.Context, ev CertificateExpiringPayload)
 	set := strings.TrimSpace(ev.Set)
 	if set == "" {
 		set = "wildcard"
+	}
+	if set == spec.PublicIngressApplication && m.OnPublicIngressCertIssued != nil {
+		m.OnPublicIngressCertIssued(ctx)
 	}
 	m.rolloutTargets(ctx, set, ev.CurrentSerial, func(t rolloutTarget) string {
 		if !sameSerial(ev.Serial, t.serial) {

@@ -95,6 +95,14 @@ func (d *Driver) HasNodes() bool {
 	return d.Nodes != nil && d.Nodes.Client != nil && d.Nodes.Client.BaseURL != ""
 }
 
+// NodesClient returns the nodes-control client, or nil when not configured.
+func (d *Driver) NodesClient() *nodescontrol.Client {
+	if !d.HasNodes() {
+		return nil
+	}
+	return d.Nodes.Client
+}
+
 // HomeOf is the home of a service, or of its seed twin when only that one is away.
 func (d *Driver) HomeOf(name string) homes.Home {
 	if d.Nodes == nil {

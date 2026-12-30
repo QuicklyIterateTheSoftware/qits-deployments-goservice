@@ -2865,8 +2865,9 @@ paths:
     get:
       summary: "The names of the projects' public hosts, for qits-dns"
       description: "The format of every name source, docs/name-sources.md. In the project public there\
-        \ is one name for each project with a served https endpoint, <project>.public.<domain>, and in\
-        \ every other project none. A 200 is always the\
+        \ is one name for each project with a served https endpoint, <project>.public.<domain>, and\
+        \ sessions.ingress.public.<domain> carrying the active public ingress IPv4 address(es) (both\
+        \ old and new during a move), and in every other project none. A 200 is always the\
         \ whole list, so a name that is not in it is removed. Any other answer says nothing about\
         \ the names, and the caller keeps the ones it has."
       operationId: listPublicNames
@@ -3140,8 +3141,8 @@ components:
         check: { type: boolean, description: "Only say whether it can move, and change nothing" }
     MoveStep:
       type: string
-      enum: [checking, starting, testing, switching, draining, ending, done, switching-back, draining-back, removing]
-      description: "What the move does now. switching-back, draining-back and removing are the way back"
+      enum: [checking, starting, testing, registering, switching, draining, ending, done, switching-back, draining-back, removing]
+      description: "What the move does now. registering is used for public-ingress moves while services register at the new ingress. switching-back, draining-back and removing are the way back"
     MoveResult:
       type: string
       enum: [moved, failed]

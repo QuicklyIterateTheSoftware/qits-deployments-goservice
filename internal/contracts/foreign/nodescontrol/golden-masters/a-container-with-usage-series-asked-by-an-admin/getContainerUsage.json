@@ -1,0 +1,45 @@
+{
+  "containerId": "00000000-0000-4000-8000-000000000001",
+  "node": "laptop",
+  "cores": 4,
+  "nodeMemoryBytes": 17179869184,
+  "diskMeasured": true,
+  "endedAt": "2026-01-01T00:00:00Z",
+  "everySeconds": 5,
+  "points": [
+    {
+      "at": "2026-01-01T00:00:00Z",
+      "cpuMs": 100,
+      "memoryBytes": 134217728,
+      "readBytes": 4096,
+      "writeBytes": 8192,
+      "waitCpuMs": 1,
+      "waitDiskMs": 2,
+      "waitMemoryMs": 0,
+      "nodeCpuMs": 500,
+      "nodeMemoryBytes": 4294967296,
+      "nodeReadBytes": 16384,
+      "nodeWriteBytes": 32768,
+      "nodeWaitCpuMs": 3,
+      "nodeWaitDiskMs": 4,
+      "nodeWaitMemoryMs": 0
+    },
+    {
+      "at": "2026-01-01T00:00:00Z",
+      "cpuMs": 250,
+      "memoryBytes": 268435456,
+      "readBytes": 4096,
+      "writeBytes": 8192,
+      "waitCpuMs": 1,
+      "waitDiskMs": 2,
+      "waitMemoryMs": 0,
+      "nodeCpuMs": 500,
+      "nodeMemoryBytes": 4294967296,
+      "nodeReadBytes": 16384,
+      "nodeWriteBytes": 32768,
+      "nodeWaitCpuMs": 3,
+      "nodeWaitDiskMs": 4,
+      "nodeWaitMemoryMs": 0
+    }
+  ]
+}

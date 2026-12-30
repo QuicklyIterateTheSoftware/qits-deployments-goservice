@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strings"
@@ -30,19 +31,30 @@ const LabelID = "qits.nodes.id"
 
 // The codes of the refusals that this service acts on (contract, 16.1, 16.7 and 16.8).
 const (
-	CodeUnknownService   = "unknown-service"
-	CodeUpdateRunning    = "update-running"
-	CodeEnded            = "ended"
-	CodeNoVersionBefore  = "no-version-before"
-	CodeInvalidRequest   = "invalid-request"
-	CodeUnknownSwarm     = "unknown-swarm"
-	CodeTooLarge         = "too-large"
-	CodeNoSpace          = "no-space"
-	CodeNodeAway         = "node-away" // the manager that a comparison is asked of
-	CodeNoAnswer         = "no-answer" // it did not answer in time
-	CodeDirectoryInUse   = "directory-in-use"
-	CodeDirectoryRefused = "directory-refused"
-	CodeAgentTooOld      = "agent-too-old"
+	CodeUnknownService      = "unknown-service"
+	CodeUpdateRunning       = "update-running"
+	CodeEnded               = "ended"
+	CodeNoVersionBefore     = "no-version-before"
+	CodeInvalidRequest      = "invalid-request"
+	CodeUnknownSwarm        = "unknown-swarm"
+	CodeTooLarge            = "too-large"
+	CodeNoSpace             = "no-space"
+	CodeNodeAway            = "node-away" // the manager that a comparison is asked of
+	CodeNoAnswer            = "no-answer" // it did not answer in time
+	CodeDirectoryInUse      = "directory-in-use"
+	CodeDirectoryRefused    = "directory-refused"
+	CodeAgentTooOld         = "agent-too-old"
+	CodeUnknownNode         = "unknown-node"
+	CodeNotAPublicEndpoint  = "not-a-public-endpoint"
+	CodeEnrollmentNotOpen   = "enrollment-not-open"
+	CodeHMACMismatch        = "hmac-mismatch"
+	CodePublicEndpointUnsup = "public-endpoint-unsupported"
+)
+
+// Node kinds reported by nodes-control (nodes-156 / qits-5995).
+const (
+	NodeKindNode           = "node"
+	NodeKindPublicEndpoint = "public-endpoint"
 )
 
 // The outcomes of a result (16.2).
@@ -583,17 +595,72 @@ func (s Share) PortOpenTo(port int, node string) bool {
 	})
 }
 
+// PublicAddress is a public IP address recorded for a node in nodes-control.
+type PublicAddress struct {
+	Address string `json:"address"`
+	Port    *int   `json:"port,omitempty"`
+}
+
+// PublicEndpointStatus is the management and enrollment state of a public-endpoint node (nodes-156).
+type PublicEndpointStatus struct {
+	ManagementPort  int        `json:"managementPort"`
+	CertFingerprint *string    `json:"certFingerprint"`
+	PinnedAt        *time.Time `json:"pinnedAt"`
+	EnrollExpiresAt *time.Time `json:"enrollExpiresAt"`
+	PinnedVersion   *string    `json:"pinnedVersion"`
+}
+
 // Node is a machine of nodes-control, the fields this service reads.
 type Node struct {
-	ID            string     `json:"id"`
-	Target        string     `json:"target"`
-	Name          string     `json:"name"`
-	JoinedAt      *time.Time `json:"joinedAt"`
-	LastContactAt *time.Time `json:"lastContactAt"`
-	Maintenance   *struct{}  `json:"maintenance"` // nil for none
-	Capabilities  *struct {
+	ID              string                `json:"id"`
+	Kind            string                `json:"kind"`
+	PublicEndpoint  *PublicEndpointStatus `json:"publicEndpoint,omitempty"`
+	Target          string                `json:"target"`
+	Name            string                `json:"name"`
+	JoinedAt        *time.Time            `json:"joinedAt"`
+	LastContactAt   *time.Time            `json:"lastContactAt"`
+	PublicAddresses []PublicAddress       `json:"publicAddresses"`
+	Maintenance     *struct{}             `json:"maintenance"` // nil for none
+	Capabilities    *struct {
 		Architecture string `json:"architecture"`
 	} `json:"capabilities"`
+}
+
+// IsPublicEndpoint reports whether n is a standalone public-endpoint node (no WireGuard/Docker/agent).
+func (n Node) IsPublicEndpoint() bool {
+	return n.Kind == NodeKindPublicEndpoint
+}
+
+// ManagementPort returns the public-endpoint management port (default 8443).
+func (n Node) ManagementPort() int {
+	if n.PublicEndpoint != nil && n.PublicEndpoint.ManagementPort > 0 {
+		return n.PublicEndpoint.ManagementPort
+	}
+	return 8443
+}
+
+// PinnedFingerprint returns the pinned SHA-256 hex fingerprint of mgmt-host.crt, or "" if unpinned.
+func (n Node) PinnedFingerprint() string {
+	if n.PublicEndpoint != nil && n.PublicEndpoint.CertFingerprint != nil {
+		return strings.TrimSpace(*n.PublicEndpoint.CertFingerprint)
+	}
+	return ""
+}
+
+// IPv4Addresses returns the deduplicated public IPv4 literals recorded on n.
+func (n Node) IPv4Addresses() []string {
+	var out []string
+	for _, pa := range n.PublicAddresses {
+		addr, err := netip.ParseAddr(strings.TrimSpace(pa.Address))
+		if err != nil || !addr.Is4() {
+			continue
+		}
+		s := addr.String()
+		if !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // Architecture is that of the machine, "" while it is not known.
@@ -611,6 +678,19 @@ func (c *Client) Nodes(ctx context.Context) (out []Node, now time.Time, err erro
 		return out, now, err
 	}
 	return out, time.Now(), err
+}
+
+// PinPublicEndpointRequest is the body of PUT /nodes/api/public-endpoints/{node}/pin.
+type PinPublicEndpointRequest struct {
+	CertDER string `json:"certDer"`
+	HMAC    string `json:"hmac"`
+}
+
+// PinPublicEndpoint verifies the enrollment HMAC and pins mgmt-host.crt's SHA-256 fingerprint on node.
+func (c *Client) PinPublicEndpoint(ctx context.Context, node, certDER, hmacHex string) (out Node, err error) {
+	err = c.do(ctx, http.MethodPut, "/nodes/api/public-endpoints/"+url.PathEscape(node)+"/pin", nil,
+		PinPublicEndpointRequest{CertDER: certDER, HMAC: hmacHex}, &out, http.StatusOK)
+	return out, err
 }
 
 // Shares are the networks that nodes share. A node shares one.

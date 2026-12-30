@@ -1,6 +1,7 @@
 [
   {
     "id": "00000000-0000-4000-8000-000000000001",
+    "kind": "node",
     "target": "laptop",
     "name": "laptop",
     "nameProblem": null,
@@ -47,6 +48,7 @@
   },
   {
     "id": "00000000-0000-4000-8000-000000000002",
+    "kind": "node",
     "target": "platform",
     "name": "platform",
     "nameProblem": null,
@@ -93,6 +95,7 @@
   },
   {
     "id": "00000000-0000-4000-8000-000000000003",
+    "kind": "node",
     "target": "spare",
     "name": "spare",
     "nameProblem": null,

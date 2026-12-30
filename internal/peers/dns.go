@@ -44,6 +44,36 @@ func (r DNSRecord) Everywhere(address string) bool {
 	return address != "" && only(r.Answers.Zone) && only(r.Answers.Tunnel) && only(r.Answers.Overlay)
 }
 
+// PointsToPublic reports whether a public-host DNS record leads to targetCNAME or address in the
+// public zone (and in tunnel/overlay when present).
+func (r DNSRecord) PointsToPublic(targetCNAME, address string) bool {
+	matches := func(answer string) bool {
+		answer = strings.TrimSpace(answer)
+		if targetCNAME != "" {
+			if cname, ok := strings.CutPrefix(answer, "CNAME "); ok {
+				return strings.EqualFold(strings.TrimSuffix(strings.TrimSpace(cname), "."), strings.TrimSuffix(targetCNAME, "."))
+			}
+		}
+		if address != "" {
+			if list, ok := strings.CutPrefix(answer, "A "); ok {
+				parts := strings.Split(list, ",")
+				return len(parts) > 0 && !slices.ContainsFunc(parts, func(a string) bool { return strings.TrimSpace(a) != address })
+			}
+		}
+		return false
+	}
+	if !matches(r.Answers.Zone) {
+		return false
+	}
+	if r.Answers.Tunnel != "" && !matches(r.Answers.Tunnel) {
+		return false
+	}
+	if r.Answers.Overlay != "" && !matches(r.Answers.Overlay) {
+		return false
+	}
+	return true
+}
+
 // String is the answers as a refusal has them.
 func (r DNSRecord) String() string {
 	return fmt.Sprintf("%s has %q in the zone, %q in the tunnel and %q in the overlay", r.FQDN, r.Answers.Zone, r.Answers.Tunnel, r.Answers.Overlay)
@@ -60,6 +90,15 @@ func (c *DNSClient) Records(ctx context.Context, application, environment string
 	}), nil
 }
 
+// AllRecords returns all DNS records known to qits-dns.
+func (c *DNSClient) AllRecords(ctx context.Context) ([]DNSRecord, error) {
+	out, err := c.records(ctx, "")
+	if err != nil {
+		return nil, domain.NotReached(fmt.Errorf("qits-dns did not list records: %w", err))
+	}
+	return out, nil
+}
+
 func (c *DNSClient) records(ctx context.Context, application string) (out []DNSRecord, _ error) {
 	if c == nil || c.BaseURL == "" {
 		return nil, errors.New("this deployer has no address of qits-dns")
@@ -70,7 +109,11 @@ func (c *DNSClient) records(ctx context.Context, application string) (out []DNSR
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(c.BaseURL, "/")+"/records?application="+url.QueryEscape(application), nil)
+	u := strings.TrimRight(c.BaseURL, "/") + "/records"
+	if application != "" {
+		u += "?application=" + url.QueryEscape(application)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, err
 	}

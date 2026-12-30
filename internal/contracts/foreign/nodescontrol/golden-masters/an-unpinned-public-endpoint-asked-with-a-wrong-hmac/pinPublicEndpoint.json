@@ -1,0 +1,4 @@
+{
+  "code": "hmac-mismatch",
+  "message": "the enrollment HMAC does not match"
+}

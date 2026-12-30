@@ -18,11 +18,16 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"qits.wohlben.eu/qits-deployments-goservice/internal/apigen"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/certs"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/endpoints"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/names"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/projects"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/publicmgmt"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
 	"qits.wohlben.eu/qits-integrations-golib/db"
@@ -31,9 +36,18 @@ import (
 // Project is the project whose domain holds the public hosts.
 const Project = "public"
 
+// SessionLabel is the name under public.<domain> carrying the active public ingress IPv4 address(es),
+// which services with public HTTPS endpoints resolve to maintain one session per ingress (qits-5943 / qits-5995).
+const SessionLabel = "sessions.ingress"
+
 // Host is the public host of a project's endpoints.
 func Host(project, platformDomain string) string {
 	return project + "." + Project + "." + platformDomain
+}
+
+// SessionHost is the DNS name carrying the active public ingress IPv4 address(es).
+func SessionHost(platformDomain string) string {
+	return SessionLabel + "." + Project + "." + platformDomain
 }
 
 // CertificateName covers every Host.
@@ -62,9 +76,15 @@ type Service struct {
 	Projects      *projects.Directory
 	Domain        string
 	Driver        *swarm.Driver
+	Certs         *certs.Manager
+	Artifacts     *peers.ArtifactsClient
+	Mgmt          *publicmgmt.Client
 	TrustAnchors  func() string
 	QueueRedeploy func(ctx context.Context, app, envName, why string) error
-	Log           *slog.Logger
+	// SessionAddresses overrides the IPv4 addresses published under sessions.ingress.public.<domain>
+	// when no public-ingress move is open (used in tests).
+	SessionAddresses func(ctx context.Context, node string) ([]string, error)
+	Log              *slog.Logger
 
 	now      func() time.Time             // the tests' clock
 	dial     func(name, host string) bool // the tests' answers
@@ -118,6 +138,12 @@ func (s *Service) ingresses(ctx context.Context) ([]domain.LabelledService, bool
 // Running is a public host, "" when there is none, and whether an ingress is deployed at all. The ingress
 // answers at each host that its certificate covers. After an error neither is known.
 func (s *Service) Running(ctx context.Context) (host string, deployed bool, err error) {
+	if _, ok, err := s.ActivePublicEndpoint(ctx); err != nil {
+		return "", false, err
+	} else if ok {
+		host, err = s.aHost(ctx)
+		return host, true, err
+	}
 	if s.Driver == nil {
 		return "", false, nil
 	}
@@ -133,7 +159,8 @@ func (s *Service) Running(ctx context.Context) (host string, deployed bool, err 
 }
 
 // List is the name source of the public hosts: in the project `public` one name for each project
-// that has a served endpoint, and none in any other project. What is not known is an error.
+// that has a served endpoint, plus sessions.ingress carrying the active public ingress IPv4s,
+// and none in any other project. What is not known is an error.
 func (s *Service) List(ctx context.Context, slug string) (names.List, error) {
 	project, err := names.Resolve(ctx, s.Projects, slug)
 	if err != nil {
@@ -157,7 +184,57 @@ func (s *Service) List(ctx context.Context, slug string) (names.List, error) {
 	for _, slug := range slugs {
 		out.Names = append(out.Names, names.Name{Name: slug, Exposure: apigen.SourcedNameExposurePublic, Target: names.Target{CNAME: s.target(node)}})
 	}
+	sessionAddrs, err := s.sessionAddresses(ctx, node)
+	if err != nil {
+		return names.List{}, &names.Error{Code: apigen.NameSourceErrorCodeUnavailable, Message: "the addresses of sessions.ingress are not known: " + err.Error()}
+	}
+	if len(sessionAddrs) > 0 {
+		out.Names = append(out.Names, names.Name{
+			Name:     SessionLabel,
+			Exposure: apigen.SourcedNameExposurePublic,
+			Target:   names.Target{Addresses: sessionAddrs},
+		})
+	}
 	return out, nil
+}
+
+// sessionAddresses returns the IPv4 address(es) to publish under sessions.ingress.public.<domain>.
+// During a public-ingress move, both old and new IPv4s are published from registering through draining
+// (and during rollback drain); ending publishes only the new IPv4; checking/starting/testing/removing
+// publish only the old IPv4.
+func (s *Service) sessionAddresses(ctx context.Context, node string) ([]string, error) {
+	m, err := store.New(s.Pool).OpenMove(ctx)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+	if err == nil && m.Kind == "public-ingress" {
+		return moveSessionAddresses(m), nil
+	}
+	if s.SessionAddresses != nil {
+		return s.SessionAddresses(ctx, node)
+	}
+	return s.nodeIPv4s(ctx, node)
+}
+
+func moveSessionAddresses(m store.PdMove) []string {
+	dedup := func(addrs ...string) []string {
+		var out []string
+		for _, a := range addrs {
+			a = strings.TrimSpace(a)
+			if a != "" && !slices.Contains(out, a) {
+				out = append(out, a)
+			}
+		}
+		return out
+	}
+	switch m.Step {
+	case "registering", "switching", "draining", "switching-back", "draining-back":
+		return dedup(m.FromAddress, m.ToAddress)
+	case "ending":
+		return dedup(m.ToAddress)
+	default:
+		return dedup(m.FromAddress)
+	}
 }
 
 // rollout is a change that a running ingress does not have yet.
@@ -174,6 +251,7 @@ type rollout struct {
 // together are one deployment. A table does not wait: the ingress admits a service by it. If that
 // deployment fails, it is tried again after a minute, then after two, four and so on.
 func (s *Service) CheckRollout(ctx context.Context) {
+	s.CheckPublicEndpoint(ctx)
 	if s.Driver == nil || s.QueueRedeploy == nil {
 		return
 	}

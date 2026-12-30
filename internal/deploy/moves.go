@@ -35,17 +35,23 @@ import (
 
 // The steps, in their order, and then those of the way back.
 const (
-	stepChecking  = "checking"
-	stepStarting  = "starting"
-	stepTesting   = "testing"
-	stepSwitching = "switching"
-	stepDraining  = "draining"
-	stepEnding    = "ending"
-	stepDone      = "done"
+	stepChecking    = "checking"
+	stepStarting    = "starting"
+	stepTesting     = "testing"
+	stepRegistering = "registering"
+	stepSwitching   = "switching"
+	stepDraining    = "draining"
+	stepEnding      = "ending"
+	stepDone        = "done"
 
 	stepSwitchingBack = "switching-back" // the new copy gets the label again, and the name leads to the old one
 	stepDrainingBack  = "draining-back"
 	stepRemoving      = "removing" // the new copy
+)
+
+const (
+	moveKindService       = "service"
+	moveKindPublicIngress = "public-ingress"
 )
 
 const (
@@ -61,23 +67,32 @@ type MoveTimes struct {
 	// leads to the old copy a minute later; when only Docker on the node is silent (its agent still calls) or the node
 	// wakes between storing stepRemoving and the DELETE, the name stays on the new copy until the DELETE marks it ending,
 	// so there is a brief gap with no drain.
-	Silent    time.Duration
-	Gap       time.Duration // for so long nodes-control may say nothing of the new node, and its silence goes on
-	Tell      time.Duration // until it is said that a move waits for an answer
-	Testing   time.Duration // for a copy that is healthy to answer
-	Switching time.Duration // for qits-dns to lead to the other copy
-	Draining  time.Duration // until nobody has the old address any more: 60 s for the public zone, and a margin
-	Removing  time.Duration // for nodes-control to end a copy whose removal it has taken; it goes on trying after it
+	Silent         time.Duration
+	Gap            time.Duration // for so long nodes-control may say nothing of the new node, and its silence goes on
+	Tell           time.Duration // until it is said that a move waits for an answer
+	Testing        time.Duration // for a copy that is healthy to answer
+	Registering    time.Duration // for services to register at the new public ingress (default 10m)
+	Switching      time.Duration // for qits-dns to lead to the other copy
+	Draining       time.Duration // until nobody has the old address any more: 60 s for the public zone, and a margin
+	PublicDraining time.Duration // draining window for public-ingress moves (default 6m)
+	Removing       time.Duration // for nodes-control to end a copy whose removal it has taken; it goes on trying after it
 }
 
 var usualMoveTimes = MoveTimes{Every: 2 * time.Second, Silent: 10 * time.Minute, Gap: time.Minute, Tell: time.Minute, Testing: time.Minute,
-	Switching: 3 * time.Minute, Draining: 75 * time.Second, Removing: 10 * time.Minute}
+	Registering: 10 * time.Minute, Switching: 3 * time.Minute, Draining: 75 * time.Second, PublicDraining: 6 * time.Minute, Removing: 10 * time.Minute}
 
 func (e *Engine) moveTimes() MoveTimes {
 	if e.MoveTimes == (MoveTimes{}) {
 		return usualMoveTimes
 	}
-	return e.MoveTimes
+	t := e.MoveTimes
+	if t.Registering == 0 {
+		t.Registering = usualMoveTimes.Registering
+	}
+	if t.PublicDraining == 0 {
+		t.PublicDraining = usualMoveTimes.PublicDraining
+	}
+	return t
 }
 
 // movesState is what this process knows of the move that is under way.
@@ -199,13 +214,20 @@ func (e *Engine) StepMove(ctx context.Context) bool {
 		// Nobody waited while this process was not there. A drain goes on without anybody.
 		e.moves.seen, e.moves.drainAnew = key, m.SilentSince != nil
 		if m.Deadline != nil && m.Step != stepDraining && m.Step != stepDrainingBack {
-			if again := time.Now().Add(e.stepTime(m.Step)); again.After(*m.Deadline) {
+			if again := time.Now().Add(e.stepTimeFor(*m, m.Step)); again.After(*m.Deadline) {
 				m.Deadline = &again
 			}
 		}
 	}
 	var next turn
-	if away := e.newNodeAway(ctx, m); away != nil {
+	if m.Kind == moveKindPublicIngress {
+		if taken, known := e.takePublicIngressStep(ctx, m); known {
+			next = taken
+		} else {
+			e.log().Error("a public-ingress move has a step that this deployer does not know", "move", m.ID, "step", m.Step)
+			return true
+		}
+	} else if away := e.newNodeAway(ctx, m); away != nil {
 		next = *away
 	} else if taken, known := e.takeStep(ctx, m); known {
 		next = taken
@@ -307,6 +329,10 @@ func (e *Engine) beginMove(ctx context.Context, id string) {
 		next = unlessRefused(err, turn{to: stepDone, result: resultFailed, reason: err.Error()})
 	case already:
 		next = turn{to: stepDone, result: resultMoved}
+	case m.Kind == moveKindPublicIngress:
+		if plan.fromKind != m.FromKind || plan.toKind != m.ToKind || plan.address != m.FromAddress || plan.toAddress != m.ToAddress {
+			next = turn{to: stepDone, result: resultFailed, reason: "what runs has changed since the move was asked for: ask again"}
+		}
 	case plan.from.ID != m.FromID || plan.to.Swarm != m.ToSwarm || plan.address != m.FromAddress:
 		next = turn{to: stepDone, result: resultFailed, reason: "what runs has changed since the move was asked for: ask again"}
 	}
@@ -314,15 +340,24 @@ func (e *Engine) beginMove(ctx context.Context, id string) {
 }
 
 func (e *Engine) stepTime(step string) time.Duration {
+	return e.stepTimeFor(store.PdMove{}, step)
+}
+
+func (e *Engine) stepTimeFor(m store.PdMove, step string) time.Duration {
 	t := e.moveTimes()
 	switch step {
 	case stepStarting: // nodes-control gives its result before
 		return 2*e.Driver.Cfg.HealthTimeout + e.Driver.Nodes.Pace.Overdue + t.Testing
 	case stepTesting:
 		return t.Testing
+	case stepRegistering:
+		return t.Registering
 	case stepSwitching, stepSwitchingBack:
 		return t.Switching
 	case stepDraining, stepDrainingBack:
+		if m.Kind == moveKindPublicIngress {
+			return t.PublicDraining
+		}
 		return t.Draining
 	}
 	return t.Removing
@@ -345,7 +380,7 @@ func (e *Engine) takeTurn(ctx context.Context, m store.PdMove, next turn) {
 	now := time.Now().UTC()
 	log := e.log().With("move", m.ID, "application", m.ApplicationName, "from", m.FromNode, "to", m.ToNode)
 	before := m
-	switched := !slices.Contains([]string{stepChecking, stepStarting, stepTesting}, m.Step)
+	switched := !slices.Contains([]string{stepChecking, stepStarting, stepTesting, stepRegistering}, m.Step)
 	if next.silent != nil {
 		if m.SilentSince == nil {
 			m.SilentSince = &now
@@ -371,7 +406,7 @@ func (e *Engine) takeTurn(ctx context.Context, m store.PdMove, next turn) {
 		m.SilentSince, m.Told = nil, false
 	}
 	if next.anew {
-		again := now.Add(e.stepTime(m.Step))
+		again := now.Add(e.stepTimeFor(m, m.Step))
 		m.Deadline = &again
 	}
 	if next.address != "" {
@@ -387,7 +422,7 @@ func (e *Engine) takeTurn(ctx context.Context, m store.PdMove, next turn) {
 		if next.to == stepDone {
 			m.Result = &next.result
 		} else {
-			deadline := now.Add(e.stepTime(next.to))
+			deadline := now.Add(e.stepTimeFor(m, next.to))
 			m.Deadline = &deadline
 		}
 	}

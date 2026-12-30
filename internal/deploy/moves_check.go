@@ -37,13 +37,19 @@ const (
 
 // movePlan is a move that nothing speaks against.
 type movePlan struct {
-	app      string
-	tier     store.PdEnvironment
-	from, to swarm.Copy // to has no id yet
-	fromNode string
-	node     nodescontrol.Node
-	own      string // the platform's own swarm
-	address  string // of the old copy
+	app            string
+	tier           store.PdEnvironment
+	kind           string // moveKindService or moveKindPublicIngress
+	fromKind       string // node or public-endpoint
+	toKind         string // node or public-endpoint
+	fromPublicNode string // previous pd_public_ingress_node
+	toPublicNode   string // target pd_public_ingress_node
+	from, to       swarm.Copy
+	fromNode       string
+	node           nodescontrol.Node
+	own            string // the platform's own swarm
+	address        string // of the old copy (IPv4)
+	toAddress      string // of the new copy (IPv4 for public-ingress)
 }
 
 // notSaid is the answer while something is not known: neither yes nor no.
@@ -95,6 +101,14 @@ func (e *Engine) checkMove(ctx context.Context, applicationID, node string, mine
 		return p, false, domain.NotFoundf("No such node: %s (`qits nodes list`)", node)
 	}
 	p.node, p.own = estate.Nodes[i], estate.Own
+	p.kind, p.fromKind, p.toKind = moveKindService, nodescontrol.NodeKindNode, nodescontrol.NodeKindNode
+
+	if p.app == spec.PublicIngressApplication {
+		return e.checkPublicIngressMove(ctx, p, estate, deps, mine)
+	}
+	if p.node.IsPublicEndpoint() {
+		return p, false, domain.Conflictf("%s is a public-endpoint node and only runs %s.", p.node.Name, spec.PublicIngressApplication)
+	}
 
 	// The service as it runs.
 	service := domain.WireAlias(p.tier.Name, app)
@@ -232,7 +246,7 @@ func cannotTake(estate swarm.Estate, p movePlan, there, from nodescontrol.Swarm,
 		return fmt.Sprintf("%s does not use the network of %s, so %s could not reach the platform there: qits nodes shares use", name, own.NodeName(), p.app), nil
 	}
 	for _, other := range estate.Nodes {
-		if other.JoinedAt != nil && other.ID != p.node.ID && !share.UsedBy(other.ID) {
+		if !other.IsPublicEndpoint() && other.JoinedAt != nil && other.ID != p.node.ID && !share.UsedBy(other.ID) {
 			return fmt.Sprintf("%s does not use the network of %s, so it could not reach %s there: qits nodes shares use", other.Name, name, p.app), nil
 		}
 	}
@@ -335,7 +349,8 @@ func (e *Engine) Move(ctx context.Context, applicationID, node string, check boo
 	word := func() string { return ids.New().String() }
 	m := store.PdMove{ID: word(), ApplicationName: p.app, EnvironmentID: p.tier.ID, EnvironmentName: p.tier.Name, Service: p.from.Service, Node: p.node.ID,
 		FromNode: p.fromNode, FromSwarm: p.from.Swarm, FromID: p.from.ID, FromAddress: p.address, ToNode: p.node.Name, ToSwarm: p.to.Swarm, ToID: word(),
-		OwnSwarm: p.own, WordStart: word(), WordName: word(), WordBack: word(), Step: stepChecking, StepSince: now, CreatedAt: now, CreatedBy: actor}
+		ToAddress: p.toAddress, OwnSwarm: p.own, WordStart: word(), WordName: word(), WordBack: word(), Step: stepChecking, StepSince: now, CreatedAt: now, CreatedBy: actor,
+		Kind: p.kind, FromKind: p.fromKind, ToKind: p.toKind, FromPublicNode: p.fromPublicNode, ToPublicNode: p.toPublicNode}
 	if already || check {
 		dto = moveDTO(m)
 		dto.ID, dto.Since, dto.StartedAt, dto.StartedBy = nil, nil, nil, nil
@@ -347,7 +362,11 @@ func (e *Engine) Move(ctx context.Context, applicationID, node string, check boo
 	}
 	err = store.New(e.Pool).InsertMove(ctx, store.InsertMoveParams{ID: m.ID, ApplicationName: m.ApplicationName, EnvironmentID: m.EnvironmentID, EnvironmentName: m.EnvironmentName,
 		Service: m.Service, Node: m.Node, FromNode: m.FromNode, FromSwarm: m.FromSwarm, FromID: m.FromID, FromAddress: m.FromAddress, ToNode: m.ToNode, ToSwarm: m.ToSwarm,
-		ToID: m.ToID, OwnSwarm: m.OwnSwarm, WordStart: m.WordStart, WordName: m.WordName, WordBack: m.WordBack, Step: m.Step, StepSince: m.StepSince, CreatedAt: m.CreatedAt, CreatedBy: m.CreatedBy})
+		ToID: m.ToID, OwnSwarm: m.OwnSwarm, WordStart: m.WordStart, WordName: m.WordName, WordBack: m.WordBack, Step: m.Step, StepSince: m.StepSince, CreatedAt: m.CreatedAt,
+		CreatedBy: m.CreatedBy, Kind: m.Kind, FromKind: m.FromKind, ToKind: m.ToKind, FromPublicNode: m.FromPublicNode, ToPublicNode: m.ToPublicNode})
+	if err == nil && m.ToAddress != "" {
+		_, err = store.New(e.Pool).UpdateMove(ctx, store.UpdateMoveParams{ID: m.ID, Step: m.Step, StepSince: m.StepSince, ToAddress: m.ToAddress})
+	}
 	var pg *pgconn.PgError
 	if errors.As(err, &pg) && pg.Code == "23505" { // asked for at the same moment
 		return dto, false, domain.Conflict("Another service is being moved; one move at a time.")
