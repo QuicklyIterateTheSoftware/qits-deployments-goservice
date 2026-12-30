@@ -98,6 +98,12 @@ func nodesControlPact(t *testing.T) contracts.ConsumerPact {
 		}
 		return r
 	}
+	// anyLength says of lists that their length is nodes-control's matter: it may have a further ability, machine or
+	// network without a change here (nodes-76).
+	anyLength := func(r contracts.GoldenRow, lists ...string) contracts.GoldenRow {
+		r.AnyLength = lists
+		return r
+	}
 	put := func(trigger contracts.Trigger, state, code string) contracts.GoldenRow {
 		req := nodesRequest("laptop", "dev-example")
 		return row(trigger, state, "putService", code, req, service, func(ctx context.Context, c *nodescontrol.Client, p map[string]string) error {
@@ -133,24 +139,35 @@ func nodesControlPact(t *testing.T) contracts.ConsumerPact {
 	// swarms is what the deployer reads of what runs, before everything it does.
 	swarms := func(trigger contracts.Trigger) contracts.GoldenRow {
 		r := row(trigger, healthy, "listSwarms", "", nil, []string{"[].id", "[].actingManager.target", "[].liveAt", "[].nodes[].id", "[].nodes[].hostname", "[].nodes[].state", "[].nodes[].availability",
-			"[].nodes[].changedAt", "[].upstreamDns", "[].abilities", "[].unmanaged"}, func(ctx context.Context, c *nodescontrol.Client, _ map[string]string) error {
+			"[].nodes[].changedAt", "[].upstreamDns", "[].abilities"}, func(ctx context.Context, c *nodescontrol.Client, _ map[string]string) error {
 			got, _, err := c.Swarms(ctx)
 			if err == nil && (len(got) != 1 || got[0].LiveAt == nil || len(got[0].Nodes) == 0 || got[0].Nodes[0].ChangedAt == nil || len(got[0].Abilities) == 0) {
 				err = fmt.Errorf("the swarms read %+v", got)
 			}
 			return err
 		})
-		return r
+		return anyLength(r, "$", "[].abilities", "[].nodes", "[].upstreamDns")
+	}
+	// unmanaged are the services that nodes-control does not have.
+	unmanaged := func(trigger contracts.Trigger) contracts.GoldenRow {
+		return anyLength(row(trigger, "a service that nobody has taken over"+by, "listSwarms", "", nil, []string{"[].id", "[].unmanaged[].name", "[].unmanaged[].application", "[].unmanaged[].image"},
+			func(ctx context.Context, c *nodescontrol.Client, _ map[string]string) error {
+				got, _, err := c.Swarms(ctx)
+				if err == nil && (len(got) == 0 || len(got[0].Unmanaged) == 0 || got[0].Unmanaged[0].Name == "" || got[0].Unmanaged[0].Application == "") {
+					err = fmt.Errorf("the swarms read %+v", got)
+				}
+				return err
+			}), "$", "[].unmanaged")
 	}
 	services := func(trigger contracts.Trigger) contracts.GoldenRow {
-		return row(trigger, "a service that was taken over"+by, "listServices", "", nil, []string{"[].id", "[].consumer", "[].swarm", "[].name", "[].wanted", "[].state", "[].running", "[].live.labels", "[].live.image", "[].live.replicas",
+		return anyLength(row(trigger, "a service that was taken over"+by, "listServices", "", nil, []string{"[].id", "[].consumer", "[].swarm", "[].name", "[].wanted", "[].state", "[].running", "[].live.labels", "[].live.image", "[].live.replicas",
 			"[].live.networks[].name", "[].live.networks[].address", "[].live.dns", "[].live.updatedAt"}, func(ctx context.Context, c *nodescontrol.Client, p map[string]string) error {
 			got, err := c.Services(ctx, "qv1t2x0k9m3c7r5b8n4d6f0gh")
 			if err == nil && (len(got) != 1 || got[0].Live == nil || got[0].Live.Image == "" || len(got[0].Live.Networks) == 0) {
 				err = fmt.Errorf("the services read %+v", got)
 			}
 			return err
-		})
+		}), "$", "[].live.dns", "[].live.networks")
 	}
 	outcome := func(trigger contracts.Trigger, state, deployment, want string) contracts.GoldenRow {
 		r := row(trigger, state, "listServiceResults", "", nil, results, func(ctx context.Context, c *nodescontrol.Client, p map[string]string) error {
@@ -175,6 +192,7 @@ func nodesControlPact(t *testing.T) contracts.ConsumerPact {
 				return err
 			})
 		r.KeepsElements = []string{"$.changes"} // not every change has a name
+		r.AnyLength = []string{"problems"}
 		return r
 	}
 	takeOver := func(state, code string) contracts.GoldenRow {
@@ -217,23 +235,24 @@ func nodesControlPact(t *testing.T) contracts.ConsumerPact {
 		put(appReleased, "a healthy service in a swarm that is away"+by, ""),
 		get(appReleased, healthy, true),
 		swarms(appReleased),
+		unmanaged(appReleased),
 		services(appReleased),
-		row(appReleased, "a swarm without services"+by, "listSwarmVolumeNodes", "", nil, []string{"[].id", "[].hostname", "[].state", "[].availability"},
+		anyLength(row(appReleased, "a swarm without services"+by, "listSwarmVolumeNodes", "", nil, []string{"[].id", "[].hostname", "[].state", "[].availability"},
 			func(ctx context.Context, c *nodescontrol.Client, p map[string]string) error {
 				got, err := c.VolumeNodes(ctx, p["swarm"], "example-data")
 				if err == nil && (len(got) != 1 || got[0].Hostname == "") {
 					err = fmt.Errorf("the nodes read %+v", got)
 				}
 				return err
-			}),
-		row(appReleased, "a service that nobody requested"+by, "listOrphans", "", nil, []string{"[].kind", "[].id", "[].name"},
+			}), "$"),
+		anyLength(row(appReleased, "a service that nobody requested"+by, "listOrphans", "", nil, []string{"[].kind", "[].id", "[].name"},
 			func(ctx context.Context, c *nodescontrol.Client, p map[string]string) error {
 				got, err := c.OrphanServices(ctx)
 				if err == nil && len(got) != 1 {
 					err = fmt.Errorf("the orphans read %v", got)
 				}
 				return err
-			}),
+			}), "$"),
 		get(appReleased, unknown, false),
 		ending(appReleased, "a service that was removed"+by),
 		ending(move, "a service that was handed back"+by),
@@ -241,7 +260,7 @@ func nodesControlPact(t *testing.T) contracts.ConsumerPact {
 		outcome(appReleased, updating, "", nodescontrol.OutcomePending),
 		outcome(appReleased, watched, "", nodescontrol.OutcomePending),
 		outcome(appReleased, "a service whose tasks were kept"+by, "deployment-2", nodescontrol.OutcomeHealthy),
-		outcome(appReleased, "a service that was rolled back"+by, "deployment-2", nodescontrol.OutcomeRolledBack),
+		anyLength(outcome(appReleased, "a service that was rolled back"+by, "deployment-2", nodescontrol.OutcomeRolledBack), "[].failedTasks"),
 		outcome(appReleased, "a service whose image is missing"+by, "deployment-1", nodescontrol.OutcomeFailed),
 		outcome(move, "a service that was taken over"+by, "", nodescontrol.OutcomeHealthy),
 		outcome(move, "a service whose takeover failed"+by, "", nodescontrol.OutcomeFailed),
