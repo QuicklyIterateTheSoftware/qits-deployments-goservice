@@ -301,8 +301,17 @@ func (s *Service) live() map[string]any {
 	for _, n := range s.Networks {
 		networks = append(networks, map[string]any{"name": n, "address": cmp.Or(s.Addresses[n], "10.0.0.9")})
 	}
+	mounts := []map[string]any{}
+	for _, m := range s.Mounts {
+		source, target, _ := strings.Cut(m, "|")
+		kind := "volume"
+		if strings.HasPrefix(source, "/") {
+			kind = "bind"
+		}
+		mounts = append(mounts, map[string]any{"type": kind, "source": source, "target": target, "readOnly": slices.Contains(s.ReadOnly, target)})
+	}
 	return map[string]any{"labels": labels, "image": s.Image, "replicas": s.Replicas, "ports": ports, "networks": networks,
-		"dns": append([]string{}, s.DNS...), "updatedAt": s.UpdatedAt}
+		"dns": append([]string{}, s.DNS...), "mounts": mounts, "updatedAt": s.UpdatedAt}
 }
 
 func (s *Service) runs() bool { return strings.HasPrefix(s.Tasks, "Running") && s.Replicas > 0 }

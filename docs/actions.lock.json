@@ -146,6 +146,12 @@
         },
         {
           "names": [
+            "--cutover-storage"
+          ],
+          "type": "boolean"
+        },
+        {
+          "names": [
             "--environment"
           ],
           "type": "string"

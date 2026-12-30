@@ -61,6 +61,49 @@ func (e *HomeState) UnmarshalText(text []byte) (err error) {
 	return err
 }
 
+// ServiceStorage: Where a stateful service keeps its files: docker-volume when the live
+// service still mounts one or more Docker named volumes (not yet moved to
+// /srv/<project>/<component>/), directory when it uses managed /srv directories and no Docker
+// named volumes.
+type ServiceStorage struct{ isServiceStorage string }
+
+// The values of ServiceStorage. There are no others: the zero ServiceStorage is no value, and is not written.
+var (
+	ServiceStorageDockerVolume = ServiceStorage{"docker-volume"}
+	ServiceStorageDirectory    = ServiceStorage{"directory"}
+)
+
+// ParseServiceStorage is the ServiceStorage that s names, or an *apicall.EnumError.
+func ParseServiceStorage(s string) (ServiceStorage, error) {
+	switch s {
+	case "docker-volume":
+		return ServiceStorageDockerVolume, nil
+	case "directory":
+		return ServiceStorageDirectory, nil
+	}
+	return ServiceStorage{}, &apicall.EnumError{Enum: "ServiceStorage", Value: s}
+}
+
+// String is the value as the document writes it, "" for the zero ServiceStorage.
+func (e ServiceStorage) String() string { return e.isServiceStorage }
+
+// IsZero reports whether e is no value.
+func (e ServiceStorage) IsZero() bool { return e == ServiceStorage{} }
+
+// MarshalText refuses the zero ServiceStorage.
+func (e ServiceStorage) MarshalText() ([]byte, error) {
+	if e.IsZero() {
+		return nil, &apicall.EnumError{Enum: "ServiceStorage"}
+	}
+	return []byte(e.isServiceStorage), nil
+}
+
+// UnmarshalText refuses a value the document lacks.
+func (e *ServiceStorage) UnmarshalText(text []byte) (err error) {
+	*e, err = ParseServiceStorage(string(text))
+	return err
+}
+
 // ServiceHome is the document's schema.
 type ServiceHome struct {
 	// The service's name in the swarm
@@ -78,6 +121,11 @@ type ServiceHome struct {
 	// Null for a service that nodes-control never had
 	ChangedAt *time.Time `json:"changedAt"`
 	ChangedBy *string    `json:"changedBy"`
+	// Storage layout of the live service's stateful mounts, omitted when stateless or unknown.
+	Storage ServiceStorage `json:"storage,omitzero"`
+	// Docker named volumes still mounted by the live service, not yet moved to
+	// /srv/<project>/<component>/. Omitted when none.
+	UnmovedVolumes []string `json:"unmovedVolumes,omitempty"`
 }
 
 // ServiceHomeList is the document's schema.
@@ -1894,6 +1942,13 @@ func (c RedeployApplicationCall) Environment() string {
 // HasEnvironment reports whether the call has the parameter environment, be it empty.
 func (c RedeployApplicationCall) HasEnvironment() bool {
 	return c.isRedeployApplicationCall.Given("query", "environment")
+}
+
+// CutoverStorage is the query parameter cutoverStorage. Switch any private Docker named
+// volumes currently mounted by the live service to managed directories under
+// /srv/<project>/<component>/<name>. Use only after copying data on the node.
+func (c RedeployApplicationCall) CutoverStorage() (*bool, error) {
+	return apicall.Optional(c.isRedeployApplicationCall, "query", "cutoverStorage", apicall.Bool)
 }
 
 // RedeployApplicationAnswer is an answer of redeployApplication. Only the functions below make one.

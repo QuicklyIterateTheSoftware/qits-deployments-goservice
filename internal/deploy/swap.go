@@ -556,6 +556,18 @@ func (e *Engine) predecessorSpec(ctx context.Context, tier store.PdEnvironment, 
 			bindings = append(bindings, *cert)
 		}
 	}
+	var projectSlug, component string
+	if hasPrivateVolumes(s.Volumes) {
+		projectRow := row
+		if deref(row.Version) == "" {
+			projectRow = last
+		}
+		if proj, pErr := e.projectOfRow(ctx, projectRow); pErr == nil {
+			projectSlug = proj.Slug
+			repoID := e.repositoryOf(ctx, last.ID)
+			component = e.resolveComponent(ctx, proj.Slug, repoID, e.repoNameOfDeployment(ctx, last.ID))
+		}
+	}
 	return swarm.ServiceSpec{
 		PutsBack:             true,
 		ServiceName:          swap.PredecessorService,
@@ -565,6 +577,8 @@ func (e *Engine) predecessorSpec(ctx context.Context, tier store.PdEnvironment, 
 		ApplicationName:      pred,
 		DeploymentID:         last.ID,
 		RepositoryID:         e.repositoryOf(ctx, last.ID),
+		ProjectSlug:          projectSlug,
+		Component:            component,
 		CommitSha:            deref(last.CommitSha),
 		ImageRef:             e.imageRef(image, deref(last.Version)),
 		AvailableOnEnv:       s.AvailableOnEnv,

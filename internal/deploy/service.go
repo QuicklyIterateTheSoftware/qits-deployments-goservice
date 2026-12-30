@@ -1240,6 +1240,21 @@ func (e *Engine) executeDeploymentNow(ctx context.Context, depID, appName string
 			return
 		}
 	}
+	// Resolve the catalog component when private volumes are declared so they land under
+	// /srv/<project>/<component>/<name> by default.
+	component := ""
+	cutoverStorage := cutoverStorageRequested(ctx)
+	if hasPrivateVolumes(s.Volumes) {
+		component = e.resolveComponent(ctx, project.Slug, repoID, e.repoNameOfDeployment(ctx, depID))
+		if component == "" && e.Driver != nil {
+			storage, _ := e.Driver.StorageOf(ctx)(serviceName)
+			if cutoverStorage || storage != "docker-volume" {
+				fail("FAILED", "[not deployed: "+appName+" declares private volumes, but its repository has no catalog component; nothing was changed]")
+				return
+			}
+		}
+	}
+
 	// Volumes under a rename are resolved here, once: a private volume mounts the predecessor's
 	// only while the application's own does not exist and the predecessor's does, and a host that
 	// cannot answer fails the row rather than guess onto the wrong data.
@@ -1248,7 +1263,7 @@ func (e *Engine) executeDeploymentNow(ctx context.Context, depID, appName string
 	if predecessor != "" && e.Driver != nil && len(s.Volumes) > 0 {
 		var err error
 		volumeSources, pinnedVolumes, err = e.Driver.ResolvePrivateVolumes(ctx, swarm.ServiceSpec{
-			ServiceName: serviceName, ApplicationName: appName, RenamedFrom: predecessor, Volumes: s.Volumes,
+			ServiceName: serviceName, ApplicationName: appName, ProjectSlug: project.Slug, Component: component, RenamedFrom: predecessor, Volumes: s.Volumes,
 		})
 		if err != nil {
 			e.log().Warn("could not resolve the volumes of a renamed application", "application", appName, "error", err)
@@ -1262,6 +1277,8 @@ func (e *Engine) executeDeploymentNow(ctx context.Context, depID, appName string
 	if rename != nil && e.Driver != nil && rename.service != serviceName {
 		if err := e.Driver.RefuseDroppedPredecessorMounts(ctx, swarm.ServiceSpec{
 			ApplicationName:      appName,
+			ProjectSlug:          project.Slug,
+			Component:            component,
 			RenamedFrom:          predecessor,
 			Volumes:              s.Volumes,
 			Binds:                s.Binds,
@@ -1364,6 +1381,10 @@ func (e *Engine) executeDeploymentNow(ctx context.Context, depID, appName string
 
 	// 4. Settings, names and claims, then the TLS certificate fetch.
 	svcSpec := e.specToDeploy(ctx, appName, tier, project, s, variant, commitSha, repoID)
+	if component != "" {
+		svcSpec.Component = component
+	}
+	svcSpec.CutoverStorage = cutoverStorage
 	if err := e.handPublicEndpoints(ctx, &svcSpec, tier, project, version); err != nil {
 		fail("FAILED", "[the public endpoints could not be read: "+err.Error()+"; nothing was changed]")
 		return
@@ -1728,6 +1749,10 @@ func (e *Engine) specToDeploy(ctx context.Context, appName string, tier store.Pd
 	svcSpec.Variant = variant
 	svcSpec.CommitSha = commitSha
 	svcSpec.RepositoryID = repoID
+	svcSpec.ProjectSlug = project.Slug
+	if hasPrivateVolumes(s.Volumes) && project.Slug != "" {
+		svcSpec.Component = e.resolveComponent(ctx, project.Slug, repoID, "")
+	}
 	if e.Certs != nil && s.TLS != spec.TLSNone {
 		svcSpec.Access.ServedHosts = e.Certs.ServedHosts(project, tier.Name, browserHostOf(appName, s))
 		if s.PublicIngress {

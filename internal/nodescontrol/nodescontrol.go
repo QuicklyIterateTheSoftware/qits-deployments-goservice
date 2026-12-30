@@ -30,16 +30,19 @@ const LabelID = "qits.nodes.id"
 
 // The codes of the refusals that this service acts on (contract, 16.1, 16.7 and 16.8).
 const (
-	CodeUnknownService  = "unknown-service"
-	CodeUpdateRunning   = "update-running"
-	CodeEnded           = "ended"
-	CodeNoVersionBefore = "no-version-before"
-	CodeInvalidRequest  = "invalid-request"
-	CodeUnknownSwarm    = "unknown-swarm"
-	CodeTooLarge        = "too-large"
-	CodeNoSpace         = "no-space"
-	CodeNodeAway        = "node-away" // the manager that a comparison is asked of
-	CodeNoAnswer        = "no-answer" // it did not answer in time
+	CodeUnknownService   = "unknown-service"
+	CodeUpdateRunning    = "update-running"
+	CodeEnded            = "ended"
+	CodeNoVersionBefore  = "no-version-before"
+	CodeInvalidRequest   = "invalid-request"
+	CodeUnknownSwarm     = "unknown-swarm"
+	CodeTooLarge         = "too-large"
+	CodeNoSpace          = "no-space"
+	CodeNodeAway         = "node-away" // the manager that a comparison is asked of
+	CodeNoAnswer         = "no-answer" // it did not answer in time
+	CodeDirectoryInUse   = "directory-in-use"
+	CodeDirectoryRefused = "directory-refused"
+	CodeAgentTooOld      = "agent-too-old"
 )
 
 // The outcomes of a result (16.2).
@@ -212,6 +215,25 @@ type Bind struct {
 	ReadOnly bool   `json:"readOnly,omitempty"`
 }
 
+// Directory is a managed host directory under /srv/<project>/<component>/<name>.
+type Directory struct {
+	Name     string `json:"name"`
+	Path     string `json:"path"`
+	ReadOnly bool   `json:"readOnly,omitempty"`
+	Shared   bool   `json:"shared,omitempty"`
+	Cache    bool   `json:"cache,omitempty"`
+}
+
+// DefinedDirectory is a managed host directory of a service's last definition.
+type DefinedDirectory struct {
+	Name     string `json:"name"`
+	Source   string `json:"source"`
+	Path     string `json:"path"`
+	ReadOnly bool   `json:"readOnly"`
+	Shared   bool   `json:"shared"`
+	Cache    bool   `json:"cache,omitempty"`
+}
+
 // SecretFile is a Docker secret below /run/secrets. Without Content it has to be there.
 type SecretFile struct {
 	Secret  string            `json:"secret"`
@@ -263,6 +285,9 @@ type Request struct {
 	Ports            []Port            `json:"ports,omitempty"`
 	Volumes          []Volume          `json:"volumes,omitempty"`
 	Binds            []Bind            `json:"binds,omitempty"`
+	Project          string            `json:"project,omitempty"`
+	Component        string            `json:"component,omitempty"`
+	Directories      []Directory       `json:"directories,omitempty"`
 	SecretFiles      []SecretFile      `json:"secretFiles,omitempty"`
 	Health           *Health           `json:"health,omitempty"`
 	Update           Update            `json:"update"`
@@ -303,23 +328,24 @@ type Version struct {
 
 // Service is a service as nodes-control shows it, the fields this service reads.
 type Service struct {
-	ID            string            `json:"id"`
-	Consumer      string            `json:"consumer"`
-	Swarm         string            `json:"swarm"`
-	Name          *string           `json:"name"`
-	Generation    int64             `json:"generation"`
-	Image         *string           `json:"image"`
-	Environment   map[string]string `json:"environment"` // of the definition; {} before the first one
-	SecretNames   []string          `json:"secretNames"`
-	Wanted        string            `json:"wanted"`
-	State         string            `json:"state"`
-	Running       *int              `json:"running"`
-	Problem       *string           `json:"problem"`
-	Result        *Result           `json:"result"`
-	VersionBefore *Version          `json:"versionBefore"`
-	Live          *Live             `json:"live"`
-	Tasks         []Task            `json:"tasks"`   // null in a list
-	Inspect       *Inspect          `json:"inspect"` // null in a list, and until the agent has sent it
+	ID            string             `json:"id"`
+	Consumer      string             `json:"consumer"`
+	Swarm         string             `json:"swarm"`
+	Name          *string            `json:"name"`
+	Generation    int64              `json:"generation"`
+	Image         *string            `json:"image"`
+	Environment   map[string]string  `json:"environment"` // of the definition; {} before the first one
+	SecretNames   []string           `json:"secretNames"`
+	Wanted        string             `json:"wanted"`
+	State         string             `json:"state"`
+	Running       *int               `json:"running"`
+	Problem       *string            `json:"problem"`
+	Result        *Result            `json:"result"`
+	VersionBefore *Version           `json:"versionBefore"`
+	Live          *Live              `json:"live"`
+	Directories   []DefinedDirectory `json:"directories,omitempty"`
+	Tasks         []Task             `json:"tasks"`   // null in a list
+	Inspect       *Inspect           `json:"inspect"` // null in a list, and until the agent has sent it
 }
 
 // Live is what Swarm has of a service now (16.3), up to 5 s old. A service without it is one of which it is not
@@ -331,7 +357,16 @@ type Live struct {
 	Ports     []LivePort        `json:"ports"`
 	Networks  []LiveNetwork     `json:"networks"`
 	DNS       []string          `json:"dns"`
+	Mounts    []LiveMount       `json:"mounts,omitempty"`
 	UpdatedAt time.Time         `json:"updatedAt"`
+}
+
+// LiveMount is a volume or bind mount of a service's containers.
+type LiveMount struct {
+	Type     string `json:"type"`
+	Source   string `json:"source"`
+	Target   string `json:"target"`
+	ReadOnly bool   `json:"readOnly"`
 }
 
 // LivePort is a published port. Published is nil when Docker chose it and does not say it.

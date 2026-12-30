@@ -77,15 +77,6 @@ func certSecretsOfSerial(canonical string) certSecretPair {
 	return certSecretPair{CertSecret: "qits-tls-" + canonical + "-crt", KeySecret: "qits-tls-" + canonical + "-key"}
 }
 
-// privateVolumeSource names the docker volume a private volume mounts: the one
-// resolvePrivateVolumes chose for its target, else "<ApplicationName>-<name>".
-func privateVolumeSource(s ServiceSpec, v spec.VolumeSpec, sources map[string]string) string {
-	if src := sources[v.Target]; src != "" {
-		return src
-	}
-	return ownPrivateVolume(s.ApplicationName, v)
-}
-
 func (d *Driver) policyOf(s ServiceSpec) updatePolicy {
 	order := s.UpdateOrder
 	if order == "" {

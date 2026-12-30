@@ -6,6 +6,7 @@ package deploy
 // truncated tables, so tests are independent but must not run in parallel.
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -136,27 +137,72 @@ type blobAnswer struct {
 	sha    string
 }
 
-// fakeGitHost serves /git/<address>/blob/<rev>/<path> from a table keyed by rev|path, and the root of
-// /git/<address>/tree/<rev>. Every rev is there, unless it is gone.
+type fakeCatalogRepo struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Component string `json:"component"`
+}
+
+// fakeGitHost serves /git/<address>/blob/<rev>/<path> from a table keyed by rev|path, the root of
+// /git/<address>/tree/<rev>, and /githost/api/projects/<project>/repositories. Every rev is there,
+// unless it is gone.
 type fakeGitHost struct {
 	*httptest.Server
-	mu        sync.Mutex
-	blobs     map[string]blobAnswer
-	addresses []string
-	hits      map[string]int
-	gone      map[string]bool
-	treeFails int // the status of every tree read, 0 for a git host that answers
+	mu                  sync.Mutex
+	blobs               map[string]blobAnswer
+	addresses           []string
+	hits                map[string]int
+	gone                map[string]bool
+	treeFails           int // the status of every tree read, 0 for a git host that answers
+	repos               map[string]fakeCatalogRepo
+	noDefaultComponents bool
+	catalogFails        int
 }
 
 func newFakeGitHost(t *testing.T) *fakeGitHost {
-	g := &fakeGitHost{blobs: map[string]blobAnswer{}, hits: map[string]int{}, gone: map[string]bool{}}
+	g := &fakeGitHost{blobs: map[string]blobAnswer{}, hits: map[string]int{}, gone: map[string]bool{}, repos: map[string]fakeCatalogRepo{}}
 	g.Server = httptest.NewServer(http.HandlerFunc(g.serve))
 	t.Cleanup(g.Close)
 	return g
 }
 
+func (g *fakeGitHost) setComponent(repoID, repoName, component string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	key := cmp.Or(repoID, repoName)
+	g.repos[key] = fakeCatalogRepo{ID: repoID, Name: repoName, Component: component}
+}
+
+func (g *fakeGitHost) ensureDefaultComponent(repoID, repoName, component string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.noDefaultComponents {
+		return
+	}
+	key := cmp.Or(repoID, repoName)
+	if _, exists := g.repos[key]; !exists && key != "" {
+		g.repos[key] = fakeCatalogRepo{ID: repoID, Name: repoName, Component: component}
+	}
+}
+
 func (g *fakeGitHost) serve(w http.ResponseWriter, r *http.Request) {
 	esc := r.URL.EscapedPath()
+	if strings.HasPrefix(esc, "/githost/api/projects/") && strings.HasSuffix(esc, "/repositories") {
+		g.mu.Lock()
+		fail := g.catalogFails
+		list := make([]fakeCatalogRepo, 0, len(g.repos))
+		for _, repo := range g.repos {
+			list = append(list, repo)
+		}
+		g.mu.Unlock()
+		if fail != 0 {
+			w.WriteHeader(fail)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"repositories": list, "entries": []any{}, "wrapper": nil})
+		return
+	}
 	rest, ok := strings.CutPrefix(esc, "/git/")
 	if !ok {
 		http.NotFound(w, r)
@@ -634,6 +680,7 @@ func (h *harness) announce(r rel) {
 // ask is what the manual door does with a release that it has read.
 func (h *harness) ask(in ReleaseInput) {
 	h.t.Helper()
+	h.git.ensureDefaultComponent(in.Repo.RepoID, in.Repo.RepoName, cmp.Or(in.ApplicationName, in.Repo.RepoName))
 	if err := h.e.Ask(h.ctx, in); err != nil {
 		h.t.Fatalf("Ask: %v", err)
 	}
@@ -655,6 +702,7 @@ func (h *harness) holdsOf(app string) []*specRetry {
 // busRelease sends a release through the durable bus door and runs the worker.
 func (h *harness) busRelease(eventID string, p bus.SoftwareReleasePayload) {
 	h.t.Helper()
+	h.git.ensureDefaultComponent(p.RepoID, deref(p.RepoName), cmp.Or(p.PackageName, deref(p.RepoName), p.RepoID))
 	if err := h.e.HandleSoftwareRelease(h.ctx, eventID, p); err != nil {
 		h.t.Fatalf("HandleSoftwareRelease: %v", err)
 	}

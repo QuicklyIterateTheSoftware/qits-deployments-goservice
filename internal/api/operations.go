@@ -478,11 +478,15 @@ func (h *Handlers) StartApplication(ctx context.Context, call apigen.StartApplic
 
 func (h *Handlers) RedeployApplication(ctx context.Context, call apigen.RedeployApplicationCall) (apigen.RedeployApplicationAnswer, error) {
 	refused := refusals[apigen.RedeployApplicationAnswer]{400: apigen.RedeployApplication400, 404: apigen.RedeployApplication404, 409: apigen.RedeployApplication409, 503: apigen.RedeployApplication503}
+	cutover, err := call.CutoverStorage()
+	if err != nil {
+		return apigen.RedeployApplication400(apigen.Message{Message: "cutoverStorage must be true or false"}), nil
+	}
 	id, err := h.applicationID(ctx, call.ApplicationID())
 	if err != nil {
 		return refuse(err, refused)
 	}
-	res, err := h.Deploy.Redeploy(ctx, id)
+	res, err := h.Deploy.RedeployWithOptions(ctx, id, deploy.RedeployOptions{CutoverStorage: cutover != nil && *cutover})
 	if err != nil {
 		return refuse(err, refused)
 	}

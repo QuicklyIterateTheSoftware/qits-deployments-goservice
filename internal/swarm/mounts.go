@@ -25,7 +25,7 @@ func mountsOf(s ServiceSpec, privateSources map[string]string) map[string]string
 	for _, v := range s.Volumes {
 		out[v.Target] = v.Name
 		if v.Scope == spec.VolumePrivate {
-			out[v.Target] = privateVolumeSource(s, v, privateSources)
+			out[v.Target] = privateMountSource(s, v, privateSources)
 		}
 	}
 	return out
@@ -39,6 +39,11 @@ func requestedMounts(req nodescontrol.Request) map[string]string {
 	}
 	for _, v := range req.Volumes {
 		out[v.Path] = v.Name
+	}
+	if req.Project != "" && req.Component != "" {
+		for _, d := range req.Directories {
+			out[d.Path] = directorySource(req.Project, req.Component, d.Name)
+		}
 	}
 	return out
 }
@@ -54,6 +59,10 @@ func droppedMounts(s ServiceSpec, byHand bool, live map[string]mount, next map[s
 		had := live[path]
 		// Without a source it is no named volume and no bind.
 		if had.source == "" || next[path] == had.source || slices.Contains(s.RetiredMounts, path) || byHand && had.readOnly {
+			continue
+		}
+		// An explicit storage cutover replaces a Docker named volume with a /srv managed directory at the same path.
+		if s.CutoverStorage && !strings.HasPrefix(had.source, "/") && strings.HasPrefix(next[path], "/srv/") {
 			continue
 		}
 		text := had.source + " at " + path
@@ -91,7 +100,7 @@ func refuseLosses(s ServiceSpec, service string, c nodescontrol.Comparison) erro
 	}
 	var paths []string
 	for _, ch := range c.Changes {
-		if (ch.Field == "volumes" || ch.Field == "binds") && ch.Change != "added" && ch.Name != nil && !slices.Contains(s.RetiredMounts, *ch.Name) {
+		if (ch.Field == "volumes" || ch.Field == "binds" || ch.Field == "directories") && ch.Change != "added" && ch.Name != nil && !slices.Contains(s.RetiredMounts, *ch.Name) {
 			paths = append(paths, *ch.Name)
 		}
 	}

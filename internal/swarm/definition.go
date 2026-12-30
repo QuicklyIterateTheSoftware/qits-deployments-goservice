@@ -186,7 +186,17 @@ func (d *Driver) definitionIn(ctx context.Context, s ServiceSpec, live string, a
 	for _, p := range ports {
 		req.Ports = append(req.Ports, nodescontrol.Port{Target: p.target, Published: p.published, Protocol: strings.ToLower(p.protocol), Mode: p.mode})
 	}
-	sources, err := d.resolvePrivateVolumes(ctx, s, sourcesOf(out.mounts))
+	liveSources := sourcesOf(out.mounts)
+	if len(liveSources) == 0 && !exists {
+		if twin, hasTwin := where.services[copyOf(live)]; hasTwin && twin.live != nil {
+			for _, m := range twin.live.Mounts {
+				if m.Source != "" && m.Target != "" {
+					liveSources[m.Target] = m.Source
+				}
+			}
+		}
+	}
+	sources, err := d.resolvePrivateVolumes(ctx, s, liveSources)
 	if err != nil {
 		return out, err
 	}
@@ -196,11 +206,27 @@ func (d *Driver) definitionIn(ctx context.Context, s ServiceSpec, live string, a
 			continue
 		}
 		mounted[v.Target] = true
-		name := v.Name
 		if v.Scope == spec.VolumePrivate {
-			name = privateVolumeSource(s, v, sources)
+			src := privateMountSource(s, v, sources)
+			if strings.HasPrefix(src, "/srv/") {
+				req.Project = s.ProjectSlug
+				req.Component = s.Component
+				req.Directories = append(req.Directories, nodescontrol.Directory{
+					Name: v.Name, Path: v.Target, ReadOnly: v.ReadOnly,
+				})
+				continue
+			}
+			// If a project is known, a new or cutover private volume requires a catalog component.
+			live := out.mounts[v.Target]
+			hasLegacyLive := live.source != "" && !strings.HasPrefix(live.source, "/") && !s.CutoverStorage
+			hasPinnedLegacy := s.PrivateVolumeSources[v.Target] != "" && !strings.HasPrefix(s.PrivateVolumeSources[v.Target], "/")
+			if s.ProjectSlug != "" && s.Component == "" && !hasLegacyLive && !hasPinnedLegacy {
+				return out, fmt.Errorf("%s declares private volume %s at %s, but its repository has no catalog component", s.ApplicationName, v.Name, v.Target)
+			}
+			req.Volumes = append(req.Volumes, nodescontrol.Volume{Name: src, Path: v.Target, ReadOnly: v.ReadOnly})
+			continue
 		}
-		req.Volumes = append(req.Volumes, nodescontrol.Volume{Name: name, Path: v.Target, ReadOnly: v.ReadOnly})
+		req.Volumes = append(req.Volumes, nodescontrol.Volume{Name: v.Name, Path: v.Target, ReadOnly: v.ReadOnly})
 	}
 	for _, b := range s.Binds { // the agent adds the group of Docker's socket itself
 		if !mounted[b.Target] {

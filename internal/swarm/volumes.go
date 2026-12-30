@@ -25,6 +25,25 @@ func ownPrivateVolume(application string, v spec.VolumeSpec) string {
 	return application + "-" + v.Name
 }
 
+// directorySource is the managed host path nodes-control resolves for a service directory.
+func directorySource(project, component, name string) string {
+	return "/srv/" + project + "/" + component + "/" + name
+}
+
+// privateMountSource names what a private volume mounts: the source resolvePrivateVolumes chose
+// for its target (either a preserved legacy Docker volume or a /srv/<project>/<component>/<name>
+// path), else /srv/<project>/<component>/<name> when project and component are known, else the
+// legacy "<ApplicationName>-<name>" volume.
+func privateMountSource(s ServiceSpec, v spec.VolumeSpec, sources map[string]string) string {
+	if src := sources[v.Target]; src != "" {
+		return src
+	}
+	if s.ProjectSlug != "" && s.Component != "" {
+		return directorySource(s.ProjectSlug, s.Component, v.Name)
+	}
+	return ownPrivateVolume(s.ApplicationName, v)
+}
+
 // renamedPredecessor is the application a private volume may be pinned to: the
 // declared renamed_from, or "" when there is no rename to follow.
 func renamedPredecessor(s ServiceSpec) string {
@@ -36,20 +55,23 @@ func renamedPredecessor(s ServiceSpec) string {
 }
 
 // resolvePrivateVolumes decides, before a service is created or recreated, which
-// docker volume each declared private volume mounts. The result maps a target to
-// its source.
+// source each declared private volume mounts. The result maps a target to its
+// source: either a legacy Docker named volume (preserved on unmigrated services
+// until explicit cutover) or /srv/<project>/<component>/<name>.
 //
-//   - A volume the live service already mounts at the target (not a bind) is
-//     kept as is, so a recreate never drops data for a new, empty volume.
-//   - Without a rename it is "<application>-<name>", with no call to the host.
-//   - Under a rename (renamed_from set and not the application itself) it follows
-//     the Java deployer (qits-1772): the application's own volume if it exists;
-//     else the predecessor's "<renamed_from>-<name>" if that exists (pinned, no
-//     copy); else its own. A host that cannot answer fails the deployment
-//     instead of guessing either way onto the wrong data.
+//   - A Docker volume the live service already mounts at the target (not a bind)
+//     is kept as is unless CutoverStorage is set, so ordinary redeploys never
+//     swap live data for an empty directory.
+//   - Otherwise, when ProjectSlug and Component are set, new services and
+//     already-migrated services default to /srv/<project>/<component>/<name>.
+//   - Under a rename (renamed_from set and not the application itself), any
+//     existing legacy Docker volume (own or predecessor's) is still honored so
+//     an unmigrated service does not lose data on rename; if neither exists, it
+//     uses /srv/<project>/<component>/<name> when project and component are set.
 func (d *Driver) resolvePrivateVolumes(ctx context.Context, s ServiceSpec, liveMounts map[string]string) (map[string]string, error) {
 	out := map[string]string{}
 	predecessor := renamedPredecessor(s)
+	hasDirIdentity := s.ProjectSlug != "" && s.Component != ""
 	for _, v := range s.Volumes {
 		if v.Scope != spec.VolumePrivate {
 			continue
@@ -57,18 +79,26 @@ func (d *Driver) resolvePrivateVolumes(ctx context.Context, s ServiceSpec, liveM
 		if _, done := out[v.Target]; done {
 			continue
 		}
-		// A bind's source is an absolute path, never a volume to adopt.
-		if live := liveMounts[v.Target]; live != "" && !strings.HasPrefix(live, "/") {
+		// A live Docker named volume is preserved until explicit cutover.
+		if live := liveMounts[v.Target]; live != "" && !strings.HasPrefix(live, "/") && !s.CutoverStorage {
 			out[v.Target] = live
 			continue
 		}
-		if pre := s.PrivateVolumeSources[v.Target]; pre != "" {
+		if pre := s.PrivateVolumeSources[v.Target]; pre != "" && (!s.CutoverStorage || strings.HasPrefix(pre, "/")) {
 			out[v.Target] = pre
+			continue
+		}
+		if s.CutoverStorage && hasDirIdentity {
+			out[v.Target] = directorySource(s.ProjectSlug, s.Component, v.Name)
 			continue
 		}
 		own := ownPrivateVolume(s.ApplicationName, v)
 		if predecessor == "" {
-			out[v.Target] = own
+			if hasDirIdentity {
+				out[v.Target] = directorySource(s.ProjectSlug, s.Component, v.Name)
+			} else {
+				out[v.Target] = own
+			}
 			continue
 		}
 		pinned := ownPrivateVolume(predecessor, v)
@@ -92,6 +122,13 @@ func (d *Driver) resolvePrivateVolumes(ctx context.Context, s ServiceSpec, liveM
 			out[v.Target] = pinned
 			continue
 		}
+		if hasDirIdentity {
+			dir := directorySource(s.ProjectSlug, s.Component, v.Name)
+			d.log().Info(fmt.Sprintf("%s (renamed from %s) mounts managed directory %s",
+				s.ApplicationName, predecessor, dir))
+			out[v.Target] = dir
+			continue
+		}
 		d.log().Info(fmt.Sprintf("%s (renamed from %s) mounts its own volume %s: neither it nor the predecessor's %s exists",
 			s.ApplicationName, predecessor, own, pinned))
 		out[v.Target] = own
@@ -107,8 +144,8 @@ func unknownVolume(s ServiceSpec, volume, detail string) error {
 // ResolvePrivateVolumes is the deployment's own call of the resolution above, made once before
 // anything is provisioned, pulled or stopped (qits-4310 cutover step 3): a host that cannot answer
 // fails the deployment while nothing has moved. It returns the sources by target, for
-// ServiceSpec.PrivateVolumeSources, and the volumes pinned to the renamed_from predecessor, which
-// force a live rename's swap to stop the predecessor first.
+// ServiceSpec.PrivateVolumeSources, and the volumes/directories shared with the renamed_from
+// predecessor, which force a live rename's swap to stop the predecessor first.
 func (d *Driver) ResolvePrivateVolumes(ctx context.Context, s ServiceSpec) (map[string]string, []string, error) {
 	sources, err := d.resolvePrivateVolumes(ctx, s, nil)
 	if err != nil {
@@ -120,7 +157,8 @@ func (d *Driver) ResolvePrivateVolumes(ctx context.Context, s ServiceSpec) (map[
 			if v.Scope != spec.VolumePrivate {
 				continue
 			}
-			if src := sources[v.Target]; src == ownPrivateVolume(predecessor, v) && !slices.Contains(pinned, src) {
+			src := sources[v.Target]
+			if (src == ownPrivateVolume(predecessor, v) || strings.HasPrefix(src, "/srv/")) && !slices.Contains(pinned, src) {
 				pinned = append(pinned, src)
 			}
 		}

@@ -307,6 +307,14 @@ type PdRenameSwap struct {
 	FailedInterrupted     bool
 }
 
+type PdRepositoryComponent struct {
+	RepoID      string
+	ProjectSlug string
+	RepoName    string
+	Component   string
+	UpdatedAt   time.Time
+}
+
 type PdResource struct {
 	ID                string
 	ApplicationName   string

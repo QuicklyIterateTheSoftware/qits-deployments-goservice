@@ -407,6 +407,57 @@ func (d *Driver) NodesOf(ctx context.Context) func(service string) string {
 	}
 }
 
+// StorageOf reports each service's stateful storage layout ("docker-volume", "directory", or "")
+// and any Docker named volumes still mounted by its live tasks. It reads the cached look snapshot
+// without extra calls to nodes-control.
+func (d *Driver) StorageOf(ctx context.Context) func(service string) (storage string, unmovedVolumes []string) {
+	all, _ := d.look(ctx)
+	return func(service string) (string, []string) {
+		if all == nil {
+			return "", nil
+		}
+		p := &all.place
+		if d.elsewhere(service, all.swarm.ID) {
+			p = all.others[d.Nodes.Homes.Of(service).Swarm]
+		}
+		if p == nil {
+			return "", nil
+		}
+		f, there := p.services[service]
+		if !there {
+			return "", nil
+		}
+		var volumes []string
+		hasDir := false
+		if f.live != nil {
+			for _, m := range f.live.Mounts {
+				switch m.Type {
+				case "volume":
+					if m.Source != "" {
+						volumes = append(volumes, m.Source)
+					}
+				case "bind":
+					if strings.HasPrefix(m.Source, "/srv/") {
+						hasDir = true
+					}
+				}
+			}
+		}
+		if f.svc != nil && len(f.svc.Directories) > 0 {
+			hasDir = true
+		}
+		slices.Sort(volumes)
+		volumes = slices.Compact(volumes)
+		if len(volumes) > 0 {
+			return "docker-volume", volumes
+		}
+		if hasDir {
+			return "directory", nil
+		}
+		return "", nil
+	}
+}
+
 // swarmID is how nodes-control knows the platform's own swarm.
 func (d *Driver) swarmID(ctx context.Context) (string, error) {
 	n := d.Nodes

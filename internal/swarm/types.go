@@ -122,6 +122,9 @@ type ServiceSpec struct {
 	Variant          string
 	DeploymentID     string
 	RepositoryID     string // the qits.repository.id resource attribute; "" leaves it out
+	ProjectSlug      string // catalog project slug for managed /srv/<project>/<component>/<name> directories
+	Component        string // catalog component slug for managed /srv/<project>/<component>/<name> directories
+	CutoverStorage   bool   // explicit operator request to switch live Docker named volumes to /srv/<project>/<component>/<name>
 	CommitSha        string
 	ImageRef         string
 	AvailableOnEnv   bool

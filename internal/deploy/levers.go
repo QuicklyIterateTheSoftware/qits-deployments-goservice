@@ -287,8 +287,18 @@ func (e *Engine) selfNote(ctx context.Context, appName string, envID *string, de
 	return fmt.Sprintf("%s is this deployer, so it now replaces itself and does not answer for a moment. Its next process settles deployment %s; read the result there, in the list of deployments", appName, depID)
 }
 
+// RedeployOptions configures a manual redeploy.
+type RedeployOptions struct {
+	CutoverStorage bool
+}
+
 // Redeploy implements POST /deployments/api/applications/{applicationId}/redeploy.
 func (e *Engine) Redeploy(ctx context.Context, applicationID string) (RedeployResponse, error) {
+	return e.RedeployWithOptions(ctx, applicationID, RedeployOptions{})
+}
+
+// RedeployWithOptions implements POST /deployments/api/applications/{applicationId}/redeploy with options.
+func (e *Engine) RedeployWithOptions(ctx context.Context, applicationID string, opts RedeployOptions) (RedeployResponse, error) {
 	if err := e.requireAcceptingLevers(); err != nil {
 		return RedeployResponse{}, err
 	}
@@ -310,7 +320,7 @@ func (e *Engine) Redeploy(ctx context.Context, applicationID string) (RedeployRe
 	newDepID := ids.New().String()
 	if err := e.enqueueLever(func(wctx context.Context) {
 		e.redeployOne(wctx, redeployJob{
-			depID: newDepID, appName: appName, tier: tier, reqRow: reqRow, version: ver, causationID: nil, replaces: active.ID,
+			depID: newDepID, appName: appName, tier: tier, reqRow: reqRow, version: ver, causationID: nil, replaces: active.ID, cutoverStorage: opts.CutoverStorage,
 		})
 	}); err != nil {
 		return RedeployResponse{}, err
@@ -416,8 +426,17 @@ func (e *Engine) Rollback(ctx context.Context, applicationID string, req *Rollba
 		}
 		service := cmp.Or(strings.TrimSpace(deref(active.ContainerName)), domain.WireAlias(tier.Name, appName))
 		if e.Driver != nil {
+			var projectSlug, component string
+			if hasPrivateVolumes(parsed.Volumes) {
+				if p, pErr := e.projectOf(ctx, deref(reqRow.ProjectID), appName, tier.ID); pErr == nil {
+					projectSlug = p.Slug
+					component = e.resolveComponent(ctx, p.Slug, deref(reqRow.RepoID), deref(reqRow.RepoName))
+				}
+			}
 			said, paths, mErr := e.Driver.DroppedMounts(ctx, swarm.ServiceSpec{
 				ApplicationName: appName,
+				ProjectSlug:     projectSlug,
+				Component:       component,
 				Volumes:         parsed.Volumes,
 				Binds:           parsed.Binds,
 				RetiredMounts:   parsed.RetiredMounts,
@@ -1150,6 +1169,7 @@ type redeployJob struct {
 	waitDetail       string    // detail to write with QUEUED when needsQueue is true
 	nodes            bool      // it waits for nodes-control
 	nodesReady       bool      // CheckNodes found that it can go on
+	cutoverStorage   bool      // explicit operator cutover from legacy Docker volumes to /srv directories
 }
 
 func (e *Engine) redeployOne(ctx context.Context, job redeployJob) {
@@ -1242,7 +1262,11 @@ func (e *Engine) redeployOne(ctx context.Context, job redeployJob) {
 	}
 	req := job.reqRow
 	e.recordEndpoints(ctx, peers.RepositoryRef{RepoID: deref(req.RepoID), ProjectID: deref(req.ProjectID), RepoName: deref(req.RepoName)}, job.appName, job.version, commitSha, deref(req.Variant), parsed)
-	if !e.executeDeployment(ctx, job.depID, job.appName, job.tier, deref(job.reqRow.ProjectID), deref(job.reqRow.RepoID), parsed, job.version, commitSha, deref(job.reqRow.Variant)) && !stopping(ctx) {
+	execCtx := ctx
+	if job.cutoverStorage {
+		execCtx = withCutoverStorage(ctx)
+	}
+	if !e.executeDeployment(execCtx, job.depID, job.appName, job.tier, deref(job.reqRow.ProjectID), deref(job.reqRow.RepoID), parsed, job.version, commitSha, deref(job.reqRow.Variant)) && !stopping(ctx) {
 		if job.firstAt.IsZero() {
 			job.firstAt = now
 		}

@@ -249,14 +249,30 @@ func (d *Driver) MountsOf(ctx context.Context, c Copy) (volumes, paths []string,
 	if err != nil {
 		return nil, nil, err
 	}
-	if !found || svc.Inspect == nil {
+	hasLiveMounts := svc.Live != nil && len(svc.Live.Mounts) > 0
+	if !found || (svc.Inspect == nil && len(svc.Directories) == 0 && !hasLiveMounts) {
 		return nil, nil, notKnown{fmt.Errorf("nodes-control has not said what %s mounts", c.Service)}
 	}
-	for _, m := range svc.Inspect.Spec.TaskTemplate.ContainerSpec.Mounts {
-		if m.Type == "bind" {
-			paths = append(paths, m.Source)
-		} else {
-			volumes = append(volumes, m.Source)
+	if svc.Inspect != nil {
+		for _, m := range svc.Inspect.Spec.TaskTemplate.ContainerSpec.Mounts {
+			if m.Type == "bind" {
+				paths = append(paths, m.Source)
+			} else {
+				volumes = append(volumes, m.Source)
+			}
+		}
+	} else if hasLiveMounts {
+		for _, m := range svc.Live.Mounts {
+			if m.Type == "bind" {
+				paths = append(paths, m.Source)
+			} else {
+				volumes = append(volumes, m.Source)
+			}
+		}
+	}
+	for _, dir := range svc.Directories {
+		if dir.Source != "" {
+			paths = append(paths, dir.Source)
 		}
 	}
 	slices.Sort(volumes)

@@ -420,6 +420,12 @@ func (n *Nodes) apply(id string, s *NodeService, req nodescontrol.Request, settl
 			svc.ReadOnly = append(svc.ReadOnly, b.Path)
 		}
 	}
+	for _, d := range req.Directories {
+		src := "/srv/" + req.Project + "/" + req.Component + "/" + d.Name
+		if svc.Mounts = append(svc.Mounts, src+"|"+d.Path); d.ReadOnly {
+			svc.ReadOnly = append(svc.ReadOnly, d.Path)
+		}
+	}
 	for _, file := range req.SecretFiles {
 		svc.Secrets[file.Secret] = file.Path
 	}
@@ -550,6 +556,9 @@ func command(verb, name string, req nodescontrol.Request, kept bool) []string {
 	}
 	for _, b := range req.Binds {
 		add("--mount", "type=bind,source="+b.Source+",target="+b.Path)
+	}
+	for _, d := range req.Directories {
+		add("--mount", "type=bind,source=/srv/"+req.Project+"/"+req.Component+"/"+d.Name+",target="+d.Path)
 	}
 	for _, s := range req.SecretFiles {
 		add("--secret", "source="+s.Secret+",target="+s.Path)
@@ -1087,6 +1096,23 @@ func (n *Nodes) show(id string, s *NodeService, whole bool) map[string]any {
 		if s.defined {
 			out["environment"], out["secretNames"] = svc.environment()
 			out["image"] = svc.Image
+			if s.last != "" {
+				var req nodescontrol.Request
+				if json.Unmarshal([]byte(s.last), &req) == nil && len(req.Directories) > 0 && req.Project != "" && req.Component != "" {
+					dirs := make([]nodescontrol.DefinedDirectory, 0, len(req.Directories))
+					for _, d := range req.Directories {
+						dirs = append(dirs, nodescontrol.DefinedDirectory{
+							Name:     d.Name,
+							Source:   "/srv/" + req.Project + "/" + req.Component + "/" + d.Name,
+							Path:     d.Path,
+							ReadOnly: d.ReadOnly,
+							Shared:   d.Shared,
+							Cache:    d.Cache,
+						})
+					}
+					out["directories"] = dirs
+				}
+			}
 		}
 		out["live"] = svc.live()
 		if svc.runs() {

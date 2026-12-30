@@ -251,10 +251,15 @@ func (c *GitHostClient) RepositoryNames(ctx context.Context, project string) (ma
 	return names, nil
 }
 
-// RepositoryComponents returns the catalog component name for each repository in project, indexed by
-// both repository id and repository name. When a repository has no explicit component, it is omitted
-// so callers can fall back to the repository or application name.
-func (c *GitHostClient) RepositoryComponents(ctx context.Context, project string) (map[string]string, error) {
+// RepositoryCatalogEntry is one repository from GET /githost/api/projects/{project}/repositories.
+type RepositoryCatalogEntry struct {
+	ID        string
+	Name      string
+	Component string
+}
+
+// RepositoryCatalog returns every repository in project with its catalog component name.
+func (c *GitHostClient) RepositoryCatalog(ctx context.Context, project string) ([]RepositoryCatalogEntry, error) {
 	if c.SlugOf != nil {
 		project = cmp.Or(c.SlugOf(ctx, project), project)
 	}
@@ -275,24 +280,64 @@ func (c *GitHostClient) RepositoryComponents(ctx context.Context, project string
 	if err := c.projectRepositories(ctx, project, &payload); err != nil {
 		return nil, err
 	}
-	out := map[string]string{}
+	byKey := map[string]RepositoryCatalogEntry{}
+	var order []string
 	record := func(id, name, component string) {
+		id = strings.TrimSpace(id)
+		name = strings.TrimSpace(name)
 		component = strings.TrimSpace(component)
-		if component == "" {
+		if id == "" && name == "" {
 			return
 		}
-		if id = strings.TrimSpace(id); id != "" {
-			out[id] = component
+		key := cmp.Or(id, "name:"+name)
+		if prev, exists := byKey[key]; exists {
+			if prev.ID == "" {
+				prev.ID = id
+			}
+			if prev.Name == "" {
+				prev.Name = name
+			}
+			if prev.Component == "" {
+				prev.Component = component
+			}
+			byKey[key] = prev
+			return
 		}
-		if name = strings.TrimSpace(name); name != "" {
-			out[name] = component
-		}
+		byKey[key] = RepositoryCatalogEntry{ID: id, Name: name, Component: component}
+		order = append(order, key)
 	}
 	for _, r := range payload.Repositories {
 		record(r.ID, r.Name, r.Component)
 	}
 	for _, e := range payload.Entries {
 		record(e.Repository.ID, e.Repository.Name, e.Repository.Component)
+	}
+	out := make([]RepositoryCatalogEntry, 0, len(order))
+	for _, k := range order {
+		out = append(out, byKey[k])
+	}
+	return out, nil
+}
+
+// RepositoryComponents returns the catalog component name for each repository in project, indexed by
+// both repository id and repository name. When a repository has no explicit component, it is omitted
+// so callers can fall back to the repository or application name.
+func (c *GitHostClient) RepositoryComponents(ctx context.Context, project string) (map[string]string, error) {
+	entries, err := c.RepositoryCatalog(ctx, project)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	for _, e := range entries {
+		if e.Component == "" {
+			continue
+		}
+		if e.ID != "" {
+			out[e.ID] = e.Component
+		}
+		if e.Name != "" {
+			out[e.Name] = e.Component
+		}
 	}
 	return out, nil
 }
