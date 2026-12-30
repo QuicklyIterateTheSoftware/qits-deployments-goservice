@@ -28,11 +28,12 @@ func TestMain(m *testing.M) { os.Exit(pgtest.Run(m)) }
 // fakeReader is a scripted LabelReader; ok=false is a runtime that cannot be read.
 type fakeReader struct {
 	services []domain.LabelledService
+	unsaid   []domain.UnknownService
 	ok       bool
 }
 
-func (f *fakeReader) LabelledServices(context.Context) ([]domain.LabelledService, bool) {
-	return f.services, f.ok
+func (f *fakeReader) LastSaid(context.Context) ([]domain.LabelledService, []domain.UnknownService, bool) {
+	return f.services, f.unsaid, f.ok
 }
 
 // openPool opens the package's test database and empties the environments, so each test
@@ -472,4 +473,28 @@ func TestCheckAHostIsComparedWithinItsProject(t *testing.T) {
 		}
 		t.Run("project "+project, func(t *testing.T) { eq(t, res.Problems, want) })
 	}
+}
+
+// A service of which the runtime says nothing: its host is the one of its last deployment, and one without any is a
+// refusal of every host, but not in another environment.
+func TestClashWithAServiceOfWhichNothingIsSaid(t *testing.T) {
+	p := newPreflight(t)
+	elsewhere := createEnvironment(t, p.pool, p.envName+"-2", false)
+	reader := &fakeReader{ok: true, unsaid: []domain.UnknownService{{Service: p.envName + "-dark", Application: p.envID + ":dark", Dark: true}}}
+	c, _ := newChecker(p.pool, reader)
+	clash := func(envID, host string) string {
+		return c.Clash(context.Background(), routed(envID, p.envName, "new", host))
+	}
+	assertRefused(t, clash(p.envID, "free"), "it is not known which host "+p.envName+"-dark has")
+	if got := clash(elsewhere, "free"); got != "" {
+		t.Errorf("another environment: %s", got)
+	}
+	if _, err := p.pool.Exec(context.Background(), `INSERT INTO pd_deployment (id, application_name, environment_id, status, browser_host, created_at)
+		VALUES ($1, 'dark', $2, 'ACTIVE', $3, now())`, ids.New().String(), p.envID, p.host); err != nil {
+		t.Fatal(err)
+	}
+	if got := clash(p.envID, "free"); got != "" {
+		t.Errorf("a free host: %s", got)
+	}
+	assertRefused(t, clash(p.envID, p.host), "is claimed by both")
 }

@@ -23,9 +23,9 @@ type (
 	CheckResponse = apigen.HostCheckResponse
 )
 
-// LabelReader reads running services' labels from the runtime.
+// LabelReader reads running services' labels from the runtime. unsaid are services of which it knows no label.
 type LabelReader interface {
-	LabelledServices(ctx context.Context) ([]domain.LabelledService, bool)
+	LastSaid(ctx context.Context) (said []domain.LabelledService, unsaid []domain.UnknownService, ok bool)
 }
 
 // Deploying describes the labels a deployment is about to apply to a service.
@@ -91,10 +91,22 @@ func (c *Checker) Refusals(ctx context.Context, deploying Deploying) ([]string, 
 	if c.Reader == nil {
 		return nil, false
 	}
-	current, ok := c.Reader.LabelledServices(ctx)
+	current, unsaid, ok := c.Reader.LastSaid(ctx)
 	if !ok {
 		return nil, false
 	}
+	recorded, open, err := c.recorded(ctx, unsaid, deploying)
+	if err != nil {
+		c.log().Warn("the hosts on record could not be read", "error", err)
+		return nil, false
+	}
+	has := slices.ContainsFunc(current, func(s domain.LabelledService) bool {
+		return s.Service == deploying.Service && slices.Equal(splitCSV(s.Label(domain.LabelHosts)), deploying.Hosts)
+	})
+	if len(open) > 0 && len(deploying.Hosts) > 0 && !has {
+		return []string{fmt.Sprintf("it is not known which host %s has, as its swarm says nothing and no deployment of it is on record, so `%s` may be taken", domain.UnknownNames(open), deploying.Hosts[0])}, true
+	}
+	current = append(current, recorded...)
 	after := make([]domain.LabelledService, 0, len(current)+1)
 	for _, other := range current {
 		if other.Service == deploying.Service || isRetiredBy(other, deploying) {
@@ -145,6 +157,35 @@ func (c *Checker) Refusals(ctx context.Context, deploying Deploying) ([]string, 
 		refusals = []string{}
 	}
 	return refusals, true
+}
+
+// recorded are the services of which the runtime says nothing as their last deployments have them: with their host, and
+// without what lets two services share one. open are those without a deployment, whose host nobody knows.
+func (c *Checker) recorded(ctx context.Context, unsaid []domain.UnknownService, deploying Deploying) (known []domain.LabelledService, open []domain.UnknownService, _ error) {
+	for _, u := range unsaid {
+		env, app, named := strings.Cut(u.Application, ":")
+		if u.Service == deploying.Service || !u.MayBeIn(deploying.EnvironmentID) {
+			continue
+		}
+		var rows []store.PdDeployment
+		if named {
+			var err error
+			if rows, err = store.New(c.Pool).ListDeploymentsForPlaceDesc(ctx, store.ListDeploymentsForPlaceDescParams{ApplicationName: app, EnvironmentID: &env}); err != nil {
+				return nil, nil, err
+			}
+		}
+		i := slices.IndexFunc(rows, func(r store.PdDeployment) bool { return r.Status == "ACTIVE" || r.Status == "SCALED_TO_ZERO" })
+		if i < 0 {
+			open = append(open, u)
+			continue
+		}
+		labels := map[string]string{domain.LabelAppName: app, domain.LabelEnvironment: env}
+		if host := rows[i].BrowserHost; host != nil {
+			labels[domain.LabelHosts] = *host
+		}
+		known = append(known, domain.LabelledService{Service: u.Service, Labels: labels})
+	}
+	return known, open, nil
 }
 
 // Check implements POST /deployments/api/host-claims/check (HostPreflight). project names the

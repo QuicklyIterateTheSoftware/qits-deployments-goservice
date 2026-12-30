@@ -613,32 +613,31 @@ func (r InReach) LabelledServices(ctx context.Context) ([]domain.LabelledService
 	return known, ok
 }
 
-// LastSaid is a driver whose list has the services of a silent swarm with the labels that they had last. Only this
-// deployer changes them, and not while the swarm is silent. It is for who asks what is taken already, such as a host.
-type LastSaid struct{ *Driver }
-
-// LabelledServices are those of ServicesInReach, and the others as they were last. One of which nothing was ever said
-// is left out, and named in the log.
-func (l LastSaid) LabelledServices(ctx context.Context) ([]domain.LabelledService, bool) {
-	known, dark, ok := l.ServicesInReach(ctx)
+// LastSaid is ServicesInReach with the services of a silent swarm as they were last: only this deployer changes their
+// labels, and not while the swarm is silent. unsaid are those of which nothing was ever said. It is for who asks what is
+// taken already, such as a host.
+func (d *Driver) LastSaid(ctx context.Context) (said []domain.LabelledService, unsaid []domain.UnknownService, ok bool) {
+	said, dark, ok := d.ServicesInReach(ctx)
 	if !ok || len(dark) == 0 {
-		return known, ok
+		return said, nil, ok
 	}
-	all, err := l.look(ctx)
+	all, err := d.look(ctx)
 	if err != nil {
-		return nil, false
+		return nil, nil, false
 	}
-	for _, f := range l.list(all) {
-		if i := slices.IndexFunc(dark, func(u domain.UnknownService) bool { return u.Service == f.name }); i >= 0 && f.live != nil {
-			known = append(known, domain.LabelledService{Service: f.name, Labels: f.labels()})
-			dark = slices.Delete(dark, i, i+1)
+	last := map[string]fact{}
+	for _, f := range d.list(all) {
+		last[f.name] = f.fact
+	}
+	for _, u := range dark {
+		if f := last[u.Service]; f.live != nil {
+			said = append(said, domain.LabelledService{Service: f.name, Labels: f.labels()})
+		} else {
+			unsaid = append(unsaid, u)
 		}
 	}
-	if len(dark) > 0 {
-		l.log().Warn("nothing was ever said of what a service has in a swarm that is silent, so what it takes is not known", "service", domain.UnknownNames(dark))
-	}
-	slices.SortFunc(known, func(a, b domain.LabelledService) int { return strings.Compare(a.Service, b.Service) })
-	return known, true
+	slices.SortFunc(said, func(a, b domain.LabelledService) int { return strings.Compare(a.Service, b.Service) })
+	return said, unsaid, true
 }
 
 // KnownServices are the services with their labels, by name, and those that are there and of which that is not known,

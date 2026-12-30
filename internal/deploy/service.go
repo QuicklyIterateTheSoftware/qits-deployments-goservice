@@ -1216,7 +1216,7 @@ func (e *Engine) executeDeploymentNow(ctx context.Context, depID, appName string
 	if predecessor != "" && e.Driver != nil && len(s.Volumes) > 0 {
 		var err error
 		volumeSources, pinnedVolumes, err = e.Driver.ResolvePrivateVolumes(ctx, swarm.ServiceSpec{
-			ApplicationName: appName, RenamedFrom: predecessor, Volumes: s.Volumes,
+			ServiceName: serviceName, ApplicationName: appName, RenamedFrom: predecessor, Volumes: s.Volumes,
 		})
 		if err != nil {
 			e.log().Warn("could not resolve the volumes of a renamed application", "application", appName, "error", err)

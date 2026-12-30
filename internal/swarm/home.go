@@ -78,6 +78,7 @@ type NodesHome struct {
 	quiet atomic.Bool
 
 	replacing sync.Map // of replacement by service, see finishReplacements
+	ranIn     sync.Map // the swarm of each service that was removed from another one than the platform's own, see homeFor
 	questions sync.Map // of *question by service, see wouldTake
 }
 
@@ -506,6 +507,11 @@ func (d *Driver) finishRemoval(ctx context.Context, home homes.Home, pace Pace) 
 	case err != nil:
 		return notKnown{fmt.Errorf("it is not known whether %s is gone: %w", home.Service, err)}
 	case !there:
+		if home.Swarm == "" {
+			d.Nodes.ranIn.Delete(home.Service)
+		} else {
+			d.Nodes.ranIn.Store(home.Service, home.Swarm)
+		}
 		return d.Nodes.Homes.Forget(ctx, home.Service)
 	}
 	// nodes-control says that it has no such service, as after it lost its database.

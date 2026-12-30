@@ -104,7 +104,7 @@ func TestASilentSwarmMakesOnlyItsOwnServicesUnknown(t *testing.T) {
 	if _, unknown, ok := d.PublishedPorts(ctx); !ok || len(unknown) != 1 {
 		t.Errorf("the ports of %+v are not known, %v", unknown, ok)
 	}
-	if last, ok := (swarm.LastSaid{Driver: d}).LabelledServices(ctx); !ok || len(last) != 2 || last[1].Label(domain.LabelHosts) != "b" {
+	if last, unsaid, ok := d.LastSaid(ctx); !ok || len(unsaid) != 0 || len(last) != 2 || last[1].Label(domain.LabelHosts) != "b" {
 		t.Errorf("last said %v, %v", last, ok)
 	}
 	if d.NodesOf(ctx)("dev-b") != "workstation" {

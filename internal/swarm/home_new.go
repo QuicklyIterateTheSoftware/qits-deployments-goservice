@@ -27,6 +27,23 @@ const deployer = "qits-deployments"
 // copyOf is the name of the hand-started copy of a service.
 func copyOf(service string) string { return "qits_" + service }
 
+// noCopy reports whether service has no hand-started copy that a deployment would have to remove first. It has to be
+// known, but for a service that is at home in another swarm: a copy is in the platform's own one and does not hinder it
+// there, so it does not wait while that one is silent. A later deployment removes the copy, if there is one.
+func (d *Driver) noCopy(ctx context.Context, service string) bool {
+	twin := copyOf(service)
+	if d.Nodes.Homes.Of(twin).State != homes.Docker {
+		return false
+	}
+	all, err := d.look(ctx)
+	p, err := d.placeOf(all, err, twin)
+	if err != nil {
+		return all != nil && d.elsewhere(service, all.swarm.ID)
+	}
+	_, there := p.services[twin]
+	return !there
+}
+
 // homeFor is the home of the service that s is for. fresh is one that was stored just now, before anything is asked of
 // nodes-control, for a service that is not there. One that runs without nodes-control has to be moved there first.
 func (d *Driver) homeFor(ctx context.Context, s ServiceSpec) (home homes.Home, fresh bool, err error) {
@@ -35,6 +52,14 @@ func (d *Driver) homeFor(ctx context.Context, s ServiceSpec) (home homes.Home, f
 	}
 	if home, away := d.away(s.ServiceName); away {
 		return home, false, nil
+	}
+	if in, removed := d.Nodes.ranIn.Load(s.ServiceName); removed && s.PutsBack && d.Nodes.Homes.Of(s.ServiceName).Swarm == "" {
+		// It was removed for a successor that failed, and its home was forgotten: it comes back where it ran. In memory
+		// only, so a process that starts in between puts it into the platform's own swarm.
+		if err := d.Nodes.Homes.Set(ctx, homes.Home{Service: s.ServiceName, Application: s.ApplicationID, State: homes.Docker, ChangedBy: deployer, Swarm: in.(string)}); err != nil {
+			return home, false, err
+		}
+		d.changed() // the last look may not have asked for that swarm
 	}
 	_, where, err := d.lookPatiently(ctx, s.ServiceName)
 	if err != nil {
@@ -61,7 +86,7 @@ func (d *Driver) homeFor(ctx context.Context, s ServiceSpec) (home homes.Home, f
 // then forgotten, unless nodes-control may have the service under it: a new id would find its name taken.
 func (d *Driver) removeCopy(ctx context.Context, s ServiceSpec, home homes.Home, fresh bool, req nodescontrol.Request) error {
 	twin := copyOf(s.ServiceName)
-	if d.Nodes.Homes.Of(twin).State == homes.Docker && d.serviceMissing(ctx, twin) {
+	if d.noCopy(ctx, s.ServiceName) {
 		return nil
 	}
 	err := d.dropCopy(ctx, s, twin, home, req)
@@ -254,11 +279,7 @@ func (d *Driver) replacementRequested(s ServiceSpec) {
 
 // ReplacesCopy reports whether a deployment of service would have nodes-control remove a hand-started copy.
 func (d *Driver) ReplacesCopy(ctx context.Context, service string) bool {
-	if d.Nodes == nil {
-		return false
-	}
-	twin := copyOf(service)
-	return d.Nodes.Homes.Of(twin).State != homes.Docker || !d.serviceMissing(ctx, twin)
+	return d.Nodes != nil && !d.noCopy(ctx, service)
 }
 
 // finishReplacements requests the services whose hand-started copy or predecessor is gone and which could not be requested
@@ -273,7 +294,7 @@ func (d *Driver) finishReplacements(ctx context.Context, pace Pace) {
 		}
 		name, prepared := service.(string), r.(replacement)
 		home := d.Nodes.Homes.Of(name)
-		if twin := copyOf(name); d.Nodes.Homes.Of(twin).State != homes.Docker || !d.serviceMissing(ctx, twin) {
+		if !d.noCopy(ctx, name) {
 			return true // the deployment itself goes on with it
 		}
 		if home.State != homes.Nodes {
