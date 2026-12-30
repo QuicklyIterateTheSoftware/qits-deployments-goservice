@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/apigen"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/backups"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/deploy"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/egress"
@@ -72,6 +73,7 @@ type Handlers struct {
 	Names        *names.Deployed
 	PublicNames  *publicingress.Service
 	PublicEdge   *publicedge.Service
+	Backups      *backups.Service
 	// Live is the live stream of the deployments that changed (qits-5603).
 	Live *feed.Feed
 	// ReadPatience bounds how long a GET route repeats a read that lost its database connection.
@@ -108,6 +110,7 @@ func (h *Handlers) Register(mux RouteMux) map[string]bool {
 		return h.gate(op, next)
 	}
 	apigen.RegisterPdApplicationController(mux, h, gate, h.failed)
+	apigen.RegisterPdBackupController(mux, h, gate, h.failed)
 	apigen.RegisterPdDatabaseClaimController(mux, h, gate, h.failed)
 	apigen.RegisterPdDeploymentController(mux, h, gate, h.failed)
 	apigen.RegisterPdDeploymentRequestController(mux, h, gate, h.failed)
@@ -153,6 +156,8 @@ func (h *Handlers) lacks(op apicall.Operation) bool {
 		return h.Live == nil
 	case apigen.OpListEndpoints:
 		return h.Endpoints == nil
+	case apigen.OpGetBackupPlan, apigen.OpCreateBackupDatabaseAccess, apigen.OpDeleteBackupDatabaseAccess:
+		return h.Backups == nil
 	case apigen.OpGetResolverDrift, apigen.OpAlignResolvers:
 		return h.Driver == nil
 	case apigen.OpSoftwareReleased, apigen.OpListDeploymentRequests, apigen.OpGetDeploymentRequest,
@@ -231,6 +236,10 @@ var rules = map[apicall.Operation]rule{
 	apigen.OpGetPublicEdge:    {roles: RolesOpsAgentSy},
 	apigen.OpGetResolverDrift: {roles: RolesOpsAgent},
 	apigen.OpAlignResolvers:   {roles: RolesOpsSy},
+
+	apigen.OpGetBackupPlan:              {roles: RolesOpsAgentSy},
+	apigen.OpCreateBackupDatabaseAccess: {roles: RolesSystemOnly, machine: true},
+	apigen.OpDeleteBackupDatabaseAccess: {roles: RolesSystemOnly, machine: true},
 }
 
 // gate is the token check, unless it is off, and the rule of the operation. The name sources are

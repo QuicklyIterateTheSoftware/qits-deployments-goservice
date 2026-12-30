@@ -251,6 +251,52 @@ func (c *GitHostClient) RepositoryNames(ctx context.Context, project string) (ma
 	return names, nil
 }
 
+// RepositoryComponents returns the catalog component name for each repository in project, indexed by
+// both repository id and repository name. When a repository has no explicit component, it is omitted
+// so callers can fall back to the repository or application name.
+func (c *GitHostClient) RepositoryComponents(ctx context.Context, project string) (map[string]string, error) {
+	if c.SlugOf != nil {
+		project = cmp.Or(c.SlugOf(ctx, project), project)
+	}
+	var payload struct {
+		Repositories []struct {
+			ID        string `json:"id"`
+			Name      string `json:"name"`
+			Component string `json:"component"`
+		} `json:"repositories"`
+		Entries []struct {
+			Repository struct {
+				ID        string `json:"id"`
+				Name      string `json:"name"`
+				Component string `json:"component"`
+			} `json:"repository"`
+		} `json:"entries"`
+	}
+	if err := c.projectRepositories(ctx, project, &payload); err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	record := func(id, name, component string) {
+		component = strings.TrimSpace(component)
+		if component == "" {
+			return
+		}
+		if id = strings.TrimSpace(id); id != "" {
+			out[id] = component
+		}
+		if name = strings.TrimSpace(name); name != "" {
+			out[name] = component
+		}
+	}
+	for _, r := range payload.Repositories {
+		record(r.ID, r.Name, r.Component)
+	}
+	for _, e := range payload.Entries {
+		record(e.Repository.ID, e.Repository.Name, e.Repository.Component)
+	}
+	return out, nil
+}
+
 // projectRepositories reads GET /githost/api/projects/{project}/repositories into payload.
 func (c *GitHostClient) projectRepositories(ctx context.Context, project string, payload any) error {
 	tok, err := c.bearer(ctx)

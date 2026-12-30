@@ -1542,6 +1542,157 @@ type UpdateEnvironmentRequest struct {
 	Platform   *bool   `json:"platform,omitempty"`
 }
 
+// BackupCopies is the document's schema.
+type BackupCopies struct {
+	Daily   *int32 `json:"daily"`
+	Weekly  *int32 `json:"weekly"`
+	Monthly *int32 `json:"monthly"`
+	Yearly  *int32 `json:"yearly"`
+}
+
+// BackupPolicySource is the document's schema.
+type BackupPolicySource struct{ isBackupPolicySource string }
+
+// The values of BackupPolicySource. There are no others: the zero BackupPolicySource is no value, and is not written.
+var (
+	BackupPolicySourceDefault  = BackupPolicySource{"default"}
+	BackupPolicySourceDeclared = BackupPolicySource{"declared"}
+)
+
+// ParseBackupPolicySource is the BackupPolicySource that s names, or an *apicall.EnumError.
+func ParseBackupPolicySource(s string) (BackupPolicySource, error) {
+	switch s {
+	case "default":
+		return BackupPolicySourceDefault, nil
+	case "declared":
+		return BackupPolicySourceDeclared, nil
+	}
+	return BackupPolicySource{}, &apicall.EnumError{Enum: "BackupPolicySource", Value: s}
+}
+
+// String is the value as the document writes it, "" for the zero BackupPolicySource.
+func (e BackupPolicySource) String() string { return e.isBackupPolicySource }
+
+// IsZero reports whether e is no value.
+func (e BackupPolicySource) IsZero() bool { return e == BackupPolicySource{} }
+
+// MarshalText refuses the zero BackupPolicySource.
+func (e BackupPolicySource) MarshalText() ([]byte, error) {
+	if e.IsZero() {
+		return nil, &apicall.EnumError{Enum: "BackupPolicySource"}
+	}
+	return []byte(e.isBackupPolicySource), nil
+}
+
+// UnmarshalText refuses a value the document lacks.
+func (e *BackupPolicySource) UnmarshalText(text []byte) (err error) {
+	*e, err = ParseBackupPolicySource(string(text))
+	return err
+}
+
+// BackupExcludedTable is the document's schema.
+type BackupExcludedTable struct {
+	Schema string `json:"schema"`
+	Table  string `json:"table"`
+	Reason string `json:"reason"`
+}
+
+// BackupDatabasePlan is the document's schema.
+type BackupDatabasePlan struct {
+	ResourceName   string                `json:"resourceName"`
+	Database       string                `json:"database"`
+	BackedUp       bool                  `json:"backedUp"`
+	Copies         *BackupCopies         `json:"copies"`
+	Source         BackupPolicySource    `json:"source"`
+	Reason         *string               `json:"reason"`
+	ExcludedTables []BackupExcludedTable `json:"excludedTables"`
+}
+
+// BackupDirectoryPlan is the document's schema.
+type BackupDirectoryPlan struct {
+	Name          string             `json:"name"`
+	ContainerPath string             `json:"containerPath"`
+	HostPath      string             `json:"hostPath"`
+	Node          string             `json:"node"`
+	BackedUp      bool               `json:"backedUp"`
+	Copies        *BackupCopies      `json:"copies"`
+	Source        BackupPolicySource `json:"source"`
+	Reason        *string            `json:"reason"`
+}
+
+// BackupComponentPlan is the document's schema.
+type BackupComponentPlan struct {
+	ProjectSlug          string                `json:"projectSlug"`
+	Component            string                `json:"component"`
+	RepositoryName       string                `json:"repositoryName"`
+	ApplicationName      string                `json:"applicationName"`
+	EnvironmentName      string                `json:"environmentName"`
+	Version              *string               `json:"version"`
+	CommitSha            *string               `json:"commitSha"`
+	Variant              *string               `json:"variant"`
+	Node                 string                `json:"node"`
+	BackedUp             bool                  `json:"backedUp"`
+	Source               BackupPolicySource    `json:"source"`
+	Reason               *string               `json:"reason"`
+	NothingToBackUp      bool                  `json:"nothingToBackUp"`
+	LatestReleaseDiffers bool                  `json:"latestReleaseDiffers"`
+	LatestVersion        *string               `json:"latestVersion"`
+	DeclarationError     *string               `json:"declarationError"`
+	Databases            []BackupDatabasePlan  `json:"databases"`
+	Directories          []BackupDirectoryPlan `json:"directories"`
+}
+
+// BackupPlan is the document's schema.
+type BackupPlan struct {
+	GeneratedAt Instant               `json:"generatedAt"`
+	Components  []BackupComponentPlan `json:"components"`
+}
+
+// BackupTableRef is the document's schema.
+type BackupTableRef struct {
+	Schema *string `json:"schema"`
+	Table  string  `json:"table"`
+}
+
+// BackupDatabaseAccessItem is the document's schema.
+type BackupDatabaseAccessItem struct {
+	Database       string           `json:"database"`
+	ExcludedTables []BackupTableRef `json:"excludedTables,omitempty"`
+}
+
+// BackupDatabaseAccessRequest is the document's schema.
+type BackupDatabaseAccessRequest struct {
+	EnvironmentName *string                    `json:"environmentName"`
+	Databases       []BackupDatabaseAccessItem `json:"databases"`
+	TTLSeconds      *int32                     `json:"ttlSeconds"`
+}
+
+// BackupTableSize is the document's schema.
+type BackupTableSize struct {
+	Schema    string `json:"schema"`
+	Table     string `json:"table"`
+	SizeBytes int64  `json:"sizeBytes"`
+}
+
+// BackupDatabaseSize is the document's schema.
+type BackupDatabaseSize struct {
+	Database       string            `json:"database"`
+	SizeBytes      int64             `json:"sizeBytes"`
+	ExcludedTables []BackupTableSize `json:"excludedTables"`
+}
+
+// BackupDatabaseAccessGrant is the document's schema.
+type BackupDatabaseAccessGrant struct {
+	GrantID         string               `json:"grantId"`
+	EnvironmentName string               `json:"environmentName"`
+	Host            string               `json:"host"`
+	Port            int32                `json:"port"`
+	RoleName        string               `json:"roleName"`
+	Password        string               `json:"password"`
+	ExpiresAt       Instant              `json:"expiresAt"`
+	Databases       []BackupDatabaseSize `json:"databases"`
+}
+
 // UpsertServiceRequest is the document's schema.
 type UpsertServiceRequest struct {
 	Branch         *string `json:"branch"`
@@ -3983,6 +4134,142 @@ func ListPublicNames503(body NameSourceError) ListPublicNamesAnswer {
 	return ListPublicNamesAnswer{apicall.JSON(503, body)}
 }
 
+// OpGetBackupPlan is the operation getBackupPlan.
+var OpGetBackupPlan = apicall.Operation{ID: "getBackupPlan", Pattern: "GET /deployments/api/backups/plan"}
+
+// GetBackupPlanCall is a call of getBackupPlan.
+type GetBackupPlanCall struct{ isGetBackupPlanCall apicall.Call }
+
+// GetBackupPlanAnswer is an answer of getBackupPlan. Only the functions below make one.
+type GetBackupPlanAnswer struct{ isGetBackupPlanAnswer apicall.Answer }
+
+// With is a with the header name set to value.
+func (a GetBackupPlanAnswer) With(name, value string) GetBackupPlanAnswer {
+	return GetBackupPlanAnswer{a.isGetBackupPlanAnswer.With(name, value)}
+}
+
+// GetBackupPlan200 answers 200. Resolved backup plan for every deployed component
+func GetBackupPlan200(body BackupPlan) GetBackupPlanAnswer {
+	return GetBackupPlanAnswer{apicall.JSON(200, body)}
+}
+
+// GetBackupPlan401 answers 401. Not Authorized
+func GetBackupPlan401() GetBackupPlanAnswer { return GetBackupPlanAnswer{apicall.Empty(401)} }
+
+// GetBackupPlan403 answers 403. Not Allowed
+func GetBackupPlan403() GetBackupPlanAnswer { return GetBackupPlanAnswer{apicall.Empty(403)} }
+
+// OpCreateBackupDatabaseAccess is the operation createBackupDatabaseAccess.
+var OpCreateBackupDatabaseAccess = apicall.Operation{ID: "createBackupDatabaseAccess", Pattern: "POST /deployments/api/backups/database-access"}
+
+// CreateBackupDatabaseAccessCall is a call of createBackupDatabaseAccess.
+type CreateBackupDatabaseAccessCall struct{ isCreateBackupDatabaseAccessCall apicall.Call }
+
+// Body is the call's body, of at most limit bytes.
+func (c CreateBackupDatabaseAccessCall) Body(limit int64) (BackupDatabaseAccessRequest, error) {
+	return apicall.Body[BackupDatabaseAccessRequest](c.isCreateBackupDatabaseAccessCall, limit)
+}
+
+// ContentType is the header of that name.
+func (c CreateBackupDatabaseAccessCall) ContentType() string {
+	return c.isCreateBackupDatabaseAccessCall.ContentType()
+}
+
+// CreateBackupDatabaseAccessAnswer is an answer of createBackupDatabaseAccess. Only the functions below make one.
+type CreateBackupDatabaseAccessAnswer struct{ isCreateBackupDatabaseAccessAnswer apicall.Answer }
+
+// With is a with the header name set to value.
+func (a CreateBackupDatabaseAccessAnswer) With(name, value string) CreateBackupDatabaseAccessAnswer {
+	return CreateBackupDatabaseAccessAnswer{a.isCreateBackupDatabaseAccessAnswer.With(name, value)}
+}
+
+// CreateBackupDatabaseAccess201 answers 201. Ephemeral read-only Postgres credentials and
+// measured sizes
+func CreateBackupDatabaseAccess201(body BackupDatabaseAccessGrant) CreateBackupDatabaseAccessAnswer {
+	return CreateBackupDatabaseAccessAnswer{apicall.JSON(201, body)}
+}
+
+// CreateBackupDatabaseAccess400 answers 400. Invalid request
+func CreateBackupDatabaseAccess400(body Message) CreateBackupDatabaseAccessAnswer {
+	return CreateBackupDatabaseAccessAnswer{apicall.JSON(400, body)}
+}
+
+// CreateBackupDatabaseAccess401 answers 401. Not Authorized
+func CreateBackupDatabaseAccess401() CreateBackupDatabaseAccessAnswer {
+	return CreateBackupDatabaseAccessAnswer{apicall.Empty(401)}
+}
+
+// CreateBackupDatabaseAccess403 answers 403. Not Allowed
+func CreateBackupDatabaseAccess403() CreateBackupDatabaseAccessAnswer {
+	return CreateBackupDatabaseAccessAnswer{apicall.Empty(403)}
+}
+
+// CreateBackupDatabaseAccess404 answers 404. Database not found on server
+func CreateBackupDatabaseAccess404(body Message) CreateBackupDatabaseAccessAnswer {
+	return CreateBackupDatabaseAccessAnswer{apicall.JSON(404, body)}
+}
+
+// CreateBackupDatabaseAccess503 answers 503. Postgres admin access unavailable
+func CreateBackupDatabaseAccess503(body Message) CreateBackupDatabaseAccessAnswer {
+	return CreateBackupDatabaseAccessAnswer{apicall.JSON(503, body)}
+}
+
+// OpDeleteBackupDatabaseAccess is the operation deleteBackupDatabaseAccess.
+var OpDeleteBackupDatabaseAccess = apicall.Operation{ID: "deleteBackupDatabaseAccess", Pattern: "DELETE /deployments/api/backups/database-access/{grantId}"}
+
+// DeleteBackupDatabaseAccessCall is a call of deleteBackupDatabaseAccess.
+type DeleteBackupDatabaseAccessCall struct{ isDeleteBackupDatabaseAccessCall apicall.Call }
+
+// GrantID is the path parameter grantId. Grant identifier returned by
+// createBackupDatabaseAccess
+func (c DeleteBackupDatabaseAccessCall) GrantID() string {
+	return c.isDeleteBackupDatabaseAccessCall.Text("path", "grantId")
+}
+
+// Environment is the query parameter environment. Environment name of the database server;
+// defaults to the platform environment
+func (c DeleteBackupDatabaseAccessCall) Environment() string {
+	return c.isDeleteBackupDatabaseAccessCall.Text("query", "environment")
+}
+
+// HasEnvironment reports whether the call has the parameter environment, be it empty.
+func (c DeleteBackupDatabaseAccessCall) HasEnvironment() bool {
+	return c.isDeleteBackupDatabaseAccessCall.Given("query", "environment")
+}
+
+// DeleteBackupDatabaseAccessAnswer is an answer of deleteBackupDatabaseAccess. Only the functions below make one.
+type DeleteBackupDatabaseAccessAnswer struct{ isDeleteBackupDatabaseAccessAnswer apicall.Answer }
+
+// With is a with the header name set to value.
+func (a DeleteBackupDatabaseAccessAnswer) With(name, value string) DeleteBackupDatabaseAccessAnswer {
+	return DeleteBackupDatabaseAccessAnswer{a.isDeleteBackupDatabaseAccessAnswer.With(name, value)}
+}
+
+// DeleteBackupDatabaseAccess204 answers 204. Revoked (or already absent)
+func DeleteBackupDatabaseAccess204() DeleteBackupDatabaseAccessAnswer {
+	return DeleteBackupDatabaseAccessAnswer{apicall.Empty(204)}
+}
+
+// DeleteBackupDatabaseAccess400 answers 400. Invalid grantId
+func DeleteBackupDatabaseAccess400(body Message) DeleteBackupDatabaseAccessAnswer {
+	return DeleteBackupDatabaseAccessAnswer{apicall.JSON(400, body)}
+}
+
+// DeleteBackupDatabaseAccess401 answers 401. Not Authorized
+func DeleteBackupDatabaseAccess401() DeleteBackupDatabaseAccessAnswer {
+	return DeleteBackupDatabaseAccessAnswer{apicall.Empty(401)}
+}
+
+// DeleteBackupDatabaseAccess403 answers 403. Not Allowed
+func DeleteBackupDatabaseAccess403() DeleteBackupDatabaseAccessAnswer {
+	return DeleteBackupDatabaseAccessAnswer{apicall.Empty(403)}
+}
+
+// DeleteBackupDatabaseAccess503 answers 503. Postgres admin access unavailable
+func DeleteBackupDatabaseAccess503(body Message) DeleteBackupDatabaseAccessAnswer {
+	return DeleteBackupDatabaseAccessAnswer{apicall.JSON(503, body)}
+}
+
 // OpGetSplitCheck is the operation getSplitCheck.
 var OpGetSplitCheck = apicall.Operation{ID: "getSplitCheck", Pattern: "GET /deployments/api/split-check"}
 
@@ -4552,6 +4839,37 @@ func RegisterPdNameSource(mux apicall.Mux, h PdNameSourceEndpoints, gate apicall
 	mux.Handle(OpListPublicNames.Pattern, gate(OpListPublicNames, apicall.Handler(fail, func(ctx context.Context, c apicall.Call) (apicall.Answer, error) {
 		a, err := h.ListPublicNames(ctx, ListPublicNamesCall{c})
 		return a.isListPublicNamesAnswer, err
+	}, options...)))
+}
+
+// PdBackupControllerEndpoints are the operations of the tag Pd Backup Controller.
+type PdBackupControllerEndpoints interface {
+	// GetBackupPlan answers GET /deployments/api/backups/plan.
+	// Effective backup plan resolved from deployed backup.yml and docs/entities.json across all
+	// projects
+	GetBackupPlan(ctx context.Context, call GetBackupPlanCall) (GetBackupPlanAnswer, error)
+	// CreateBackupDatabaseAccess answers POST /deployments/api/backups/database-access.
+	// Issue a short-lived read-only Postgres role for backups and measure database/table sizes
+	CreateBackupDatabaseAccess(ctx context.Context, call CreateBackupDatabaseAccessCall) (CreateBackupDatabaseAccessAnswer, error)
+	// DeleteBackupDatabaseAccess answers DELETE /deployments/api/backups/database-access/{grantId}.
+	// Revoke and drop a short-lived backup Postgres role
+	DeleteBackupDatabaseAccess(ctx context.Context, call DeleteBackupDatabaseAccessCall) (DeleteBackupDatabaseAccessAnswer, error)
+}
+
+// RegisterPdBackupController registers them on mux, each behind gate. fail is the body of a 500.
+// options, one at most, say how calls are read and answers written.
+func RegisterPdBackupController(mux apicall.Mux, h PdBackupControllerEndpoints, gate apicall.Gate, fail apicall.Failure, options ...apicall.Options) {
+	mux.Handle(OpGetBackupPlan.Pattern, gate(OpGetBackupPlan, apicall.Handler(fail, func(ctx context.Context, c apicall.Call) (apicall.Answer, error) {
+		a, err := h.GetBackupPlan(ctx, GetBackupPlanCall{c})
+		return a.isGetBackupPlanAnswer, err
+	}, options...)))
+	mux.Handle(OpCreateBackupDatabaseAccess.Pattern, gate(OpCreateBackupDatabaseAccess, apicall.Handler(fail, func(ctx context.Context, c apicall.Call) (apicall.Answer, error) {
+		a, err := h.CreateBackupDatabaseAccess(ctx, CreateBackupDatabaseAccessCall{c})
+		return a.isCreateBackupDatabaseAccessAnswer, err
+	}, options...)))
+	mux.Handle(OpDeleteBackupDatabaseAccess.Pattern, gate(OpDeleteBackupDatabaseAccess, apicall.Handler(fail, func(ctx context.Context, c apicall.Call) (apicall.Answer, error) {
+		a, err := h.DeleteBackupDatabaseAccess(ctx, DeleteBackupDatabaseAccessCall{c})
+		return a.isDeleteBackupDatabaseAccessAnswer, err
 	}, options...)))
 }
 

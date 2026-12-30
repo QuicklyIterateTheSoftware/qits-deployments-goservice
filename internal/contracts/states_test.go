@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/api"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/backups"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/bus"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/deploy"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
@@ -26,6 +27,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicedge"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicingress"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/reads"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/resources"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/settings"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/splitcheck"
@@ -43,6 +45,42 @@ import (
 type staticToken string
 
 func (s staticToken) Token(context.Context) (string, error) { return string(s), nil }
+
+type fakeBackupPg struct{}
+
+func (*fakeBackupPg) Configured() bool { return true }
+func (*fakeBackupPg) CreateBackupAccess(_ context.Context, envName string, dbs []resources.BackupDatabaseRequest, ttl time.Duration) (resources.BackupAccessGrant, error) {
+	if len(dbs) == 0 {
+		return resources.BackupAccessGrant{}, domain.BadRequest("at least one database is required")
+	}
+	if ttl == 0 {
+		ttl = resources.DefaultBackupAccessTTL
+	}
+	outDBs := make([]resources.BackupDatabaseSize, 0, len(dbs))
+	for _, d := range dbs {
+		tables := make([]resources.BackupTableSize, 0, len(d.ExcludedTables))
+		for _, tbl := range d.ExcludedTables {
+			tables = append(tables, resources.BackupTableSize{Schema: tbl.Schema, Table: tbl.Table, SizeBytes: 1024})
+		}
+		outDBs = append(outDBs, resources.BackupDatabaseSize{Database: d.Database, SizeBytes: 65536, ExcludedTables: tables})
+	}
+	return resources.BackupAccessGrant{
+		GrantID:         "0123456789abcdef",
+		EnvironmentName: envName,
+		Host:            resources.ServerHost(envName),
+		Port:            resources.PostgresPort,
+		RoleName:        resources.BackupRolePrefix + "0123456789abcdef",
+		Password:        "contract-backup-password",
+		ExpiresAt:       time.Now().UTC().Add(ttl).Truncate(time.Second),
+		Databases:       outDBs,
+	}, nil
+}
+func (*fakeBackupPg) RevokeBackupAccess(_ context.Context, _, grantID string) error {
+	return resources.ValidateBackupGrantID(grantID)
+}
+func (*fakeBackupPg) SweepExpiredBackupRoles(_ context.Context, _ string) (int, error) {
+	return 0, nil
+}
 
 // runs puts services that nodes-control has into the swarm.
 func (b *stateBackend) runs(services ...domain.LabelledService) {
@@ -86,7 +124,7 @@ func newStateBackend(t testing.TB, validator *auth.Validator) *stateBackend {
 		pd_service_link, pd_service, pd_environment, pd_deployment, pd_deployment_request,
 		pd_owed_release, pd_setting, pd_resource, pd_decommission,
 		pd_egress_declaration, pd_egress_grant_table, pd_publish_owner,
-		pd_public_declaration, pd_public_claim_table, pd_project, pd_endpoint_declaration, pd_service_home, pd_pending_verdict, pd_move CASCADE`); err != nil {
+		pd_public_declaration, pd_public_claim_table, pd_project, pd_endpoint_declaration, pd_service_home, pd_pending_verdict, pd_move, pd_prepared_spec CASCADE`); err != nil {
 		t.Fatal(err)
 	}
 
@@ -167,7 +205,15 @@ func newStateBackend(t testing.TB, validator *auth.Validator) *stateBackend {
 		Names:        &names.Deployed{Pool: pool, Projects: eng.ProjectDirectory, Domain: "wohlben.eu"},
 		PublicNames:  &publicingress.Service{Pool: pool, Projects: eng.ProjectDirectory, Domain: "wohlben.eu", Served: endpointsSvc.Served},
 		PublicEdge:   b.edge,
-		Live:         feed.New(t.Context(), pool, eng.ProjectSlugs.SlugOf, nil),
+		Backups: &backups.Service{
+			Pool:        pool,
+			GitHost:     githostClient,
+			Projects:    eng.ProjectDirectory,
+			NodesOf:     driver.NodesOf,
+			Pg:          &fakeBackupPg{},
+			Environment: "platform",
+		},
+		Live: feed.New(t.Context(), pool, eng.ProjectSlugs.SlugOf, nil),
 	}
 	mux, _ := handlers.RouteSet()
 	if validator != nil {
@@ -197,6 +243,7 @@ func allStateNames() map[string]bool {
 		"an application running in an environment":                                   true,
 		"an application serving with a rollback version":                             true,
 		"an application with a rollback floor":                                       true,
+		"a deployed application with backup declarations":                            true,
 		"an application whose only deployment failed":                                true,
 		"an application that was never deployed":                                     true,
 		"an application decommissioned with its artifacts purged":                    true,
@@ -999,6 +1046,33 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 		})
 		b.edge.Poll(ctx)
 		return map[string]string{}, false
+
+	case "a deployed application with backup declarations":
+		envID := seedEnv("platform", true)
+		depID := ids.New().String()
+		if _, err := b.pool.Exec(ctx, `INSERT INTO pd_deployment (id, application_name, environment_id, commit_sha, status, created_at, version)
+			VALUES ($1, 'qits-contract', $2, 'sha-backup-1', 'ACTIVE', $3, '2026.1.1')`, depID, envID, now); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := b.pool.Exec(ctx, `INSERT INTO pd_prepared_spec (deployment_id, commit_sha, spec, stored_at)
+			VALUES ($1, 'sha-backup-1', $2, $3)`, depID,
+			`{"Declared":true,"Resources":[{"Type":"postgresql","Name":"db","Database":"qits_contract"}],"Volumes":[{"Scope":"private","Name":"data","Target":"/data"}]}`, now); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := b.pool.Exec(ctx, `INSERT INTO pd_deployment_request (id, application_name, version, environment_id, repo_id, repo_name, project_id, quality_gate, deployment_id, created_at, commit_sha)
+			VALUES ($1, 'qits-contract', '2026.1.1', $2, 'repo-contract', 'qits-contract-service', 'qits', 'PASSED', $3, $4, 'sha-backup-1')`,
+			ids.New().String(), envID, depID, now); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := b.pool.Exec(ctx, `INSERT INTO pd_resource (id, application_name, environment_name, resource_name, resource_type, database_name, role_name, password, created_at, server)
+			VALUES ($1, 'qits-contract', 'platform', 'db', 'postgresql', 'qits_contract', 'qits_contract', 'pw', $2, 'private')`,
+			ids.New().String(), now); err != nil {
+			t.Fatal(err)
+		}
+		b.blobs["/githost/api/projects/qits/repositories"] = `{"repositories":[{"id":"repo-contract","name":"qits-contract-service","component":"qits-contract"}]}`
+		b.blobs["/qits/qits-contract-service/blob/sha-backup-1/.config/qits/backup.yml"] = "copies: { daily: 7, weekly: 4 }\ndatabases: true\nfiles:\n  data: { copies: { daily: 7, monthly: 12 } }\n"
+		b.blobs["/qits/qits-contract-service/blob/sha-backup-1/docs/entities.json"] = `{"formatVersion":3,"entities":[{"table":"ephemeral_log","backedUp":false,"backupExcludedReason":"ephemeral logs"}]}`
+		return map[string]string{"grantId": "0123456789abcdef"}, false
 	}
 
 	t.Fatalf("unknown provider state %q", state)

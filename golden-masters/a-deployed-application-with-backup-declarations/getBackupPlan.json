@@ -1,0 +1,62 @@
+{
+  "generatedAt": "2026-01-01T00:00:00Z",
+  "components": [
+    {
+      "projectSlug": "qits",
+      "component": "qits-contract",
+      "repositoryName": "qits-contract-service",
+      "applicationName": "qits-contract",
+      "environmentName": "platform",
+      "version": "2026.1.1",
+      "commitSha": "sha-backup-1",
+      "variant": null,
+      "node": "",
+      "backedUp": true,
+      "source": "declared",
+      "reason": null,
+      "nothingToBackUp": false,
+      "latestReleaseDiffers": false,
+      "latestVersion": null,
+      "declarationError": null,
+      "databases": [
+        {
+          "resourceName": "db",
+          "database": "qits_contract",
+          "backedUp": true,
+          "copies": {
+            "daily": 7,
+            "weekly": 4,
+            "monthly": null,
+            "yearly": null
+          },
+          "source": "declared",
+          "reason": null,
+          "excludedTables": [
+            {
+              "schema": "public",
+              "table": "ephemeral_log",
+              "reason": "ephemeral logs"
+            }
+          ]
+        }
+      ],
+      "directories": [
+        {
+          "name": "data",
+          "containerPath": "/data",
+          "hostPath": "/srv/qits/qits-contract/data",
+          "node": "",
+          "backedUp": true,
+          "copies": {
+            "daily": 7,
+            "weekly": null,
+            "monthly": 12,
+            "yearly": null
+          },
+          "source": "declared",
+          "reason": null
+        }
+      ]
+    }
+  ]
+}

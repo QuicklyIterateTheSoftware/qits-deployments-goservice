@@ -434,3 +434,18 @@ func TestCommitIsWhatARevNames(t *testing.T) {
 		}
 	}
 }
+
+func TestRepositoryComponents(t *testing.T) {
+	body := `{"repositories":[{"id":"r1","name":"qits-release-service","component":"qits-release"},{"id":"r2","name":"plain-repo"}]}`
+	host := newStub(t, reply(http.StatusOK, body))
+	got, err := gitHost(host.URL()).RepositoryComponents(context.Background(), "qits")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got["r1"] != "qits-release" || got["qits-release-service"] != "qits-release" {
+		t.Fatalf("unexpected components map: %+v", got)
+	}
+	if _, ok := got["r2"]; ok {
+		t.Fatalf("expected repo without component to be omitted, got %+v", got)
+	}
+}

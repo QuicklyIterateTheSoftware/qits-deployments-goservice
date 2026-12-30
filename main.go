@@ -20,6 +20,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/docs"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/api"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/apidocs"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/backups"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/bus"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/certificate"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/certs"
@@ -276,6 +277,15 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 	readsSvc.Projects = engine.ProjectDirectory
 	repositoryNames := &repositorynames.Service{Pool: pool, GitHost: githostClient, Log: telemetry.Logger("repository-names")}
 	githostClient.NameOf = repositoryNames.NameOf
+	backupsSvc := &backups.Service{
+		Pool:        pool,
+		GitHost:     githostClient,
+		Projects:    engine.ProjectDirectory,
+		NodesOf:     driver.NodesOf,
+		Pg:          pgServer,
+		Environment: cfg.Environment,
+		Log:         telemetry.Logger("backups"),
+	}
 
 	// Wire cross-service rollout callbacks.
 	settingsSvc.Driver = engine
@@ -309,6 +319,7 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 	go publicIngress.KeepTarget(ctx, time.Minute)
 	go publicEdge.Run(ctx)
 	go repositoryNames.Run(ctx, repositorynames.CompareEvery)
+	go backupsSvc.RunSweep(ctx, 10*time.Minute)
 
 	var probes health.Registry
 	probes.AddReadiness("database", pool.Ping)
@@ -337,6 +348,7 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 		Names:        &names.Deployed{Pool: pool, Projects: engine.ProjectDirectory, Domain: cfg.Domain, NodesControl: cfg.NodesControl()},
 		PublicNames:  publicIngress,
 		PublicEdge:   publicEdge,
+		Backups:      backupsSvc,
 		Live:         feed.New(ctx, pool, engine.ProjectSlugs.SlugOf, log),
 		ReadPatience: api.ReadPatience{Deadline: cfg.DBRetryDeadline},
 		Log:          log,

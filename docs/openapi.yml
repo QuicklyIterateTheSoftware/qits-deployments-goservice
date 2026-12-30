@@ -2898,6 +2898,116 @@ paths:
                 $ref: "#/components/schemas/NameSourceError"
       tags:
       - Pd Name Source
+  /deployments/api/backups/plan:
+    get:
+      summary: "Effective backup plan resolved from deployed backup.yml and docs/entities.json across all projects"
+      operationId: getBackupPlan
+      responses:
+        "200":
+          description: Resolved backup plan for every deployed component
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BackupPlan"
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+      tags:
+      - Pd Backup Controller
+      security:
+      - SecurityScheme:
+        - qits:admin
+        - qits:admin-agent
+        - qits:desk-admin
+        - qits:desk
+        - qits:agent
+        - qits:system
+  /deployments/api/backups/database-access:
+    post:
+      summary: "Issue a short-lived read-only Postgres role for backups and measure database/table sizes"
+      operationId: createBackupDatabaseAccess
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BackupDatabaseAccessRequest"
+      responses:
+        "201":
+          description: Ephemeral read-only Postgres credentials and measured sizes
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BackupDatabaseAccessGrant"
+        "400":
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+        "404":
+          description: Database not found on server
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
+        "503":
+          description: Postgres admin access unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
+      tags:
+      - Pd Backup Controller
+      security:
+      - SecurityScheme:
+        - qits:system
+  /deployments/api/backups/database-access/{grantId}:
+    delete:
+      summary: "Revoke and drop a short-lived backup Postgres role"
+      operationId: deleteBackupDatabaseAccess
+      parameters:
+      - name: grantId
+        in: path
+        required: true
+        description: Grant identifier returned by createBackupDatabaseAccess
+        schema:
+          type: string
+      - name: environment
+        in: query
+        required: false
+        description: Environment name of the database server; defaults to the platform environment
+        schema:
+          type: string
+      responses:
+        "204":
+          description: Revoked (or already absent)
+        "400":
+          description: Invalid grantId
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+        "503":
+          description: Postgres admin access unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
+      tags:
+      - Pd Backup Controller
+      security:
+      - SecurityScheme:
+        - qits:system
   /deployments/api/split-check:
     get:
       summary: "The last check that public and private are split: networks and the\
@@ -4380,6 +4490,212 @@ components:
         platform:
           type: boolean
           deprecated: true
+    BackupCopies:
+      type: object
+      properties:
+        daily:
+          type: [integer, "null"]
+          format: int32
+        weekly:
+          type: [integer, "null"]
+          format: int32
+        monthly:
+          type: [integer, "null"]
+          format: int32
+        yearly:
+          type: [integer, "null"]
+          format: int32
+    BackupPolicySource:
+      type: string
+      enum:
+      - default
+      - declared
+    BackupExcludedTable:
+      type: object
+      required: [schema, table, reason]
+      properties:
+        schema:
+          type: string
+        table:
+          type: string
+        reason:
+          type: string
+    BackupDatabasePlan:
+      type: object
+      required: [resourceName, database, backedUp, source, excludedTables]
+      properties:
+        resourceName:
+          type: string
+        database:
+          type: string
+        backedUp:
+          type: boolean
+        copies:
+          oneOf:
+          - $ref: "#/components/schemas/BackupCopies"
+          - type: "null"
+        source:
+          $ref: "#/components/schemas/BackupPolicySource"
+        reason:
+          type: [string, "null"]
+        excludedTables:
+          type: array
+          items:
+            $ref: "#/components/schemas/BackupExcludedTable"
+    BackupDirectoryPlan:
+      type: object
+      required: [name, containerPath, hostPath, node, backedUp, source]
+      properties:
+        name:
+          type: string
+        containerPath:
+          type: string
+        hostPath:
+          type: string
+        node:
+          type: string
+        backedUp:
+          type: boolean
+        copies:
+          oneOf:
+          - $ref: "#/components/schemas/BackupCopies"
+          - type: "null"
+        source:
+          $ref: "#/components/schemas/BackupPolicySource"
+        reason:
+          type: [string, "null"]
+    BackupComponentPlan:
+      type: object
+      required: [projectSlug, component, repositoryName, applicationName, environmentName, node, backedUp, source, nothingToBackUp, latestReleaseDiffers, databases, directories]
+      properties:
+        projectSlug:
+          type: string
+        component:
+          type: string
+        repositoryName:
+          type: string
+        applicationName:
+          type: string
+        environmentName:
+          type: string
+        version:
+          type: [string, "null"]
+        commitSha:
+          type: [string, "null"]
+        variant:
+          type: [string, "null"]
+        node:
+          type: string
+        backedUp:
+          type: boolean
+        source:
+          $ref: "#/components/schemas/BackupPolicySource"
+        reason:
+          type: [string, "null"]
+        nothingToBackUp:
+          type: boolean
+        latestReleaseDiffers:
+          type: boolean
+        latestVersion:
+          type: [string, "null"]
+        declarationError:
+          type: [string, "null"]
+        databases:
+          type: array
+          items:
+            $ref: "#/components/schemas/BackupDatabasePlan"
+        directories:
+          type: array
+          items:
+            $ref: "#/components/schemas/BackupDirectoryPlan"
+    BackupPlan:
+      type: object
+      required: [generatedAt, components]
+      properties:
+        generatedAt:
+          $ref: "#/components/schemas/Instant"
+        components:
+          type: array
+          items:
+            $ref: "#/components/schemas/BackupComponentPlan"
+    BackupTableRef:
+      type: object
+      required: [table]
+      properties:
+        schema:
+          type: [string, "null"]
+        table:
+          type: string
+    BackupDatabaseAccessItem:
+      type: object
+      required: [database]
+      properties:
+        database:
+          type: string
+        excludedTables:
+          type: array
+          items:
+            $ref: "#/components/schemas/BackupTableRef"
+    BackupDatabaseAccessRequest:
+      type: object
+      required: [databases]
+      properties:
+        environmentName:
+          type: [string, "null"]
+        databases:
+          type: array
+          items:
+            $ref: "#/components/schemas/BackupDatabaseAccessItem"
+        ttlSeconds:
+          type: [integer, "null"]
+          format: int32
+    BackupTableSize:
+      type: object
+      required: [schema, table, sizeBytes]
+      properties:
+        schema:
+          type: string
+        table:
+          type: string
+        sizeBytes:
+          type: integer
+          format: int64
+    BackupDatabaseSize:
+      type: object
+      required: [database, sizeBytes, excludedTables]
+      properties:
+        database:
+          type: string
+        sizeBytes:
+          type: integer
+          format: int64
+        excludedTables:
+          type: array
+          items:
+            $ref: "#/components/schemas/BackupTableSize"
+    BackupDatabaseAccessGrant:
+      type: object
+      required: [grantId, environmentName, host, port, roleName, password, expiresAt, databases]
+      properties:
+        grantId:
+          type: string
+        environmentName:
+          type: string
+        host:
+          type: string
+        port:
+          type: integer
+          format: int32
+        roleName:
+          type: string
+        password:
+          type: string
+        expiresAt:
+          $ref: "#/components/schemas/Instant"
+        databases:
+          type: array
+          items:
+            $ref: "#/components/schemas/BackupDatabaseSize"
     UpsertServiceRequest:
       type: object
       properties:

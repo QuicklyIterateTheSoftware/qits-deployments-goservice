@@ -192,6 +192,7 @@ func defaultClaimsFor(method, path string) *auth.Claims {
 		strings.Contains(path, "/claims/") ||
 		strings.Contains(path, "/host-claims/") ||
 		strings.Contains(path, "/repositories/") ||
+		strings.Contains(path, "/backups/database-access") ||
 		(strings.Contains(path, "/environments") && !strings.Contains(path, "/links") && (verb == "POST" || verb == "PATCH" || verb == "DELETE")) ||
 		(strings.Contains(path, "/services/") && (verb == "PUT" || verb == "DELETE"))
 	if platform {

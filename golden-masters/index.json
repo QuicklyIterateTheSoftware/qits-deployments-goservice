@@ -3142,6 +3142,79 @@
           }
         }
       ]
+    },
+    {
+      "name": "a deployed application with backup declarations",
+      "slug": "a-deployed-application-with-backup-declarations",
+      "params": {
+        "grantId": "0123456789abcdef"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "getBackupPlan",
+          "method": "GET",
+          "path": "/deployments/api/backups/plan",
+          "status": 200,
+          "file": "a-deployed-application-with-backup-declarations/getBackupPlan.json",
+          "frozen": {
+            "ids": [],
+            "instants": [
+              "$.generatedAt"
+            ],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "createBackupDatabaseAccess",
+          "method": "POST",
+          "path": "/deployments/api/backups/database-access",
+          "body": {
+            "environmentName": "platform",
+            "databases": [
+              {
+                "database": "qits_contract",
+                "excludedTables": [
+                  {
+                    "schema": "public",
+                    "table": "ephemeral_log"
+                  }
+                ]
+              }
+            ],
+            "ttlSeconds": 3600
+          },
+          "status": 201,
+          "file": "a-deployed-application-with-backup-declarations/createBackupDatabaseAccess.json",
+          "frozen": {
+            "ids": [
+              "$.grantId"
+            ],
+            "instants": [
+              "$.expiresAt"
+            ],
+            "strings": [
+              "$.roleName",
+              "$.password"
+            ],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "deleteBackupDatabaseAccess",
+          "method": "DELETE",
+          "path": "/deployments/api/backups/database-access/{grantId}",
+          "status": 204,
+          "file": "",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
     }
   ],
   "scenarios": [

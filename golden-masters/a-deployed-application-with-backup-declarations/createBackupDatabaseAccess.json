@@ -1,0 +1,22 @@
+{
+  "grantId": "0123456789abcdef",
+  "environmentName": "platform",
+  "host": "platform-qits-oci-postgresql-private",
+  "port": 5432,
+  "roleName": "qits_backup_0123456789abcdef",
+  "password": "contract-backup-password",
+  "expiresAt": "2026-01-01T01:00:00Z",
+  "databases": [
+    {
+      "database": "qits_contract",
+      "sizeBytes": 65536,
+      "excludedTables": [
+        {
+          "schema": "public",
+          "table": "ephemeral_log",
+          "sizeBytes": 1024
+        }
+      ]
+    }
+  ]
+}
