@@ -1460,12 +1460,6 @@ func (e *Engine) executeDeploymentNow(ctx context.Context, depID, appName string
 			settle("FAILED", restored, conv)
 			return
 		}
-		if outcome == swarm.ApplyHandedOff {
-			// Self-deployment: the row stays STARTING for the successor's SweepInFlight.
-			row.ContainerName = &serviceName
-			e.awaitReplacement(ctx, row)
-			return
-		}
 		failed = func(conv swarm.ConvergeResult) {
 			if stopping(ctx) {
 				settle("FAILED", "", conv) // leaves the row to the next process
@@ -1492,7 +1486,13 @@ func (e *Engine) executeDeploymentNow(ctx context.Context, depID, appName string
 		}
 		beside := rename == nil && e.neededFor(appName, tier, project, s) == "" && e.keepsHost(ctx, appName, tier.ID, depID, host, project)
 		var conv swarm.ConvergeResult
-		if conv, watching = e.converge(ctx, svcSpec, timeout, beside); watching == nil && conv.Status != swarm.ConvergeHealthy {
+		if outcome == swarm.ApplyHandedOff {
+			// Self-deployment: the row stays STARTING for the successor's SweepInFlight, unless the task is kept.
+			row.ContainerName = &serviceName
+			if conv.Kept = e.awaitReplacement(ctx, row); !conv.Kept {
+				return
+			}
+		} else if conv, watching = e.converge(ctx, svcSpec, timeout, beside); watching == nil && conv.Status != swarm.ConvergeHealthy {
 			failed(conv)
 			return
 		}

@@ -107,23 +107,30 @@ func (e *Engine) recordFailure(ctx context.Context, f failedDeployment) {
 // about to stop this process, so it begins no other deployment. What is queued meanwhile is
 // recorded in the tables and found by the next process. When swarm gives the update up and this
 // process still runs, no successor settles the row, so it is settled here and the worker goes on.
-func (e *Engine) awaitReplacement(ctx context.Context, row store.PdDeployment) {
+//
+// kept is that nodes-control kept the task, since nothing changed that it runs. This process is that task, so nobody
+// stops it and no successor comes: the caller settles the deployment, as it does for any other service.
+func (e *Engine) awaitReplacement(ctx context.Context, row store.PdDeployment) (kept bool) {
 	a := e.rowSpec(ctx, row)
 	a.own = true
 	a.spec.ServiceName = e.Driver.LiveName(ctx, a.spec.ServiceName)
 	conv := e.Driver.ResumeConverged(ctx, a.spec, e.resumeTimeout(ctx, a.spec.ServiceName))
 	if stopping(ctx) {
-		return
+		return false
 	}
 	if conv.Status == swarm.ConvergeHealthy {
+		if conv.Kept {
+			return true
+		}
 		select {
 		case <-ctx.Done():
 		case <-time.After(replacementPatience):
 			e.log().Warn("swarm runs this deployer's successor but has not stopped this process; its worker goes on", "deployment", row.ID)
 		}
-		return
+		return false
 	}
 	e.settleAdopted(ctx, a, conv)
+	return false
 }
 
 // WaitStopped waits, for at most limit, until the worker and the keeper of the criteria have ended
