@@ -5,7 +5,7 @@
 -- something wrote the row, by whichever process, and a row that got old or came to its end is not
 -- here any more. A row's xmin changes with every write of it. The project is the one of the request,
 -- for a deployment that of its application's newest request, by its id or slug as it was stored. A move
--- (qits-5939) differs with each step.
+-- (qits-5939) differs with each step, and when it waits for an answer.
 WITH d AS (
     SELECT p.id, p.application_name, p.xmin::text AS print
     FROM pd_deployment p
@@ -28,6 +28,6 @@ UNION ALL
 SELECT ('m/' || m.id)::text, m.application_name,
        (SELECT n.project_id FROM pd_deployment_request n
         WHERE n.application_name = m.application_name ORDER BY n.seq DESC LIMIT 1),
-       concat_ws('/', m.step, m.result)::text
+       concat_ws('/', m.step, m.result, m.silent_since)::text
 FROM pd_move m
 WHERE m.created_at >= sqlc.arg(since) OR m.result IS NULL;

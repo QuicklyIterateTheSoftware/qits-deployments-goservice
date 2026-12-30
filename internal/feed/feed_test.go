@@ -47,7 +47,7 @@ func setup(t *testing.T) *fixture {
 	if _, err := db.Migrate(t.Context(), pool, migrations.FS, db.MigrateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(t.Context(), "truncate pd_deployment, pd_deployment_request cascade"); err != nil {
+	if _, err := pool.Exec(t.Context(), "truncate pd_deployment, pd_deployment_request, pd_move cascade"); err != nil {
 		t.Fatal(err)
 	}
 	slugOf := func(_ context.Context, project string) string {
@@ -146,6 +146,14 @@ func TestEachChangeOfAProjectIsTold(t *testing.T) {
 	for _, status := range []string{"STARTING", "ACTIVE", "FAILED"} {
 		f.sql(`update pd_deployment set status = $1 where id = 'd1'`, status)
 		f.hears(s, status, "app")
+	}
+	f.sql(`insert into pd_move (id, application_name, environment_id, environment_name, service, node, from_node, from_swarm, from_id, from_address, to_node, to_swarm, to_id,
+		own_swarm, word_start, word_name, word_back, step, step_since, created_at, created_by)
+		values ('00000000-0000-4000-8000-000000000001', 'app', 'e', 'dev', 'dev-app', '', '', '', '', '', '', '', '', '', '', '', '', 'checking', now(), now(), '')`)
+	f.hears(s, "a move to another node", "app")
+	for _, change := range []string{"step = 'starting'", "silent_since = now()", "silent_since = null", "step = 'done', result = 'moved'"} {
+		f.sql("update pd_move set " + change)
+		f.hears(s, change, "app")
 	}
 	f.sql(`update pd_deployment_request set approved_by = 'me' where id in ('r1', 'before')`)
 	f.hears(s, "two in one frame", "app", "old")
