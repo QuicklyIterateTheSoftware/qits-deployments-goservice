@@ -58,6 +58,7 @@ type Nodes struct {
 	SwarmAway  bool // no manager calls
 	Stale      bool // the acting manager has not said for long what runs
 	OldAgent   bool // it cannot say it
+	NotYet     bool // it can, and has not said it since nodes-control started
 	Lost       bool // the database: what has its label is an orphan
 	Keeps      bool // the tasks, whatever is defined
 	Comparison *nodescontrol.Comparison
@@ -552,8 +553,8 @@ func (n *Nodes) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	case strings.HasSuffix(path, "/volumes"):
 		name := r.URL.Query().Get("name")
-		res, _ := scripted("volume", "ls", "--filter", "name="+name)
-		if res.ExitCode != 0 {
+		res, answered := scripted("volume", "ls", "--filter", "name="+name)
+		if answered && res.ExitCode != 0 {
 			refuse(http.StatusServiceUnavailable, "")
 			return
 		}
@@ -791,6 +792,9 @@ func (n *Nodes) swarms(w http.ResponseWriter, silent bool) {
 	out := map[string]any{"id": SwarmID, "liveAt": live, "upstreamDns": n.docker.Upstream, "abilities": []string{nodescontrol.AbilityLive}}
 	if n.OldAgent {
 		out["liveAt"], out["abilities"] = nil, []string{}
+	}
+	if n.NotYet {
+		out["liveAt"] = nil
 	}
 	nodes := []map[string]any{}
 	for id, node := range n.docker.Nodes {

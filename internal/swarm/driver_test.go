@@ -121,9 +121,10 @@ func TestTheRegistrySaysWhetherAnImageIsThere(t *testing.T) {
 // What is not known is not "none": nobody concludes from it that a service has gone, and nothing is changed.
 func TestWhatIsNotKnownConcludesAndChangesNothing(t *testing.T) {
 	for name, set := range map[string]func(*swarmtest.Docker){
-		"nodes-control does not answer": func(f *swarmtest.Docker) { f.Control.Down = true },
-		"the manager has not said it":   func(f *swarmtest.Docker) { f.Control.Stale = true },
-		"its agent is too old":          func(f *swarmtest.Docker) { f.Control.OldAgent = true },
+		"nodes-control does not answer":     func(f *swarmtest.Docker) { f.Control.Down = true },
+		"the manager last said it long ago": func(f *swarmtest.Docker) { f.Control.Stale = true },
+		"the manager has not said it yet":   func(f *swarmtest.Docker) { f.Control.NotYet = true },
+		"its agent is too old":              func(f *swarmtest.Docker) { f.Control.OldAgent = true },
 	} {
 		t.Run(name, func(t *testing.T) {
 			d, f, logs := newDriver(t)
@@ -179,7 +180,9 @@ func TestWhatIsNotKnownConcludesAndChangesNothing(t *testing.T) {
 				t.Errorf("%d warnings: %s", n, logs)
 			}
 
-			f.Control.Set(func() { f.Control.Down, f.Control.Stale, f.Control.OldAgent = false, false, false })
+			f.Control.Set(func() {
+				f.Control.Down, f.Control.Stale, f.Control.OldAgent, f.Control.NotYet = false, false, false, false
+			})
 			if !d.ServiceGone(ctx, "dev-gone") || d.ServiceGone(ctx, "dev-a") || !d.Observe(ctx, "dev-a").Healthy() {
 				t.Error("it is not known again")
 			}
@@ -348,10 +351,13 @@ func TestARenamedServiceMountsTheVolumeThatIsThere(t *testing.T) {
 		away   bool
 		want   string
 	}{
-		"its own is there":           {there: []string{own, before}, want: own},
-		"only the one before is":     {there: []string{before}, want: before},
-		"none is":                    {want: own},
-		"it is not known":            {script: func(a []string) (swarmtest.Result, bool) { return swarmtest.Fail("no answer"), a[0] == "volume" }},
+		"its own is there":       {there: []string{own, before}, want: own},
+		"only the one before is": {there: []string{before}, want: before},
+		"none is":                {want: own},
+		"it is not known":        {script: func(a []string) (swarmtest.Result, bool) { return swarmtest.Fail("no answer"), a[0] == "volume" }},
+		"its own is not known": {script: func(a []string) (swarmtest.Result, bool) {
+			return swarmtest.Fail("no answer"), a[0] == "volume" && strings.HasSuffix(a[len(a)-1], "="+own)
+		}},
 		"a machine does not say it":  {away: true},
 		"one is there, another away": {there: []string{own}, away: true, want: own},
 	} {

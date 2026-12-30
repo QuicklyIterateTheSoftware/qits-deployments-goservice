@@ -73,7 +73,7 @@ func TestScaleRefusals(t *testing.T) {
 func TestScalingToZeroStopsTheWorkloadAndTheRowSaysSo(t *testing.T) {
 	h := newHarness(t)
 	d := h.seedDeployment(depSeed{app: "qits-x", status: "ACTIVE", version: "1", container: "dev-qits-x", detail: "[adopted at startup: fine]"})
-	h.docker.Put("dev-qits-x", &fakeSvc{Tasks: "Running", Replicas: 1})
+	h.docker.Put("dev-qits-x", &fakeSvc{Tasks: "Running", Replicas: 1, DeploymentID: d.ID})
 	res, err := h.e.Scale(h.ctx, h.appID("qits-x"), ip(0), "alice")
 	if err != nil {
 		t.Fatal(err)
