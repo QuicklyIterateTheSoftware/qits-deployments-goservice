@@ -21,6 +21,7 @@ import (
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
 )
@@ -45,10 +46,11 @@ type leftRows struct {
 
 // adoptedRow is a STARTING row whose service already runs it.
 type adoptedRow struct {
-	row  store.PdDeployment
-	tier store.PdEnvironment
-	spec swarm.ServiceSpec // what the runtime and the tables know of it; the release's file is not read
-	own  bool              // the deployer's own service
+	row      store.PdDeployment
+	tier     store.PdEnvironment
+	spec     swarm.ServiceSpec // what the runtime and the tables know of it; the release's file is not read
+	declared *spec.Spec        // the definition it began with, nil when none is stored
+	own      bool              // the deployer's own service
 }
 
 // SweepInFlight adopts or settles QUEUED/STARTING deployments after a deployer restart.
@@ -334,7 +336,9 @@ func (e *Engine) repositoryOf(ctx context.Context, depID string) string {
 }
 
 // rowSpec is what the tables know of a row's service: its place, its settings and its claims. The
-// settings are all that are stored, also what its version retires, which only its file says.
+// settings are all that are stored, also what its version retires, which only its file says. The image
+// is that of the stored definition. Without one it stays empty: a variant, or an application with image:,
+// runs one of another name, and the live service may be back at the version before.
 func (e *Engine) rowSpec(ctx context.Context, r store.PdDeployment) adoptedRow {
 	a := adoptedRow{row: r}
 	q := store.New(e.Pool)
@@ -350,6 +354,10 @@ func (e *Engine) rowSpec(ctx context.Context, r store.PdDeployment) adoptedRow {
 	a.spec.TrustAnchorsPEM, a.spec.TrustAnchorsDigest = trustAnchors()
 	if e.Resources != nil {
 		a.spec.Resources, _ = e.Resources.RecordedBindings(ctx, r.ApplicationName, a.tier.Name)
+	}
+	if stored := e.storedSpec(ctx, r.ID); stored != nil {
+		a.declared = &stored.spec
+		a.spec.ImageRef = e.imageOfRow(r, stored.spec)
 	}
 	return a
 }
@@ -544,15 +552,22 @@ func (e *Engine) settleAdopted(ctx context.Context, a adoptedRow, conv swarm.Con
 }
 
 // restoreResolverOf is rollBackResolver for a deployment an earlier process applied. The failed
-// release's file is read for what an update must undo; the restore does not depend on it, except
-// when nothing else says how the previous version is configured.
+// release's definition, the stored one or else its file, says what an update must undo; the restore does
+// not depend on it, except when nothing else says how the previous version is configured.
 func (e *Engine) restoreResolverOf(ctx context.Context, a adoptedRow) string {
 	plan := e.planResolverRestore(ctx, a.tier, a.row.ApplicationName, a.row.ID, nil)
 	failed := a.spec
-	readCtx, cancel := context.WithTimeout(ctx, restorePlanTimeout)
-	defer cancel()
-	declared, _, _, err := e.declaredBy(readCtx, a.row)
-	if err == nil {
+	if a.declared == nil {
+		readCtx, cancel := context.WithTimeout(ctx, restorePlanTimeout)
+		defer cancel()
+		if read, _, _, err := e.declaredBy(readCtx, a.row); err != nil {
+			plan.failedUnreadable = err.Error()
+		} else {
+			a.declared, a.spec.ImageRef = &read, e.imageOfRow(a.row, read)
+		}
+	}
+	if a.declared != nil {
+		declared := *a.declared
 		failed = declaredSpec(a.row.ApplicationName, a.spec.ServiceName, a.tier, declared)
 		failed.DeploymentID, failed.CommitSha, failed.ImageRef = a.spec.DeploymentID, a.spec.CommitSha, a.spec.ImageRef
 		failed.RepositoryID = a.spec.RepositoryID
@@ -566,10 +581,6 @@ func (e *Engine) restoreResolverOf(ctx context.Context, a adoptedRow) string {
 			}
 			failed.Access.ServedHosts = e.Certs.ServedHosts(project, a.tier.Name, deref(a.row.BrowserHost))
 		}
-	} else if plan.previous != nil && plan.declared == nil &&
-		!e.Driver.CanRevertTo(ctx, a.spec.ServiceName, plan.previous.ID) {
-		return "[the resolver failed its health check, and it was not rolled back to " + plan.previous.ID + " (" + tagOfRow(*plan.previous) +
-			"): no configuration for it could be read: " + plan.unreadable + "]"
 	}
 	return e.rollBackResolver(ctx, a.tier, failed, plan, deref(a.row.Version))
 }

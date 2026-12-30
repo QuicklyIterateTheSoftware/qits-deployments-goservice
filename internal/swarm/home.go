@@ -438,7 +438,11 @@ func (d *Driver) verdict(s ServiceSpec, r nodescontrol.Result) ConvergeResult {
 	both(clean(storable(sentence)))
 	for i, t := range r.FailedTasks {
 		if i == 0 {
-			both("\nfailed tasks of " + s.ImageRef + " (newest first):")
+			of := ""
+			if s.ImageRef != "" {
+				of = " of " + s.ImageRef
+			}
+			both("\nfailed tasks" + of + " (newest first):")
 		}
 		both("\n--- task " + t.ID + ": " + t.State)
 		if t.Error != nil && *t.Error != "" {

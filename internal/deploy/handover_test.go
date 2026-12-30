@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/nodescontrol"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 	"qits.wohlben.eu/qits-integrations-golib/ids"
 )
@@ -65,6 +66,70 @@ func TestTheOldDeployerSettlesTheRowOfASuccessorThatNeverCame(t *testing.T) {
 				t.Fatal("the deployer updated itself again")
 			}
 			h.wantEvents("DeploymentFailed", 1)
+		})
+	}
+}
+
+// leftStarting is a deployment of app that a restart left STARTING and that nodes-control has decided, with a
+// failed task. definition is what is stored with it, "" for nothing.
+func (h *harness) leftStarting(app, definition, outcome string) (live, row store.PdDeployment) {
+	h.t.Helper()
+	svc := "dev-" + app
+	live = h.seedDeployment(depSeed{app: app, status: "ACTIVE", version: vOld, container: svc})
+	h.seedRequest(reqSeed{app: app, version: vOld, repo: "r", settled: true, depID: live.ID})
+	row = h.seedDeployment(depSeed{app: app, status: "STARTING", version: vNew, container: svc})
+	h.seedRequest(reqSeed{app: app, version: vNew, repo: "r", settled: true, depID: row.ID})
+	if definition != "" {
+		s, err := spec.Parse(definition, "test")
+		if err == nil {
+			err = storeSpec(h.ctx, store.New(h.pool), row.ID, s, "sha")
+		}
+		if err != nil {
+			h.t.Fatal(err)
+		}
+	}
+	h.docker.Put(svc, &fakeSvc{Image: "registry/qits/live-image:" + vOld, DeploymentID: live.ID, Tasks: "Running", Replicas: 1, UpdateState: "completed"})
+	h.nodes.Set(func() {
+		s := h.nodes.Services[h.driver.HomeOf(svc).ID]
+		s.Results = append([]nodescontrol.Result{{Generation: 2, Operation: nodescontrol.OperationDeploy, Deployment: &row.ID,
+			Outcome: outcome, Problem: sp("never healthy"), FailedTasks: []nodescontrol.FailedTask{{ID: "t1", State: "failed", Log: sp("boom")}}}}, s.Results...)
+	})
+	return live, row
+}
+
+func TestADeploymentTakenUpAgainNamesTheImageThatFailed(t *testing.T) {
+	restart := func(h *harness, row store.PdDeployment) {
+		h.e.SweepInFlight(h.ctx)
+		waitFor(h.t, func() bool { h.drain(); return h.deployment(row.ID).Status != "STARTING" })
+	}
+	own := func(h *harness, row store.PdDeployment) { h.e.awaitReplacement(h.ctx, row) }
+	for name, tc := range map[string]struct {
+		app, definition, image string
+		settle                 func(*harness, store.PdDeployment)
+	}{
+		"an image of its own":              {"qits-x", "routes: /x\nimage: other-image\n", "other-image", restart},
+		"the application's image":          {"qits-x", "routes: /x\n", "qits-x", restart},
+		"nothing stored":                   {"qits-x", "", "", restart},
+		"the deployer itself":              {selfApp, "routes: /x\n", selfApp, restart},
+		"the deployer, without a restart":  {selfApp, "routes: /x\n", selfApp, own},
+		"the deployer, and nothing stored": {selfApp, "", "", own},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			h.runsAs(selfSvc)
+			_, row := h.leftStarting(tc.app, tc.definition, nodescontrol.OutcomeRolledBack)
+			tc.settle(h, row)
+			want := "[never healthy]\nfailed tasks (newest first):\n--- task t1: failed"
+			if tc.image != "" {
+				want = "[never healthy]\nfailed tasks of registry.qits.wohlben.eu/qits/" + tc.image + ":" + vNew + " (newest first):\n--- task t1: failed"
+			}
+			got := h.deployment(row.ID)
+			if got.Status != "ROLLED_BACK" {
+				t.Fatalf("%s: %s", got.Status, deref(got.Detail))
+			}
+			mustContain(t, deref(got.Detail), want)
+			h.wantEvents("DeploymentFailed", 1)
+			mustContain(t, h.events.named("DeploymentFailed")[0].Payload["detail"].(string), want)
 		})
 	}
 }

@@ -36,6 +36,9 @@ type resolverRestore struct {
 	// declared is previous's own deployments.yml, nil when unreadable says why it could not be read.
 	declared   *spec.Spec
 	unreadable string
+	// failedUnreadable says why the failed release's definition is not known, "" when it is. previous is
+	// then never put back with it.
+	failedUnreadable string
 	// project is previous's, whose names it serves; set with declared when that has a certificate.
 	project domain.Project
 	// cert is fetched only when the new release's certificate is not the kind previous declares.
@@ -192,6 +195,13 @@ func (e *Engine) rollBackResolver(ctx context.Context, tier store.PdEnvironment,
 			ServiceName: failed.ServiceName, ApplicationName: app, DeploymentID: previous.ID,
 			Resources: failed.Resources, ExtraEnv: failed.ExtraEnv, WithheldEnv: failed.WithheldEnv, SecretEnvKeys: failed.SecretEnvKeys,
 		}, e.resumeTimeout(ctx, failed.ServiceName))
+	} else if plan.declared == nil && plan.failedUnreadable != "" {
+		// What the tables know has no networks, volumes or health check: the service stays as it is.
+		e.log().Error(app+" "+version+" failed its health check, and it was not rolled back to "+rowDesc+": no configuration is known",
+			"previous", plan.unreadable, "failed", plan.failedUnreadable)
+		return "[the resolver failed its health check, and it was not rolled back to " + rowDesc +
+			": nodes-control did not put it back, and no configuration for it could be read: " + plan.unreadable +
+			"; nor that of the failed release: " + plan.failedUnreadable + "]"
 	} else {
 		restored := e.restoredSpec(ctx, tier, failed, plan)
 		if plan.declared == nil {
@@ -280,7 +290,7 @@ func (e *Engine) restoredSpec(ctx context.Context, tier store.PdEnvironment, fai
 	} else {
 		restored.RepositoryID = failed.RepositoryID
 	}
-	restored.ImageRef = fmt.Sprintf("registry.qits.%s/%s/%s:%s", e.PlatformDomain, e.ImageRepository, imageName, tagOfRow(previous))
+	restored.ImageRef = e.imageRef(imageName, tagOfRow(previous))
 	restored.Routing = routingOfRow(previous)
 	restored.TakesOverPredecessor, restored.PutsBack = false, true
 
@@ -313,6 +323,15 @@ func (e *Engine) restoredSpec(ctx context.Context, tier store.PdEnvironment, fai
 	}
 	restored.Resources = bindings
 	return restored
+}
+
+func (e *Engine) imageRef(name, tag string) string {
+	return fmt.Sprintf("registry.qits.%s/%s/%s:%s", e.PlatformDomain, e.ImageRepository, name, tag)
+}
+
+// imageOfRow is the image of a row's version, whose definition is s.
+func (e *Engine) imageOfRow(r store.PdDeployment, s spec.Spec) string {
+	return e.imageRef(cmp.Or(s.Image, r.ApplicationName), tagOfRow(r))
 }
 
 // imageNameOf is the repository's last segment of an image reference.

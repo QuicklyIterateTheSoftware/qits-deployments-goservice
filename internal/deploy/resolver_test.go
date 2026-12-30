@@ -392,6 +392,88 @@ func TestARestoreWhoseOwnConfigurationCannotBeReadSaysWhatItUsed(t *testing.T) {
 	}
 }
 
+// After a restart, a resolver whose previous version's file is unreadable is put back with the failed release's
+// whole definition, or not at all.
+func TestAFailedResolverTakenUpAgainIsPutBackWithAWholeDefinitionOrStaysAsItIs(t *testing.T) {
+	const (
+		definition = "routes: /dns\nimage: dns-image\nvolumes: private:data:/data\nupdate_order: stop-first\npublishes: 5353:53/udp\nhealth_cmd: "
+		notBack    = "nodes-control did not put it back, and no configuration for it could be read: "
+	)
+	for name, tc := range map[string]struct {
+		stored, readable, refuses bool   // refuses: nodes-control keeps the version before, and refuses to put it back
+		health                    string // of the definition that is sent, "" when none is
+	}{
+		"stored and readable":               {stored: true, readable: true, health: "stored-check"},
+		"only readable":                     {readable: true, health: "file-check"},
+		"only stored":                       {stored: true, health: "stored-check"},
+		"only readable, a refused rollback": {readable: true, refuses: true, health: "file-check"},
+		"only stored, a refused rollback":   {stored: true, refuses: true, health: "stored-check"},
+		"neither":                           {},
+		"neither, a refused rollback":       {refuses: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			stored := ""
+			if tc.stored {
+				stored = definition + "stored-check\n"
+			}
+			live, row := h.leftStarting(resolverApp, stored, nodescontrol.OutcomeFailed)
+			h.git.answer(vOld, specPath, 500, "down")
+			h.git.answer(vNew, specPath, 500, "down")
+			if tc.readable {
+				h.spec(vNew, definition+"file-check\n")
+			}
+			if tc.refuses {
+				h.docker.Mu.Lock()
+				svc := h.docker.Services[resolverSvc]
+				before := *svc
+				before.DeploymentID = live.ID
+				svc.Previous = &before
+				h.docker.Mu.Unlock()
+				h.docker.SetScript(func(args []string) (swarmRes, bool) {
+					return failRes("rollback refused"), len(args) > 1 && args[1] == "rollback"
+				})
+			} else {
+				h.nodes.Set(func() {
+					s := h.nodes.Services[h.driver.HomeOf(resolverSvc).ID]
+					s.Results = s.Results[:1] // it keeps no version before
+				})
+			}
+			h.e.SweepInFlight(h.ctx)
+			got := h.deployment(row.ID)
+			if got.Status != "FAILED" {
+				t.Fatalf("%s: %s", got.Status, deref(got.Detail))
+			}
+			if asked := slices.Contains(h.nodes.Called(), "POST rollback"); asked != tc.refuses {
+				t.Fatalf("asked for the version before: %v", h.nodes.Called())
+			}
+			sent := h.nodes.Defined()
+			if tc.health == "" {
+				if len(sent) != 0 || h.docker.Service(resolverSvc).DeploymentID != live.ID {
+					t.Fatalf("sent %+v", sent)
+				}
+				mustContain(t, deref(got.Detail), "it was not rolled back to "+live.ID+" ("+vOld+"): "+notBack)
+				mustContain(t, deref(got.Detail), "; nor that of the failed release: ")
+				return
+			}
+			if len(sent) != 1 {
+				t.Fatalf("%d definitions: %s", len(sent), deref(got.Detail))
+			}
+			req := sent[0]
+			if req.Deployment != live.ID || req.Image != "registry.qits.wohlben.eu/qits/dns-image:"+vOld {
+				t.Errorf("deployment %s, image %s", req.Deployment, req.Image)
+			}
+			if req.Health == nil || req.Health.Command != tc.health {
+				t.Errorf("health %+v", req.Health)
+			}
+			if len(req.Networks) != 1 || len(req.Volumes) != 1 || req.Volumes[0].Path != "/data" || len(req.Ports) != 1 || req.Ports[0].Target != 53 {
+				t.Errorf("networks %+v, volumes %+v, ports %+v", req.Networks, req.Volumes, req.Ports)
+			}
+			mustContain(t, deref(got.Detail), "was recreated with the failed release's configuration")
+		})
+	}
+}
+
 func TestARefusalIsStoredWithoutTheSecretsItRepeats(t *testing.T) {
 	h := newHarness(t)
 	h.spec("1.0.0", "routes: /demo\nresources: postgresql:db\n")
