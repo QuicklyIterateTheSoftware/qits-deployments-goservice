@@ -92,6 +92,7 @@ func ownPacts(t *testing.T) []contracts.ConsumerPact {
 		githostPact(t),
 		releasePact(t),
 		artifactsPact(t),
+		dnsPact(t),
 		certificateEventsPact(t),
 		softwareReleasePact(t),
 		repositoryRenamedPact(t),
@@ -113,6 +114,7 @@ func TestEveryCallHasAPact(t *testing.T) {
 	contracts.Guard(t, contracts.GuardOptions{
 		Pacts: ownPacts(t),
 		Excluded: map[string]string{
+			"internal/deploy.reachService":                    "asks the new copy of any application that moves for its /, by its name; every answer below 500 will do",
 			"internal/swarm.Registry.has":                     "asks the registry of qits-artifacts whether it has an image; the registry API is not in its openapi.yml",
 			"internal/peers.BreakGlass.Do":                   "EdgeBreakGlass transport wrapper invoked by GitHostClient and IdpServiceClient",
 			"internal/peers.EgressClient.HeldVersion":        "calls qits-egress-service GET /egress/api/grant-table",

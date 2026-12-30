@@ -327,7 +327,7 @@ func (e *Engine) Move(ctx context.Context, applicationID, node string, check boo
 		OwnSwarm: p.own, WordStart: word(), WordName: word(), WordBack: word(), Step: stepChecking, StepSince: now, CreatedAt: now, CreatedBy: actor}
 	if already || check {
 		dto = moveDTO(m)
-		dto.ID, dto.Since = nil, nil
+		dto.ID, dto.Since, dto.StartedAt, dto.StartedBy = nil, nil, nil, nil
 		if already {
 			dto.From, dto.Step = p.node.Name, apigen.MoveStepDone
 			dto.Reason = strPtrOrNil(p.app + " is on " + p.node.Name + " already.")

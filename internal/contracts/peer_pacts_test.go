@@ -17,6 +17,7 @@ import (
 	projectsgoldenmasters "qits.wohlben.eu/qits-projects-goservice-golden-masters"
 	releasegoldenmasters "qits.wohlben.eu/qits-release-golden-masters"
 
+	dnsgoldenmasters "qits.wohlben.eu/qits-deployments-goservice/internal/contracts/foreign/qitsdns"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
 )
 
@@ -297,6 +298,30 @@ func artifactsPact(t *testing.T) contracts.ConsumerPact {
 					if err == nil && (r.Type == "" || r.Repository == "" || r.Name == "" || len(r.Versions) == 0) {
 						err = fmt.Errorf("the removed artifact reads %+v", r)
 					}
+				}
+				return err
+			},
+		},
+	)
+}
+
+// dnsPact is how a move sees that the name of a service leads to one of its two copies (qits-5939).
+func dnsPact(t *testing.T) contracts.ConsumerPact {
+	gm := contracts.MustReadGoldenMasters(t, dnsgoldenmasters.FS, "qits-dns-service")
+	return gm.Pact(t, pactConsumer, nil,
+		contracts.GoldenRow{
+			Trigger:     contracts.OnOperation("moveApplication"),
+			State:       "the names of one application",
+			OperationID: "listRecords",
+			Client:      "internal/peers.DNSClient.records",
+			Consumes: []string{"[].fqdn", "[].environment", "[].application", "[].target",
+				"[].answers.zone", "[].answers.tunnel", "[].answers.overlay"},
+			AnyLength: []string{"$"},
+			Call: func(ctx context.Context, base string, op contracts.Operation) error {
+				c := &peers.DNSClient{BaseURL: base + "/dns/api", Tokens: pactToken{}}
+				got, err := c.Records(ctx, op.Params["application"], "dev")
+				if err == nil && (len(got) != 1 || !got[0].Everywhere("10.231.0.3")) {
+					err = fmt.Errorf("the names read %+v", got)
 				}
 				return err
 			},

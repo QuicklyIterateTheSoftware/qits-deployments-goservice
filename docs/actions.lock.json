@@ -103,6 +103,37 @@
         }
       ]
     },
+    "deployments move": {
+      "args": [
+        {
+          "names": [
+            "--application"
+          ],
+          "type": "string",
+          "required": true
+        },
+        {
+          "names": [
+            "--check"
+          ],
+          "type": "boolean"
+        },
+        {
+          "names": [
+            "--environment"
+          ],
+          "type": "string"
+        },
+        {
+          "names": [
+            "--to"
+          ],
+          "type": "string",
+          "required": true
+        }
+      ]
+    },
+    "deployments moves": {},
     "deployments public-edge show": {},
     "deployments redeploy": {
       "args": [

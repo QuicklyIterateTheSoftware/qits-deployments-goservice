@@ -87,7 +87,7 @@ func newStateBackend(t testing.TB, validator *auth.Validator) *stateBackend {
 		pd_service_link, pd_service, pd_environment, pd_deployment, pd_deployment_request,
 		pd_owed_release, pd_setting, pd_resource, pd_decommission,
 		pd_egress_declaration, pd_egress_grant_table, pd_publish_owner,
-		pd_public_declaration, pd_public_claim_table, pd_project, pd_endpoint_declaration, pd_service_home, pd_pending_verdict CASCADE`); err != nil {
+		pd_public_declaration, pd_public_claim_table, pd_project, pd_endpoint_declaration, pd_service_home, pd_pending_verdict, pd_move CASCADE`); err != nil {
 		t.Fatal(err)
 	}
 
@@ -224,6 +224,10 @@ func allStateNames() map[string]bool {
 		"a private service whose resolvers drift":                                true,
 		"services at home in Docker and at nodes-control":                        true,
 		"a service whose move to nodes-control would replace its tasks":          true,
+		"a service that can move to another node":                                true,
+		"a service that can move to another node, only asked":                    true,
+		"a service that keeps data on its node":                                  true,
+		"services that were moved":                                               true,
 		"an egress grant table with one route":                                   true,
 		"an egress grant table with a project route":                             true,
 		"an empty egress grant table":                                            true,
@@ -863,6 +867,50 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 				{Field: "environment", Name: str("LOG_LEVEL"), Change: "changed", ReplacesTasks: blocked}}}
 		})
 		return map[string]string{"applicationId": envID + ":contract-app", "environmentId": envID}, false
+
+	case "a service that can move to another node", "a service that can move to another node, only asked", "a service that keeps data on its node":
+		envID := seedEnv("dev", true)
+		depID, _ := seedActiveApp(envID, "dev", "contract-app", "contract-repo-id", "contract-app", "2026.1.1")
+		b.blobs[".config/qits/deployments.yml"] = "host: contract-app\nroutes: /contract-app\nexposure: private\ningress: direct\ntls: wildcard\n"
+		b.docker.Elsewhere("swarm-2", "workstation")
+		runs := &swarmtest.Service{Image: "registry.qits.wohlben.eu/qits/contract-app:2026.1.1", DeploymentID: depID, Tasks: "Running", Replicas: 1,
+			Labels: map[string]string{domain.LabelEnvironment: envID, domain.LabelAppName: "contract-app", domain.LabelApplication: envID + ":contract-app"}}
+		if state == "a service that keeps data on its node" {
+			runs.Mounts = []string{"contract-data|/data"}
+		}
+		b.docker.Put("dev-contract-app", runs)
+		dns := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`[{"fqdn":"contract-app.qits.wohlben.eu","environment":"dev","application":"contract-app","target":"service",
+				"answers":{"zone":"A 10.0.0.9","tunnel":"A 10.0.0.9","overlay":"A 10.0.0.9"}}]`))
+		}))
+		t.Cleanup(dns.Close)
+		b.engine.DNS = &peers.DNSClient{BaseURL: dns.URL, Tokens: staticToken("tok")}
+		// The worker, which moves the service, does not run.
+		return map[string]string{"applicationId": envID + ":contract-app", "node": "workstation"}, false
+
+	case "services that were moved":
+		for i, m := range []struct{ app, step, result, reason string }{
+			{"contract-moved", "done", "moved", ""},
+			{"contract-failed", "done", "failed", "contract-failed did not answer on workstation: it answered 502"},
+			{"contract-app", "testing", "", ""},
+		} {
+			at := now.Add(time.Duration(i-3) * time.Minute)
+			move := store.InsertMoveParams{ID: ids.New().String(), ApplicationName: m.app, EnvironmentID: "env", EnvironmentName: "dev", Service: "dev-" + m.app,
+				Node: "node-2", FromNode: "n1", ToNode: "workstation", Step: m.step, StepSince: at, CreatedAt: at, CreatedBy: "an-operator"}
+			if err := q.InsertMove(ctx, move); err != nil {
+				t.Fatal(err)
+			}
+			var err error
+			if m.result == "" { // its node does not answer now
+				_, err = b.pool.Exec(ctx, `UPDATE pd_move SET silent_since = $2 WHERE id = $1`, move.ID, at)
+			} else {
+				_, err = b.pool.Exec(ctx, `UPDATE pd_move SET result = $2, reason = $3 WHERE id = $1`, move.ID, m.result, m.reason)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		return map[string]string{}, false
 
 	case "an egress grant table with one route":
 		envID := seedEnv("dev", true)

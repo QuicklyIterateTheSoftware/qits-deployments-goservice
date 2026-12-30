@@ -1,0 +1,176 @@
+{
+  "consumer": {
+    "name": "qits-deployments-goservice"
+  },
+  "interactions": [
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "qits-dns-service",
+            "operationId": "listRecords"
+          },
+          "qits-trigger": {
+            "app": "qits-deployments-goservice",
+            "kind": "operation",
+            "operationId": "moveApplication"
+          }
+        }
+      },
+      "description": "moveApplication: listRecords",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "the names of one application",
+          "params": {
+            "application": "qits-ci"
+          }
+        }
+      ],
+      "request": {
+        "generators": {
+          "query": {
+            "application": {
+              "expression": "${application}",
+              "type": "ProviderState"
+            }
+          }
+        },
+        "matchingRules": {
+          "query": {
+            "application": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          }
+        },
+        "method": "GET",
+        "path": "/dns/api/records",
+        "query": {
+          "application": [
+            "qits-ci"
+          ]
+        }
+      },
+      "response": {
+        "body": {
+          "content": [
+            {
+              "answers": {
+                "overlay": "A 10.231.0.3",
+                "tunnel": "A 10.231.0.3",
+                "zone": "A 10.231.0.3"
+              },
+              "application": "qits-ci",
+              "environment": "dev",
+              "fqdn": "ci.qits.wohlben.eu",
+              "target": "service"
+            }
+          ],
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "body": {
+            "$": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type",
+                  "min": 0
+                }
+              ]
+            },
+            "$[*].answers.overlay": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$[*].answers.tunnel": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$[*].answers.zone": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$[*].application": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$[*].environment": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$[*].fqdn": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$[*].target": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "header": {
+            "Content-Type": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "application/json.*"
+                }
+              ]
+            }
+          }
+        },
+        "status": 200
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    }
+  ],
+  "metadata": {
+    "pactSpecification": {
+      "version": "4.0"
+    }
+  },
+  "provider": {
+    "name": "qits-dns-service"
+  }
+}

@@ -1581,6 +1581,94 @@
       ]
     },
     {
+      "name": "a service that can move to another node",
+      "slug": "a-service-that-can-move-to-another-node",
+      "params": {
+        "applicationId": "00000000-0000-4000-8000-000000000001:contract-app",
+        "node": "workstation"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "moveApplication",
+          "method": "POST",
+          "path": "/deployments/api/applications/{applicationId}/move",
+          "body": {
+            "node": "{node}"
+          },
+          "status": 202,
+          "file": "a-service-that-can-move-to-another-node/moveApplication.json",
+          "frozen": {
+            "ids": [
+              "$.id"
+            ],
+            "instants": [
+              "$.since",
+              "$.startedAt"
+            ],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a service that can move to another node, only asked",
+      "slug": "a-service-that-can-move-to-another-node-only-asked",
+      "params": {
+        "applicationId": "00000000-0000-4000-8000-000000000001:contract-app",
+        "node": "workstation"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "moveApplication",
+          "method": "POST",
+          "path": "/deployments/api/applications/{applicationId}/move",
+          "body": {
+            "node": "{node}",
+            "check": true
+          },
+          "status": 200,
+          "file": "a-service-that-can-move-to-another-node-only-asked/moveApplication.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a service that keeps data on its node",
+      "slug": "a-service-that-keeps-data-on-its-node",
+      "params": {
+        "applicationId": "00000000-0000-4000-8000-000000000001:contract-app",
+        "node": "workstation"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "moveApplication",
+          "method": "POST",
+          "path": "/deployments/api/applications/{applicationId}/move",
+          "body": {
+            "node": "{node}",
+            "check": true
+          },
+          "status": 409,
+          "file": "a-service-that-keeps-data-on-its-node/moveApplication.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
       "name": "a service whose move to nodes-control would replace its tasks",
       "slug": "a-service-whose-move-to-nodes-control-would-replace-its-tasks",
       "params": {
@@ -2806,6 +2894,33 @@
           "frozen": {
             "ids": [],
             "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "services that were moved",
+      "slug": "services-that-were-moved",
+      "params": {},
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "listMoves",
+          "method": "GET",
+          "path": "/deployments/api/moves",
+          "status": 200,
+          "file": "services-that-were-moved/listMoves.json",
+          "frozen": {
+            "ids": [
+              "$.moves[*].id"
+            ],
+            "instants": [
+              "$.moves[*].since",
+              "$.moves[*].waiting",
+              "$.moves[*].startedAt"
+            ],
             "strings": [],
             "listFilteredTo": null
           }

@@ -1,0 +1,100 @@
+{
+  "formatVersion": 1,
+  "provider": "qits-dns",
+  "states": [
+    {
+      "name": "a platform with public and private names",
+      "slug": "a-platform-with-public-and-private-names",
+      "params": {},
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "listRecords",
+          "method": "GET",
+          "path": "/dns/api/records",
+          "status": 200,
+          "file": "a-platform-with-public-and-private-names/listRecords.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "shas": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "getShadow",
+          "method": "GET",
+          "path": "/dns/api/shadow",
+          "status": 200,
+          "file": "a-platform-with-public-and-private-names/getShadow.json",
+          "frozen": {
+            "ids": [],
+            "instants": [
+              "$.at",
+              "$.names.projects[*].sources[*].readAt",
+              "$.names.projects[*].sources[*].triedAt"
+            ],
+            "strings": [],
+            "shas": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a platform with a name source that is away",
+      "slug": "a-platform-with-a-name-source-that-is-away",
+      "params": {},
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "getShadow",
+          "method": "GET",
+          "path": "/dns/api/shadow",
+          "status": 200,
+          "file": "a-platform-with-a-name-source-that-is-away/getShadow.json",
+          "frozen": {
+            "ids": [],
+            "instants": [
+              "$.at",
+              "$.names.projects[*].sources[*].readAt",
+              "$.names.projects[*].sources[*].triedAt",
+              "$.names.projects[*].ignored[*].at"
+            ],
+            "strings": [],
+            "shas": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "the names of one application",
+      "slug": "the-names-of-one-application",
+      "params": {
+        "application": "qits-ci"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "listRecords",
+          "method": "GET",
+          "path": "/dns/api/records",
+          "query": {
+            "application": "{application}"
+          },
+          "status": 200,
+          "file": "the-names-of-one-application/listRecords.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "shas": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    }
+  ]
+}

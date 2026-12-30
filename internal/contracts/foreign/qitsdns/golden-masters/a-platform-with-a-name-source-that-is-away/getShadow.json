@@ -1,0 +1,103 @@
+{
+  "zoneMode": "shadow",
+  "zone": {
+    "create": [
+      {
+        "name": "node",
+        "type": "A",
+        "values": [
+          "46.224.171.33"
+        ],
+        "exposure": "public"
+      },
+      {
+        "name": "box.qits",
+        "type": "A",
+        "values": [
+          "10.0.0.2"
+        ],
+        "exposure": "private"
+      },
+      {
+        "name": "ci.qits",
+        "type": "A",
+        "values": [
+          "10.231.0.3"
+        ],
+        "exposure": "private"
+      },
+      {
+        "name": "@",
+        "type": "A",
+        "values": [
+          "46.224.171.33"
+        ],
+        "exposure": "public"
+      }
+    ],
+    "set": [],
+    "delete": [],
+    "kept": [
+      {
+        "name": "registry.qits",
+        "type": "CNAME",
+        "values": [
+          "node.wohlben.eu."
+        ],
+        "exposure": "public",
+        "ttl": 60
+      }
+    ]
+  },
+  "at": "2026-01-01T00:00:00Z",
+  "names": {
+    "projects": [
+      {
+        "project": "qits",
+        "known": true,
+        "sources": [
+          {
+            "application": "qits-deployments-goservice",
+            "path": "/deployments/api/names",
+            "listed": true,
+            "names": 1,
+            "readAt": "2026-01-01T00:00:00Z",
+            "triedAt": "2026-01-01T00:00:00Z",
+            "error": null
+          },
+          {
+            "application": "qits-nodes",
+            "path": "/nodes/api/names",
+            "listed": true,
+            "names": 3,
+            "readAt": "2026-01-01T00:00:00Z",
+            "triedAt": "2026-01-01T00:00:00Z",
+            "error": "HTTP 503 unavailable"
+          }
+        ],
+        "ignored": [
+          {
+            "statement": "no-source",
+            "at": "2026-01-01T00:00:00Z"
+          }
+        ]
+      }
+    ],
+    "refused": [
+      {
+        "project": "qits",
+        "application": "qits-nodes",
+        "name": "_acme-challenge",
+        "reason": "not a host name"
+      }
+    ],
+    "clashes": [
+      {
+        "project": "qits",
+        "application": "qits-nodes",
+        "name": "ci",
+        "reason": "given by qits-deployments-goservice already, which is listed first"
+      }
+    ]
+  }
+}

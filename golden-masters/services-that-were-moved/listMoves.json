@@ -1,0 +1,49 @@
+{
+  "moves": [
+    {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "applicationName": "contract-app",
+      "environmentName": "dev",
+      "service": "dev-contract-app",
+      "from": "n1",
+      "to": "workstation",
+      "step": "testing",
+      "since": "2026-01-01T00:00:00Z",
+      "waiting": "2026-01-01T00:00:00Z",
+      "result": null,
+      "reason": null,
+      "startedAt": "2026-01-01T00:00:00Z",
+      "startedBy": "an-operator"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000002",
+      "applicationName": "contract-failed",
+      "environmentName": "dev",
+      "service": "dev-contract-failed",
+      "from": "n1",
+      "to": "workstation",
+      "step": "done",
+      "since": "2026-01-01T00:00:00Z",
+      "waiting": null,
+      "result": "failed",
+      "reason": "contract-failed did not answer on workstation: it answered 502",
+      "startedAt": "2026-01-01T00:00:00Z",
+      "startedBy": "an-operator"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000003",
+      "applicationName": "contract-moved",
+      "environmentName": "dev",
+      "service": "dev-contract-moved",
+      "from": "n1",
+      "to": "workstation",
+      "step": "done",
+      "since": "2026-01-01T00:00:00Z",
+      "waiting": null,
+      "result": "moved",
+      "reason": null,
+      "startedAt": "2026-01-01T00:00:00Z",
+      "startedBy": "an-operator"
+    }
+  ]
+}

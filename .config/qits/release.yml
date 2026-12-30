@@ -13,6 +13,7 @@ contracts:
     qits-artifacts-goservice: { packages: [maven] }
     qits-certificates-service: { packages: [maven] }
     qits-idp-service: { packages: [maven] }
+    qits-dns-service: { packages: [maven] }
     qits-events-service: { packages: [maven] }
     qits-githost-goservice: { packages: [maven] }
     qits-projects-goservice: { packages: [maven] }

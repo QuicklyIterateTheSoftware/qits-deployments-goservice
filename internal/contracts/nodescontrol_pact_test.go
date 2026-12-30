@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -65,6 +66,7 @@ func nodesControlPact(t *testing.T) contracts.ConsumerPact {
 		restart = contracts.OnOperation("restartApplication")
 		scale   = contracts.OnOperation("scaleApplication")
 		retire  = contracts.OnOperation("retireApplication")
+		another = contracts.OnOperation("moveApplication")
 		refused = []string{"code", "message"}
 		service = []string{"id", "generation", "state", "problem", "versionBefore"}
 		results = []string{"[].generation", "[].operation", "[].deployment", "[].outcome", "[].kept", "[].problem", "[].reason", "[].failedTasks", "[].requestedAt", "[].healthySince"}
@@ -123,14 +125,31 @@ func nodesControlPact(t *testing.T) contracts.ConsumerPact {
 		return r
 	}
 	shares := func(trigger contracts.Trigger) contracts.GoldenRow {
-		return anyLength(row(trigger, "a shared network whose trial has passed"+by, "listShares", "", nil, []string{"shares[].node.id", "shares[].node.target", "shares[].network", "shares[].subnet", "shares[].dns"},
+		return anyLength(row(trigger, "a shared network whose trial has passed"+by, "listShares", "", nil, []string{"shares[].node.id", "shares[].node.target", "shares[].network", "shares[].subnet", "shares[].dns", "shares[].ports",
+			"shares[].uses[].node.id", "shares[].uses[].setting", "shares[].uses[].state"},
 			func(ctx context.Context, c *nodescontrol.Client, _ map[string]string) error {
 				got, err := c.Shares(ctx)
-				if err == nil && (len(got) == 0 || got[0].Node.ID == "" || got[0].Network == "" || got[0].Subnet == "" || got[0].DNS == nil) {
+				if err == nil && (len(got) == 0 || got[0].Node.ID == "" || got[0].Network == "" || got[0].Subnet == "" || got[0].DNS == nil ||
+					!slices.Contains(got[0].Ports, 443) || len(got[0].Uses) == 0 || got[0].Uses[0].Node.ID == "" || got[0].Uses[0].State == nil) {
 					err = fmt.Errorf("the shared networks read %+v", got)
 				}
 				return err
-			}), "shares")
+			}), "shares", "shares[].ports", "shares[].uses")
+	}
+	// machines are the nodes that a service can move to.
+	machines := func(trigger contracts.Trigger) contracts.GoldenRow {
+		r := row(trigger, "nodes"+by, "listNodes", "", nil, []string{"[].id", "[].target", "[].name", "[].joinedAt", "[].lastContactAt", "[].maintenance", "[].capabilities.architecture"},
+			func(ctx context.Context, c *nodescontrol.Client, _ map[string]string) error {
+				got, now, err := c.Nodes(ctx)
+				if err == nil && (now.IsZero() || !slices.ContainsFunc(got, func(n nodescontrol.Node) bool {
+					return n.ID != "" && n.Target != "" && n.JoinedAt != nil && n.LastContactAt != nil && n.Capabilities != nil
+				})) {
+					err = fmt.Errorf("the nodes read %+v", got)
+				}
+				return err
+			})
+		r.KeepsElements = []string{"$"} // a node that has not joined yet has no times
+		return r
 	}
 	get := func(trigger contracts.Trigger, state string, known bool) contracts.GoldenRow {
 		reads := service
@@ -313,6 +332,18 @@ func nodesControlPact(t *testing.T) contracts.ConsumerPact {
 		end(move, "a service that was taken over"+by, "handBackService", true),
 		end(move, "a service whose takeover failed"+by, "handBackService", true),
 		end(move, unknown, "handBackService", false),
+		// A service moves to another node: what the check asks, the new copy, and the end of the old one.
+		machines(another),
+		shares(another),
+		swarms(another),
+		services(another),
+		comparison(another, compareAnswer, ""),
+		putThere(another, "a service that nobody requested"+by),
+		get(another, healthy, true),
+		outcome(another, healthy, "", nodescontrol.OutcomeHealthy),
+		end(another, healthy, "removeService", true),
+		end(another, unknown, "removeService", false),
+		ending(another, "a service that was removed"+by),
 		end(retire, healthy, "removeService", true),
 		end(retire, unknown, "removeService", false),
 	)

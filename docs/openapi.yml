@@ -377,6 +377,7 @@ paths:
           applicationId: { option: --application, completes: deployments applications }
           environment: { completes: deployments environments }
           body.node: { option: --to }
+          body.check: { option: --check }
         output:
           columns:
           - applicationName
