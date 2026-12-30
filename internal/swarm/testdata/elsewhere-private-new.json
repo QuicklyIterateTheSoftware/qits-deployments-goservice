@@ -1,0 +1,120 @@
+{
+  "consumer": "qits-deployments",
+  "swarm": "swarm-2",
+  "name": "dev-x",
+  "deployment": "dep-2",
+  "replicas": 2,
+  "image": "registry.qits.wohlben.eu/qits/x:2",
+  "memoryMb": 256,
+  "init": true,
+  "environment": {
+    "LOG_LEVEL": "info",
+    "OTEL_RESOURCE_ATTRIBUTES": "service.version=,deployment.environment.name=dev,service.instance.id=dev-x",
+    "OTEL_SERVICE_NAME": "x",
+    "QITS_APPLICATION": "x",
+    "QITS_ENVIRONMENT": "dev",
+    "QITS_RESOURCE_CERTIFICATE_SERIAL": "0A:1B",
+    "QITS_RESOURCE_IDP_CLIENT_ID": "dev-x",
+    "QITS_SERVED_HOSTS": "x.qits.wohlben.eu",
+    "QITS_TLS_CERT_FILE": "/run/secrets/qits-tls.crt",
+    "QITS_TLS_KEY_FILE": "/run/secrets/qits-tls.key",
+    "QUARKUS_OTEL_RESOURCE_ATTRIBUTES": "service.version=,deployment.environment.name=dev,service.instance.id=dev-x",
+    "QUARKUS_OTEL_SERVICE_NAME": "x"
+  },
+  "secrets": {
+    "API_TOKEN": "not-a-real-token",
+    "QITS_RESOURCE_IDP_CLIENT_SECRET": "not-a-real-secret"
+  },
+  "labels": {
+    "qits.platform.deployments.app-name": "x",
+    "qits.platform.deployments.application": "env:x",
+    "qits.platform.deployments.available-on-env": "false",
+    "qits.platform.deployments.certificate-serial": "0A:1B",
+    "qits.platform.deployments.deployment": "dep-2",
+    "qits.platform.deployments.environment": "env",
+    "qits.platform.deployments.exposure": "private",
+    "qits.platform.deployments.hosts": "x",
+    "qits.platform.deployments.placement": "apps",
+    "qits.platform.deployments.routes": "/x",
+    "qits.platform.deployments.served-hosts": "x.qits.wohlben.eu",
+    "qits.platform.deployments.tls": "wildcard",
+    "qits.platform.deployments.upstream-port": "8080"
+  },
+  "containerLabels": {
+    "qits.platform.deployments.app-name": "x",
+    "qits.platform.deployments.application": "env:x",
+    "qits.platform.deployments.available-on-env": "false",
+    "qits.platform.deployments.deployment": "dep-2",
+    "qits.platform.deployments.environment": "env"
+  },
+  "capabilities": [
+    "NET_ADMIN"
+  ],
+  "sysctls": {
+    "net.core.somaxconn": "1024"
+  },
+  "networks": [
+    {
+      "name": "apps",
+      "aliases": [
+        "dev-x",
+        "x"
+      ]
+    }
+  ],
+  "dns": {
+    "servers": [
+      "10.231.0.1",
+      "192.0.2.53"
+    ]
+  },
+  "ports": [
+    {
+      "target": 9000,
+      "published": 9000,
+      "protocol": "tcp",
+      "mode": "host"
+    }
+  ],
+  "secretFiles": [
+    {
+      "secret": "qits-tls-a1b-crt",
+      "path": "qits-tls.crt",
+      "content": "a chain",
+      "mode": 288,
+      "labels": {
+        "qits.platform.deployments.certificate-serial": "0A:1B"
+      }
+    },
+    {
+      "secret": "qits-tls-a1b-key",
+      "path": "qits-tls.key",
+      "content": "a key",
+      "mode": 288,
+      "labels": {
+        "qits.platform.deployments.certificate-serial": "0A:1B"
+      }
+    }
+  ],
+  "health": {
+    "command": "curl -fsS http://localhost:8080/q/health/ready \u0026\u0026 curl -fsSk --max-time 5 --resolve x.qits.wohlben.eu:443:127.0.0.1 https://x.qits.wohlben.eu/q/health/ready || exit 1",
+    "intervalSeconds": 3,
+    "retries": 3,
+    "startPeriodSeconds": 60
+  },
+  "update": {
+    "order": "start-first",
+    "monitorSeconds": 30
+  },
+  "stopGraceSeconds": 30,
+  "timeoutSeconds": 180,
+  "volatile": {
+    "environment": [
+      "OTEL_RESOURCE_ATTRIBUTES",
+      "QUARKUS_OTEL_RESOURCE_ATTRIBUTES"
+    ],
+    "containerLabels": [
+      "qits.platform.deployments.deployment"
+    ]
+  }
+}

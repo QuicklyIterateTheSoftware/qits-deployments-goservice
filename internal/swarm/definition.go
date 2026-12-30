@@ -79,6 +79,28 @@ func (d *Driver) definition(ctx context.Context, s ServiceSpec, live string) (ou
 
 	wantsDNS := s.Exposure == spec.ExposurePrivate && !isResolverApp(s.ApplicationName, s.Access.DNSResolver, d.Cfg.ResolverApplications)
 	files, hasCert := certificateFiles(s, liveSecrets)
+	elsewhere := d.elsewhere(live, all.swarm.ID)
+	var servers []string // for one in another swarm; nodes-control finds out those of the platform's own
+	if elsewhere {
+		// Without its content a file is stated only when the live service there has it, and so its swarm.
+		if s.Access.ServesTLS() && !hasCert {
+			return out, fmt.Errorf("there is no certificate for %s, and %s has none; it was not changed", live, where.swarm.NodeName())
+		}
+		if s.Exposure != spec.ExposureIsolated && s.PlacementNetwork != "" {
+			shares, err := d.shares(ctx)
+			if err != nil {
+				return out, fmt.Errorf("the network for %s is not known; it was not changed: %w", live, err)
+			}
+			if s.PlacementNetwork, err = networkThere(where.swarm, shares); err != nil {
+				return out, fmt.Errorf("%s was not changed: %w", live, err)
+			}
+			if wantsDNS {
+				if servers, err = d.serversThere(all.swarm, where.swarm, shares); err != nil {
+					return out, fmt.Errorf("%s was not changed: %w", live, err)
+				}
+			}
+		}
+	}
 	req := nodescontrol.Request{
 		Consumer: nodescontrol.Consumer, Swarm: where.swarm.ID, Name: live, Deployment: s.DeploymentID,
 		Replicas: s.Replicas, Image: s.ImageRef, RegistryLogin: d.registryLogin(s.ImageRef), Init: true,
@@ -122,9 +144,15 @@ func (d *Driver) definition(ctx context.Context, s ServiceSpec, live string) (ou
 				return out, err
 			}
 		}
-		req.Networks = []nodescontrol.Network{{Name: s.PlacementNetwork, Aliases: aliases, Create: d.networkOf(s)}}
+		network := nodescontrol.Network{Name: s.PlacementNetwork, Aliases: aliases}
+		if !elsewhere {
+			network.Create = d.networkOf(s)
+		}
+		req.Networks = []nodescontrol.Network{network}
 	}
-	if wantsDNS {
+	if len(servers) > 0 {
+		req.DNS = &nodescontrol.DNS{Servers: servers}
+	} else if wantsDNS {
 		req.DNS = &nodescontrol.DNS{Resolver: &nodescontrol.Resolver{Service: d.resolverService(all, s), Network: d.Cfg.PrivateNetwork}}
 	} else if f.live != nil && len(f.live.DNS) > 0 {
 		// The servers stay of a service that is to have none, such as one that was private once.

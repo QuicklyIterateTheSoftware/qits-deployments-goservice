@@ -3298,6 +3298,11 @@ components:
             type: string
         verdict:
           type: string
+        wanted:
+          description: "What it is compared with, only of a service in the swarm of another node: it gets other servers there than the wanted of the report."
+          type: array
+          items:
+            type: string
     EgressGrantTableDto:
       type: object
       required: [version, routes, refused, refusedText]

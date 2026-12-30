@@ -173,6 +173,11 @@ what runs. This service decides what runs, sends nodes-control the complete defi
   unknown: their deployments wait, they are never taken for removed, and a WARN names the swarm once. All others are
   deployed as ever. What needs every service of the platform waits too: a rename of an environment, and the retirement
   of one that may have a service there.
+- **A service in another swarm** (qits-5936) gets the network that its node shares (`qits nodes shares list`), in place
+  of the platform's own, and that network has to be there already. Its DNS servers are the first address of the shared
+  `qits-private`, where the platform's DNS answers, then those of the machine there. Without such a share or without a
+  certificate the deployment fails, says what is missing, and changes nothing. While nodes-control does not say what is
+  shared, it waits. A new address of qits-dns moves only services in the platform's own swarm.
 - **When it says nothing of one service,** the homes list, a retirement, the DNS check and the open ports go on. That
   service is named, and never taken for removed: what may concern it waits, such as its own retirement.
 - **The image** is asked for at the registry before anything is changed. When the registry does not answer, the

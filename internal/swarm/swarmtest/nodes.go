@@ -50,6 +50,8 @@ type Nodes struct {
 	Bodies   []nodescontrol.Request
 	Down     bool
 	Asked    int  // every call, also those that got no answer
+	Shared   int  // the calls for the shared networks
+	NoShares bool // they get no answer
 	Foreign  int  // so many next calls are answered by something else, with a 404
 	AllOf    bool // it answers the results of every deployment, whichever was asked for
 	// Lose answers nothing to the next change, after it was made.
@@ -561,6 +563,25 @@ func (n *Nodes) serve(w http.ResponseWriter, r *http.Request) {
 	case path == "swarms":
 		res, answered := scripted("service", "ls")
 		n.swarms(w, answered && res.ExitCode != 0)
+		return
+	case path == "shares":
+		n.Shared++
+		if n.NoShares {
+			refuse(http.StatusServiceUnavailable, "")
+			return
+		}
+		out := []nodescontrol.Share{}
+		for _, d := range append([]*Docker{n.docker}, n.others...) {
+			if d.Share != nil {
+				share := *d.Share
+				share.Node.ID = "n1"
+				for id := range d.Nodes {
+					share.Node.ID = id
+				}
+				out = append(out, share)
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"shares": out})
 		return
 	case path == "services":
 		out := []map[string]any{}

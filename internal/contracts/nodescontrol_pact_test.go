@@ -111,6 +111,27 @@ func nodesControlPact(t *testing.T) contracts.ConsumerPact {
 			return err
 		})
 	}
+	// putThere is a service in the swarm of another node: its network has to be there, and its DNS servers are named.
+	putThere := func(trigger contracts.Trigger, state string) contracts.GoldenRow {
+		req := nodesRequest("laptop", "dev-example")
+		req.DNS = &nodescontrol.DNS{Servers: []string{"10.231.0.1", "192.0.2.53"}}
+		r := row(trigger, state, "putService", "", req, service, func(ctx context.Context, c *nodescontrol.Client, p map[string]string) error {
+			_, err := c.Put(ctx, p["service"], req)
+			return err
+		})
+		r.Variant += " (in the swarm of another node)"
+		return r
+	}
+	shares := func(trigger contracts.Trigger) contracts.GoldenRow {
+		return anyLength(row(trigger, "a shared network whose trial has passed"+by, "listShares", "", nil, []string{"shares[].node.id", "shares[].node.target", "shares[].network", "shares[].subnet", "shares[].dns"},
+			func(ctx context.Context, c *nodescontrol.Client, _ map[string]string) error {
+				got, err := c.Shares(ctx)
+				if err == nil && (len(got) == 0 || got[0].Node.ID == "" || got[0].Network == "" || got[0].Subnet == "" || got[0].DNS == nil) {
+					err = fmt.Errorf("the shared networks read %+v", got)
+				}
+				return err
+			}), "shares")
+	}
 	get := func(trigger contracts.Trigger, state string, known bool) contracts.GoldenRow {
 		reads := service
 		if !known {
@@ -233,6 +254,8 @@ func nodesControlPact(t *testing.T) contracts.ConsumerPact {
 		put(appReleased, "a service that was removed"+by, nodescontrol.CodeEnded),
 		put(move, "a service that was taken over"+by, ""),
 		put(appReleased, "a healthy service in a swarm that is away"+by, ""),
+		putThere(appReleased, "a service that nobody requested"+by),
+		shares(appReleased),
 		get(appReleased, healthy, true),
 		swarms(appReleased),
 		unmanaged(appReleased),

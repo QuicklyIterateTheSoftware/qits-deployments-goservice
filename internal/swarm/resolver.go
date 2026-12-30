@@ -1,6 +1,7 @@
 package swarm
 
 import (
+	"cmp"
 	"context"
 	"net/netip"
 	"slices"
@@ -131,19 +132,17 @@ func PlanResolverMove(live, wanted []string) ResolverMovePlan {
 	}
 }
 
-// ResolverDrift evaluates DNS drift across all private non-resolver labelled services in the platform's own swarm. One
-// elsewhere cannot have the resolver of this swarm as its server, so it is left out, silent or not.
+// ResolverDrift evaluates DNS drift across all private non-resolver labelled services. One in another swarm is compared
+// with what it would get there (serversThere), and what is wanted in the answer is for those in the platform's own.
 func (d *Driver) ResolverDrift(ctx context.Context) (none ResolverDriftDTO, _ bool) {
 	services, unknown, ok := d.KnownServices(ctx)
 	if !ok {
 		return none, false
 	}
-	own, err := d.swarmID(ctx)
-	if err != nil {
+	wantedThere, ok := d.wantedElsewhere(ctx, services)
+	if !ok {
 		return none, false
 	}
-	services = slices.DeleteFunc(services, func(s domain.LabelledService) bool { return d.elsewhere(s.Service, own) })
-	unknown = slices.DeleteFunc(unknown, func(u domain.UnknownService) bool { return d.elsewhere(u.Service, own) })
 	wanted, upstreamMissing := d.WantedDNS(ctx)
 	var why *string
 	if len(wanted) == 0 {
@@ -178,6 +177,10 @@ func (d *Driver) ResolverDrift(ctx context.Context) (none ResolverDriftDTO, _ bo
 		if live == nil {
 			live = []string{}
 		}
+		wanted := wanted
+		if there, elsewhere := wantedThere[svc.Service]; elsewhere {
+			wanted = there
+		}
 		var verdict string
 		switch {
 		case len(live) == 0:
@@ -200,6 +203,7 @@ func (d *Driver) ResolverDrift(ctx context.Context) (none ResolverDriftDTO, _ bo
 			Application: app,
 			Live:        live,
 			Verdict:     verdict,
+			Wanted:      wantedThere[svc.Service],
 		})
 	}
 	for _, u := range unknown {
@@ -216,6 +220,32 @@ func (d *Driver) ResolverDrift(ctx context.Context) (none ResolverDriftDTO, _ bo
 		Why:                  why,
 		Services:             items,
 	}, true
+}
+
+// wantedElsewhere are the DNS servers for each of the services that is in another swarm, none while they are not known. It
+// asks nodes-control only when there is one. False while it is not known what runs.
+func (d *Driver) wantedElsewhere(ctx context.Context, services []domain.LabelledService) (map[string][]string, bool) {
+	all, err := d.look(ctx)
+	if err != nil {
+		return nil, false
+	}
+	services = slices.DeleteFunc(slices.Clone(services), func(s domain.LabelledService) bool { return !d.elsewhere(s.Service, all.swarm.ID) })
+	if len(services) == 0 {
+		return nil, true
+	}
+	shares, err := d.Nodes.Client.Shares(ctx)
+	out := map[string][]string{}
+	for _, s := range services {
+		out[s.Service] = nil
+		p, pErr := d.placeOf(all, nil, s.Service)
+		if err == nil && pErr == nil {
+			out[s.Service], pErr = d.serversThere(all.swarm, p.swarm, shares)
+		}
+		if err := cmp.Or(err, pErr); err != nil {
+			d.log().Debug("the DNS servers for a service in another swarm are not known", "service", s.Service, "error", err)
+		}
+	}
+	return out, true
 }
 
 // HoldsOldResolver reports whether a service's DNS servers name an address of the private network

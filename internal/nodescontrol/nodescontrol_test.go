@@ -98,3 +98,15 @@ func TestSecretsReachOnlyTheBody(t *testing.T) {
 		t.Errorf("the body lacks a secret: %d", strings.Count(string(raw), "hunter2"))
 	}
 }
+
+// No shared networks is an answer, an answer without the list is none.
+func TestAnAnswerWithoutTheListOfSharesIsNotNone(t *testing.T) {
+	for body, known := range map[string]bool{`{"shares":[]}`: true, `{"shares":null}`: false, `{}`: false} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(body)) }))
+		got, err := New(srv.URL, "", token{}).Shares(context.Background())
+		srv.Close()
+		if len(got) != 0 || (err == nil) != known {
+			t.Errorf("%s: %v, %v", body, got, err)
+		}
+	}
+}

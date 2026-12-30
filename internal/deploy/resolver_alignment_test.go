@@ -350,3 +350,27 @@ func TestTheDriftIsCheckedAgainAfterAPause(t *testing.T) {
 	f.observe(5)
 	f.wantMoved(t, "dev-a", "dev-b", "dev-a", "dev-b")
 }
+
+// A service in another swarm asks at the first address of the shared network, which is in the private one too and is no
+// earlier address of qits-dns. Its swarm may be silent, and the others move.
+func TestARecreatedResolverMovesNoServiceInAnotherSwarm(t *testing.T) {
+	for name, silent := range map[string]bool{"it answers": false, "it is silent": true} {
+		t.Run(name, func(t *testing.T) {
+			f := newResolverFleet(t, "dev-a")
+			other := f.docker.Elsewhere("swarm-2", "workstation")
+			there := f.running100("there")
+			there.Labels[domain.LabelExposure], there.DNS, there.Order = "private", []string{"10.231.0.1", "192.0.2.99"}, "start-first"
+			other.Put("dev-there", there)
+			f.observe(5)
+			if silent {
+				other.Silent(time.Now().Add(-10 * time.Minute))
+			}
+			f.vip++
+			f.observe(6)
+			f.wantMoved(t, "dev-a")
+			if calls := other.CallsLike("service", "update"); len(calls) != 0 || f.dns["dev-a"] != "10.231.0.6" {
+				t.Errorf("%q, %v", calls, f.dns)
+			}
+		})
+	}
+}

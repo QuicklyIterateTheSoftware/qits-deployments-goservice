@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/nodescontrol"
 )
 
 // Result is what a command answers. The deployer runs none: see Docker.Calls.
@@ -80,7 +81,8 @@ type Docker struct {
 	Digests  map[string]string // image ref -> RepoDigest line
 	Nodes    map[string]Node   // by id; one that is ready while it is empty
 	Upstream []string
-	Self     string // the service that the deployer runs as
+	Share    *nodescontrol.Share // the network that its node shares, nil for none; the node is filled in
+	Self     string              // the service that the deployer runs as
 	// Outcome is the UpdateState an update to image ends in; nil completes every update.
 	// "updating" and "" never reach a verdict.
 	Outcome func(image string) (state, message string)
@@ -97,15 +99,24 @@ type Docker struct {
 
 // New is a swarm without services.
 func New() *Docker {
-	f := &Docker{ID: SwarmID, Services: map[string]*Service{}, Digests: map[string]string{}, Self: "dev-qits-deployments-goservice", Upstream: []string{"185.12.64.1"}}
+	f := &Docker{ID: SwarmID, Services: map[string]*Service{}, Digests: map[string]string{}, Self: "dev-qits-deployments-goservice", Upstream: []string{"185.12.64.1"}, Share: shared("qits-private", "10.231.0.0/20", "dev-qits-dns:5300")}
 	f.Control = &Nodes{docker: f, Services: map[string]*NodeService{}, Outcome: "healthy"}
 	return f
 }
 
-// Elsewhere is another swarm of the same nodes-control, on the node of that name. What is put there has a home that names
+func shared(network, subnet, dns string) *nodescontrol.Share {
+	s := &nodescontrol.Share{Network: network, Subnet: subnet}
+	if dns != "" {
+		s.DNS = &dns
+	}
+	return s
+}
+
+// Elsewhere is another swarm of the same nodes-control, on the node of that name, which shares the network apps. What is put there has a home that names
 // the swarm.
 func (f *Docker) Elsewhere(id, node string) *Docker {
-	other := &Docker{ID: id, Services: map[string]*Service{}, Digests: f.Digests, Nodes: map[string]Node{node: {State: "ready", Availability: "active"}}, Control: f.Control}
+	other := &Docker{ID: id, Services: map[string]*Service{}, Digests: f.Digests, Nodes: map[string]Node{node: {State: "ready", Availability: "active"}}, Control: f.Control,
+		Upstream: []string{"192.0.2.53"}, Share: shared("apps", "10.231.16.0/20", "")}
 	f.Control.Set(func() { f.Control.others = append(f.Control.others, other) })
 	return other
 }

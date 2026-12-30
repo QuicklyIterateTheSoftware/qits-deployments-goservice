@@ -702,6 +702,9 @@ type DriftedService struct {
 	Application string   `json:"application"`
 	Live        []string `json:"live"`
 	Verdict     string   `json:"verdict"`
+	// What it is compared with, only of a service in the swarm of another node: it gets other
+	// servers there than the wanted of the report.
+	Wanted []string `json:"wanted,omitempty"`
 }
 
 // EgressGrantTableDto is the document's schema.

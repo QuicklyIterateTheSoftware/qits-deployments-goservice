@@ -75,6 +75,8 @@ func (e *Engine) AlignBehindResolver(ctx context.Context) {
 		*a = resolverAlignment{seen: vip, target: vip, tries: map[string]int{}, starts: a.starts}
 	}
 	drift, ok := e.Driver.ResolverDrift(ctx)
+	// One in another swarm asks at the first address of the shared network, which stays when qits-dns gets a new one.
+	drift.Services = slices.DeleteFunc(drift.Services, func(i swarm.ResolverServiceItem) bool { return e.Driver.HomeOf(i.Service).Swarm != "" })
 	if !ok || !e.settleAlignment(ctx, drift) {
 		return
 	}

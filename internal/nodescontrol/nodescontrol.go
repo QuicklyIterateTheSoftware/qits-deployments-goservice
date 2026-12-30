@@ -494,6 +494,31 @@ func (c *Client) Services(ctx context.Context, swarms ...string) (out []Service,
 	return slices.DeleteFunc(out, func(s Service) bool { return !slices.Contains(swarms, s.Swarm) }), nil
 }
 
+// Share is a network of a swarm whose services the other nodes can reach (contract, section 19), the fields this service
+// reads.
+type Share struct {
+	Node struct {
+		ID     string `json:"id"`
+		Target string `json:"target"`
+	} `json:"node"`
+	Network string `json:"network"`
+	Subnet  string `json:"subnet"`
+	// DNS is the service that answers at port 53 of the first address of Subnet. Without one nothing does.
+	DNS *string `json:"dns"`
+}
+
+// Shares are the networks that nodes share. A node shares one.
+func (c *Client) Shares(ctx context.Context) ([]Share, error) {
+	var out struct {
+		Shares []Share `json:"shares"`
+	}
+	err := c.do(ctx, http.MethodGet, "/nodes/api/shares", nil, nil, &out, http.StatusOK)
+	if err == nil && out.Shares == nil {
+		err = domain.NotReached(errors.New("nodes-control answered no list of shared networks"))
+	}
+	return out.Shares, err
+}
+
 // VolumeNodes are the machines of a swarm that have a volume of this name.
 func (c *Client) VolumeNodes(ctx context.Context, swarm, name string) (out []SwarmNode, err error) {
 	return out, c.do(ctx, http.MethodGet, "/nodes/api/swarms/"+url.PathEscape(swarm)+"/volumes", url.Values{"name": {name}}, nil, &out, http.StatusOK)
