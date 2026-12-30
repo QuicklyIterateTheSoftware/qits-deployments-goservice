@@ -131,6 +131,8 @@ qits.wohlben.eu/qits-artifacts-goservice-golden-masters v0.20261230.141740 h1:44
 qits.wohlben.eu/qits-artifacts-goservice-golden-masters v0.20261230.141740/go.mod h1:8SjnLi1gx16k8ld48NqxRRCC16vqhLtXbigdI9FUl8U=
 qits.wohlben.eu/qits-certificates-golden-masters v0.20261225.61051 h1:lG8V3lSWyiWGkCTbXmxibFJM1hvttRbEV3I11gVRuew=
 qits.wohlben.eu/qits-certificates-golden-masters v0.20261225.61051/go.mod h1:V/Z7eXkfc4sVznSSRCocEla7gf+FGaWOh5FYpZ4brI8=
+qits.wohlben.eu/qits-dns-golden-masters v0.20261230.154855 h1:97KiI1y6lUY2ibRlm0W0nTOqxllOco2zglD+YKzDnqU=
+qits.wohlben.eu/qits-dns-golden-masters v0.20261230.154855/go.mod h1:KFbfNHdkIc1GLBF88gjkKOlfxT7mUCJbTNQQLvzZl2Q=
 qits.wohlben.eu/qits-events-golden-masters v0.20261228.192007 h1:srAicRDAlIymGLlK/8sej6//iCJ72jCgPB4ZCUPbBX8=
 qits.wohlben.eu/qits-events-golden-masters v0.20261228.192007/go.mod h1:63U4qV78NoZxodyN6ioFLoLXDfAo/CvxBmb8iYvWYT0=
 qits.wohlben.eu/qits-eventstream-golib v0.20261229.91918 h1:tMuupFX1lIAH5HErEEs7V0dx3dZ5ZdLvVT6gcMzDQK4=

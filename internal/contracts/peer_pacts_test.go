@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	artifactsgoldenmasters "qits.wohlben.eu/qits-artifacts-goservice-golden-masters"
+	dnsgoldenmasters "qits.wohlben.eu/qits-dns-golden-masters"
 	githostgoldenmasters "qits.wohlben.eu/qits-githost-golden-masters"
 	idpgoldenmasters "qits.wohlben.eu/qits-idp-golden-masters"
 	"qits.wohlben.eu/qits-integrations-golib/contracts"
@@ -17,7 +18,6 @@ import (
 	projectsgoldenmasters "qits.wohlben.eu/qits-projects-goservice-golden-masters"
 	releasegoldenmasters "qits.wohlben.eu/qits-release-golden-masters"
 
-	dnsgoldenmasters "qits.wohlben.eu/qits-deployments-goservice/internal/contracts/foreign/qitsdns"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
 )
 
