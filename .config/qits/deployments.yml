@@ -19,8 +19,6 @@ certificate_reload: memory
 update_order: stop-first
 memory: 256m
 
-# The socket that the versions before qits-5768 had. Take this line out again in the release after.
-retired-mounts: /var/run/docker.sock
 
 resources: postgresql:db:qits_deployments, postgresql:eventstream:qits_deployments_go_eventstream, idp:client
 

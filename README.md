@@ -40,6 +40,8 @@ record, so a restart of this service loses none. That holds for a release off th
 - After a start the releases that wait are deployed at once, the oldest first and before those that arrive
   meanwhile. The next version of this service, and what must be deployed alone, waits until Swarm has its
   verdict on this service's own update (qits-5570).
+- This service's own deployment is settled by its next process. When nodes-control keeps the task, since nothing
+  changed that it runs, there is no next process, and the running one settles it (qits-5768).
 - A deployment that needs something which cannot be reached (the database server, qits-certificates, qits-idp,
   the registry) changes nothing and stays `QUEUED`, with the reason in its `detail`. It is tried again every
   30 s for 10 minutes, counted from this service's start if that is later, and then fails. A refusal fails it
