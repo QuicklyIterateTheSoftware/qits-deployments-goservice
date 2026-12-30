@@ -40,6 +40,26 @@ type defined struct {
 // changes nothing. Of a service that nodes-control does not have it is not known what it mounts, nor which aliases it
 // has: a comparison says what would change.
 func (d *Driver) definition(ctx context.Context, s ServiceSpec, live string) (out defined, _ error) {
+	all, where, err := d.lookPatiently(ctx, live)
+	if err != nil {
+		return out, err
+	}
+	return d.definitionIn(ctx, s, live, target{all: all, where: where, elsewhere: d.elsewhere(live, all.swarm.ID),
+		inspected: func() (nodescontrol.Service, error) { return d.inspected(ctx, live) }})
+}
+
+// target is where a definition is for, which is not always where the service is at home (move.go).
+type target struct {
+	all       *facts
+	where     *place
+	elsewhere bool // where is another swarm than the platform's own
+	// inspected is what docker service inspect says of the service there.
+	inspected func() (nodescontrol.Service, error)
+	// environment is that of the service that this one is a copy of, while this one is not there.
+	environment map[string]string
+}
+
+func (d *Driver) definitionIn(ctx context.Context, s ServiceSpec, live string, at target) (out defined, _ error) {
 	if err := spec.CheckPublishes(s.Publishes); err != nil {
 		return out, err
 	}
@@ -47,10 +67,7 @@ func (d *Driver) definition(ctx context.Context, s ServiceSpec, live string) (ou
 	if err != nil {
 		return out, err
 	}
-	all, where, err := d.lookPatiently(ctx, live)
-	if err != nil {
-		return out, err
-	}
+	all, where, elsewhere := at.all, at.where, at.elsewhere
 	f, exists := where.services[live]
 	out.lost = exists && f.orphan
 	liveLabels, liveEnv := map[string]string{}, map[string]string{}
@@ -63,7 +80,7 @@ func (d *Driver) definition(ctx context.Context, s ServiceSpec, live string) (ou
 		out.byHand = liveLabels[domain.LabelDeployment] == ""
 	}
 	if f.svc != nil {
-		svc, err := d.inspected(ctx, live)
+		svc, err := at.inspected()
 		if err != nil {
 			return out, fmt.Errorf("the live service %s was not changed: %w", live, err)
 		}
@@ -72,6 +89,8 @@ func (d *Driver) definition(ctx context.Context, s ServiceSpec, live string) (ou
 		if !s.ResourcesComplete {
 			d.warnOfSecrets(s, svc.SecretNames)
 		}
+	} else if at.environment != nil {
+		liveEnv = at.environment
 	} else if serial := CanonicalSerial(liveLabels[domain.LabelCertificateSerial]); serial != "" {
 		pair := certSecretsOfSerial(serial)
 		liveSecrets = map[string]string{pair.CertSecret: "qits-tls.crt", pair.KeySecret: "qits-tls.key"}
@@ -79,7 +98,6 @@ func (d *Driver) definition(ctx context.Context, s ServiceSpec, live string) (ou
 
 	wantsDNS := s.Exposure == spec.ExposurePrivate && !isResolverApp(s.ApplicationName, s.Access.DNSResolver, d.Cfg.ResolverApplications)
 	files, hasCert := certificateFiles(s, liveSecrets)
-	elsewhere := d.elsewhere(live, all.swarm.ID)
 	var servers []string // for one in another swarm; nodes-control finds out those of the platform's own
 	if elsewhere {
 		// Without its content a file is stated only when the live service there has it, and so its swarm.

@@ -99,6 +99,9 @@ func (e *Engine) Scale(ctx context.Context, applicationID string, replicas *int,
 	if err != nil {
 		return OperationResponse{}, err
 	}
+	if err := e.refuseWhileMoving(ctx, envID, appName); err != nil {
+		return OperationResponse{}, err
+	}
 	newest, err := e.requireRunnable(ctx, applicationID, appName, envID)
 	if err != nil {
 		return OperationResponse{}, err
@@ -116,6 +119,10 @@ func (e *Engine) Scale(ctx context.Context, applicationID string, replicas *int,
 	depID := newest.ID
 	if err := e.enqueueLever(func(wctx context.Context) {
 		e.settlePlace(wctx, deref(envID), appName)
+		if err := e.refuseWhileMoving(wctx, envID, appName); err != nil {
+			e.log().Warn("a service was not changed", "service", svcName, "why", err)
+			return
+		}
 		if e.Driver != nil {
 			if err := e.Driver.Scale(wctx, svcName, n); err != nil {
 				e.log().Warn("scale failed", "service", svcName, "replicas", n, "error", err)
@@ -191,6 +198,9 @@ func (e *Engine) Restart(ctx context.Context, applicationID, actor string) (Oper
 	if err != nil {
 		return OperationResponse{}, err
 	}
+	if err := e.refuseWhileMoving(ctx, envID, appName); err != nil {
+		return OperationResponse{}, err
+	}
 	newest, err := e.requireRunnable(ctx, applicationID, appName, envID)
 	if err != nil {
 		return OperationResponse{}, err
@@ -205,6 +215,10 @@ func (e *Engine) Restart(ctx context.Context, applicationID, actor string) (Oper
 	depID := newest.ID
 	if err := e.enqueueLever(func(wctx context.Context) {
 		e.settlePlace(wctx, deref(envID), appName)
+		if err := e.refuseWhileMoving(wctx, envID, appName); err != nil {
+			e.log().Warn("a service was not changed", "service", svcName, "why", err)
+			return
+		}
 		if e.Driver != nil {
 			if err := e.Driver.Restart(wctx, svcName); err != nil {
 				e.log().Warn("restart failed", "service", svcName, "error", err)
@@ -282,6 +296,9 @@ func (e *Engine) Redeploy(ctx context.Context, applicationID string) (RedeployRe
 	if err != nil {
 		return RedeployResponse{}, err
 	}
+	if err := e.refuseWhileMoving(ctx, envID, appName); err != nil {
+		return RedeployResponse{}, err
+	}
 	if envID == nil || *envID == "" {
 		return RedeployResponse{}, domain.NotFound(fmt.Sprintf("%s names no tier, so nothing of it is deployed to redeploy", applicationID))
 	}
@@ -319,6 +336,9 @@ func (e *Engine) Rollback(ctx context.Context, applicationID string, req *Rollba
 	}
 	envID, appName, err := parseApplicationID(applicationID, false)
 	if err != nil {
+		return RollbackResponse{}, err
+	}
+	if err := e.refuseWhileMoving(ctx, envID, appName); err != nil {
 		return RollbackResponse{}, err
 	}
 	// Whatever the request accepts: a deployer that is stopped for an older version that does not start
@@ -526,6 +546,9 @@ func (e *Engine) Retire(ctx context.Context, applicationID string, keepDatabase 
 	if err != nil {
 		return RetireResponse{}, err
 	}
+	if err := e.refuseWhileMoving(ctx, envID, appName); err != nil {
+		return RetireResponse{}, err
+	}
 	deps, err := store.New(e.Pool).ListDeploymentsForPlaceDesc(ctx, store.ListDeploymentsForPlaceDescParams{
 		ApplicationName: appName, EnvironmentID: envID,
 	})
@@ -592,6 +615,10 @@ func (e *Engine) Retire(ctx context.Context, applicationID string, keepDatabase 
 	depID := newest.ID
 	if err := commit(func(wctx context.Context) {
 		e.settlePlace(wctx, tier.ID, appName)
+		if err := e.refuseWhileMoving(wctx, &tier.ID, appName); err != nil {
+			e.log().Warn("an application was not retired", "application", appName, "why", err)
+			return
+		}
 		e.executeRetire(wctx, appName, tier, svcName, depID, actor, access)
 	}); err != nil {
 		return RetireResponse{}, err
@@ -787,6 +814,9 @@ func (e *Engine) markDatabases(ctx context.Context, appName, envName string, kee
 func (e *Engine) Decommission(ctx context.Context, applicationID string, askedProject *string, askedRepos []string, actor string) (DecommissionResponse, error) {
 	envID, appName, err := parseApplicationID(applicationID, false)
 	if err != nil {
+		return DecommissionResponse{}, err
+	}
+	if err := e.refuseWhileMoving(ctx, envID, appName); err != nil {
 		return DecommissionResponse{}, err
 	}
 	for i, r := range askedRepos {
@@ -1019,6 +1049,11 @@ func deployedRows(deps []store.PdDeployment) map[string]bool {
 }
 
 func (e *Engine) resolveActiveForAction(ctx context.Context, applicationID, appName, envID, verb, noun string) (store.PdEnvironment, store.PdDeployment, store.PdDeploymentRequest, error) {
+	return e.activeOf(ctx, applicationID, appName, envID, verb, noun, true)
+}
+
+// activeOf is the live deployment of a place. decides says that one that has not ended is a refusal.
+func (e *Engine) activeOf(ctx context.Context, applicationID, appName, envID, verb, noun string, decides bool) (store.PdEnvironment, store.PdDeployment, store.PdDeploymentRequest, error) {
 	q := store.New(e.Pool)
 	tier, err := q.GetEnvironmentByID(ctx, envID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -1037,7 +1072,7 @@ func (e *Engine) resolveActiveForAction(ctx context.Context, applicationID, appN
 		return store.PdEnvironment{}, store.PdDeployment{}, store.PdDeploymentRequest{}, domain.NotFound(fmt.Sprintf("nothing has ever been deployed for %s, so there is nothing to %s", applicationID, verb))
 	}
 	for _, d := range deps {
-		if d.Status == "QUEUED" || d.Status == "STARTING" {
+		if decides && (d.Status == "QUEUED" || d.Status == "STARTING") {
 			return store.PdEnvironment{}, store.PdDeployment{}, store.PdDeploymentRequest{}, domain.Conflict(fmt.Sprintf("deployment %s of %s is %s: it decides what runs, so %s waits for it", d.ID, applicationID, d.Status, noun))
 		}
 	}

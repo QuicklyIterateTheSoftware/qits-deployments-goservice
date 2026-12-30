@@ -105,7 +105,7 @@ func New() *Docker {
 }
 
 func shared(network, subnet, dns string) *nodescontrol.Share {
-	s := &nodescontrol.Share{Network: network, Subnet: subnet}
+	s := &nodescontrol.Share{Network: network, Subnet: subnet, Ports: []int{443}}
 	if dns != "" {
 		s.DNS = &dns
 	}

@@ -31,6 +31,10 @@ const (
 	LabelServedHosts       = LabelPrefix + "served-hosts"
 )
 
+// LabelNameWaits is "true" on the new copy of a service that moves to another node (qits-5939), until it was tested:
+// qits-dns answers with it only when no other copy has an address (qits-5938).
+const LabelNameWaits = LabelPrefix + "name-waits"
+
 // LabelCertificateTemporary is "true" on a public ingress that runs with a temporary certificate. An
 // ingress without it that has a serial counts as trusted, as does one from before this label.
 const LabelCertificateTemporary = LabelPrefix + "certificate-temporary"

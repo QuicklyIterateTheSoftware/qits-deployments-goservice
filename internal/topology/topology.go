@@ -447,6 +447,13 @@ func (s *Service) DeleteEnvironment(ctx context.Context, envID string) error {
 		)
 	}
 
+	// Its new copy has no home yet, so the teardown would not find it.
+	if m, err := store.New(s.Pool).OpenMove(ctx); err == nil && m.EnvironmentID == envID {
+		return domain.Conflict(m.ApplicationName + " of environment " + env.Name + " is being moved to " + m.ToNode + ": delete the environment once that is over.")
+	} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+
 	// Asked before anything is deleted: the teardown removes every service of the environment.
 	if s.Driver != nil {
 		own, err := s.Driver.OwnServiceIn(ctx, envID)

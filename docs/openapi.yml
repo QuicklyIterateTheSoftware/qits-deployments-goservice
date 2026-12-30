@@ -356,6 +356,105 @@ paths:
         - qits:admin-agent
         - qits:desk-admin
         - qits:desk
+  /deployments/api/applications/{applicationId}/move:
+    post:
+      summary: "Move an application's service to another node"
+      description: "Both copies run until the new one was tested and the name of the service leads to it. Whatever goes wrong before that takes the new copy away again, and the old one is not touched. With check nothing is changed: the answer is what a move would answer."
+      operationId: moveApplication
+      x-qits-action:
+        version: 1
+        command: deployments move
+        summary: "Move the service of one application to another node, without a break. The new copy starts and is tested, then the name goes over, then the old copy ends. --check only says whether it can move."
+        notes:
+        - "The deployer does the work after it answers. `qits deployments moves` shows the step: checking, starting, testing, switching, draining, ending, done. A move that goes wrong goes back by itself: switching-back, draining-back, removing, then done with the result failed and the reason. Until then the old copy serves."
+        - "Meanwhile deployments of this application wait, and restart, scale, rollback, redeploy and retire are refused. There is one move at a time on the platform."
+        - "When the service is on that node already, nothing happens."
+        - "HTTP 400: no --to, or no --environment. HTTP 404: no such application or node. HTTP 409: it cannot move there, or not now, and the message says why: it has data or a path of its node, the platform needs it there for repairs, only one copy may run, the node has no swarm, no shared network, no room, another architecture or does not answer, another node could not reach it, a deployment or another move is under way, or its settings changed since its last deployment. HTTP 502: something is not known now; try again. Each is exit 1, and nothing was changed."
+        examples:
+        - "qits deployments move --application qits-stt-goservice --environment dev --to workstation --check"
+        - "qits deployments move --application qits-stt-goservice --environment dev --to workstation"
+        args:
+          applicationId: { option: --application, completes: deployments applications }
+          environment: { completes: deployments environments }
+          body.node: { option: --to }
+        output:
+          columns:
+          - applicationName
+          - environmentName
+          - from
+          - to
+          - step
+          - id
+          text: reason
+      parameters:
+      - name: applicationId
+        description: "The application's name, qits-ci, together with the environment."
+        in: path
+        required: true
+        schema:
+          type: string
+      - $ref: "#/components/parameters/ApplicationEnvironment"
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MoveRequest"
+        required: true
+      responses:
+        "200":
+          description: "Nothing was changed: with check it can move, or it is on that node already"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServiceMove"
+        "202":
+          description: "The move, with its first step"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServiceMove"
+        "400":
+          description: "No node, or a name without its environment"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
+        "404":
+          description: "No such application or node"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
+        "409":
+          description: "It cannot move there, or not now; the message says why"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
+        "502":
+          description: "It is not known whether it can move; nothing was changed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
+        "503":
+          description: "The deployer is restarting for its own update; nothing was queued, try again in a moment"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+      tags:
+      - Pd Move Controller
+      security:
+      - SecurityScheme:
+        - qits:admin
+        - qits:admin-agent
+        - qits:desk-admin
+        - qits:desk
   /deployments/api/applications/{applicationId}/home:
     put:
       summary: "Move an application's service to nodes-control"
@@ -1899,8 +1998,8 @@ paths:
       description: |-
         First {"kind":"ready"}, then {"kind":"deployments","ids":[...]} at most once a second, with the
         names of the applications of which a deployment or a deployment request changed: queued, started,
-        ended, held, approved or declined. It does not say what changed: listDeploymentRequests,
-        getDeploymentRequest and listDeployments answer that. {"kind":"ping"} comes every 25 seconds.
+        ended, held, approved or declined, or of which a move to another node came to its next step. It does not say what changed: listDeploymentRequests,
+        getDeploymentRequest, listDeployments and listMoves answer that. {"kind":"ping"} comes every 25 seconds.
         There is no replay: read everything after each ready. A project that no release brought here has a
         quiet stream. The stream ends when the caller's token expires and with a deployment of the service;
         dial again then. Ignore a kind you do not know.
@@ -2270,6 +2369,52 @@ paths:
         - qits:desk-admin
         - qits:desk
         - qits:system
+  /deployments/api/moves:
+    get:
+      summary: "The moves of services between nodes, the newest first"
+      operationId: listMoves
+      x-qits-action:
+        version: 1
+        command: deployments moves
+        summary: "List the last 100 moves of services between nodes, the newest first, each with its step, since when, and what became of it."
+        notes:
+        - "A step without a result is under way. waiting says since when nodes-control or qits-dns has not answered: the move asks again by itself. Before the name went over it gives up after 10 minutes and goes back."
+        - "result is moved or failed. After failed the old copy serves as before, and reason says why."
+        examples:
+        - "qits deployments moves"
+        - "qits deployments moves -o json"
+        output:
+          rows: moves
+          columns:
+          - applicationName
+          - environmentName
+          - from
+          - to
+          - step
+          - since
+          - waiting
+          - result
+          - reason
+      responses:
+        "200":
+          description: "The moves"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServiceMoveList"
+        "401":
+          description: Not Authorized
+        "403":
+          description: Not Allowed
+      tags:
+      - Pd Move Controller
+      security:
+      - SecurityScheme:
+        - qits:admin
+        - qits:admin-agent
+        - qits:desk-admin
+        - qits:desk
+        - qits:agent
   /deployments/api/service-homes:
     get:
       summary: "Every service of the platform, and whether nodes-control has it"
@@ -2885,6 +3030,47 @@ components:
         services:
           type: array
           items: { $ref: "#/components/schemas/ServiceHome" }
+    MoveRequest:
+      type: object
+      required: [node]
+      properties:
+        node: { type: string, description: "The node to move to, by its name or id" }
+        check: { type: boolean, description: "Only say whether it can move, and change nothing" }
+    MoveStep:
+      type: string
+      enum: [checking, starting, testing, switching, draining, ending, done, switching-back, draining-back, removing]
+      description: "What the move does now. switching-back, draining-back and removing are the way back"
+    MoveResult:
+      type: string
+      enum: [moved, failed]
+    ServiceMove:
+      type: object
+      required: [id, applicationName, environmentName, service, from, to, step, since, waiting, result, reason, startedAt, startedBy]
+      properties:
+        id: { type: [string, "null"], description: "Null when nothing was begun" }
+        applicationName: { type: string }
+        environmentName: { type: string }
+        service: { type: string, description: "The service's name in both swarms" }
+        from: { type: string, description: "The node that it leaves" }
+        to: { type: string }
+        step: { $ref: "#/components/schemas/MoveStep" }
+        since: { type: [string, "null"], format: date-time, description: "When the step began" }
+        waiting: { type: [string, "null"], format: date-time, description: "Since when nobody answers what the step has to know. Null when it goes on" }
+        result:
+          description: "Null while the move is under way"
+          oneOf:
+          - $ref: "#/components/schemas/MoveResult"
+          - type: "null"
+        reason: { type: [string, "null"], description: "Why it went back, or what is still to be said of the end" }
+        startedAt: { type: [string, "null"], format: date-time }
+        startedBy: { type: [string, "null"] }
+    ServiceMoveList:
+      type: object
+      required: [moves]
+      properties:
+        moves:
+          type: array
+          items: { $ref: "#/components/schemas/ServiceMove" }
     MoveHomeRequest:
       type: object
       required: [home]

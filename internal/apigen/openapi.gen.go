@@ -85,6 +85,148 @@ type ServiceHomeList struct {
 	Services []ServiceHome `json:"services"`
 }
 
+// MoveRequest is the document's schema.
+type MoveRequest struct {
+	// The node to move to, by its name or id
+	Node string `json:"node"`
+	// Only say whether it can move, and change nothing
+	Check *bool `json:"check,omitempty"`
+}
+
+// MoveStep: What the move does now. switching-back, draining-back and removing are the way
+// back
+type MoveStep struct{ isMoveStep string }
+
+// The values of MoveStep. There are no others: the zero MoveStep is no value, and is not written.
+var (
+	MoveStepChecking      = MoveStep{"checking"}
+	MoveStepStarting      = MoveStep{"starting"}
+	MoveStepTesting       = MoveStep{"testing"}
+	MoveStepSwitching     = MoveStep{"switching"}
+	MoveStepDraining      = MoveStep{"draining"}
+	MoveStepEnding        = MoveStep{"ending"}
+	MoveStepDone          = MoveStep{"done"}
+	MoveStepSwitchingBack = MoveStep{"switching-back"}
+	MoveStepDrainingBack  = MoveStep{"draining-back"}
+	MoveStepRemoving      = MoveStep{"removing"}
+)
+
+// ParseMoveStep is the MoveStep that s names, or an *apicall.EnumError.
+func ParseMoveStep(s string) (MoveStep, error) {
+	switch s {
+	case "checking":
+		return MoveStepChecking, nil
+	case "starting":
+		return MoveStepStarting, nil
+	case "testing":
+		return MoveStepTesting, nil
+	case "switching":
+		return MoveStepSwitching, nil
+	case "draining":
+		return MoveStepDraining, nil
+	case "ending":
+		return MoveStepEnding, nil
+	case "done":
+		return MoveStepDone, nil
+	case "switching-back":
+		return MoveStepSwitchingBack, nil
+	case "draining-back":
+		return MoveStepDrainingBack, nil
+	case "removing":
+		return MoveStepRemoving, nil
+	}
+	return MoveStep{}, &apicall.EnumError{Enum: "MoveStep", Value: s}
+}
+
+// String is the value as the document writes it, "" for the zero MoveStep.
+func (e MoveStep) String() string { return e.isMoveStep }
+
+// IsZero reports whether e is no value.
+func (e MoveStep) IsZero() bool { return e == MoveStep{} }
+
+// MarshalText refuses the zero MoveStep.
+func (e MoveStep) MarshalText() ([]byte, error) {
+	if e.IsZero() {
+		return nil, &apicall.EnumError{Enum: "MoveStep"}
+	}
+	return []byte(e.isMoveStep), nil
+}
+
+// UnmarshalText refuses a value the document lacks.
+func (e *MoveStep) UnmarshalText(text []byte) (err error) {
+	*e, err = ParseMoveStep(string(text))
+	return err
+}
+
+// MoveResult is the document's schema.
+type MoveResult struct{ isMoveResult string }
+
+// The values of MoveResult. There are no others: the zero MoveResult is no value, and is not written.
+var (
+	MoveResultMoved  = MoveResult{"moved"}
+	MoveResultFailed = MoveResult{"failed"}
+)
+
+// ParseMoveResult is the MoveResult that s names, or an *apicall.EnumError.
+func ParseMoveResult(s string) (MoveResult, error) {
+	switch s {
+	case "moved":
+		return MoveResultMoved, nil
+	case "failed":
+		return MoveResultFailed, nil
+	}
+	return MoveResult{}, &apicall.EnumError{Enum: "MoveResult", Value: s}
+}
+
+// String is the value as the document writes it, "" for the zero MoveResult.
+func (e MoveResult) String() string { return e.isMoveResult }
+
+// IsZero reports whether e is no value.
+func (e MoveResult) IsZero() bool { return e == MoveResult{} }
+
+// MarshalText refuses the zero MoveResult.
+func (e MoveResult) MarshalText() ([]byte, error) {
+	if e.IsZero() {
+		return nil, &apicall.EnumError{Enum: "MoveResult"}
+	}
+	return []byte(e.isMoveResult), nil
+}
+
+// UnmarshalText refuses a value the document lacks.
+func (e *MoveResult) UnmarshalText(text []byte) (err error) {
+	*e, err = ParseMoveResult(string(text))
+	return err
+}
+
+// ServiceMove is the document's schema.
+type ServiceMove struct {
+	// Null when nothing was begun
+	ID              *string `json:"id"`
+	ApplicationName string  `json:"applicationName"`
+	EnvironmentName string  `json:"environmentName"`
+	// The service's name in both swarms
+	Service string `json:"service"`
+	// The node that it leaves
+	From string   `json:"from"`
+	To   string   `json:"to"`
+	Step MoveStep `json:"step"`
+	// When the step began
+	Since *time.Time `json:"since"`
+	// Since when nobody answers what the step has to know. Null when it goes on
+	Waiting *time.Time `json:"waiting"`
+	// Null while the move is under way
+	Result *MoveResult `json:"result"`
+	// Why it went back, or what is still to be said of the end
+	Reason    *string    `json:"reason"`
+	StartedAt *time.Time `json:"startedAt"`
+	StartedBy *string    `json:"startedBy"`
+}
+
+// ServiceMoveList is the document's schema.
+type ServiceMoveList struct {
+	Moves []ServiceMove `json:"moves"`
+}
+
 // MoveHomeRequestHome: nodes. docker is refused: the deployer has no access to Docker any
 // more
 type MoveHomeRequestHome struct{ isMoveHomeRequestHome string }
@@ -1801,6 +1943,89 @@ func RestartApplication403() RestartApplicationAnswer {
 	return RestartApplicationAnswer{apicall.Empty(403)}
 }
 
+// OpMoveApplication is the operation moveApplication.
+var OpMoveApplication = apicall.Operation{ID: "moveApplication", Pattern: "POST /deployments/api/applications/{applicationId}/move"}
+
+// MoveApplicationCall is a call of moveApplication.
+type MoveApplicationCall struct{ isMoveApplicationCall apicall.Call }
+
+// ApplicationID is the path parameter applicationId. The application's name, qits-ci,
+// together with the environment.
+func (c MoveApplicationCall) ApplicationID() string {
+	return c.isMoveApplicationCall.Text("path", "applicationId")
+}
+
+// Environment is the query parameter environment. The environment's name: dev. An
+// application's id, <environmentId>:<name>, is still taken in place of its name, and names
+// the environment itself.
+func (c MoveApplicationCall) Environment() string {
+	return c.isMoveApplicationCall.Text("query", "environment")
+}
+
+// HasEnvironment reports whether the call has the parameter environment, be it empty.
+func (c MoveApplicationCall) HasEnvironment() bool {
+	return c.isMoveApplicationCall.Given("query", "environment")
+}
+
+// Body is the call's body, of at most limit bytes.
+func (c MoveApplicationCall) Body(limit int64) (MoveRequest, error) {
+	return apicall.Body[MoveRequest](c.isMoveApplicationCall, limit)
+}
+
+// ContentType is the header of that name.
+func (c MoveApplicationCall) ContentType() string { return c.isMoveApplicationCall.ContentType() }
+
+// MoveApplicationAnswer is an answer of moveApplication. Only the functions below make one.
+type MoveApplicationAnswer struct{ isMoveApplicationAnswer apicall.Answer }
+
+// With is a with the header name set to value.
+func (a MoveApplicationAnswer) With(name, value string) MoveApplicationAnswer {
+	return MoveApplicationAnswer{a.isMoveApplicationAnswer.With(name, value)}
+}
+
+// MoveApplication200 answers 200. Nothing was changed: with check it can move, or it is on
+// that node already
+func MoveApplication200(body ServiceMove) MoveApplicationAnswer {
+	return MoveApplicationAnswer{apicall.JSON(200, body)}
+}
+
+// MoveApplication202 answers 202. The move, with its first step
+func MoveApplication202(body ServiceMove) MoveApplicationAnswer {
+	return MoveApplicationAnswer{apicall.JSON(202, body)}
+}
+
+// MoveApplication400 answers 400. No node, or a name without its environment
+func MoveApplication400(body Message) MoveApplicationAnswer {
+	return MoveApplicationAnswer{apicall.JSON(400, body)}
+}
+
+// MoveApplication404 answers 404. No such application or node
+func MoveApplication404(body Message) MoveApplicationAnswer {
+	return MoveApplicationAnswer{apicall.JSON(404, body)}
+}
+
+// MoveApplication409 answers 409. It cannot move there, or not now; the message says why
+func MoveApplication409(body Message) MoveApplicationAnswer {
+	return MoveApplicationAnswer{apicall.JSON(409, body)}
+}
+
+// MoveApplication502 answers 502. It is not known whether it can move; nothing was changed
+func MoveApplication502(body Message) MoveApplicationAnswer {
+	return MoveApplicationAnswer{apicall.JSON(502, body)}
+}
+
+// MoveApplication503 answers 503. The deployer is restarting for its own update; nothing was
+// queued, try again in a moment
+func MoveApplication503(body Message) MoveApplicationAnswer {
+	return MoveApplicationAnswer{apicall.JSON(503, body)}
+}
+
+// MoveApplication401 answers 401. Not Authorized
+func MoveApplication401() MoveApplicationAnswer { return MoveApplicationAnswer{apicall.Empty(401)} }
+
+// MoveApplication403 answers 403. Not Allowed
+func MoveApplication403() MoveApplicationAnswer { return MoveApplicationAnswer{apicall.Empty(403)} }
+
 // OpMoveServiceHome is the operation moveServiceHome.
 var OpMoveServiceHome = apicall.Operation{ID: "moveServiceHome", Pattern: "PUT /deployments/api/applications/{applicationId}/home"}
 
@@ -3417,6 +3642,31 @@ func AlignResolvers401() AlignResolversAnswer { return AlignResolversAnswer{apic
 // AlignResolvers403 answers 403. Not Allowed
 func AlignResolvers403() AlignResolversAnswer { return AlignResolversAnswer{apicall.Empty(403)} }
 
+// OpListMoves is the operation listMoves.
+var OpListMoves = apicall.Operation{ID: "listMoves", Pattern: "GET /deployments/api/moves"}
+
+// ListMovesCall is a call of listMoves.
+type ListMovesCall struct{ isListMovesCall apicall.Call }
+
+// ListMovesAnswer is an answer of listMoves. Only the functions below make one.
+type ListMovesAnswer struct{ isListMovesAnswer apicall.Answer }
+
+// With is a with the header name set to value.
+func (a ListMovesAnswer) With(name, value string) ListMovesAnswer {
+	return ListMovesAnswer{a.isListMovesAnswer.With(name, value)}
+}
+
+// ListMoves200 answers 200. The moves
+func ListMoves200(body ServiceMoveList) ListMovesAnswer {
+	return ListMovesAnswer{apicall.JSON(200, body)}
+}
+
+// ListMoves401 answers 401. Not Authorized
+func ListMoves401() ListMovesAnswer { return ListMovesAnswer{apicall.Empty(401)} }
+
+// ListMoves403 answers 403. Not Allowed
+func ListMoves403() ListMovesAnswer { return ListMovesAnswer{apicall.Empty(403)} }
+
 // OpListServiceHomes is the operation listServiceHomes.
 var OpListServiceHomes = apicall.Operation{ID: "listServiceHomes", Pattern: "GET /deployments/api/service-homes"}
 
@@ -3949,6 +4199,29 @@ func RegisterPdApplicationController(mux apicall.Mux, h PdApplicationControllerE
 	mux.Handle(OpStartApplication.Pattern, gate(OpStartApplication, apicall.Handler(fail, func(ctx context.Context, c apicall.Call) (apicall.Answer, error) {
 		a, err := h.StartApplication(ctx, StartApplicationCall{c})
 		return a.isStartApplicationAnswer, err
+	}, options...)))
+}
+
+// PdMoveControllerEndpoints are the operations of the tag Pd Move Controller.
+type PdMoveControllerEndpoints interface {
+	// MoveApplication answers POST /deployments/api/applications/{applicationId}/move.
+	// Move an application's service to another node
+	MoveApplication(ctx context.Context, call MoveApplicationCall) (MoveApplicationAnswer, error)
+	// ListMoves answers GET /deployments/api/moves.
+	// The moves of services between nodes, the newest first
+	ListMoves(ctx context.Context, call ListMovesCall) (ListMovesAnswer, error)
+}
+
+// RegisterPdMoveController registers them on mux, each behind gate. fail is the body of a 500.
+// options, one at most, say how calls are read and answers written.
+func RegisterPdMoveController(mux apicall.Mux, h PdMoveControllerEndpoints, gate apicall.Gate, fail apicall.Failure, options ...apicall.Options) {
+	mux.Handle(OpMoveApplication.Pattern, gate(OpMoveApplication, apicall.Handler(fail, func(ctx context.Context, c apicall.Call) (apicall.Answer, error) {
+		a, err := h.MoveApplication(ctx, MoveApplicationCall{c})
+		return a.isMoveApplicationAnswer, err
+	}, options...)))
+	mux.Handle(OpListMoves.Pattern, gate(OpListMoves, apicall.Handler(fail, func(ctx context.Context, c apicall.Call) (apicall.Answer, error) {
+		a, err := h.ListMoves(ctx, ListMovesCall{c})
+		return a.isListMovesAnswer, err
 	}, options...)))
 }
 

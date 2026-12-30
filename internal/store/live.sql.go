@@ -30,6 +30,13 @@ WHERE r.created_at >= $1 OR r.gate_settled_at IS NULL
 UNION ALL
 SELECT ('d/' || d.id)::text, d.application_name, newest.project_id, d.print
 FROM d JOIN newest ON newest.application_name = d.application_name
+UNION ALL
+SELECT ('m/' || m.id)::text, m.application_name,
+       (SELECT n.project_id FROM pd_deployment_request n
+        WHERE n.application_name = m.application_name ORDER BY n.seq DESC LIMIT 1),
+       concat_ws('/', m.step, m.result)::text
+FROM pd_move m
+WHERE m.created_at >= $1 OR m.result IS NULL
 `
 
 type ListDeploymentPrintsRow struct {
@@ -43,7 +50,8 @@ type ListDeploymentPrintsRow struct {
 // A print of each deployment request and deployment that is recent or not over: it differs once
 // something wrote the row, by whichever process, and a row that got old or came to its end is not
 // here any more. A row's xmin changes with every write of it. The project is the one of the request,
-// for a deployment that of its application's newest request, by its id or slug as it was stored.
+// for a deployment that of its application's newest request, by its id or slug as it was stored. A move
+// (qits-5939) differs with each step.
 func (q *Queries) ListDeploymentPrints(ctx context.Context, since time.Time) ([]ListDeploymentPrintsRow, error) {
 	rows, err := q.db.Query(ctx, listDeploymentPrints, since)
 	if err != nil {

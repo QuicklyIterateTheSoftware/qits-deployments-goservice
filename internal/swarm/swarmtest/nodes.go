@@ -76,7 +76,9 @@ type Nodes struct {
 	Keys       []string           // the applications that takeovers asked for
 	// Before and After are called with the number of each call, before it is taken up and before it is answered.
 	Before, After func(call int)
-	Beside        []string // the services that were made while their hand-started copy was there
+	// Machines changes what is said of the machines, one for each node of each swarm.
+	Machines func([]map[string]any) []map[string]any
+	Beside   []string // the services that were made while their hand-started copy was there
 }
 
 // of is the swarm of a service.
@@ -325,14 +327,14 @@ func (n *Nodes) apply(id string, s *NodeService, req nodescontrol.Request, settl
 	svc := f.Services[s.Name]
 	made := svc == nil
 	if made {
-		svc = &Service{}
+		svc = &Service{Addresses: f.addresses(req)}
 		f.Services[s.Name] = svc
 	} else {
 		before := *svc
 		before.Labels, before.Previous = maps.Clone(svc.Labels), nil
 		svc.Previous = &before
 	}
-	svc.DeploymentID, svc.Replicas = req.Deployment, req.Replicas
+	svc.DeploymentID, svc.Replicas = cmp.Or(req.Labels[domain.LabelDeployment], req.Deployment), req.Replicas
 	svc.Tasks = "Running 1 second ago"
 	svc.Image, svc.Order, svc.UpdateState, svc.UpdateMsg = req.Image, req.Update.Order, "completed", ""
 	svc.Networks, svc.Aliases, svc.Ports, svc.Mounts, svc.ReadOnly, svc.Secrets, svc.Env = []string{}, nil, nil, nil, nil, map[string]string{}, nil
@@ -367,7 +369,7 @@ func (n *Nodes) apply(id string, s *NodeService, req nodescontrol.Request, settl
 	svc.Labels = map[string]string{nodescontrol.LabelID: id}
 	maps.Copy(svc.Labels, req.Labels)
 	if !settle {
-		svc.TaskDep = req.Deployment
+		svc.TaskDep = svc.DeploymentID
 		return "completed", ""
 	}
 	f.settle(svc)
@@ -393,6 +395,29 @@ func (f *Docker) dnsOf(req nodescontrol.Request) []string {
 		address = cmp.Or(r.Addresses[req.DNS.Resolver.Network], "10.0.0.9")
 	}
 	return append([]string{address}, f.Upstream...)
+}
+
+// addresses are those of a new service, others in each swarm. The caller holds Mu.
+func (f *Docker) addresses(req nodescontrol.Request) map[string]string {
+	if f.ID == SwarmID {
+		return nil // live says it
+	}
+	out := map[string]string{}
+	for _, network := range req.Networks {
+		out[network.Name] = Elsewhere
+	}
+	return out
+}
+
+// Elsewhere is the address of a service that was made in another swarm than the first one.
+const Elsewhere = "10.231.16.9"
+
+// node is the id of the swarm's only node.
+func (f *Docker) node() string {
+	for id := range f.Nodes {
+		return id
+	}
+	return "n1"
 }
 
 func (n *Nodes) sameDNS(in *Docker, req nodescontrol.Request) bool {
@@ -500,6 +525,9 @@ func (n *Nodes) same(a, b string) bool {
 		for _, k := range req.Volatile.ContainerLabels {
 			delete(req.ContainerLabels, k)
 		}
+		for i := range req.SecretFiles { // the name says which it is
+			req.SecretFiles[i].Content, req.SecretFiles[i].Labels = nil, nil
+		}
 		out, _ := json.Marshal(req)
 		return string(out)
 	}
@@ -564,6 +592,18 @@ func (n *Nodes) serve(w http.ResponseWriter, r *http.Request) {
 		res, answered := scripted("service", "ls")
 		n.swarms(w, answered && res.ExitCode != 0)
 		return
+	case path == "nodes":
+		out := []map[string]any{}
+		for _, d := range append([]*Docker{n.docker}, n.others...) {
+			now := time.Now().UTC()
+			out = append(out, map[string]any{"id": d.node(), "target": d.node(), "name": d.node(), "joinedAt": now, "lastContactAt": now, "maintenance": nil,
+				"capabilities": map[string]any{"docker": true, "architecture": "amd64"}})
+		}
+		if n.Machines != nil {
+			out = n.Machines(out)
+		}
+		_ = json.NewEncoder(w).Encode(out)
+		return
 	case path == "shares":
 		n.Shared++
 		if n.NoShares {
@@ -574,9 +614,13 @@ func (n *Nodes) serve(w http.ResponseWriter, r *http.Request) {
 		for _, d := range append([]*Docker{n.docker}, n.others...) {
 			if d.Share != nil {
 				share := *d.Share
-				share.Node.ID = "n1"
-				for id := range d.Nodes {
-					share.Node.ID = id
+				share.Node.ID = d.node()
+				if share.Uses == nil {
+					for _, user := range append([]*Docker{n.docker}, n.others...) {
+						use := nodescontrol.ShareUse{Setting: "on", State: ptr("on")}
+						use.Node.ID = user.node()
+						share.Uses = append(share.Uses, use)
+					}
 				}
 				out = append(out, share)
 			}
@@ -793,6 +837,10 @@ func (n *Nodes) put(in *Docker, raw []byte, id string, s *NodeService, busy bool
 		refuse(http.StatusConflict, nodescontrol.CodeUpdateRunning)
 		return
 	}
+	if s != nil && s.decided(req.Deployment) {
+		done(s)
+		return
+	}
 	for other, svc := range n.Services {
 		if other != id && svc.Name == req.Name && n.of(svc) == in && !n.Lost {
 			refuse(http.StatusConflict, "name-taken")
@@ -841,6 +889,28 @@ func (n *Nodes) put(in *Docker, raw []byte, id string, s *NodeService, busy bool
 	}
 	in.Mu.Unlock()
 	n.outcome(res, state, message)
+}
+
+// decided reports whether a definition of that deployment has its result: another one with it changes nothing (contract,
+// section 16.1). The last one that was healthy is taken again while the newest failed.
+func (s *NodeService) decided(deployment string) bool {
+	newest := true
+	lastHealthy := ""
+	failed := false
+	has := false
+	for _, r := range s.Results {
+		if r.Operation != nodescontrol.OperationDeploy || r.Deployment == nil {
+			continue
+		}
+		if newest {
+			failed, newest = r.Outcome == nodescontrol.OutcomeFailed, false
+		}
+		if lastHealthy == "" && r.Outcome == nodescontrol.OutcomeHealthy {
+			lastHealthy = *r.Deployment
+		}
+		has = has || *r.Deployment == deployment && r.Outcome != nodescontrol.OutcomePending
+	}
+	return has && !(failed && lastHealthy == deployment)
 }
 
 func (n *Nodes) swarms(w http.ResponseWriter, silent bool) {
@@ -1001,7 +1071,7 @@ func (n *Nodes) compare(w http.ResponseWriter, r *http.Request, raw []byte, refu
 		}
 	}
 	for id, s := range n.Services {
-		if s.Name == req.Name {
+		if s.Name == req.Name && n.of(s) == n.swarm(req.Swarm) {
 			c.Service = &id
 		}
 	}

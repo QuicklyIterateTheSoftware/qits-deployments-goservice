@@ -190,6 +190,12 @@ type Engine struct {
 	CrashCheckEvery time.Duration
 	// NodesCheckEvery is how often what waits for nodes-control is looked at (nodes_wait.go); zero never.
 	NodesCheckEvery time.Duration
+	// DNS says which address each name has now. Without it no service moves to another node (moves.go).
+	DNS *peers.DNSClient
+	// Reach asks a service at an address by its name, as who calls it does. Nil is reachService.
+	Reach func(ctx context.Context, name, address string) error
+	// MoveTimes are how long the steps of a move may take; those of usualMoveTimes when zero.
+	MoveTimes MoveTimes
 	// OwnUpdateMaxDefer bounds how long an own-service update waits behind queued work before
 	// refusing new unpersisted levers, draining accepted ones, and updating itself anyway; zero
 	// uses DefaultOwnUpdateMaxDefer.
@@ -211,6 +217,8 @@ type Engine struct {
 	nodesPending atomic.Bool
 	// ownWaits is the id of the deployer's own deployment while nodes-control does not say its outcome.
 	ownWaits atomic.Value
+
+	moves movesState // moves.go
 
 	retryMu     sync.Mutex
 	specRetries map[string]*specRetry // by slot
@@ -466,6 +474,7 @@ func (e *Engine) Run(ctx context.Context) {
 
 	if e.NodesCheckEvery > 0 && e.hasNodes() {
 		go e.watchNodes(ctx)
+		go e.runMoves(ctx)
 	}
 
 	// Hold issues sweep ticker + nudge loop.
@@ -1071,6 +1080,9 @@ func (e *Engine) executeDeploymentNow(ctx context.Context, depID, appName string
 		return false
 	}
 	if row.Status != "QUEUED" {
+		return true
+	}
+	if e.waitsForMove(ctx, row, tier, appName, renamedPredecessorOf(appName, s)) {
 		return true
 	}
 	if err := q.UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{

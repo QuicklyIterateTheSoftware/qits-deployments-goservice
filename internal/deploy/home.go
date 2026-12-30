@@ -149,6 +149,13 @@ func (e *Engine) MoveHome(ctx context.Context, applicationID string, to homes.St
 	if strings.TrimSpace(actor) == "" {
 		actor = "an operator"
 	}
+	envID, app, err := parseApplicationID(applicationID, false)
+	if err != nil {
+		return apigen.ServiceHome{}, err
+	}
+	if err := e.refuseWhileMoving(ctx, envID, app); err != nil {
+		return apigen.ServiceHome{}, err
+	}
 	envs, err := store.New(e.Pool).ListEnvironments(ctx)
 	if err != nil {
 		return apigen.ServiceHome{}, err
@@ -400,19 +407,27 @@ func (e *Engine) moveToNodes(ctx context.Context, applicationID, actor string) {
 // runningSpec is the service that an application's live deployment made, as that deployment made it, read
 // without changing or fetching anything. The certificate is the one that the service has.
 func (e *Engine) runningSpec(ctx context.Context, applicationID string) (svc swarm.ServiceSpec, app string, tier store.PdEnvironment, err error) {
+	svc, _, app, tier, err = e.runningAs(ctx, applicationID, e.resolveActiveForAction)
+	return svc, app, tier, err
+}
+
+// runningAs is runningSpec with what its deployments.yml declares. active finds the live deployment.
+func (e *Engine) runningAs(ctx context.Context, applicationID string,
+	active func(ctx context.Context, applicationID, appName, envID, verb, noun string) (store.PdEnvironment, store.PdDeployment, store.PdDeploymentRequest, error),
+) (svc swarm.ServiceSpec, s spec.Spec, app string, tier store.PdEnvironment, err error) {
 	if e.Driver == nil || !e.Driver.HasNodes() {
-		return svc, "", tier, domain.Conflict("this deployer has no address of nodes-control")
+		return svc, s, "", tier, domain.Conflict("this deployer has no address of nodes-control")
 	}
 	envID, app, err := parseApplicationID(applicationID, false)
 	if err != nil {
-		return svc, app, tier, err
+		return svc, s, app, tier, err
 	}
 	if envID == nil || *envID == "" {
-		return svc, app, tier, domain.NotFound(applicationID + " names no environment")
+		return svc, s, app, tier, domain.NotFound(applicationID + " names no environment")
 	}
-	tier, row, _, err := e.resolveActiveForAction(ctx, applicationID, app, *envID, "move", "a move")
+	tier, row, _, err := active(ctx, applicationID, app, *envID, "move", "a move")
 	if err != nil {
-		return svc, app, tier, err
+		return svc, s, app, tier, err
 	}
 	service := e.Driver.LiveName(ctx, deref(row.ContainerName))
 	unknown := func(err error) error {
@@ -420,47 +435,47 @@ func (e *Engine) runningSpec(ctx context.Context, applicationID string) (svc swa
 	}
 	s, req, commit, err := e.declaredBy(ctx, row)
 	if err != nil {
-		return svc, app, tier, unknown(err)
+		return svc, s, app, tier, unknown(err)
 	}
 	project, err := e.projectOf(ctx, deref(req.ProjectID), app, tier.ID)
 	if err != nil {
-		return svc, app, tier, unknown(err)
+		return svc, s, app, tier, unknown(err)
 	}
 	live, dark, ok := e.Driver.KnownServices(ctx)
 	if err := unclear(dark, tier.ID, app, service); err != nil {
-		return svc, app, tier, err
+		return svc, s, app, tier, err
 	}
 	info, read := e.Driver.RunningImage(ctx, service)
 	i := slices.IndexFunc(live, func(l domain.LabelledService) bool { return l.Service == service })
 	if !ok || !read || i < 0 {
-		return svc, app, tier, domain.BadGateway("nodes-control did not say what " + service + " runs; try again")
+		return svc, s, app, tier, domain.BadGateway("nodes-control did not say what " + service + " runs; try again")
 	}
 	if info.DeploymentID != row.ID {
-		return svc, app, tier, domain.Conflict(fmt.Sprintf("%s runs the deployment %q and not %s, which is on record as live: redeploy it first", service, info.DeploymentID, row.ID))
+		return svc, s, app, tier, domain.Conflict(fmt.Sprintf("%s runs the deployment %q and not %s, which is on record as live: redeploy it first", service, info.DeploymentID, row.ID))
 	}
 	// One place, one service: a second one with the label would be taken over in its stead.
 	for j, l := range live {
 		if j != i && l.Label(domain.LabelApplication) == live[i].Label(domain.LabelApplication) {
-			return svc, app, tier, domain.Conflict(fmt.Sprintf("%s and %s both belong to %s, so which one to move is not clear", service, l.Service, applicationID))
+			return svc, s, app, tier, domain.Conflict(fmt.Sprintf("%s and %s both belong to %s, so which one to move is not clear", service, l.Service, applicationID))
 		}
 	}
 
 	svc = e.specToDeploy(ctx, app, tier, project, s, deref(req.Variant), commit, deref(req.RepoID))
 	svc.ServiceName = domain.WireAlias(tier.Name, app)
 	if err := e.handPublicEndpoints(ctx, &svc, tier, project, tagOfRow(row)); err != nil {
-		return svc, app, tier, unknown(err)
+		return svc, s, app, tier, unknown(err)
 	}
 	if s.PublicName && e.PublicClaims != nil {
 		tbl, err := e.PublicClaims.Current(ctx)
 		if err != nil {
-			return svc, app, tier, unknown(err)
+			return svc, s, app, tier, unknown(err)
 		}
 		svc.PublicClaimTableJSON, svc.PublicClaimDigest = claimTableFor(tbl, tier.Name)
 	}
 	if e.Resources != nil {
 		recorded, err := e.Resources.RecordedBindings(ctx, app, tier.Name)
 		if err != nil {
-			return svc, app, tier, unknown(err)
+			return svc, s, app, tier, unknown(err)
 		}
 		for _, b := range recorded {
 			if slices.ContainsFunc(s.Resources, func(r spec.ResourceSpec) bool { return r.Name == b.Name }) {
@@ -473,7 +488,7 @@ func (e *Engine) runningSpec(ctx context.Context, applicationID string) (svc swa
 	svc.CertificateTemporary = s.PublicIngress && live[i].Label(domain.LabelCertificateTemporary) == "true"
 	svc.DeploymentID, svc.ImageRef = row.ID, info.Image
 	svc.Routing = routingOf(app, s)
-	return svc, app, tier, nil
+	return svc, s, app, tier, nil
 }
 
 func claimTableFor(tbl publicclaims.ClaimTableDTO, environment string) (raw, digest string) {

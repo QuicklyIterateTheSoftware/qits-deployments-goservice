@@ -505,6 +505,57 @@ type Share struct {
 	Subnet  string `json:"subnet"`
 	// DNS is the service that answers at port 53 of the first address of Subnet. Without one nothing does.
 	DNS *string `json:"dns"`
+	// Ports are those that the other nodes reach.
+	Ports []int `json:"ports"`
+	// Uses are the nodes that have this network, or are to have it.
+	Uses []ShareUse `json:"uses"`
+}
+
+// ShareUse is a node that is to use a shared network.
+type ShareUse struct {
+	Node struct {
+		ID     string `json:"id"`
+		Target string `json:"target"`
+	} `json:"node"`
+	Setting string  `json:"setting"`
+	State   *string `json:"state"` // as the node itself says it
+}
+
+// UsedBy reports whether a node has the network now, by its own word.
+func (s Share) UsedBy(node string) bool {
+	return slices.ContainsFunc(s.Uses, func(u ShareUse) bool {
+		return u.Node.ID == node && u.Setting == "on" && u.State != nil && *u.State == "on"
+	})
+}
+
+// Node is a machine of nodes-control, the fields this service reads.
+type Node struct {
+	ID            string     `json:"id"`
+	Target        string     `json:"target"`
+	Name          string     `json:"name"`
+	JoinedAt      *time.Time `json:"joinedAt"`
+	LastContactAt *time.Time `json:"lastContactAt"`
+	Maintenance   *struct{}  `json:"maintenance"` // nil for none
+	Capabilities  *struct {
+		Architecture string `json:"architecture"`
+	} `json:"capabilities"`
+}
+
+// Architecture is that of the machine, "" while it is not known.
+func (n Node) Architecture() string {
+	if n.Capabilities == nil {
+		return ""
+	}
+	return n.Capabilities.Architecture
+}
+
+// Nodes are all machines, and now is the clock of nodes-control when it answered.
+func (c *Client) Nodes(ctx context.Context) (out []Node, now time.Time, err error) {
+	header, err := c.call(ctx, http.MethodGet, "/nodes/api/nodes", nil, nil, &out, http.StatusOK)
+	if now, dErr := http.ParseTime(header.Get("Date")); dErr == nil {
+		return out, now, err
+	}
+	return out, time.Now(), err
 }
 
 // Shares are the networks that nodes share. A node shares one.

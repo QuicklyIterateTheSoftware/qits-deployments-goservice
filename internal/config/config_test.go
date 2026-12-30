@@ -57,7 +57,7 @@ func TestDefaultsWithoutAnEnvironment(t *testing.T) {
 		t.Errorf("runtime defaults: %+v", cfg)
 	}
 	// No domain, no explicit URL: no peer URL is invented.
-	if cfg.GithostURL != "" || cfg.EgressURL != "" || cfg.ProjectsURL != "" || cfg.ReleaseURL != "" || cfg.TogglesURL != "" ||
+	if cfg.GithostURL != "" || cfg.EgressURL != "" || cfg.ProjectsURL != "" || cfg.ReleaseURL != "" || cfg.DNSURL != "" || cfg.TogglesURL != "" ||
 		cfg.CertificatesURL != "" || cfg.ArtifactsURL != "" {
 		t.Errorf("urls without a domain: %+v", cfg)
 	}
@@ -73,6 +73,7 @@ func TestPeerURLsFollowTheDomain(t *testing.T) {
 		"egress":       {cfg.EgressURL, "https://egress.qits.example.test/egress/api"},
 		"projects":     {cfg.ProjectsURL, "https://projects.qits.example.test/projects/api"},
 		"release":      {cfg.ReleaseURL, "https://release.qits.example.test/release/api"},
+		"dns":          {cfg.DNSURL, "https://dns.qits.example.test/dns/api"},
 		"toggles":      {cfg.TogglesURL, "https://toggles.qits.example.test"},
 		"certificates": {cfg.CertificatesURL, "https://certificates.qits.example.test/certificates/api/public-certificate"},
 		"artifacts":    {cfg.ArtifactsURL, "https://registry.qits.example.test"},

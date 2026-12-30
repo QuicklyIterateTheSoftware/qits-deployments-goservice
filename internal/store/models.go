@@ -166,6 +166,36 @@ type PdEnvironment struct {
 	CausationID *string
 }
 
+type PdMove struct {
+	ID              string
+	ApplicationName string
+	EnvironmentID   string
+	EnvironmentName string
+	Service         string
+	Node            string
+	FromNode        string
+	FromSwarm       string
+	FromID          string
+	FromAddress     string
+	ToNode          string
+	ToSwarm         string
+	ToID            string
+	ToAddress       string
+	OwnSwarm        string
+	WordStart       string
+	WordName        string
+	WordBack        string
+	Step            string
+	StepSince       time.Time
+	Deadline        *time.Time
+	SilentSince     *time.Time
+	Told            bool
+	Result          *string
+	Reason          string
+	CreatedAt       time.Time
+	CreatedBy       string
+}
+
 type PdNodesWait struct {
 	ID          string
 	Kind        string
