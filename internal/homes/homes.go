@@ -47,6 +47,9 @@ type Home struct {
 	MovingSince time.Time // zero while it does not move; Set keeps it through a move
 	// TakeoverKey is the value of the application label by which nodes-control finds the service while it takes it over.
 	TakeoverKey string
+	// Swarm is how nodes-control knows the swarm that the service runs in, "" for the platform's own. It stays with the
+	// row in every State.
+	Swarm string
 }
 
 // Homes is the table, kept in memory as well: this process is the only one that writes it, and the answer
@@ -66,7 +69,7 @@ func Load(ctx context.Context, pool *db.Pool) (*Homes, error) {
 	}
 	h := &Homes{pool: pool, of: make(map[string]Home, len(rows))}
 	for _, r := range rows {
-		home := Home{Service: r.Service, Application: r.Application, State: State(r.Home), ChangedAt: r.ChangedAt, ChangedBy: r.ChangedBy}
+		home := Home{Service: r.Service, Application: r.Application, State: State(r.Home), ChangedAt: r.ChangedAt, ChangedBy: r.ChangedBy, Swarm: r.Swarm}
 		if r.NodesID != nil {
 			home.ID = *r.NodesID
 		}
@@ -141,7 +144,7 @@ func (h *Homes) Set(ctx context.Context, home Home) error {
 		return store.New(tx).SetServiceHome(ctx, store.SetServiceHomeParams{
 			Service: home.Service, Application: home.Application, Home: string(home.State), NodesID: orNil(home.ID),
 			Problem: orNil(home.Problem), ChangedAt: home.ChangedAt, ChangedBy: home.ChangedBy,
-			MovingSince: movingSince, TakeoverKey: orNil(home.TakeoverKey),
+			MovingSince: movingSince, TakeoverKey: orNil(home.TakeoverKey), Swarm: home.Swarm,
 		})
 	})
 	h.mu.Lock()

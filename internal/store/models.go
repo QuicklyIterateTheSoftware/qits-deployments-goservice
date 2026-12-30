@@ -301,6 +301,7 @@ type PdServiceHome struct {
 	ChangedBy   string
 	MovingSince *time.Time
 	TakeoverKey *string
+	Swarm       string
 }
 
 type PdServiceLink struct {

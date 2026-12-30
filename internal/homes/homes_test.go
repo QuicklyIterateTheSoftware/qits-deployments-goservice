@@ -96,3 +96,26 @@ func TestWhileTheDatabaseIsAwayTheStricterHomeCounts(t *testing.T) {
 		t.Fatalf("dev-a is %s", h.Of("dev-a").State)
 	}
 }
+
+// The swarm stays with the service in every state, and a row from before the column is in the platform's own.
+func TestAHomeKeepsItsSwarm(t *testing.T) {
+	ctx, pool := context.Background(), open(t)
+	if _, err := pool.Exec(ctx, "INSERT INTO pd_service_home (service, application, home, nodes_id, changed_at, changed_by) VALUES ('dev-old', 'env:old', 'nodes', $1, now(), 'x')", id); err != nil {
+		t.Fatal(err)
+	}
+	h, err := Load(ctx, pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Set(ctx, Home{Service: "dev-a", Application: "env:a", State: Nodes, ID: id, Swarm: "swarm-2"}); err != nil {
+		t.Fatal(err)
+	}
+	home := h.Of("dev-a")
+	home.State, home.ID = Docker, ""
+	if err := h.Set(ctx, home); err != nil {
+		t.Fatal(err)
+	}
+	if h, err = Load(ctx, pool); err != nil || h.Of("dev-a").Swarm != "swarm-2" || h.Of("dev-old").Swarm != "" || h.Of("dev-old").State != Nodes {
+		t.Fatalf("%+v, %v", h.All(), err)
+	}
+}
