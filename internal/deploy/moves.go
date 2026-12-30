@@ -20,6 +20,7 @@ import (
 	"net"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -56,8 +57,10 @@ const (
 type MoveTimes struct {
 	Every time.Duration // between two looks
 	// Silent is until a move ends that has not switched the name, while nobody answers, and one that has, while the new
-	// node does not. A restart of the node with an update is over by then. The name leads to the old copy a minute after
-	// the node went silent, so nobody misses the service meanwhile: only its next release waits.
+	// node does not. A restart of the node with an update is over by then. When the node itself goes silent, the name
+	// leads to the old copy a minute later; when only Docker on the node is silent (its agent still calls) or the node
+	// wakes between storing stepRemoving and the DELETE, the name stays on the new copy until the DELETE marks it ending,
+	// so there is a brief gap with no drain.
 	Silent    time.Duration
 	Gap       time.Duration // for so long nodes-control may say nothing of the new node, and its silence goes on
 	Tell      time.Duration // until it is said that a move waits for an answer
@@ -246,8 +249,9 @@ func (e *Engine) takeStep(ctx context.Context, m *store.PdMove) (next turn, know
 //
 // Such a node cannot be told that the name waits again. But nodes-control takes the removal of its copy at once and
 // keeps it: from then on the copy is ending, qits-dns never answers with it again, and the node removes it when it is
-// back. So after a while the move goes to stepRemoving, if it is known that the old copy runs. A drain is not needed:
-// nobody was led to the silent node any more.
+// back. So after a while the move goes to stepRemoving, if it is known that the old copy runs. No drain is run before
+// it: when the node's agent is silent, qits-dns already dropped it; when only Docker on the node is silent or the node
+// wakes between storing stepRemoving and the DELETE, there is a brief gap while caches expire.
 func (e *Engine) newNodeAway(ctx context.Context, m *store.PdMove) *turn {
 	if !slices.Contains([]string{stepSwitching, stepDraining, stepSwitchingBack}, m.Step) {
 		return nil
@@ -404,7 +408,11 @@ func (e *Engine) takeTurn(ctx context.Context, m store.PdMove, next turn) {
 	e.moves.seen = m.ID + "/" + m.Step
 	switch {
 	case m.Result != nil && *m.Result == resultFailed:
-		log.Warn("a service was not moved: the old copy serves as before", "why", m.Reason)
+		if strings.Contains(m.Reason, "does not lead back") {
+			log.Warn("a service was not moved: the new copy is gone, but the name does not lead back to the old copy yet", "why", m.Reason)
+		} else {
+			log.Warn("a service was not moved: the old copy serves as before", "why", m.Reason)
+		}
 	case m.Result != nil:
 		log.Info("a service was moved", "reason", m.Reason)
 	default:
@@ -514,6 +522,11 @@ func (e *Engine) newAnswers(ctx context.Context, m *store.PdMove) (address strin
 	case state.Address == "":
 		return notYet("the new copy has no address")
 	}
+	probePath, err := e.moveProbePath(ctx, m)
+	if err != nil {
+		next := unlessRefused(err, turn{to: stepRemoving, reason: "testing: " + err.Error()})
+		return "", &next
+	}
 	records, err := e.DNS.Records(ctx, m.ApplicationName, m.EnvironmentName)
 	if err != nil {
 		return "", &turn{silent: err}
@@ -522,11 +535,31 @@ func (e *Engine) newAnswers(ctx context.Context, m *store.PdMove) (address strin
 		return notYet("qits-dns has no name of it any more")
 	}
 	for _, r := range records {
-		if err := e.reach(ctx, r.FQDN, state.Address); err != nil {
+		if err := e.reach(ctx, r.FQDN, probePath, state.Address); err != nil {
 			return notYet(fmt.Sprintf("the new copy is healthy, but it does not answer as %s at %s: %s", r.FQDN, state.Address, err))
 		}
 	}
 	return state.Address, nil
+}
+
+// moveProbePath is the readiness path that testing checks for a service with a database (qits-5946),
+// or "" for other services (which are asked at "/").
+func (e *Engine) moveProbePath(ctx context.Context, m *store.PdMove) (string, error) {
+	_, row, _, err := e.activeOf(ctx, domain.ApplicationKeyOf(&m.EnvironmentID, m.ApplicationName), m.ApplicationName, m.EnvironmentID, "move", "a move", false)
+	if err != nil {
+		return "", err
+	}
+	declared, _, _, err := e.declaredBy(ctx, row)
+	if err != nil {
+		return "", err
+	}
+	if !usesDatabase(declared) || declared.HealthCmd != "" || declared.PublicName {
+		return "", nil
+	}
+	if declared.HealthPath != "" {
+		return declared.HealthPath, nil
+	}
+	return "/q/health/ready", nil
 }
 
 func (e *Engine) moveSwitching(ctx context.Context, m *store.PdMove) turn {
@@ -655,6 +688,16 @@ func (e *Engine) moveEnding(ctx context.Context, m *store.PdMove) turn {
 func (e *Engine) moveRemoving(ctx context.Context, m *store.PdMove) turn {
 	failed := turn{to: stepDone, result: resultFailed}
 	if next := e.endCopy(ctx, m, newCopy(m), failed, "the new copy on "+m.ToNode); next.to != "" || next.silent != nil {
+		if next.to == stepDone && m.ToAddress != "" {
+			if leads, answer, err := e.leadsTo(ctx, m, m.FromAddress); err == nil && !leads {
+				note := "the name does not lead back to the old copy yet: " + answer
+				if next.reason == "" {
+					next.reason = note
+				} else {
+					next.reason += "; " + note
+				}
+			}
+		}
 		return next
 	}
 	// nodes-control has taken it. A silent node does it later, and nobody has to wait for that once the name is back.
@@ -714,16 +757,17 @@ var (
 	reachRoots *x509.CertPool
 )
 
-func (e *Engine) reach(ctx context.Context, name, address string) error {
+func (e *Engine) reach(ctx context.Context, name, path, address string) error {
 	if e.Reach != nil {
-		return e.Reach(ctx, name, address)
+		return e.Reach(ctx, name, path, address)
 	}
-	return reachService(ctx, name, address)
+	return reachService(ctx, name, path, address)
 }
 
-// reachService opens a TLS connection to port 443 of an address, as one that calls the service by its name, and wants an
-// answer below 500. The certificate is checked.
-func reachService(ctx context.Context, name, address string) error {
+// reachService opens a TLS connection to port 443 of an address, as one that calls the service by its name.
+// When path is empty it asks "/" and wants an answer below 500; when path is set (a readiness probe for a
+// service with a database) it asks that path and wants 2xx. The certificate is checked.
+func reachService(ctx context.Context, name, path, address string) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	dialer := net.Dialer{Timeout: 5 * time.Second}
@@ -736,7 +780,11 @@ func reachService(ctx context.Context, name, address string) error {
 		},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+name+"/", nil)
+	targetPath := "/"
+	if path != "" {
+		targetPath = path
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+name+targetPath, nil)
 	if err != nil {
 		return err
 	}
@@ -745,6 +793,12 @@ func reachService(ctx context.Context, name, address string) error {
 		return err
 	}
 	defer resp.Body.Close()
+	if path != "" {
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return fmt.Errorf("%s answered %d", path, resp.StatusCode)
+		}
+		return nil
+	}
 	if resp.StatusCode >= 500 {
 		return fmt.Errorf("it answered %d", resp.StatusCode)
 	}

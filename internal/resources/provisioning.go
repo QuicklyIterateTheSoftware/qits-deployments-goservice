@@ -45,9 +45,14 @@ func ServerHost(envName string) string {
 	return domain.WireAlias(envName, PrivatePostgresApp)
 }
 
-// JDBCURL constructs jdbc:postgresql://<host>:5432/<database>.
+// JDBCURL constructs jdbc:postgresql://<host>:5432/<database> for the platform's own swarm.
 func JDBCURL(envName, database string) string {
-	return fmt.Sprintf("jdbc:postgresql://%s:%d/%s", ServerHost(envName), PostgresPort, database)
+	return JDBCURLAt(ServerHost(envName), database)
+}
+
+// JDBCURLAt constructs jdbc:postgresql://<host>:5432/<database>.
+func JDBCURLAt(host, database string) string {
+	return fmt.Sprintf("jdbc:postgresql://%s:%d/%s", host, PostgresPort, database)
 }
 
 // ConventionDatabase derives qits_<app_without_qits_prefix> (dashes -> underscores).
@@ -779,16 +784,12 @@ func (p *Provisioner) RecordedBindings(ctx context.Context, appName, envName str
 			if row.DatabaseName == nil || row.RoleName == nil {
 				continue
 			}
-			out = append(out, swarm.ResourceBinding{Name: row.ResourceName, Values: map[string]string{
-				"URL": JDBCURL(envName, *row.DatabaseName), "USERNAME": *row.RoleName, "PASSWORD": row.Password,
-			}})
+			out = append(out, p.postgresBinding(envName, row.ResourceName, *row.DatabaseName, *row.RoleName, row.Password))
 		case TypePostgresMonitor:
 			if row.RoleName == nil {
 				continue
 			}
-			out = append(out, swarm.ResourceBinding{Name: row.ResourceName, Values: map[string]string{
-				"URL": JDBCURL(envName, MaintenanceDB), "USERNAME": *row.RoleName, "PASSWORD": row.Password,
-			}})
+			out = append(out, p.postgresBinding(envName, row.ResourceName, MaintenanceDB, *row.RoleName, row.Password))
 		case TypeIdpClient:
 			if row.ClientID == nil {
 				continue
@@ -955,9 +956,17 @@ func (p *Provisioner) binding(envName string, r Resolved, secret string) (swarm.
 	case spec.ResourcePostgresMonitor:
 		database = MaintenanceDB
 	}
-	return swarm.ResourceBinding{Name: r.Name, Values: map[string]string{
-		"URL": JDBCURL(envName, database), "USERNAME": r.Role, "PASSWORD": secret,
-	}}, nil
+	return p.postgresBinding(envName, r.Name, database, r.Role, secret), nil
+}
+
+func (p *Provisioner) postgresBinding(envName, name, database, role, secret string) swarm.ResourceBinding {
+	b := swarm.ResourceBinding{Name: name, Values: map[string]string{
+		"URL": JDBCURL(envName, database), "USERNAME": role, "PASSWORD": secret,
+	}}
+	if host, err := domain.PostgresHost(p.PlatformDomain); err == nil {
+		b.Elsewhere = map[string]string{"URL": JDBCURLAt(host, database)}
+	}
+	return b
 }
 
 // PreviewBindings are the bindings EnsureAll would give declared, without provisioning anything. A

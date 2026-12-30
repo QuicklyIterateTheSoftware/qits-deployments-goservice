@@ -191,7 +191,7 @@ type Engine struct {
 	// DNS says which address each name has now. Without it no service moves to another node (moves.go).
 	DNS *peers.DNSClient
 	// Reach asks a service at an address by its name, as who calls it does. Nil is reachService.
-	Reach func(ctx context.Context, name, address string) error
+	Reach func(ctx context.Context, name, path, address string) error
 	// MoveTimes are how long the steps of a move may take; those of usualMoveTimes when zero.
 	MoveTimes MoveTimes
 	// OwnUpdateMaxDefer bounds how long an own-service update waits behind queued work before

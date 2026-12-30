@@ -77,6 +77,8 @@ func (p Poll) Healthy() bool {
 type ResourceBinding struct {
 	Name   string            // e.g. "db", "eventstream", "idp", "certificate"
 	Values map[string]string // uppercase suffix -> value, e.g. "URL", "USERNAME", "PASSWORD", "CLIENT_ID", "CLIENT_SECRET", "SERIAL"
+	// Elsewhere overrides Values when the service runs in another swarm than the platform's own (qits-5946).
+	Elsewhere map[string]string
 	// Certificate PEM & Key go into Docker Swarm secrets rather than env vars.
 	CertPEM string
 	CertKey string

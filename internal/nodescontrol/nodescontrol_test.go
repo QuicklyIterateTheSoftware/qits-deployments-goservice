@@ -110,3 +110,23 @@ func TestAnAnswerWithoutTheListOfSharesIsNotNone(t *testing.T) {
 		}
 	}
 }
+
+func TestSharePortOpenToReadsOpenAndRestrictedPorts(t *testing.T) {
+	body := `{"shares":[{"node":{"id":"n1","target":"host"},"network":"qits-private","subnet":"10.231.0.0/20","ports":[443],"restrictedPorts":[{"port":5432,"nodes":[{"id":"n2","target":"workstation"}]}],"uses":[]}]}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(body)) }))
+	defer srv.Close()
+	got, err := New(srv.URL, "", token{}).Shares(context.Background())
+	if err != nil || len(got) != 1 {
+		t.Fatalf("%v, %v", got, err)
+	}
+	s := got[0]
+	if !s.PortOpenTo(443, "n2") || !s.PortOpenTo(443, "n3") {
+		t.Error("port 443 should be open to every node")
+	}
+	if !s.PortOpenTo(5432, "n2") {
+		t.Error("port 5432 should be open to n2")
+	}
+	if s.PortOpenTo(5432, "n3") || s.PortOpenTo(8080, "n2") {
+		t.Error("restricted or closed port opened to wrong node")
+	}
+}

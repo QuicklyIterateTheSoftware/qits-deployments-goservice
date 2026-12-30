@@ -13,6 +13,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/apigen"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/names"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/resources"
 )
 
 func (h *harness) source() *names.Deployed {
@@ -237,4 +238,21 @@ func TestAnUnknownProjectIsNotAnEmptyOne(t *testing.T) {
 	if _, err := h.source().List(h.ctx, "qits"); err == nil || errors.As(err, new(*names.Error)) {
 		t.Fatalf("a failed read: %v", err)
 	}
+}
+
+// qits-5946: Postgres has a private name in the platform project with the service as its target.
+func TestPostgresHasAPrivateNameInThePlatformProject(t *testing.T) {
+	h := newHarness(t)
+	h.seedProject("p-qits", "qits", false)
+	h.seedProject("p-acme", "acme", true)
+	h.seedDeployment(depSeed{app: resources.PrivatePostgresApp, status: "ACTIVE", version: "1.0.0", container: "dev-" + resources.PrivatePostgresApp})
+	h.wantNames("designated", "qits", "postgres private dev-"+resources.PrivatePostgresApp)
+	h.wantNames("another project", "acme")
+
+	// A non-designated environment does not add a postgres name to the platform project.
+	h = newHarness(t)
+	h.seedProject("p-qits", "qits", false)
+	other := h.seedEnv("test", false).ID
+	h.seedDeployment(depSeed{app: resources.PrivatePostgresApp, env: &other, status: "ACTIVE", version: "1.0.0", container: "test-" + resources.PrivatePostgresApp})
+	h.wantNames("non-designated", "qits")
 }

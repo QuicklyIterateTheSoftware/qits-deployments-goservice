@@ -217,3 +217,39 @@ func TestTheDNSCheckComparesAServiceElsewhereWithItsOwnServers(t *testing.T) {
 	other.Silent(time.Now().Add(-10 * time.Minute))
 	is("unreadable")
 }
+
+// qits-5946: a service in the platform's own swarm keeps the local Postgres address, while one in another swarm gets
+// postgres.qits.<domain>.
+func TestPostgresAddressDiffersBetweenPlatformSwarmAndAnotherSwarm(t *testing.T) {
+	d, own, other, _ := twoSwarms(t)
+	ctx := context.Background()
+	dbBinding := swarm.ResourceBinding{
+		Name:      "db",
+		Values:    map[string]string{"URL": "jdbc:postgresql://dev-qits-oci-postgresql-private:5432/qits_x", "USERNAME": "qits_x", "PASSWORD": "pw"},
+		Elsewhere: map[string]string{"URL": "jdbc:postgresql://postgres.qits.wohlben.eu:5432/qits_x"},
+	}
+
+	inOwn := fullSpec("a")
+	inOwn.Resources = append(inOwn.Resources, dbBinding)
+	if _, err := d.Apply(ctx, inOwn); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(own.Service("dev-a").Env, "QITS_RESOURCE_DB_URL="+dbBinding.Values["URL"]) {
+		t.Fatalf("own swarm: env = %q, want %q", own.Service("dev-a").Env, dbBinding.Values["URL"])
+	}
+	if !slices.Contains(d.StagedEnvVars(inOwn, true), "QITS_RESOURCE_DB_URL="+dbBinding.Values["URL"]) {
+		t.Errorf("StagedEnvVars own swarm: %q", d.StagedEnvVars(inOwn, true))
+	}
+
+	inOther := fullSpec("b")
+	inOther.Resources = append(inOther.Resources, dbBinding)
+	if _, err := d.Apply(ctx, inOther); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(other.Service("dev-b").Env, "QITS_RESOURCE_DB_URL="+dbBinding.Elsewhere["URL"]) {
+		t.Fatalf("other swarm: env = %q, want %q", other.Service("dev-b").Env, dbBinding.Elsewhere["URL"])
+	}
+	if !slices.Contains(d.StagedEnvVars(inOther, true), "QITS_RESOURCE_DB_URL="+dbBinding.Elsewhere["URL"]) {
+		t.Errorf("StagedEnvVars other swarm: %q", d.StagedEnvVars(inOther, true))
+	}
+}

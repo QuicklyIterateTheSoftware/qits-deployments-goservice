@@ -28,10 +28,13 @@ func TestTheRegistryHostIsDerivedFromTheDomain(t *testing.T) {
 	if got, err := RegistryHost("wohlben.eu"); err != nil || got != "registry.qits.wohlben.eu" {
 		t.Fatalf("RegistryHost = %q, %v", got, err)
 	}
+	if got, err := PostgresHost("wohlben.eu"); err != nil || got != "postgres.qits.wohlben.eu" {
+		t.Fatalf("PostgresHost = %q, %v", got, err)
+	}
 }
 
 func TestNoDomainRefusesNamingQitsDomain(t *testing.T) {
-	for name, derive := range map[string]func(string) (string, error){"idp": IdpURL, "registry": RegistryHost} {
+	for name, derive := range map[string]func(string) (string, error){"idp": IdpURL, "registry": RegistryHost, "postgres": PostgresHost} {
 		_, err := derive("")
 		if err == nil || !strings.Contains(err.Error(), "QITS_DOMAIN") {
 			t.Fatalf("%s: want a refusal naming QITS_DOMAIN, got %v", name, err)

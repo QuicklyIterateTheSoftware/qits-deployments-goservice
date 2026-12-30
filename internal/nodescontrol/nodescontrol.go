@@ -494,29 +494,37 @@ func (c *Client) Services(ctx context.Context, swarms ...string) (out []Service,
 	return slices.DeleteFunc(out, func(s Service) bool { return !slices.Contains(swarms, s.Swarm) }), nil
 }
 
+// NodeRef is a node named in a shared network.
+type NodeRef struct {
+	ID     string `json:"id"`
+	Target string `json:"target"`
+}
+
 // Share is a network of a swarm whose services the other nodes can reach (contract, section 19), the fields this service
 // reads.
 type Share struct {
-	Node struct {
-		ID     string `json:"id"`
-		Target string `json:"target"`
-	} `json:"node"`
-	Network string `json:"network"`
-	Subnet  string `json:"subnet"`
+	Node    NodeRef `json:"node"`
+	Network string  `json:"network"`
+	Subnet  string  `json:"subnet"`
 	// DNS is the service that answers at port 53 of the first address of Subnet. Without one nothing does.
 	DNS *string `json:"dns"`
-	// Ports are those that the other nodes reach.
+	// Ports are those that every user reaches.
 	Ports []int `json:"ports"`
+	// RestrictedPorts are ports open only to named nodes (nodes-138).
+	RestrictedPorts []RestrictedPort `json:"restrictedPorts,omitempty"`
 	// Uses are the nodes that have this network, or are to have it.
 	Uses []ShareUse `json:"uses"`
 }
 
+// RestrictedPort is a port of a shared network open only to named nodes.
+type RestrictedPort struct {
+	Port  int       `json:"port"`
+	Nodes []NodeRef `json:"nodes"`
+}
+
 // ShareUse is a node that is to use a shared network.
 type ShareUse struct {
-	Node struct {
-		ID     string `json:"id"`
-		Target string `json:"target"`
-	} `json:"node"`
+	Node    NodeRef `json:"node"`
 	Setting string  `json:"setting"`
 	State   *string `json:"state"` // as the node itself says it
 }
@@ -525,6 +533,16 @@ type ShareUse struct {
 func (s Share) UsedBy(node string) bool {
 	return slices.ContainsFunc(s.Uses, func(u ShareUse) bool {
 		return u.Node.ID == node && u.Setting == "on" && u.State != nil && *u.State == "on"
+	})
+}
+
+// PortOpenTo reports whether port is open to node, either to every user or to that node alone.
+func (s Share) PortOpenTo(port int, node string) bool {
+	if slices.Contains(s.Ports, port) {
+		return true
+	}
+	return slices.ContainsFunc(s.RestrictedPorts, func(rp RestrictedPort) bool {
+		return rp.Port == port && slices.ContainsFunc(rp.Nodes, func(n NodeRef) bool { return n.ID == node })
 	})
 }
 

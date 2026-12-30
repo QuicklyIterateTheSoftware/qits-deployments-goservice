@@ -12,6 +12,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/apigen"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/projects"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/resources"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 	"qits.wohlben.eu/qits-integrations-golib/db"
 )
@@ -49,12 +50,23 @@ func (d *Deployed) List(ctx context.Context, slug string) (List, error) {
 	names := map[string]Name{}
 	slugs := map[string]string{}
 	for _, r := range rows {
+		unavailable := func(why string) (List, error) {
+			return List{}, &Error{apigen.NameSourceErrorCodeUnavailable, fmt.Sprintf("the names of %s cannot be listed completely: %s of %s in %s is not known", slug, why, r.ApplicationName, r.EnvironmentName)}
+		}
+		if r.ApplicationName == resources.PrivatePostgresApp && !renamed(r, rows) {
+			if project.Slug != domain.PlatformProject || !r.Designated {
+				continue
+			}
+			service := strings.TrimPrefix(deref(r.ContainerName), "qits_")
+			if service == "" {
+				return unavailable("the service")
+			}
+			names[domain.PostgresLabel] = Name{Name: domain.PostgresLabel, Exposure: apigen.SourcedNameExposurePrivate, Target: Target{Service: service}}
+			continue
+		}
 		host := strings.ToLower(strings.TrimSpace(deref(r.BrowserHost)))
 		if !hostLabel.MatchString(host) || renamed(r, rows) {
 			continue
-		}
-		unavailable := func(why string) (List, error) {
-			return List{}, &Error{apigen.NameSourceErrorCodeUnavailable, fmt.Sprintf("the names of %s cannot be listed completely: %s of %s in %s is not known", slug, why, r.ApplicationName, r.EnvironmentName)}
 		}
 		id := deref(r.ProjectID)
 		if _, asked := slugs[id]; !asked {

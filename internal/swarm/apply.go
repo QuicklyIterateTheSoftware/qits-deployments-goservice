@@ -216,10 +216,11 @@ func serviceOnlyLabels(s ServiceSpec) (add []string) {
 // StagedEnvVars renders the deployer-owned environment variables for a service spec
 // without extras, used by GET /deployments/api/settings/preview/{app}/{env}.
 func (d *Driver) StagedEnvVars(s ServiceSpec, hasCert bool) []string {
-	return d.deployerEnvVars(s, hasCert)
+	elsewhere := d.HasNodes() && d.HomeOf(s.ServiceName).Swarm != ""
+	return d.deployerEnvVars(s, hasCert, elsewhere)
 }
 
-func (d *Driver) deployerEnvVars(s ServiceSpec, hasCert bool) []string {
+func (d *Driver) deployerEnvVars(s ServiceSpec, hasCert, elsewhere bool) []string {
 	var out []string
 	if s.EnvironmentName != "" {
 		out = append(out, domain.EnvEnvironment+"="+s.EnvironmentName)
@@ -273,7 +274,13 @@ func (d *Driver) deployerEnvVars(s ServiceSpec, hasCert bool) []string {
 			if rb.Name == domain.CertificateResource && (k == "PEM" || k == "KEY") {
 				continue
 			}
-			out = append(out, fmt.Sprintf("%s%s_%s=%s", domain.EnvResourcePrefix, upper, k, rb.Values[k]))
+			v := rb.Values[k]
+			if elsewhere {
+				if alt, ok := rb.Elsewhere[k]; ok {
+					v = alt
+				}
+			}
+			out = append(out, fmt.Sprintf("%s%s_%s=%s", domain.EnvResourcePrefix, upper, k, v))
 		}
 	}
 	return out

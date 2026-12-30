@@ -236,13 +236,16 @@ func cannotTake(estate swarm.Estate, p movePlan, there, from nodescontrol.Swarm,
 			return fmt.Sprintf("%s does not use the network of %s, so it could not reach %s there: qits nodes shares use", other.Name, name, p.app), nil
 		}
 	}
-	usesDatabase := slices.ContainsFunc(declared.Resources, func(r spec.ResourceSpec) bool {
-		return r.Type == spec.ResourcePostgres || r.Type == spec.ResourcePostgresMonitor
-	})
-	if usesDatabase && !slices.Contains(platform.Ports, databasePort) {
-		return fmt.Sprintf("%s uses the database, and %s may not reach it (port %d of %s is not open there).", p.app, name, databasePort, platform.Network), nil
+	if usesDatabase(declared) && !platform.PortOpenTo(databasePort, p.node.ID) {
+		return fmt.Sprintf("%s uses the database, and %s may not reach it (port %d of %s is not open there): qits nodes shares set", p.app, name, databasePort, platform.Network), nil
 	}
 	return "", nil
+}
+
+func usesDatabase(declared spec.Spec) bool {
+	return slices.ContainsFunc(declared.Resources, func(r spec.ResourceSpec) bool {
+		return r.Type == spec.ResourcePostgres || r.Type == spec.ResourcePostgresMonitor
+	})
 }
 
 // settingsAreLive refuses a service whose settings are not those that its deployment gave to what runs.

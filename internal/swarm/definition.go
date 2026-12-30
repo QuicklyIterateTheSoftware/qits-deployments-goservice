@@ -104,6 +104,13 @@ func (d *Driver) definitionIn(ctx context.Context, s ServiceSpec, live string, a
 		if s.Access.ServesTLS() && !hasCert {
 			return out, fmt.Errorf("there is no certificate for %s, and %s has none; it was not changed", live, where.swarm.NodeName())
 		}
+		for _, rb := range s.Resources {
+			if strings.HasPrefix(rb.Values["URL"], "jdbc:postgresql://") && rb.Elsewhere["URL"] == "" {
+				if _, err := domain.PostgresHost(d.Cfg.PlatformDomain); err != nil {
+					return out, fmt.Errorf("%s was not changed: %w", live, err)
+				}
+			}
+		}
 		if s.Exposure != spec.ExposureIsolated && s.PlacementNetwork != "" {
 			shares, err := d.shares(ctx)
 			if err != nil {
@@ -153,7 +160,7 @@ func (d *Driver) definitionIn(ctx context.Context, s ServiceSpec, live string, a
 		req.Labels[domain.LabelCertificateSerial] = serial
 	}
 
-	req.Environment, req.Secrets = d.definedEnv(s, hasCert, liveEnv)
+	req.Environment, req.Secrets = d.definedEnv(s, hasCert, elsewhere, liveEnv)
 
 	if s.Exposure != spec.ExposureIsolated && s.PlacementNetwork != "" {
 		aliases := networkAliases(s)
@@ -252,7 +259,7 @@ func (d *Driver) networkOf(s ServiceSpec) *nodescontrol.NetworkCreate {
 // may not know every resource.
 func (d *Driver) warnOfSecrets(s ServiceSpec, live []string) {
 	known := map[string]bool{}
-	for _, kv := range d.deployerEnvVars(s, true) {
+	for _, kv := range d.deployerEnvVars(s, true, false) {
 		k, _, _ := strings.Cut(kv, "=")
 		known[k] = true
 	}
@@ -268,10 +275,10 @@ func (d *Driver) warnOfSecrets(s ServiceSpec, live []string) {
 }
 
 // definedEnv is the environment of s, and of it what is secret.
-func (d *Driver) definedEnv(s ServiceSpec, hasCert bool, liveEnv map[string]string) (env map[string]string, secrets map[string]nodescontrol.Secret) {
+func (d *Driver) definedEnv(s ServiceSpec, hasCert, elsewhere bool, liveEnv map[string]string) (env map[string]string, secrets map[string]nodescontrol.Secret) {
 	env, secrets = map[string]string{}, map[string]nodescontrol.Secret{}
 	all := map[string]string{}
-	for _, kv := range d.deployerEnvVars(s, hasCert) {
+	for _, kv := range d.deployerEnvVars(s, hasCert, elsewhere) {
 		k, v, _ := strings.Cut(kv, "=")
 		all[k] = v
 	}

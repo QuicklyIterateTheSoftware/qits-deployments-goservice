@@ -31,6 +31,18 @@ func RegistryHost(stated string) (string, error) {
 	return "registry.qits." + d, nil
 }
 
+// PostgresLabel is the host label of the private Postgres service under the platform project.
+const PostgresLabel = "postgres"
+
+// PostgresHost is postgres.qits.<domain>, or the RequirePlatformDomain refusal.
+func PostgresHost(stated string) (string, error) {
+	d, err := RequirePlatformDomain(stated)
+	if err != nil {
+		return "", err
+	}
+	return PostgresLabel + ".qits." + d, nil
+}
+
 // IdpURL is the QITS_RESOURCE_IDP_URL every application with an idp client is told:
 // https://idp.qits.<domain>/idp, the same for every tier, or the RequirePlatformDomain refusal.
 func IdpURL(stated string) (string, error) {

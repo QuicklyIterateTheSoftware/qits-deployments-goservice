@@ -54,7 +54,14 @@ func TestWhyAServiceCannotMove(t *testing.T) {
 		"the old copy ends first":  {file: strings.Replace(movable, "start-first", "stop-first", 1), says: "Only one copy of b may run (update_order: stop-first), so it cannot move without a break."},
 		"no TLS":                   {file: "host: b\n" + plain + "exposure: private\n", says: "b serves no TLS by a name of its own, so nobody could reach it on another node."},
 		"the database": {file: movable + "resources: postgresql:db\n",
-			says: "b uses the database, and workstation may not reach it (port 5432 of qits-private is not open there)."},
+			says: "b uses the database, and workstation may not reach it (port 5432 of qits-private is not open there): qits nodes shares set"},
+		"the database, open to another node only": {file: movable + "resources: postgresql:db\n",
+			change: func(m *moving) {
+				m.nodes.Set(func() {
+					m.docker.Share.RestrictedPorts = []nodescontrol.RestrictedPort{{Port: 5432, Nodes: []nodescontrol.NodeRef{{ID: "other-node", Target: "other-node"}}}}
+				})
+			},
+			says: "b uses the database, and workstation may not reach it (port 5432 of qits-private is not open there): qits nodes shares set"},
 		"no swarm": {change: func(m *moving) {
 			m.nodes.Set(func() {
 				m.nodes.Machines = func(all []map[string]any) []map[string]any {

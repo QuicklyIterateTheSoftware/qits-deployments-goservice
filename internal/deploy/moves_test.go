@@ -62,8 +62,8 @@ func newMoving(t *testing.T) *moving {
 
 func (m *moving) connect() {
 	m.e.DNS = &peers.DNSClient{BaseURL: m.dns.URL + "/dns/api", Tokens: staticTokens{}}
-	m.e.Reach = func(_ context.Context, name, address string) error {
-		m.asked = append(m.asked, name+" "+address)
+	m.e.Reach = func(_ context.Context, name, path, address string) error {
+		m.asked = append(m.asked, name+path+" "+address)
 		if address == swarmtest.Elsewhere {
 			return m.refuses
 		}
@@ -774,5 +774,75 @@ func TestAReleaseThatFailsAfterAMoveIsUndoneThere(t *testing.T) {
 	}
 	if rows := m.deployments("b"); rows[0].Status == "ACTIVE" || rows[1].Status != "ACTIVE" {
 		t.Fatalf("%s, %s", rows[0].Status, rows[1].Status)
+	}
+}
+
+// qits-5946: a service with a database moves when port 5432 is open to the target node, gets postgres.qits.<domain>
+// in another swarm, keeps the wire alias in the platform's own swarm, and testing checks its readiness path.
+func TestAServiceWithADatabaseMovesWhenPort5432IsOpenToTheNode(t *testing.T) {
+	m := newMoving(t)
+	dbSpec := movable + "health_path: /b/q/health/ready\nresources: postgresql:db\n"
+	m.spec("1.1.0", dbSpec)
+	m.announce(rel{app: "b", version: "1.1.0"})
+	m.isNow("b", "1.1.0 ACTIVE")
+	m.old, m.oldID = m.docker.Service("dev-b"), m.homeOf("b").ID
+	m.docker.ResetCalls()
+
+	const ownURL = "QITS_RESOURCE_DB_URL=jdbc:postgresql://dev-qits-oci-postgresql-private:5432/qits_b"
+	const elsewhereURL = "QITS_RESOURCE_DB_URL=jdbc:postgresql://postgres.qits.wohlben.eu:5432/qits_b"
+
+	if !slices.Contains(m.docker.Service("dev-b").Env, ownURL) {
+		t.Fatalf("on platform swarm: env = %q, want %q", m.docker.Service("dev-b").Env, ownURL)
+	}
+
+	// Open port 5432 only to workstation (nodes-138).
+	m.nodes.Set(func() {
+		m.docker.Share.RestrictedPorts = []nodescontrol.RestrictedPort{{Port: 5432, Nodes: []nodescontrol.NodeRef{{ID: "workstation", Target: "workstation"}}}}
+	})
+
+	// If the readiness probe fails (database not ready), testing refuses to switch and rolls back.
+	m.hasty()
+	m.refuses = errors.New("/b/q/health/ready answered 503")
+	m.begin()
+	end := m.until(stepDone)
+	if deref(end.Result) != resultFailed || !strings.Contains(end.Reason, "/b/q/health/ready answered 503") {
+		t.Fatalf("unready db did not fail testing: %+v", end)
+	}
+	if !slices.Contains(m.asked, "b.qits.wohlben.eu/b/q/health/ready "+swarmtest.Elsewhere) {
+		t.Fatalf("testing did not probe health_path: %v", m.asked)
+	}
+	m.isUntouched()
+
+	// When ready with its database, it moves to workstation and gets postgres.qits.wohlben.eu.
+	m.patient()
+	m.refuses = nil
+	m.asked = nil
+	m.begin()
+	m.isMovedAt("1.1.0")
+	if !slices.Contains(m.other.Service("dev-b").Env, elsewhereURL) {
+		t.Fatalf("on workstation: env = %q, want %q", m.other.Service("dev-b").Env, elsewhereURL)
+	}
+	if !slices.Contains(m.asked, "b.qits.wohlben.eu/b/q/health/ready "+swarmtest.Elsewhere) {
+		t.Fatalf("testing did not probe health_path: %v", m.asked)
+	}
+
+	// A new release deployed while on workstation keeps postgres.qits.wohlben.eu.
+	m.spec("1.2.0", dbSpec)
+	m.announce(rel{app: "b", version: "1.2.0"})
+	m.isNow("b", "1.2.0 ACTIVE")
+	if !slices.Contains(m.other.Service("dev-b").Env, elsewhereURL) {
+		t.Fatalf("redeployed on workstation: env = %q, want %q", m.other.Service("dev-b").Env, elsewhereURL)
+	}
+
+	// Moving back to the platform's own swarm restores the local wire alias.
+	got, began, err := m.e.Move(m.ctx, m.id(), "n1", false, "somebody")
+	if err != nil || !began || got.To != "n1" {
+		t.Fatalf("move back: %+v %v %v", got, began, err)
+	}
+	if end := m.until(stepDone); deref(end.Result) != resultMoved || end.Reason != "" {
+		t.Fatalf("move back failed: %+v", end)
+	}
+	if !slices.Contains(m.docker.Service("dev-b").Env, ownURL) {
+		t.Fatalf("back on platform swarm: env = %q, want %q", m.docker.Service("dev-b").Env, ownURL)
 	}
 }
