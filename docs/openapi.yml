@@ -376,7 +376,7 @@ paths:
         args:
           applicationId: { option: --application, completes: deployments applications }
           environment: { completes: deployments environments }
-          body.node: { option: --to }
+          body.node: { option: --to, completes: nodes list }
           body.check: { option: --check }
         output:
           columns:
@@ -466,6 +466,7 @@ paths:
         command: deployments homes move
         summary: "Have nodes-control take over the service of one application that it does not have. The running tasks stay. It compares first and is refused when it would replace a task or when that is not known."
         notes:
+        - "It moves no service to another node: `qits deployments move` does that."
         - "Run `qits deployments homes compare` first: it shows what the move would change, and changes nothing."
         - "The deployer does the work after it answers, so the answer has the home of before. `qits deployments homes list` shows how far it is: taking-over, then nodes, or docker with the problem."
         - "A move that breaks off is finished or undone by the deployer itself, also after a restart. While nodes-control does not answer it stays taking-over or handing-back, and deployments of this application wait."
@@ -2968,6 +2969,7 @@ x-qits-action-groups:
     notes:
     - "`settings` reads and writes the values it hands each application in each environment. `requests` shows a deployment request and starts or declines one held for manual deployment. `endpoints` shows what is public. `public-edge` shows what the public ingress really serves. `rollback` puts one application back on a version that served before. `redeploy` deploys one application again at the version it is serving, so changed settings reach it."
     - "`retire` removes one application that nothing replaces, and its databases 7 days later. `decommission` then deletes the packages it published, for good; `decommissions` lists those runs."
+    - "`move` moves one application's service to another node, without a break, and `moves` shows how far it is."
     - "`resolver-drift` shows which private services resolve through other DNS servers than a deployment would hand them now; `resolver-drift align` moves the ones a rolling update can move."
     - "`environments` lists the environments, `applications` every application in every environment, and `list` one environment's deployments."
   deployments settings:
