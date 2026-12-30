@@ -2,6 +2,7 @@ package swarm
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -99,29 +100,85 @@ func (d *Driver) log() *slog.Logger {
 	return slog.Default()
 }
 
-// RevertTo has nodes-control put back the version that a service had before its present one, when that is deployment
-// id's. It has the whole definition, so this needs no other service. ResumeConverged waits for it. False when it has
-// no such version or refuses.
-func (d *Driver) RevertTo(ctx context.Context, name, id string) bool {
-	if !d.CanRevertTo(ctx, name, id) {
-		return false
-	}
-	home := d.HomeOf(name)
-	return d.leverNodes(ctx, home, "roll back", id, func(deployment string) error {
-		_, err := d.Nodes.Client.Rollback(ctx, home.ID, deployment)
-		return err
-	}) == nil
-}
+// Standing is what a service has of the deployment that a failed one replaced.
+type Standing int
 
-// CanRevertTo reports whether the version that nodes-control keeps from before the present one is deployment id's.
-func (d *Driver) CanRevertTo(ctx context.Context, name, id string) bool {
+const (
+	// StandingFailed is that the service has the failed deployment, or that there is no service.
+	StandingFailed Standing = iota
+	// StandingReturns is that nodes-control was asked for the deployment before: ResumeConverged waits for it.
+	StandingReturns
+	// StandingBefore is that the service still has the deployment before, or has it again, and nobody asked for that.
+	StandingBefore
+	// StandingOther is that the service has neither.
+	StandingOther
+)
+
+// StandingOf tells whether a service has the deployment before again, or is on the way to it. nodes-control offers no
+// version before once that one is back, so that does not tell a service that was put back from one that cannot be.
+// An error is that it is not known.
+func (d *Driver) StandingOf(ctx context.Context, name, before, failed string) (Standing, error) {
 	home, away := d.away(name)
 	if !away {
-		return false
+		return StandingFailed, nil
+	}
+	if home.State != homes.Nodes {
+		return StandingFailed, moving(home)
 	}
 	var svc nodescontrol.Service
-	err := d.ask(ctx, d.Nodes.Pace, func() (err error) { svc, _, err = d.Nodes.Client.Get(ctx, home.ID); return err })
-	return err == nil && svc.VersionBefore != nil && svc.VersionBefore.Deployment != nil && *svc.VersionBefore.Deployment == id
+	found := false
+	if err := d.ask(ctx, d.Nodes.Pace, func() (err error) { svc, found, err = d.Nodes.Client.Get(ctx, home.ID); return err }); err != nil || !found {
+		return StandingFailed, err
+	}
+	asked := nodescontrol.Result{}
+	if r := svc.Result; r != nil && r.Operation == nodescontrol.OperationDeploy && r.Deployment != nil && *r.Deployment == before {
+		asked = *r
+	}
+	switch {
+	case asked.Outcome == nodescontrol.OutcomePending: // also while the swarm does not have the service yet
+		return StandingReturns, nil
+	case notThere(svc):
+		return StandingFailed, nil
+	case asked.Outcome == nodescontrol.OutcomeHealthy:
+		return StandingReturns, nil
+	case svc.State == nodescontrol.StateSwarmAway || svc.Live == nil:
+		return StandingFailed, notKnown{fmt.Errorf("nodes-control does not say what %s runs", home.Service)}
+	}
+	switch svc.Live.Labels[domain.LabelDeployment] {
+	case before:
+		return StandingBefore, nil
+	case failed:
+		return StandingFailed, nil
+	}
+	return StandingOther, nil
+}
+
+// RevertTo has nodes-control put back the version that a service had before its present one, when that is deployment
+// id's. It has the whole definition, so this needs no other service. ResumeConverged waits for it. False when it has
+// no such version or refuses. An error is that it is not known whether nodes-control does it.
+func (d *Driver) RevertTo(ctx context.Context, name, id string) (bool, error) {
+	home, away := d.away(name)
+	if !away {
+		return false, nil
+	}
+	unknown := func(err error) error {
+		if errors.Is(err, ErrNotKnown) || ctx.Err() != nil {
+			return err
+		}
+		return nil
+	}
+	var svc nodescontrol.Service
+	if err := d.ask(ctx, d.Nodes.Pace, func() (err error) { svc, _, err = d.Nodes.Client.Get(ctx, home.ID); return err }); err != nil {
+		return false, unknown(err)
+	}
+	if v := svc.VersionBefore; v == nil || v.Deployment == nil || *v.Deployment != id {
+		return false, nil
+	}
+	err := d.leverNodes(ctx, home, "roll back", id, func(deployment string) error {
+		_, err := d.Nodes.Client.Rollback(ctx, home.ID, deployment)
+		return err
+	})
+	return err == nil, unknown(err)
 }
 
 // refuseSelf refuses to do what stops a service to this process's own one, and to any while it

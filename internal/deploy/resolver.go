@@ -36,6 +36,9 @@ type resolverRestore struct {
 	// declared is previous's own deployments.yml, nil when unreadable says why it could not be read.
 	declared   *spec.Spec
 	unreadable string
+	// failedUnreadable says why the failed release's definition is not known, "" when it is. previous is
+	// then never put back with it.
+	failedUnreadable string
 	// project is previous's, whose names it serves; set with declared when that has a certificate.
 	project domain.Project
 	// cert is fetched only when the new release's certificate is not the kind previous declares.
@@ -170,36 +173,82 @@ func imageOfVariant(variant, main spec.Spec, mainApp string) string {
 }
 
 // rollBackResolver puts the place's last ACTIVE deployment back over the failed one's service and
-// waits for it. It returns the sentence the failed row's detail starts with.
-func (e *Engine) rollBackResolver(ctx context.Context, tier store.PdEnvironment, failed swarm.ServiceSpec, plan resolverRestore, version string) string {
+// waits for it. When the service has that deployment already, or is on the way to it, as when this process was started
+// in the middle of a restore, it only waits: nothing is sent over a resolver that is back. It returns the sentence the
+// failed row's detail starts with. known is false while nodes-control does not say what the service has or what became
+// of a request: nothing more is sent then, and it is to be called again.
+func (e *Engine) rollBackResolver(ctx context.Context, tier store.PdEnvironment, failed swarm.ServiceSpec, plan resolverRestore, version string) (sentence string, known bool) {
 	app := failed.ApplicationName
+	unknown := func(err error) (string, bool) {
+		if !stopping(ctx) {
+			e.log().Warn(app+" "+version+" failed its health check, and nodes-control does not say whether the version before is back; it is asked again", "error", err)
+		}
+		return "", false
+	}
 	if plan.err != nil {
 		e.log().Error(app+" "+version+" failed its health check and its last ACTIVE version could not be read", "error", plan.err)
-		return "[the resolver failed its health check, and its last ACTIVE version could not be read: " + plan.err.Error() + "]"
+		return "[the resolver failed its health check, and its last ACTIVE version could not be read: " + plan.err.Error() + "]", true
 	}
 	if plan.previous == nil {
 		e.log().Error(app + " " + version + " failed its health check and there is no ACTIVE version to roll back to")
-		return "[the resolver failed its health check and there is no ACTIVE version to roll back to]"
+		return "[the resolver failed its health check and there is no ACTIVE version to roll back to]", true
 	}
 	previous := *plan.previous
 	rowDesc := previous.ID + " (" + tagOfRow(previous) + ")"
 
+	standing, err := e.Driver.StandingOf(ctx, failed.ServiceName, previous.ID, failed.DeploymentID)
+	if errors.Is(err, swarm.ErrNotKnown) || stopping(ctx) {
+		return unknown(err)
+	}
+	if err != nil {
+		e.log().Error(app+" "+version+" failed its health check, and it was not rolled back to "+rowDesc+": what it runs could not be read", "error", err)
+		return "[the resolver failed its health check, and it was not rolled back to " + rowDesc + ": what it runs could not be read: " + err.Error() + "]", true
+	}
+	reverted := false
+	if standing == swarm.StandingFailed && plan.declared == nil {
+		if reverted, err = e.Driver.RevertTo(ctx, failed.ServiceName, previous.ID); err != nil {
+			return unknown(err)
+		}
+	}
+
 	var conv swarm.ConvergeResult
-	how := ""
-	if plan.declared == nil && e.Driver.RevertTo(ctx, failed.ServiceName, previous.ID) {
-		how = " from swarm's copy of it, since its own configuration could not be read (" + plan.unreadable + ")"
+	did, how := "was recreated", ""
+	if standing == swarm.StandingOther {
+		e.log().Error(app + " " + version + " failed its health check, and it was not rolled back to " + rowDesc + ": the service has another deployment by now")
+		return "[the resolver failed its health check, and it was not rolled back to " + rowDesc + ": the service has another deployment by now]", true
+	} else if standing == swarm.StandingBefore {
+		did = "runs on, and nothing was sent"
+		replicas, _ := e.Driver.DesiredReplicas(ctx, failed.ServiceName)
+		if conv.Status = swarm.ConvergeHealthy; !e.Driver.ServesDeployment(ctx, swarm.ServiceSpec{ServiceName: failed.ServiceName, DeploymentID: previous.ID, Replicas: replicas}) {
+			conv = swarm.ConvergeResult{Status: swarm.ConvergeUnknown, Event: "not all its tasks are known to run"}
+		}
+	} else if reverted || standing == swarm.StandingReturns {
+		if reverted {
+			how = " from swarm's copy of it, since its own configuration could not be read (" + plan.unreadable + ")"
+		} else {
+			did = "was put back already"
+		}
 		conv = e.Driver.ResumeConverged(ctx, swarm.ServiceSpec{
 			ServiceName: failed.ServiceName, ApplicationName: app, DeploymentID: previous.ID,
 			Resources: failed.Resources, ExtraEnv: failed.ExtraEnv, WithheldEnv: failed.WithheldEnv, SecretEnvKeys: failed.SecretEnvKeys,
 		}, e.resumeTimeout(ctx, failed.ServiceName))
+	} else if plan.declared == nil && plan.failedUnreadable != "" {
+		// What the tables know has no networks, volumes or health check: the service stays as it is.
+		e.log().Error(app+" "+version+" failed its health check, and it was not rolled back to "+rowDesc+": no configuration is known",
+			"previous", plan.unreadable, "failed", plan.failedUnreadable)
+		return "[the resolver failed its health check, and it was not rolled back to " + rowDesc +
+			": nodes-control did not put it back, and no configuration for it could be read: " + plan.unreadable +
+			"; nor that of the failed release: " + plan.failedUnreadable + "]", true
 	} else {
 		restored := e.restoredSpec(ctx, tier, failed, plan)
 		if plan.declared == nil {
 			how = " with the failed release's configuration, since its own could not be read (" + plan.unreadable + ")"
 		}
-		if _, err := e.Driver.Apply(ctx, restored); err != nil {
+		if _, err := e.Driver.Apply(ctx, restored); errors.Is(err, swarm.ErrNotKnown) || err != nil && stopping(ctx) {
+			return unknown(err)
+		} else if err != nil {
 			e.log().Error(app+" "+version+" failed its health check, and rolling back to "+rowDesc+" was refused", "error", err)
-			return "[the resolver failed its health check, and rolling back to " + rowDesc + how + " was refused: " + err.Error() + "]"
+			return "[the resolver failed its health check, and rolling back to " + rowDesc + how + " was refused: " + err.Error() + "]", true
 		}
 		conv = e.Driver.AwaitConverged(ctx, restored, e.convergeTimeout(spec.Spec{
 			UpdateOrder: restored.UpdateOrder, StopGracePeriod: restored.StopGracePeriod,
@@ -215,7 +264,7 @@ func (e *Engine) rollBackResolver(ctx context.Context, tier store.PdEnvironment,
 		pending = ", though it has not converged yet: " + firstLineOf(conv.Event)
 	}
 	return "[rolled back: " + app + " " + version + " failed its health check, so its last ACTIVE deployment " +
-		rowDesc + " was recreated" + how + pending + "]"
+		rowDesc + " " + did + how + pending + "]", true
 }
 
 // lastActive is the place's newest ACTIVE deployment besides exceptID, or nil when there is none.
@@ -280,7 +329,7 @@ func (e *Engine) restoredSpec(ctx context.Context, tier store.PdEnvironment, fai
 	} else {
 		restored.RepositoryID = failed.RepositoryID
 	}
-	restored.ImageRef = fmt.Sprintf("registry.qits.%s/%s/%s:%s", e.PlatformDomain, e.ImageRepository, imageName, tagOfRow(previous))
+	restored.ImageRef = e.imageRef(imageName, tagOfRow(previous))
 	restored.Routing = routingOfRow(previous)
 	restored.TakesOverPredecessor, restored.PutsBack = false, true
 
@@ -313,6 +362,15 @@ func (e *Engine) restoredSpec(ctx context.Context, tier store.PdEnvironment, fai
 	}
 	restored.Resources = bindings
 	return restored
+}
+
+func (e *Engine) imageRef(name, tag string) string {
+	return fmt.Sprintf("registry.qits.%s/%s/%s:%s", e.PlatformDomain, e.ImageRepository, name, tag)
+}
+
+// imageOfRow is the image of a row's version, whose definition is s.
+func (e *Engine) imageOfRow(r store.PdDeployment, s spec.Spec) string {
+	return e.imageRef(cmp.Or(s.Image, r.ApplicationName), tagOfRow(r))
 }
 
 // imageNameOf is the repository's last segment of an image reference.

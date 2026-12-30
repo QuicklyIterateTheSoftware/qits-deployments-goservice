@@ -33,6 +33,7 @@ type NodeService struct {
 	defined           bool
 	Results           []nodescontrol.Result // the newest first
 	Ending            bool                  // it is removed, and no manager has confirmed that
+	returns           map[int64]bool        // the generations that a rollback made
 }
 
 // Nodes is nodes-control: it keeps requests by id as its contract says, and changes the services of the swarm.
@@ -786,6 +787,10 @@ func (n *Nodes) serve(w http.ResponseWriter, r *http.Request) {
 		answer(http.StatusOK, show)
 	case sub == "rollback":
 		if !repeated {
+			if s.versionBefore() == nil {
+				refuse(http.StatusConflict, nodescontrol.CodeNoVersionBefore)
+				return
+			}
 			if !change("service", "rollback", s.Name) {
 				return
 			}
@@ -796,6 +801,10 @@ func (n *Nodes) serve(w http.ResponseWriter, r *http.Request) {
 			}
 			in.Mu.Unlock()
 			begin(nodescontrol.OperationDeploy, lever.Deployment)
+			if s.returns == nil {
+				s.returns = map[int64]bool{}
+			}
+			s.returns[s.Results[0].Generation] = true
 		}
 		answer(http.StatusOK, show)
 	case sub == "handback":
@@ -960,6 +969,38 @@ func (n *Nodes) oneSwarm(in *Docker, silent bool) map[string]any {
 	return out
 }
 
+// versionBefore is the definition that can be put back, nil for none, as nodes-control keeps it (its
+// internal/nodes/serviceversion.go): the last healthy one before the present one, until that is healthy again itself.
+func (s *NodeService) versionBefore() *nodescontrol.Result {
+	var present *nodescontrol.Result // the present definition, nil when it is not a healthy one
+	var kept []*nodescontrol.Result  // the newest first
+	for _, r := range slices.Backward(s.Results) {
+		healthy := r.Outcome == nodescontrol.OutcomeHealthy
+		switch {
+		case r.Operation != nodescontrol.OperationDeploy:
+		case s.returns[r.Generation]:
+			if present = nil; healthy && len(kept) > 0 {
+				present, kept = kept[0], kept[1:]
+			}
+		default:
+			if present != nil {
+				kept = append([]*nodescontrol.Result{present}, kept...)
+			}
+			if present = nil; healthy {
+				if present = &r; r.Kept && len(kept) > 0 { // the same version in other words
+					kept = kept[1:]
+				} else {
+					kept = kept[:min(1, len(kept))]
+				}
+			}
+		}
+	}
+	if len(kept) == 0 {
+		return nil
+	}
+	return kept[0]
+}
+
 // show is a service. The caller holds the locks of n and of the swarm.
 func (n *Nodes) show(id string, s *NodeService, whole bool) map[string]any {
 	out := map[string]any{"id": id, "consumer": nodescontrol.Consumer, "swarm": n.of(s).ID, "name": s.Name, "state": "running", "wanted": "running",
@@ -992,14 +1033,8 @@ func (n *Nodes) show(id string, s *NodeService, whole bool) map[string]any {
 	if len(s.Results) > 0 {
 		out["result"] = s.Results[0]
 	}
-	healthy := 0
-	for _, res := range s.Results {
-		if res.Operation == nodescontrol.OperationDeploy && res.Outcome == nodescontrol.OutcomeHealthy {
-			if healthy++; healthy == 2 || healthy == 1 && s.Results[0].Outcome != nodescontrol.OutcomeHealthy {
-				out["versionBefore"] = map[string]any{"generation": res.Generation, "deployment": res.Deployment}
-				break
-			}
-		}
+	if before := s.versionBefore(); before != nil {
+		out["versionBefore"] = map[string]any{"generation": before.Generation, "deployment": before.Deployment}
 	}
 	if !whole || svc == nil {
 		return out

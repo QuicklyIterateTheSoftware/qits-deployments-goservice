@@ -107,8 +107,8 @@ func TestEachWayToAWriteAsksNodesControl(t *testing.T) {
 			h.spec("2.0.0", plain)
 			before := h.deployments("a")[0].ID
 			h.announce(rel{app: "a", version: "2.0.0"})
-			if !h.driver.RevertTo(h.ctx, "dev-a", before) {
-				h.t.Fatal("the version before was not put back")
+			if done, err := h.driver.RevertTo(h.ctx, "dev-a", before); !done {
+				h.t.Fatal("the version before was not put back", err)
 			}
 		}, []string{"PUT", "POST rollback"}},
 		{"a retirement", func(h *harness) {

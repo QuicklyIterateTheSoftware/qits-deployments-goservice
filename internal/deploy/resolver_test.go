@@ -4,6 +4,7 @@ package deploy
 // cases of PdDirectAccessDeployTest.
 
 import (
+	"context"
 	"net/http"
 	"slices"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/nodescontrol"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 )
 
 const (
@@ -389,6 +391,273 @@ func TestARestoreWhoseOwnConfigurationCannotBeReadSaysWhatItUsed(t *testing.T) {
 				t.Fatalf("service %+v", svc)
 			}
 		})
+	}
+}
+
+// After a restart, a resolver whose previous version's file is unreadable is put back with the failed release's
+// whole definition, or not at all.
+func TestAFailedResolverTakenUpAgainIsPutBackWithAWholeDefinitionOrStaysAsItIs(t *testing.T) {
+	const (
+		definition = "routes: /dns\nimage: dns-image\nvolumes: private:data:/data\nupdate_order: stop-first\npublishes: 5353:53/udp\nhealth_cmd: "
+		notBack    = "nodes-control did not put it back, and no configuration for it could be read: "
+	)
+	for name, tc := range map[string]struct {
+		stored, readable, refuses bool   // refuses: nodes-control keeps the version before, and refuses to put it back
+		health                    string // of the definition that is sent, "" when none is
+	}{
+		"stored and readable":               {stored: true, readable: true, health: "stored-check"},
+		"only readable":                     {readable: true, health: "file-check"},
+		"only stored":                       {stored: true, health: "stored-check"},
+		"only readable, a refused rollback": {readable: true, refuses: true, health: "file-check"},
+		"only stored, a refused rollback":   {stored: true, refuses: true, health: "stored-check"},
+		"neither":                           {},
+		"neither, a refused rollback":       {refuses: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			stored := ""
+			if tc.stored {
+				stored = definition + "stored-check\n"
+			}
+			live, row := h.leftStarting(resolverApp, stored, nodescontrol.OutcomeFailed)
+			h.git.answer(vOld, specPath, 500, "down")
+			h.git.answer(vNew, specPath, 500, "down")
+			if tc.readable {
+				h.spec(vNew, definition+"file-check\n")
+			}
+			if tc.refuses {
+				h.docker.SetScript(func(args []string) (swarmRes, bool) {
+					return failRes("rollback refused"), len(args) > 1 && args[1] == "rollback"
+				})
+			} else {
+				h.keepsNoVersionBefore(resolverSvc)
+			}
+			h.e.SweepInFlight(h.ctx)
+			got := h.deployment(row.ID)
+			if got.Status != "FAILED" {
+				t.Fatalf("%s: %s", got.Status, deref(got.Detail))
+			}
+			if asked := slices.Contains(h.nodes.Called(), "POST rollback"); asked != tc.refuses {
+				t.Fatalf("asked for the version before: %v", h.nodes.Called())
+			}
+			sent := h.nodes.Defined()
+			if tc.health == "" {
+				if len(sent) != 0 || h.docker.Service(resolverSvc).DeploymentID != row.ID {
+					t.Fatalf("sent %+v", sent)
+				}
+				mustContain(t, deref(got.Detail), "it was not rolled back to "+live.ID+" ("+vOld+"): "+notBack)
+				mustContain(t, deref(got.Detail), "; nor that of the failed release: ")
+				return
+			}
+			if len(sent) != 1 {
+				t.Fatalf("%d definitions: %s", len(sent), deref(got.Detail))
+			}
+			req := sent[0]
+			if req.Deployment != live.ID || req.Image != "registry.qits.wohlben.eu/qits/dns-image:"+vOld {
+				t.Errorf("deployment %s, image %s", req.Deployment, req.Image)
+			}
+			if req.Health == nil || req.Health.Command != tc.health {
+				t.Errorf("health %+v", req.Health)
+			}
+			if len(req.Networks) != 1 || len(req.Volumes) != 1 || req.Volumes[0].Path != "/data" || len(req.Ports) != 1 || req.Ports[0].Target != 53 {
+				t.Errorf("networks %+v, volumes %+v, ports %+v", req.Networks, req.Volumes, req.Ports)
+			}
+			mustContain(t, deref(got.Detail), "was recreated with the failed release's configuration")
+		})
+	}
+}
+
+func (h *harness) keepsNoVersionBefore(service string) {
+	h.nodes.Set(func() {
+		s := h.nodes.Services[h.driver.HomeOf(service).ID]
+		s.Results = s.Results[:1]
+	})
+}
+
+// wantLeftAlone checks that a resolver with the deployment live got nothing more than before, and that the failed row is
+// settled and announced once, with that in its detail.
+func (h *harness) wantLeftAlone(live, row store.PdDeployment, before []string, detail string) {
+	h.t.Helper()
+	d := h.deployment(row.ID)
+	if d.Status != "FAILED" {
+		h.t.Fatalf("%s: %s", d.Status, deref(d.Detail))
+	}
+	if got := h.nodes.Called(); !slices.Equal(got, before) {
+		h.t.Errorf("sent over a resolver that is back: %v, before %v", got, before)
+	}
+	mustContain(h.t, deref(d.Detail), detail)
+	if got := h.docker.Service(resolverSvc).DeploymentID; got != live.ID {
+		h.t.Errorf("the resolver has the deployment %s, not %s", got, live.ID)
+	}
+	if got := h.deployment(live.ID).Status; got != "ACTIVE" {
+		h.t.Errorf("the version before is %s", got)
+	}
+	h.wantEvents("DeploymentFailed", 1)
+}
+
+const failedDefinition = "routes: /dns\nimage: dns-image\nhealth_cmd: check-of-the-failed-release\n"
+
+// The deployer is stopped once nodes-control was asked to put the resolver back, and before the row is settled. By
+// then nodes-control keeps no version before any more.
+func TestARestartInTheMiddleOfARestoreSendsNothingOverTheResolver(t *testing.T) {
+	for name, tc := range map[string]struct {
+		stored, oldReadable, newReadable bool
+		put                              bool // nodes-control keeps no version before, so the restore is a definition
+		pending                          bool // the restore is still under way when the next process starts
+	}{
+		"only the failed definition stored": {stored: true},
+		"no definition at all":              {},
+		"only the failed release's file":    {newReadable: true},
+		"stored, still under way":           {stored: true, pending: true},
+		"no definition, still under way":    {pending: true},
+		"by a definition":                   {stored: true, put: true},
+		"by a definition, still under way":  {stored: true, put: true, pending: true},
+		"by its own file":                   {stored: true, oldReadable: true},
+		"by its own file, still under way":  {stored: true, oldReadable: true, pending: true},
+		"by its own file, none kept before": {oldReadable: true, put: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			h.runsAs(selfSvc)
+			stored := ""
+			if tc.stored {
+				stored = failedDefinition
+			}
+			live, row := h.leftStarting(resolverApp, stored, nodescontrol.OutcomeFailed)
+			h.git.answer(vOld, specPath, 500, "down")
+			h.git.answer(vNew, specPath, 500, "down")
+			if tc.oldReadable {
+				h.spec(vOld, "routes: /dns\nimage: dns-image\nhealth_cmd: good-check\n")
+			}
+			if tc.newReadable {
+				h.spec(vNew, failedDefinition)
+			}
+			if tc.put {
+				h.keepsNoVersionBefore(resolverSvc)
+			}
+			ctx, stop := context.WithCancel(h.ctx)
+			defer stop()
+			h.docker.SetScript(func(args []string) (swarmRes, bool) {
+				if args[0] == "service" && (args[1] == "rollback" || args[1] == "update") {
+					stop()
+				}
+				return swarmRes{}, false
+			})
+			h.e.SweepInFlight(ctx)
+			waitFor(t, func() bool { return h.docker.Service(resolverSvc).DeploymentID == live.ID })
+			h.docker.SetScript(nil)
+			if d := h.deployment(row.ID); d.Status != "STARTING" {
+				t.Fatalf("settled before the restart: %s: %s", d.Status, deref(d.Detail))
+			}
+			before, id := h.nodes.Called(), h.driver.HomeOf(resolverSvc).ID
+			if len(before) != 1 {
+				t.Fatalf("the restore called %v", before)
+			}
+			if tc.pending {
+				polls := 0
+				h.nodes.Set(func() {
+					s := h.nodes.Services[id]
+					s.Results[0].Outcome = nodescontrol.OutcomePending
+					h.nodes.Before = func(int) {
+						if polls++; polls == 20 {
+							s.Results[0].Outcome = nodescontrol.OutcomeHealthy
+						}
+					}
+				})
+			}
+			h.nextProcess()
+			h.wantLeftAlone(live, row, before, live.ID+" ("+vOld+") was put back already]")
+		})
+	}
+}
+
+// While it is not known whether nodes-control has taken the request to put the resolver back, no other one follows.
+func TestARestoreWhoseAnswerIsLostIsAskedForAndNotFollowedByAnother(t *testing.T) {
+	for name, restart := range map[string]bool{"the same process": false, "the next process": true} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			h.runsAs(selfSvc)
+			live, row := h.leftStarting(resolverApp, failedDefinition, nodescontrol.OutcomeFailed)
+			h.git.answer(vOld, specPath, 500, "down")
+			h.docker.SetScript(func(args []string) (swarmRes, bool) {
+				if args[0] == "service" && args[1] == "rollback" {
+					h.nodes.Set(func() { h.nodes.Lose, h.nodes.Down = true, true }) // it is done, and nobody hears of it
+				}
+				return swarmRes{}, false
+			})
+			h.e.SweepInFlight(h.ctx)
+			d := h.deployment(row.ID)
+			if d.Status != "STARTING" {
+				t.Fatalf("%s: %s", d.Status, deref(d.Detail))
+			}
+			before := h.nodes.Called()
+			h.nodes.Set(func() { h.nodes.Down = false })
+			if restart {
+				h.nextProcess()
+			} else {
+				h.goOn()
+			}
+			h.wantLeftAlone(live, row, before, "was put back already]")
+		})
+	}
+}
+
+// The same without a restart: the deployment itself puts the resolver back, and nodes-control falls silent.
+func TestAResolverIsPutBackOnceNodesControlSaysWhatItHas(t *testing.T) {
+	h := newHarness(t)
+	h.spec(vOld, "routes: /dns\n")
+	h.spec(vNew, "routes: /dns\n")
+	h.ship(resolverApp, vOld)
+	h.events.reset()
+	h.neverHealthy(vNew)
+	h.nodes.Set(func() {
+		h.nodes.After = func(int) {
+			for _, s := range h.nodes.Services {
+				if s.Name == resolverSvc && s.Results[0].Outcome == nodescontrol.OutcomeFailed && len(h.nodes.Calls) == 2 {
+					h.nodes.SwarmAway = true
+				}
+			}
+		}
+	})
+	h.ship(resolverApp, vNew)
+	row := h.deployments(resolverApp)[0]
+	if row.Status != "STARTING" || len(h.nodes.Called()) != 2 {
+		t.Fatalf("%s after %v: %s", row.Status, h.nodes.Called(), deref(row.Detail))
+	}
+	h.nodes.Set(func() { h.nodes.After, h.nodes.SwarmAway = nil, false })
+	h.goOn()
+	row = h.deployment(row.ID)
+	if row.Status != "FAILED" || !strings.HasSuffix(h.docker.Service(resolverSvc).Image, ":"+vOld) {
+		t.Fatalf("%s: %s", row.Status, deref(row.Detail))
+	}
+	mustContain(t, deref(row.Detail), "was recreated]")
+	h.wantEvents("DeploymentFailed", 1)
+}
+
+// A version can fail before the swarm has it, as when its image cannot be pulled. The one before runs on.
+func TestAResolverThatTheFailedVersionNeverReachedIsLeftAlone(t *testing.T) {
+	h := newHarness(t)
+	h.runsAs(selfSvc)
+	live, row := h.leftStarting(resolverApp, failedDefinition, nodescontrol.OutcomeFailed)
+	h.docker.Mu.Lock()
+	h.docker.Revert(h.docker.Services[resolverSvc])
+	h.docker.Mu.Unlock()
+	h.e.SweepInFlight(h.ctx)
+	h.wantLeftAlone(live, row, nil, live.ID+" ("+vOld+") runs on, and nothing was sent]")
+}
+
+func TestAResolverWithAnotherDeploymentThanTheFailedOneIsLeftAlone(t *testing.T) {
+	h := newHarness(t)
+	h.runsAs(selfSvc)
+	_, row := h.leftStarting(resolverApp, failedDefinition, nodescontrol.OutcomeFailed)
+	h.docker.Mu.Lock()
+	h.docker.Services[resolverSvc].DeploymentID = "of-somebody-else"
+	h.docker.Mu.Unlock()
+	h.e.SweepInFlight(h.ctx)
+	d := h.deployment(row.ID)
+	mustContain(t, deref(d.Detail), "the service has another deployment by now]")
+	if got := h.nodes.Called(); d.Status != "FAILED" || len(got) != 0 {
+		t.Fatalf("%s, sent %v", d.Status, got)
 	}
 }
 
