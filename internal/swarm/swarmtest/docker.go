@@ -320,7 +320,11 @@ func (s *Service) inspect() map[string]any {
 	mounts, secrets := []map[string]any{}, []map[string]any{}
 	for _, m := range s.Mounts {
 		source, target, _ := strings.Cut(m, "|")
-		mounts = append(mounts, map[string]any{"Type": "volume", "Source": source, "Target": target, "ReadOnly": slices.Contains(s.ReadOnly, target)})
+		kind := "volume"
+		if strings.HasPrefix(source, "/") {
+			kind = "bind"
+		}
+		mounts = append(mounts, map[string]any{"Type": kind, "Source": source, "Target": target, "ReadOnly": slices.Contains(s.ReadOnly, target)})
 	}
 	for _, name := range slices.Sorted(maps.Keys(s.Secrets)) {
 		secrets = append(secrets, map[string]any{"SecretName": name, "File": map[string]any{"Name": s.Secrets[name]}})

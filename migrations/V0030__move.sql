@@ -19,12 +19,13 @@ CREATE TABLE IF NOT EXISTS pd_move (
     word_start       varchar(255) NOT NULL,
     word_name        varchar(255) NOT NULL,
     word_back        varchar(255) NOT NULL,
-    step             varchar(32)  NOT NULL,
+    step             varchar(32)  NOT NULL CHECK (step IN ('checking', 'starting', 'testing', 'switching', 'draining', 'ending', 'done',
+                                                          'switching-back', 'draining-back', 'removing')),
     step_since       timestamptz  NOT NULL,
     deadline         timestamptz,           -- of the step, or when a wait is over
     silent_since     timestamptz,           -- nobody has answered what the step needs to know since then
     told             boolean      NOT NULL DEFAULT false, -- that it is silent
-    result           varchar(16),           -- moved or failed, NULL while it is under way
+    result           varchar(16)  CHECK (result IN ('moved', 'failed')), -- NULL while it is under way
     reason           text         NOT NULL DEFAULT '',
     created_at       timestamptz  NOT NULL,
     created_by       varchar(255) NOT NULL

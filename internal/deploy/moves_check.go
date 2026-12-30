@@ -367,7 +367,7 @@ func (e *Engine) Moves(ctx context.Context) ([]apigen.ServiceMove, error) {
 func moveDTO(m store.PdMove) apigen.ServiceMove {
 	step, _ := apigen.ParseMoveStep(m.Step)
 	dto := apigen.ServiceMove{ID: &m.ID, ApplicationName: m.ApplicationName, EnvironmentName: m.EnvironmentName, Service: m.Service, From: m.FromNode, To: m.ToNode,
-		Step: step, Since: &m.StepSince, Reason: strPtrOrNil(m.Reason), Waiting: m.SilentSince, StartedAt: &m.CreatedAt, StartedBy: &m.CreatedBy}
+		Step: step, Since: &m.StepSince, Result: nil, Reason: strPtrOrNil(m.Reason), Waiting: m.SilentSince, StartedAt: &m.CreatedAt, StartedBy: &m.CreatedBy}
 	if m.Result != nil {
 		result, _ := apigen.ParseMoveResult(*m.Result)
 		dto.Result = &result

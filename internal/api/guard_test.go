@@ -73,6 +73,8 @@ func routes() []route {
 		{"GET", "/deployments/api/resolver-drift", "", RolesOpsAgent, false},
 		{"POST", "/deployments/api/resolver-drift/align", "", RolesOpsSy, false},
 		{"GET", "/deployments/api/service-homes", "", RolesOpsAgent, false},
+		{"GET", "/deployments/api/moves", "", RolesOpsAgent, false},
+		{"POST", "/deployments/api/applications/env:app/move", `{"node":"n"}`, RolesOps, false},
 		{"GET", "/deployments/api/applications/env:app/home/comparison", "", RolesOpsAgent, false},
 		{"PUT", "/deployments/api/applications/env:app/home", `{"home":"nodes"}`, RolesOpsSy, false},
 	}
@@ -308,7 +310,7 @@ func TestAnAgentReadsAndCannotWrite(t *testing.T) {
 		"/deployments/api/environments/" + envID, "/deployments/api/environments/" + envID + "/links",
 		"/deployments/api/applications", "/deployments/api/environments",
 		"/deployments/api/services", "/deployments/api/pins", "/deployments/api/claims/idp-clients",
-		"/deployments/api/claims/databases", "/deployments/api/claims/toggles", "/deployments/api/resolver-drift", "/deployments/api/service-homes", "/deployments/api/repositories/agt-repo/active",
+		"/deployments/api/claims/databases", "/deployments/api/claims/toggles", "/deployments/api/resolver-drift", "/deployments/api/service-homes", "/deployments/api/moves", "/deployments/api/repositories/agt-repo/active",
 		"/deployments/api/settings", "/deployments/api/egress-grants", "/deployments/api/public-claims", "/deployments/api/endpoints", "/deployments/api/public-edge", "/deployments/api/split-check",
 	}
 	for _, p := range reads {

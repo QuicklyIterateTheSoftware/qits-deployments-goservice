@@ -41,6 +41,7 @@ func TestEveryDoorMapsAFailingStoreTo500(t *testing.T) {
 		"GET /deployments/api/service-homes":                        http.StatusOK,
 		"GET /deployments/api/applications/env:app/home/comparison": http.StatusConflict,
 		"PUT /deployments/api/applications/env:app/home":            http.StatusConflict,
+		"POST /deployments/api/applications/env:app/move":           http.StatusConflict,
 	}
 	for _, r := range routes() {
 		want, ok := notStore[r.method+" "+strings.SplitN(r.path, "?", 2)[0]]
@@ -79,6 +80,7 @@ func TestBodiesThatAreNotJSONAre400(t *testing.T) {
 		{"PUT", "/deployments/api/deployment-requests/x/auto-resolve", false},
 		{"POST", "/deployments/api/applications/env:app/scale", false},
 		{"PUT", "/deployments/api/applications/env:app/home", false},
+		{"POST", "/deployments/api/applications/env:app/move", false},
 		{"POST", "/deployments/api/applications/env:app/rollback", false},
 		{"POST", "/deployments/api/applications/env:app/decommission", true},
 	}

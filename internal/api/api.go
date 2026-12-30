@@ -121,6 +121,7 @@ func (h *Handlers) Register(mux RouteMux) map[string]bool {
 	apigen.RegisterPdHostClaimController(mux, h, gate, h.failed)
 	apigen.RegisterPdIdpClientClaimController(mux, h, gate, h.failed)
 	apigen.RegisterPdLiveController(mux, h, gate, h.failed)
+	apigen.RegisterPdMoveController(mux, h, gate, h.failed)
 	apigen.RegisterPdPinController(mux, h, gate, h.failed)
 	apigen.RegisterPdPublicClaimController(mux, h, gate, h.failed)
 	apigen.RegisterPdPublicEdgeController(mux, h, gate, h.failed)
@@ -164,7 +165,8 @@ func (h *Handlers) lacks(op apicall.Operation) bool {
 		apigen.OpSetAutoResolve, apigen.OpRemoveAutoResolve, apigen.OpListToggleClaims,
 		apigen.OpScaleApplication, apigen.OpRestartApplication, apigen.OpStartApplication,
 		apigen.OpRedeployApplication, apigen.OpRollbackApplication, apigen.OpRetireApplication,
-		apigen.OpDecommissionApplication, apigen.OpListServiceHomes, apigen.OpCompareServiceHome, apigen.OpMoveServiceHome:
+		apigen.OpDecommissionApplication, apigen.OpListServiceHomes, apigen.OpCompareServiceHome, apigen.OpMoveServiceHome,
+		apigen.OpMoveApplication, apigen.OpListMoves:
 		return h.Deploy == nil
 	}
 	return false
@@ -226,6 +228,8 @@ var rules = map[apicall.Operation]rule{
 	apigen.OpListServiceHomes:   {roles: RolesOpsAgent},
 	apigen.OpCompareServiceHome: {roles: RolesOpsAgent},
 	apigen.OpMoveServiceHome:    {roles: RolesOpsSy},
+	apigen.OpMoveApplication:    {roles: RolesOps},
+	apigen.OpListMoves:          {roles: RolesOpsAgent},
 
 	apigen.OpGetEgressGrants:  {roles: RolesTables},
 	apigen.OpGetPublicClaims:  {roles: RolesTables},

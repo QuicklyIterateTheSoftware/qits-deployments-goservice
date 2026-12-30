@@ -603,8 +603,8 @@ func (e *Engine) endCopy(ctx context.Context, m *store.PdMove, c swarm.Copy, don
 
 func (e *Engine) moveSwitchingBack(ctx context.Context, m *store.PdMove) turn {
 	// What fails here does not hold up the way back: the old copy runs, and without the new one the name is its.
-	const giveUp = "give up"
-	if done, next := e.putName(ctx, m, true, m.WordBack, func(string) turn { return turn{to: giveUp} }); !done && next.to != giveUp {
+	refused := false
+	if done, next := e.putName(ctx, m, true, m.WordBack, func(string) turn { refused = true; return turn{} }); !done && !refused {
 		return next
 	}
 	leads, _, err := e.leadsTo(ctx, m, m.FromAddress)

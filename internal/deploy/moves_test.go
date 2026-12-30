@@ -29,6 +29,7 @@ const (
 type moving struct {
 	*harness
 	other   *fakeDocker
+	node    string // to move to
 	dns     *peerServer
 	stuck   string // what qits-dns answers whatever runs
 	down    bool   // qits-dns
@@ -115,7 +116,7 @@ func (m *moving) leads() string {
 	}
 	for _, in := range both {
 		svc := in.Service("dev-b")
-		if svc == nil {
+		if svc == nil || svc.ByHand {
 			continue
 		}
 		address := swarmtest.Elsewhere
