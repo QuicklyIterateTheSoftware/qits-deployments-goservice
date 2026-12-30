@@ -277,8 +277,8 @@ func githostPact(t *testing.T) contracts.ConsumerPact {
 	)
 }
 
-// artifactsPact is what a decommission purges at qits-artifacts: what the
-// application's repositories published, which the answer lists.
+// artifactsPact is what a decommission purges at qits-artifacts, and what a
+// public-ingress move reads of published daemon versions and binaries.
 func artifactsPact(t *testing.T) contracts.ConsumerPact {
 	gm := contracts.MustReadGoldenMasters(t, artifactsgoldenmasters.FS, "qits-artifacts-goservice")
 	return gm.Pact(t, pactConsumer, nil,
@@ -300,6 +300,41 @@ func artifactsPact(t *testing.T) contracts.ConsumerPact {
 					}
 				}
 				return err
+			},
+		},
+		contracts.GoldenRow{
+			Trigger:     contracts.OnOperation("moveApplication"),
+			State:       "a daemon with two versions",
+			OperationID: "listDaemonVersions",
+			Client:      "internal/peers.ArtifactsClient.ListDaemonVersions",
+			Consumes:    []string{"versions[].version", "versions[].digest"},
+			Call: func(ctx context.Context, base string, op contracts.Operation) error {
+				c := &peers.ArtifactsClient{BaseURL: base, Tokens: pactToken{}}
+				versions, err := c.ListDaemonVersions(ctx, op.Params["daemon"])
+				if err == nil && len(versions) != 2 {
+					err = fmt.Errorf("the daemon versions read %+v", versions)
+				}
+				for _, v := range versions {
+					if err == nil && (v.Version == "" || v.Digest == "") {
+						err = fmt.Errorf("the daemon version reads %+v", v)
+					}
+				}
+				return err
+			},
+		},
+		contracts.GoldenRow{
+			Trigger:      contracts.OnOperation("moveApplication"),
+			State:        "a daemon with two versions",
+			OperationID:  "getDaemon",
+			Client:       "internal/peers.ArtifactsClient.DownloadDaemon",
+			ReadsHeaders: []string{"Content-Length"},
+			Call: func(ctx context.Context, base string, op contracts.Operation) error {
+				c := &peers.ArtifactsClient{BaseURL: base, Tokens: pactToken{}}
+				rc, _, err := c.DownloadDaemon(ctx, op.Params["daemon"], op.Params["version"])
+				if err != nil {
+					return err
+				}
+				return rc.Close()
 			},
 		},
 	)

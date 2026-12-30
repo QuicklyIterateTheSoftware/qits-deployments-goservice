@@ -124,6 +124,8 @@ func TestEveryCallHasAPact(t *testing.T) {
 			"internal/peers.CertificatesClient.FetchWildcard": "calls qits-certificates-service GET /certificates/api/public-certificate for wildcard deploy delivery",
 			"internal/peers.CertificatesClient.PutOwn":        "calls qits-certificates-service PUT /certificates/api/own-certificates/{app}",
 			"internal/peers.CertificatesClient.DeleteOwn":     "calls qits-certificates-service DELETE /certificates/api/own-certificates/{app}",
+			"internal/publicmgmt.Client.PutBinary":            "dials a standalone public-endpoint machine directly over mTLS ALPN public-ingress-mgmt/1 to push a signed binary; not a platform service with an openapi.yml",
+			"internal/publicmgmt.Client.doJSON":               "dials a standalone public-endpoint machine directly over mTLS ALPN public-ingress-mgmt/1 for enrollment, status, certificate, and trust-anchor management; not a platform service with an openapi.yml",
 		},
 	})
 }
