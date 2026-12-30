@@ -20,8 +20,7 @@ func (d *Driver) AwaitConverged(ctx context.Context, s ServiceSpec, timeout time
 func (d *Driver) AwaitWatched(ctx context.Context, s ServiceSpec, timeout time.Duration, healthy func()) ConvergeResult {
 	home := d.HomeOf(s.ServiceName)
 	if home.State == homes.Docker {
-		why := "nodes-control does not have the service " + s.ServiceName
-		return ConvergeResult{Status: ConvergeFailed, Detail: why, Event: why}
+		return notThere(s)
 	}
 	return d.awaitNodes(ctx, s, home, timeout, healthy)
 }
@@ -29,6 +28,20 @@ func (d *Driver) AwaitWatched(ctx context.Context, s ServiceSpec, timeout time.D
 // ResumeConverged is AwaitConverged for a version that another process requested, or that RevertTo put back.
 func (d *Driver) ResumeConverged(ctx context.Context, s ServiceSpec, timeout time.Duration) ConvergeResult {
 	return d.AwaitWatched(ctx, s, timeout, nil)
+}
+
+// ResultNow is ResumeConverged without the wait: ConvergeUnknown when there is no result yet.
+func (d *Driver) ResultNow(ctx context.Context, s ServiceSpec) ConvergeResult {
+	home := d.HomeOf(s.ServiceName)
+	if home.State == homes.Docker {
+		return notThere(s)
+	}
+	return d.awaitResult(ctx, s, home, time.Time{}, "nodes-control has no result yet", nil)
+}
+
+func notThere(s ServiceSpec) ConvergeResult {
+	why := "nodes-control does not have the service " + s.ServiceName
+	return ConvergeResult{Status: ConvergeFailed, Detail: why, Event: why}
 }
 
 // RollingTime is what an update needs beyond the timeout of a single task: swarm replaces one task

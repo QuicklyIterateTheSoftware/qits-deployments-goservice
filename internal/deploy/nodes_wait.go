@@ -116,6 +116,7 @@ func (e *Engine) TellOfNodesWaits(ctx context.Context) {
 		var what, todo, over string
 		waiting := false
 		project := ""
+		own, _ := e.ownWaits.Load().(string)
 		if w.Kind == waitOfMove {
 			// The next move of the service may have the same id. It began later.
 			home, moving := moves[w.ID]
@@ -136,12 +137,21 @@ func (e *Engine) TellOfNodesWaits(ctx context.Context) {
 				over = "The deployment has ended: " + row.Status + "."
 			default:
 				// While it is being tried, it may be under way. The deployer's own is not tried again, only asked for.
-				own, _ := e.ownWaits.Load().(string)
 				waiting = row.Status == "QUEUED" && strings.HasPrefix(deref(row.Detail), waitingForNodes) || own == row.ID ||
 					row.Status == "STARTING" && e.atWorkOn(row.ID) // a rename that is being undone
 			}
 			what = "The deployment of " + w.Service + " waits for nodes-control, " + tagOfRow(row)
 			todo = nodesTodo
+			if waiting && own != row.ID {
+				swap, err := e.swapOf(ctx, row.ID)
+				if err != nil {
+					continue
+				}
+				if swap != nil && (swap.FailedStatus != nil || row.Status == "STARTING") {
+					what = "The rename of " + swap.Predecessor + " to " + swap.Successor + " " + tagOfRow(row) + " is not settled, and perhaps neither of the two serves"
+					todo = swapTodo(*swap)
+				}
+			}
 			if req, err := e.requestOfRow(ctx, row); err == nil {
 				project = deref(req.ProjectID)
 			}
@@ -203,6 +213,14 @@ func (e *Engine) TellOfNodesWaits(ctx context.Context) {
 
 // nodesTodo is what somebody can do who is told.
 const nodesTodo = "It goes on by itself once nodes-control answers. See `qits deployments homes list`, `qits nodes list` and the last deployment of nodes-control. By hand: \"Where a service is at home\" in the deployer's README."
+
+// swapTodo is nodesTodo for a rename that has stopped its predecessor. It may wait for something that does not pass by
+// itself, such as room on the node.
+func swapTodo(swap store.PdRenameSwap) string {
+	return "It is tried again until it works, and the log of qits-deployments says what is missing. If that does not pass by itself, release a newer version of " +
+		swap.Successor + ", which goes on with the rename. Or give " + swap.Predecessor + " up (`qits deployments retire --application " + swap.Predecessor +
+		" --keep-database`), and it is not put back. If nodes-control does not answer: `qits nodes list`, and \"Where a service is at home\" in the deployer's README."
+}
 
 // nodesIssueTitle is another one for each wait, so that its issue is found again.
 func nodesIssueTitle(w store.PdNodesWait) string {

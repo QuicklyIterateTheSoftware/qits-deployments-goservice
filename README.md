@@ -242,7 +242,10 @@ qits deployments homes move --application qits-stt-goservice --environment dev -
   settled: which deployment to put back, its id at nodes-control, and, once the new one has failed, the reason. After a
   restart the record says how to go on. Without a failure, the new service is waited for or made; with one, it is never
   made again, and the old one is put back once. Its new id says whether that was done already. While nodes-control does
-  not say what runs, nothing is sent, and the deployment stays `STARTING` or `QUEUED`.
+  not say what runs, nothing is sent, and the deployment stays `STARTING` or `QUEUED`. So it does while the node has no
+  room for the old service. A release of the old application waits until the rename is settled. After 15 minutes somebody
+  is told: a newer release of the new application goes on with the rename, and `qits deployments retire` gives the old
+  one up.
 
 ### A service moves to another node
 

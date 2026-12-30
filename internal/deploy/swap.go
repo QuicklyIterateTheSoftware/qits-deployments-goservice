@@ -23,6 +23,7 @@ import (
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/homes"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/nodescontrol"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
@@ -146,6 +147,33 @@ func (e *Engine) settleTakenOver(ctx context.Context, q *store.Queries, was stor
 	return e.failRow(ctx, q, e.failureOf(ctx, old, was, "nothing was put back, since "+note), fin)
 }
 
+// waitsForSwap leaves a deployment QUEUED whose application is the predecessor of a rename that is not settled: the
+// successor may still be there, and has what the two cannot have at once. After an error nothing was changed.
+func (e *Engine) waitsForSwap(ctx context.Context, row store.PdDeployment, tier store.PdEnvironment) (bool, error) {
+	swap, err := oneSwap(store.New(e.Pool).GetRenameSwap(ctx, store.GetRenameSwapParams{EnvironmentID: tier.ID, Predecessor: row.ApplicationName}))
+	if swap == nil || err != nil {
+		return false, err
+	}
+	return e.waitHowever(ctx, row, tier, true, waitingFor+"the rename to "+swap.Successor+" by the deployment "+swap.DeploymentID+" to be settled; it goes on by itself]"), nil
+}
+
+// resultOnce waits for the result of a deployment that is part of a swap, for its whole time only once: every other
+// deployment waits behind it. After that it only asks.
+func (e *Engine) resultOnce(ctx context.Context, depID string, s swarm.ServiceSpec, timeout time.Duration) (conv swarm.ConvergeResult) {
+	key := depID + " " + s.ServiceName
+	if _, waited := e.waitedFor.Load(key); waited {
+		conv = e.Driver.ResultNow(ctx, s)
+	} else {
+		conv = e.Driver.ResumeConverged(ctx, s, timeout)
+	}
+	if conv.Status == swarm.ConvergeUnknown {
+		e.waitedFor.Store(key, true)
+	} else {
+		e.waitedFor.Delete(key)
+	}
+	return conv
+}
+
 // failureOf is the failure that is recorded for the deployment in charge of a swap, with what became of the predecessor.
 func (e *Engine) failureOf(ctx context.Context, row store.PdDeployment, swap store.PdRenameSwap, sentence string) failedDeployment {
 	return failedDeployment{
@@ -247,7 +275,7 @@ func (e *Engine) adoptInSwap(ctx context.Context, row store.PdDeployment, swap s
 	}
 	a := e.rowSpec(ctx, row)
 	a.spec.ServiceName = swap.SuccessorService
-	e.settleAdopted(ctx, a, e.Driver.ResumeConverged(ctx, a.spec, e.resumeTimeout(ctx, swap.SuccessorService)))
+	e.settleAdopted(ctx, a, e.resultOnce(ctx, row.ID, a.spec, e.resumeTimeout(ctx, swap.SuccessorService)))
 	return true
 }
 
@@ -266,6 +294,9 @@ func (e *Engine) adoptInSwap(ctx context.Context, row store.PdDeployment, swap s
 //	ReturnEnding                 the end of its removal is waited for, then as ReturnOpen
 //	ReturnAsked, ReturnFailed    only its result is waited for
 //	ReturnStays, ReturnLater     nothing
+//
+// A refusal of the restore is final, but not for want of room on the node, and one of the certificate only after
+// RedeployRetryDeadline. A result is waited for once, and then only asked for.
 func (e *Engine) undoSwap(ctx context.Context, row store.PdDeployment, swap store.PdRenameSwap, cert *swarm.ResourceBinding) (sentence string, known bool) {
 	pred := swap.Predecessor
 	unknown := func(err error) (string, bool) {
@@ -327,27 +358,35 @@ func (e *Engine) undoSwap(ctx context.Context, row store.PdDeployment, swap stor
 	var conv swarm.ConvergeResult
 	did := "was put back already, from"
 	if how == swarm.ReturnOpen {
-		restored, err := e.predecessorSpec(ctx, tier, row, swap, last, cert)
-		if err != nil {
-			return unknown(fmt.Errorf("what its predecessor needs could not be read: %w", err))
-		}
-		e.Driver.RanIn(swap.PredecessorService, swap.PredecessorSwarm)
-		if _, err := e.Driver.Apply(ctx, restored); err != nil && (swarm.Undecided(err) || stopping(ctx)) {
-			return unknown(err)
-		} else if err != nil {
+		refused := func(err error) (string, bool) {
 			e.log().Error(fmt.Sprintf("Rename cutover %s -> %s failed and %s could NOT be restored: %v", pred, swap.Successor, pred, err))
 			return stopped + pred + " was stopped for it, and restoring " + pred + " from its last ACTIVE deployment " + rowDesc +
 				" was refused — " + pred + " is NOT serving: " + err.Error(), true
 		}
+		restored, err := e.predecessorSpec(ctx, tier, row, swap, last, cert)
+		if errors.Is(err, errNoCertificate) && !stopping(ctx) && time.Since(e.since(swap.OpenedAt)) > RedeployRetryDeadline {
+			// Its clients reach it by TLS only, so without a certificate it would not serve either.
+			return refused(err)
+		}
+		if err != nil {
+			return unknown(fmt.Errorf("what its predecessor needs could not be read: %w", err))
+		}
+		e.Driver.RanIn(swap.PredecessorService, swap.PredecessorSwarm)
+		if _, err := e.Driver.Apply(ctx, restored); err != nil && (swarm.Undecided(err) || stopping(ctx) || nodescontrol.Is(err, nodescontrol.CodeNoSpace)) {
+			// It had room before the stop: the memory of the successor may still count, or another service took it.
+			return unknown(err)
+		} else if err != nil {
+			return refused(err)
+		}
 		did = "was restored from"
-		conv = e.Driver.AwaitConverged(ctx, restored, e.convergeTimeout(spec.Spec{UpdateOrder: restored.UpdateOrder, StopGracePeriod: restored.StopGracePeriod}))
+		conv = e.resultOnce(ctx, row.ID, restored, e.convergeTimeout(spec.Spec{UpdateOrder: restored.UpdateOrder, StopGracePeriod: restored.StopGracePeriod}))
 	} else {
 		// Only so that the values are known that a result must not show.
 		bindings, env, secret, err := e.handedToPredecessor(ctx, tier, swap)
 		if err != nil {
 			return unknown(err)
 		}
-		conv = e.Driver.ResumeConverged(ctx, swarm.ServiceSpec{
+		conv = e.resultOnce(ctx, row.ID, swarm.ServiceSpec{
 			ServiceName: swap.PredecessorService, ApplicationName: pred, DeploymentID: last.ID, Resources: bindings, ExtraEnv: env, SecretEnvKeys: secret,
 		}, e.resumeTimeout(ctx, swap.PredecessorService))
 	}
@@ -415,6 +454,24 @@ func (e *Engine) swapSpec(ctx context.Context, row store.PdDeployment) (s spec.S
 	return s, err
 }
 
+// errNoCertificate marks that qits-certificates has refused a certificate, and was reached.
+var errNoCertificate = errors.New("the certificate was refused")
+
+// predecessorImage is the image name of the predecessor's own definition, or else of the successor's, s. Without image: it
+// is the application's name.
+func (e *Engine) predecessorImage(ctx context.Context, swap store.PdRenameSwap, s spec.Spec) (string, error) {
+	switch stored, err := store.New(e.Pool).GetPreparedSpec(ctx, swap.PredecessorDeployment); {
+	case err == nil:
+		s = spec.Spec{}
+		if err := json.Unmarshal(stored.Spec, &s); err != nil {
+			return "", err
+		}
+	case !errors.Is(err, pgx.ErrNoRows): // it was deployed before definitions were stored
+		return "", err
+	}
+	return cmp.Or(s.Image, swap.Predecessor), nil
+}
+
 // predecessorSpec is the predecessor's service as its deployment last ran it: that row's image, under its own name and
 // address, on the claims as they now stand. What the row cannot say is taken from the successor's definition, which is
 // the same repository one release later. cert is the certificate that the successor was handed, nil when this process does
@@ -428,6 +485,10 @@ func (e *Engine) predecessorSpec(ctx context.Context, tier store.PdEnvironment, 
 	bindings, extraEnv, secretKeys, err := e.handedToPredecessor(ctx, tier, swap)
 	if err != nil {
 		return swarm.ServiceSpec{}, err
+	}
+	image, err := e.predecessorImage(ctx, swap, s)
+	if err != nil {
+		return swarm.ServiceSpec{}, fmt.Errorf("the image of %s: %w", pred, err)
 	}
 	access := swarm.AccessShape{
 		Ingress:           s.Ingress,
@@ -443,7 +504,11 @@ func (e *Engine) predecessorSpec(ctx context.Context, tier store.PdEnvironment, 
 		}
 		access.ServedHosts = e.Certs.ServedHosts(project, tier.Name, deref(last.BrowserHost))
 		if cert == nil {
-			if cert, _, err = e.Certs.ForDeploy(ctx, pred, swap.PredecessorService, s.TLS, access.ServedHosts); err != nil {
+			cert, _, err = e.Certs.ForRename(ctx, pred, swap.Successor, swap.PredecessorService, s.TLS, access.ServedHosts)
+			if err != nil && !domain.IsNotReached(err) {
+				err = fmt.Errorf("%w: %w", errNoCertificate, err)
+			}
+			if err != nil {
 				return swarm.ServiceSpec{}, err
 			}
 		}
@@ -461,7 +526,7 @@ func (e *Engine) predecessorSpec(ctx context.Context, tier store.PdEnvironment, 
 		DeploymentID:         last.ID,
 		RepositoryID:         e.repositoryOf(ctx, last.ID),
 		CommitSha:            deref(last.CommitSha),
-		ImageRef:             e.imageRef(pred, deref(last.Version)),
+		ImageRef:             e.imageRef(image, deref(last.Version)),
 		AvailableOnEnv:       s.AvailableOnEnv,
 		Exposure:             s.Exposure,
 		PlacementNetwork:     placementOf(s.Exposure),

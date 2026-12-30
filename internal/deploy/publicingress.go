@@ -135,11 +135,14 @@ func (e *Engine) waitLater(ctx context.Context, row store.PdDeployment, tier sto
 	return e.waitHowever(ctx, row, tier, false, detail)
 }
 
-func (e *Engine) waitsSince(row store.PdDeployment) time.Time {
-	if row.CreatedAt.Before(e.started) {
+func (e *Engine) waitsSince(row store.PdDeployment) time.Time { return e.since(row.CreatedAt) }
+
+// since is a time, or when this process started if that was later.
+func (e *Engine) since(at time.Time) time.Time {
+	if at.Before(e.started) {
 		return e.started
 	}
-	return row.CreatedAt
+	return at
 }
 
 // waitHowever is waitLater without an end. unrequested is that a row waits too when its version has no request; whoever

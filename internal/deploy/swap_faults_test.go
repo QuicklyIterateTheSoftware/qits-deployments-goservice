@@ -185,6 +185,8 @@ func outcomes(t *testing.T, run func(t *testing.T, healthy bool)) {
 	}
 }
 
+// Both sweeps try every fault while the swap is on record. Before and after that a restart is what can go wrong.
+
 // Each call to nodes-control in turn: from it on nothing is answered for a while, or its change is made and the answer is
 // lost, or the deployer is stopped, before the call arrives or after it was made.
 func TestARenameIsBrokenOffAtEachCallToNodesControl(t *testing.T) {
@@ -201,22 +203,34 @@ func TestARenameIsBrokenOffAtEachCallToNodesControl(t *testing.T) {
 	}
 	each := func(t *testing.T, healthy, there bool) {
 		h, pred := begin(t, healthy, there)
-		begun := h.nodes.Asked
+		begun, from, to := h.nodes.Asked, 0, 0
+		h.breakTables(&faultyTables{at: -1, seen: func(opened bool) {
+			h.nodes.Set(func() {
+				if opened {
+					from = h.nodes.Asked - begun
+				} else {
+					to = h.nodes.Asked - begun
+				}
+			})
+		}})
 		h.drain()
 		h.wantEnd(healthy, pred)
 		calls := h.nodes.Asked - begun
-		if calls < 10 || t.Failed() {
-			t.Fatalf("%d calls", calls)
+		if calls < 10 || from == 0 || to <= from || t.Failed() {
+			t.Fatalf("%d calls, the swap is open from %d to %d", calls, from, to)
 		}
-		for name, fault := range map[string]struct{ done, down, stop bool }{
+		for name, fault := range map[string]struct{ done, down, stop, always bool }{
 			"silence":                     {down: true},
 			"the answer is lost":          {done: true, down: true},
-			"stopped before it is made":   {down: true, stop: true},
-			"stopped after it was made":   {done: true, stop: true},
+			"stopped before it is made":   {down: true, stop: true, always: true},
+			"stopped after it was made":   {done: true, stop: true, always: true},
 			"stopped, and then a silence": {done: true, down: true, stop: true},
 		} {
 			t.Run(name, func(t *testing.T) {
 				for k := 1; k <= calls; k++ {
+					if !fault.always && (k < from || k > to) {
+						continue
+					}
 					t.Run(fmt.Sprint(k), func(t *testing.T) {
 						h, pred := begin(t, healthy, there)
 						ctx, stop := context.WithCancel(h.ctx)
@@ -275,6 +289,9 @@ type faultyTables struct {
 	outage bool // so does everything after it
 	down   bool
 	broke  func()
+	opened int                // the write that stores a swap
+	closed int                // the one that ends the transaction which deletes it
+	seen   func(opened bool)  // is told of both
 	conns  map[*pgx.Conn]bool // whose next answer is lost
 }
 
@@ -288,7 +305,22 @@ func (f *faultyTables) TraceQueryStart(ctx context.Context, conn *pgx.Conn, q pg
 	}
 	breaks := f.down
 	if f.armed && isWrite.MatchString(q.SQL) {
-		if f.writes++; f.writes == f.at {
+		f.writes++
+		switch {
+		case f.opened == 0 && strings.Contains(q.SQL, "INSERT INTO pd_rename_swap"):
+			f.opened = f.writes
+			if f.seen != nil {
+				f.seen(true)
+			}
+		case f.opened > 0 && f.closed == 0 && strings.Contains(q.SQL, "DELETE FROM pd_rename_swap"):
+			f.closed = -1
+		case f.closed == -1 && strings.EqualFold(strings.TrimSpace(q.SQL), "commit"):
+			f.closed = f.writes
+			if f.seen != nil {
+				f.seen(false)
+			}
+		}
+		if f.writes == f.at {
 			f.down = f.outage
 			if f.broke != nil {
 				defer f.broke()
@@ -366,19 +398,22 @@ func TestARenameIsBrokenOffAtEachWriteToTheTables(t *testing.T) {
 		h.breakTables(counts)
 		h.drain()
 		h.wantEnd(healthy, pred)
-		if counts.writes < 10 || t.Failed() {
-			t.Fatalf("%d writes", counts.writes)
+		if counts.writes < 10 || counts.opened == 0 || counts.closed <= counts.opened || t.Failed() {
+			t.Fatalf("%d writes, the swap is open from %d to %d", counts.writes, counts.opened, counts.closed)
 		}
-		for name, fault := range map[string]struct{ lose, outage, stop bool }{
+		for name, fault := range map[string]struct{ lose, outage, stop, always bool }{
 			"it is not made":                        {},
 			"its answer is lost":                    {lose: true},
 			"nothing answers from there on":         {outage: true},
-			"it is not made, and a restart":         {stop: true},
-			"its answer is lost, and a restart":     {lose: true, stop: true},
+			"it is not made, and a restart":         {stop: true, always: true},
+			"its answer is lost, and a restart":     {lose: true, stop: true, always: true},
 			"its answer is lost, and nothing after": {lose: true, outage: true},
 		} {
 			t.Run(name, func(t *testing.T) {
 				for k := 1; k <= counts.writes; k++ {
+					if !fault.always && (k < counts.opened || k > counts.closed) {
+						continue
+					}
 					t.Run(fmt.Sprint(k), func(t *testing.T) {
 						h := newRenameHarness(t)
 						pred := h.beginSwap(healthy)

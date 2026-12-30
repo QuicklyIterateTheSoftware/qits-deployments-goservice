@@ -280,7 +280,11 @@ func TestARestartUndoesARenameThatHasFailed(t *testing.T) {
 		"retired by a person": {state: func(h *renameHarness, _ store.PdDeployment) {
 			h.sql("UPDATE pd_deployment SET status = 'DECOMMISSIONED' WHERE id = $1", predID(h))
 		}, want: want{says: oldApp + " was retired meanwhile"}},
-		"the restore is refused": {state: func(h *renameHarness, _ store.PdDeployment) { h.nodes.Set(func() { h.nodes.Full = true }) },
+		"no room for it": {state: func(h *renameHarness, _ store.PdDeployment) { h.nodes.Set(func() { h.nodes.Full = true }) }, wait: true,
+			then: func(h *renameHarness) { h.nodes.Set(func() { h.nodes.Full = false }) }, want: want{says: restored, oldRuns: true}},
+		"the restore is refused": {state: func(h *renameHarness, _ store.PdDeployment) {
+			h.docker.SetScript(func(a []string) (swarmRes, bool) { return failRes("no"), createOf(oldSvc)(a) })
+		},
 			want: want{says: oldApp + " is NOT serving: ", requests: 1}},
 		"not known": {state: func(h *renameHarness, _ store.PdDeployment) { h.nodes.Set(func() { h.nodes.Down = true }) }, wait: true,
 			then: func(h *renameHarness) { h.nodes.Set(func() { h.nodes.Down = false }); h.driver.NodesAnswer(h.ctx) },
@@ -341,7 +345,7 @@ func TestARestartUndoesARenameThatHasFailed(t *testing.T) {
 				if now := h.deployment(d.ID); now.Status != "STARTING" || len(h.events.named("DeploymentFailed")) != 0 {
 					t.Fatalf("%s: %s", now.Status, deref(now.Detail))
 				}
-				if name != "the answer to the restore is lost" && puts() != before {
+				if name != "the answer to the restore is lost" && name != "no room for it" && puts() != before {
 					t.Error("something was requested while it is not known")
 				}
 				h.restarted() // the next process waits too
@@ -357,6 +361,9 @@ func TestARestartUndoesARenameThatHasFailed(t *testing.T) {
 				h.restarted()
 			}
 			now := h.deployment(d.ID)
+			if name == "no room for it" { // however often it was refused
+				c.want.requests = puts() - before
+			}
 			got := want{c.want.says, h.docker.Service(oldSvc) != nil, h.docker.Service(newSvc) != nil, h.count(isCall("service", "rm", newSvc)), puts() - before}
 			if got != c.want || !strings.Contains(deref(now.Detail), c.want.says) || !strings.HasSuffix(deref(now.Detail), "\n"+recorded+"\nits log") {
 				t.Errorf("%+v, want %+v: %s", got, c.want, deref(now.Detail))
@@ -665,7 +672,12 @@ func TestAnUndoneRenameThatWaitsIsToldOf(t *testing.T) {
 	log := h.logged()
 	h.sql("UPDATE pd_nodes_wait SET since = since - $1::interval", (nodesWaitAlarm + time.Minute).String())
 	h.e.TellOfNodesWaits(h.ctx)
-	mustContain(t, log.String(), "waits for nodes-control")
+	mustContain(t, log.String(), "The rename of qits-old to qits-new 2.0.0 is not settled, and perhaps neither of the two serves")
+	mustContain(t, log.String(), "release a newer version of qits-new")
+	mustContain(t, log.String(), "qits deployments retire --application qits-old --keep-database")
+	if strings.Contains(log.String(), "goes on by itself") {
+		t.Errorf("it may wait for a refusal: %s", log)
+	}
 }
 
 // The answer to the restore is lost once, and nodes-control answers again at once.

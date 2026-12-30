@@ -224,6 +224,8 @@ type Engine struct {
 	specRetries map[string]*specRetry // by slot
 	// unanswered are the asks, by event id, that postgres may have stored without saying so.
 	unanswered sync.Map
+	// waitedFor are the results of a rename under way that the worker has waited for once (resultOnce).
+	waitedFor sync.Map
 	// heldRedeploys are the redeploys whose spec could not be read yet, by deployment id.
 	heldRedeploys map[string]redeployJob
 	// pendingSettlements are terminal deployment status updates that failed against postgres and are
@@ -1085,6 +1087,9 @@ func (e *Engine) executeDeploymentNow(ctx context.Context, depID, appName string
 	if e.waitsForMove(ctx, row, tier, appName, renamedPredecessorOf(appName, s)) {
 		return true
 	}
+	if waits, err := e.waitsForSwap(ctx, row, tier); waits || err != nil {
+		return waits
+	}
 	if err := q.UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
 		ID: depID, Status: "STARTING",
 	}); err != nil {
@@ -1375,7 +1380,13 @@ func (e *Engine) executeDeploymentNow(ctx context.Context, depID, appName string
 		return
 	}
 	if e.Certs != nil && s.TLS != spec.TLSNone {
-		certBind, serial, err := e.Certs.ForDeploy(ctx, appName, serviceName, s.TLS, svcSpec.Access.ServedHosts)
+		var certBind *swarm.ResourceBinding
+		var serial string
+		if swapping(rename) {
+			certBind, serial, err = e.Certs.ForRename(ctx, appName, predecessor, serviceName, s.TLS, svcSpec.Access.ServedHosts)
+		} else {
+			certBind, serial, err = e.Certs.ForDeploy(ctx, appName, serviceName, s.TLS, svcSpec.Access.ServedHosts)
+		}
 		if err == nil && s.PublicIngress {
 			err = e.Certs.KeepTrusted(ctx, tier.ID, appName, serviceName, certBind)
 		}
@@ -1604,14 +1615,14 @@ func (e *Engine) executeDeploymentNow(ctx context.Context, depID, appName string
 				if cur.Status != "STARTING" {
 					return nil // perhaps by an earlier try whose answer was lost (qits-5682)
 				}
-				if err := tq.DropRenameSwap(wctx, depID); err != nil {
-					return err
-				}
 				// The verdict on a newer deployment that is under way comes first.
 				if again {
 					if tooEarly, err = newerStartingForPlace(wctx, tq, cur); err != nil || tooEarly {
 						return err
 					}
+				}
+				if err := tq.DropRenameSwap(wctx, depID); err != nil {
+					return err
 				}
 				if newer, err := newerSettledForPlace(wctx, tq, cur); err != nil {
 					return err

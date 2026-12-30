@@ -131,6 +131,15 @@ func (m *Manager) ForDeploy(ctx context.Context, appName, serviceName string, tl
 	return nil, "", fmt.Errorf("[certificate unavailable: %w]", err)
 }
 
+// ForRename is ForDeploy for one side of a rename that has stopped the predecessor for the successor. When either is
+// qits-certificates, nobody may be left to ask, so both are treated as that one: it starts without a certificate.
+func (m *Manager) ForRename(ctx context.Context, appName, otherName, serviceName string, tlsMode spec.TLSMode, servedHosts []string) (*swarm.ResourceBinding, string, error) {
+	if own := m.certsApp(); tlsMode != spec.TLSNone && (appName == own || otherName == own) {
+		appName, tlsMode = own, spec.TLSWildcard
+	}
+	return m.ForDeploy(ctx, appName, serviceName, tlsMode, servedHosts)
+}
+
 // MayComeLater reports whether an own certificate that ForDeploy did not get may be given soon.
 // qits-certificates answers 400 for a project it has not heard of yet.
 func MayComeLater(err error) bool {

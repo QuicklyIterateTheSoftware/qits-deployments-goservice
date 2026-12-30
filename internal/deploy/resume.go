@@ -61,7 +61,9 @@ func (e *Engine) SweepInFlight(ctx context.Context) {
 }
 
 func (e *Engine) resume(ctx context.Context, left leftRows) {
-	for _, f := range left.failed { // first: nothing serves meanwhile
+	// First, as it holds nothing: what is undone waits for its results.
+	e.watchOwn(ctx, left.adopted)
+	for _, f := range left.failed { // nothing serves meanwhile
 		if stopping(ctx) {
 			return
 		}
@@ -420,20 +422,27 @@ func (e *Engine) rowSpec(ctx context.Context, r store.PdDeployment) adoptedRow {
 	return a
 }
 
-// resumeAdopted waits for swarm's verdict on every adopted row and settles it. A row of another
-// service holds the worker, as its deployment did. The deployer's own does not: its update is
+// resumeAdopted waits for swarm's verdict on every adopted row but the deployer's own (watchOwn), and settles it.
+// It holds the worker, as its deployment did.
+func (e *Engine) resumeAdopted(ctx context.Context, adopted []adoptedRow) {
+	for _, a := range adopted {
+		if !a.own {
+			e.settleAdopted(ctx, a, e.Driver.ResumeConverged(ctx, a.spec, e.resumeTimeout(ctx, a.spec.ServiceName)))
+		}
+	}
+}
+
+// watchOwn waits for the verdict on the deployer's own row, beside the worker: its update is
 // complete only once this process has been healthy for swarm's monitoring time, and most else
 // must not wait for that. It is watched like any other (watch.go), so what could undo it does wait:
 // the next version of the deployer, and a service that this process needs to become healthy.
-func (e *Engine) resumeAdopted(ctx context.Context, adopted []adoptedRow) {
+func (e *Engine) watchOwn(ctx context.Context, adopted []adoptedRow) {
 	wait := func(a adoptedRow) swarm.ConvergeResult {
 		for {
 			conv := e.Driver.ResumeConverged(ctx, a.spec, e.resumeTimeout(ctx, a.spec.ServiceName))
-			// The deployer's own update is asked for until nodes-control says: it is not requested again.
-			if conv.Status != swarm.ConvergeUnknown || !a.own || stopping(ctx) {
-				if a.own {
-					e.ownWaits.Store("")
-				}
+			// It is asked for until nodes-control says: it is not requested again.
+			if conv.Status != swarm.ConvergeUnknown || stopping(ctx) {
+				e.ownWaits.Store("")
 				return conv
 			}
 			e.nodesWaitBegins(ctx, a.row, a.spec.ServiceName)
@@ -455,11 +464,6 @@ func (e *Engine) resumeAdopted(ctx context.Context, adopted []adoptedRow) {
 			}()
 		}
 	}
-	for _, a := range adopted {
-		if !a.own {
-			e.settleAdopted(ctx, a, wait(a))
-		}
-	}
 }
 
 func (e *Engine) settleAdopted(ctx context.Context, a adoptedRow, conv swarm.ConvergeResult) {
@@ -477,6 +481,7 @@ func (e *Engine) settleAdopted(ctx context.Context, a adoptedRow, conv swarm.Con
 		conv = swarm.ConvergeResult{Status: swarm.ConvergeHealthy}
 	}
 	now := settlingTime()
+	looked := false // for the service of a rename that is healthy
 	try := func(tctx context.Context) bool {
 		if stopping(tctx) {
 			return true
@@ -504,8 +509,8 @@ func (e *Engine) settleAdopted(ctx context.Context, a adoptedRow, conv swarm.Con
 			}
 		}
 		if swap != nil && conv.Status == swarm.ConvergeUnknown {
-			// Without a verdict nothing of a rename is undone.
-			if conv = e.Driver.ResumeConverged(tctx, a.spec, e.resumeTimeout(tctx, service)); conv.Status == swarm.ConvergeUnknown || stopping(tctx) {
+			// Without a verdict nothing of a rename is undone. It was waited for already, so it is only asked for.
+			if conv = e.Driver.ResultNow(tctx, a.spec); conv.Status == swarm.ConvergeUnknown || stopping(tctx) {
 				e.nodesWaitBegins(tctx, r, service)
 				return stopping(tctx)
 			}
@@ -520,11 +525,27 @@ func (e *Engine) settleAdopted(ctx context.Context, a adoptedRow, conv swarm.Con
 			// Read before the row changes, as the observation does. A row that cannot be announced yet
 			// is left the way sweepInFlight leaves one whose service cannot be read: the observation
 			// recovers and announces it, also after another restart.
-			live := e.Driver.AwaitLive(tctx, service, r.ID)
+			live := false
+			if looked { // the swarm has had the time to show it
+				info, known := e.Driver.RunningImage(tctx, service)
+				live = known && info.DeploymentID == r.ID
+			} else {
+				live = e.Driver.AwaitLive(tctx, service, r.ID)
+			}
 			access, ok := e.liveServiceAccess(tctx, service)
 			ok = ok && live
 			if !ok && swap != nil {
-				return stopping(tctx) // its predecessor is still to be retired, which the observation does not do
+				looked = true
+				if stopping(tctx) {
+					return true
+				}
+				if !live && e.Driver.ServiceGone(tctx, service) {
+					why := "[" + service + " was healthy, and is gone since]"
+					e.recordFailure(tctx, failedDeployment{row: r, tierName: a.tier.Name, variant: e.variantOf(tctx, r), status: "FAILED", detail: why, event: why, decided: true})
+					return true
+				}
+				e.nodesWaitBegins(tctx, r, service)
+				return false // its predecessor is still to be retired, which the observation does not do
 			}
 			if !ok {
 				detail := interruptedDetail + "\n[" + service + " runs this deployment, but its access could not be read: the observation settles and announces it]"

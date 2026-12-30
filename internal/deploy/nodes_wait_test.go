@@ -238,7 +238,7 @@ func TestTheDeployersOwnWaitIsToldOf(t *testing.T) {
 	row.Status = "STARTING"
 	a := h.e.rowSpec(ctx, row)
 	a.own = true
-	h.e.resumeAdopted(ctx, []adoptedRow{a})
+	h.e.watchOwn(ctx, []adoptedRow{a})
 	waitFor(t, func() bool { own, _ := h.e.ownWaits.Load().(string); return own == row.ID })
 	h.e.TellOfNodesWaits(h.ctx)
 	if len(desk.opened) != 0 {

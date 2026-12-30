@@ -340,16 +340,21 @@ func deployResult(results []nodescontrol.Result, names ...string) (nodescontrol.
 
 // awaitNodes waits for the result of s's deployment. ConvergeUnknown is no verdict.
 func (d *Driver) awaitNodes(ctx context.Context, s ServiceSpec, home homes.Home, timeout time.Duration, healthy func()) ConvergeResult {
+	if timeout <= 0 {
+		timeout = d.Cfg.HealthTimeout
+	}
+	overdue := time.Now().Add(2*(timeout+d.RollingTime(s.Replicas)) + d.Nodes.Pace.Overdue)
+	return d.awaitResult(ctx, s, home, overdue, fmt.Sprintf("nodes-control has no result for %s after %s", home.Service, 2*timeout+d.Nodes.Pace.Overdue), healthy)
+}
+
+// awaitResult is awaitNodes until overdue, which late then says. It asks at least once.
+func (d *Driver) awaitResult(ctx context.Context, s ServiceSpec, home homes.Home, overdue time.Time, late string, healthy func()) ConvergeResult {
 	unknown := func(why string) ConvergeResult {
 		return ConvergeResult{Status: ConvergeUnknown, Detail: why, Event: why}
 	}
 	if home.State != homes.Nodes {
 		return unknown(moving(home).Error())
 	}
-	if timeout <= 0 {
-		timeout = d.Cfg.HealthTimeout
-	}
-	overdue := time.Now().Add(2*(timeout+d.RollingTime(s.Replicas)) + d.Nodes.Pace.Overdue)
 	asked, names := s.DeploymentID, []string{s.DeploymentID}
 	if s.RestoredAfter != "" { // whichever of its names it was requested by
 		asked, names = "", append(names, RestoreName(s.DeploymentID, s.RestoredAfter))
@@ -404,7 +409,7 @@ func (d *Driver) awaitNodes(ctx context.Context, s ServiceSpec, home homes.Home,
 			return unknown(why)
 		}
 		if time.Now().After(overdue) {
-			return unknown(fmt.Sprintf("nodes-control has no result for %s after %s", home.Service, 2*timeout+d.Nodes.Pace.Overdue))
+			return unknown(late)
 		}
 		if !pause(ctx, d.Nodes.Pace.Poll) {
 			return ConvergeResult{Status: ConvergeFailed, Detail: ctx.Err().Error(), Event: ctx.Err().Error()}
