@@ -12,6 +12,7 @@ import (
 	"qits.wohlben.eu/qits-integrations-golib/contracts"
 	"qits.wohlben.eu/qits-integrations-golib/tlscert"
 	"qits.wohlben.eu/qits-integrations-golib/toggles"
+	"qits.wohlben.eu/qits-integrations-golib/trust"
 	togglesgoldenmasters "qits.wohlben.eu/qits-toggles-golden-masters"
 
 	"qits.wohlben.eu/qits-deployments-goservice/docs"
@@ -82,7 +83,8 @@ func ownPacts(t *testing.T) []contracts.ConsumerPact {
 			},
 		}),
 		contracts.CertificatesPact(t, certificatesgoldenmasters.FS, contracts.CertificatesCalls{
-			Fetch: tlscert.PactFetch,
+			Fetch:         tlscert.PactFetch,
+			IssueWorkload: trust.PactIssueWorkload,
 		}),
 		serviceClientsPact(t),
 		projectsPact(t),
