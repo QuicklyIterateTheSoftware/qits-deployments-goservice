@@ -336,8 +336,7 @@
               "matchers": [
                 {
                   "match": "type",
-                  "max": 1,
-                  "min": 1
+                  "min": 0
                 }
               ]
             },
@@ -824,8 +823,7 @@
               "matchers": [
                 {
                   "match": "type",
-                  "max": 1,
-                  "min": 1
+                  "min": 0
                 }
               ]
             },
@@ -1598,8 +1596,7 @@
               "matchers": [
                 {
                   "match": "type",
-                  "max": 1,
-                  "min": 1
+                  "min": 0
                 }
               ]
             },
@@ -2176,8 +2173,7 @@
               "matchers": [
                 {
                   "match": "type",
-                  "max": 1,
-                  "min": 1
+                  "min": 0
                 }
               ]
             },
@@ -2203,8 +2199,7 @@
               "matchers": [
                 {
                   "match": "type",
-                  "max": 1,
-                  "min": 1
+                  "min": 0
                 }
               ]
             },
@@ -2237,8 +2232,7 @@
               "matchers": [
                 {
                   "match": "type",
-                  "max": 1,
-                  "min": 1
+                  "min": 0
                 }
               ]
             },
@@ -2431,8 +2425,7 @@
               "matchers": [
                 {
                   "match": "type",
-                  "max": 1,
-                  "min": 1
+                  "min": 0
                 }
               ]
             },
@@ -2547,10 +2540,6 @@
           "content": [
             {
               "abilities": [
-                "compare",
-                "compare",
-                "compare",
-                "compare",
                 "compare"
               ],
               "actingManager": {
@@ -2565,16 +2554,8 @@
                   "hostname": "laptop.example.org",
                   "id": "l4p7t0p1k9m3c7r5b8n4d6f0g",
                   "state": "ready"
-                },
-                {
-                  "availability": "active",
-                  "changedAt": "2026-01-01T00:00:00Z",
-                  "hostname": "laptop.example.org",
-                  "id": "l4p7t0p1k9m3c7r5b8n4d6f0g",
-                  "state": "ready"
                 }
               ],
-              "unmanaged": [],
               "upstreamDns": [
                 "192.0.2.53"
               ]
@@ -2595,8 +2576,7 @@
               "matchers": [
                 {
                   "match": "type",
-                  "max": 1,
-                  "min": 1
+                  "min": 0
                 }
               ]
             },
@@ -2605,26 +2585,13 @@
               "matchers": [
                 {
                   "match": "type",
-                  "max": 5,
-                  "min": 5
+                  "min": 0
                 }
               ]
             },
             "$[*].abilities[*]": {
               "combine": "AND",
               "matchers": [
-                {
-                  "match": "type"
-                },
-                {
-                  "match": "type"
-                },
-                {
-                  "match": "type"
-                },
-                {
-                  "match": "type"
-                },
                 {
                   "match": "type"
                 }
@@ -2660,17 +2627,13 @@
               "matchers": [
                 {
                   "match": "type",
-                  "max": 2,
-                  "min": 2
+                  "min": 0
                 }
               ]
             },
             "$[*].nodes[*].availability": {
               "combine": "AND",
               "matchers": [
-                {
-                  "match": "type"
-                },
                 {
                   "match": "type"
                 }
@@ -2682,19 +2645,12 @@
                 {
                   "match": "regex",
                   "regex": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2}(\\.\\d{1,9})?)?(Z|[+-]\\d{2}:?\\d{2})$"
-                },
-                {
-                  "match": "regex",
-                  "regex": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2}(\\.\\d{1,9})?)?(Z|[+-]\\d{2}:?\\d{2})$"
                 }
               ]
             },
             "$[*].nodes[*].hostname": {
               "combine": "AND",
               "matchers": [
-                {
-                  "match": "type"
-                },
                 {
                   "match": "type"
                 }
@@ -2705,18 +2661,12 @@
               "matchers": [
                 {
                   "match": "type"
-                },
-                {
-                  "match": "type"
                 }
               ]
             },
             "$[*].nodes[*].state": {
               "combine": "AND",
               "matchers": [
-                {
-                  "match": "type"
-                },
                 {
                   "match": "type"
                 }
@@ -2727,12 +2677,159 @@
               "matchers": [
                 {
                   "match": "type",
-                  "max": 1,
-                  "min": 1
+                  "min": 0
                 }
               ]
             },
             "$[*].upstreamDns[*]": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          },
+          "header": {
+            "Content-Type": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "regex",
+                  "regex": "application/json.*"
+                }
+              ]
+            }
+          }
+        },
+        "status": 200
+      },
+      "transport": "http",
+      "type": "Synchronous/HTTP"
+    },
+    {
+      "comments": {
+        "references": {
+          "qits-call": {
+            "app": "nodes-control-goservice",
+            "operationId": "listSwarms"
+          },
+          "qits-trigger": {
+            "app": "qits-deployments-goservice",
+            "event": "SoftwareRelease",
+            "kind": "event"
+          }
+        }
+      },
+      "description": "SoftwareRelease: listSwarms a service that nobody has taken over, asked by an admin",
+      "pending": false,
+      "providerStates": [
+        {
+          "name": "a service that nobody has taken over, asked by an admin",
+          "params": {
+            "authorization": "Bearer contract-qits-admin",
+            "node": "laptop",
+            "service": "00000000-0000-4000-8000-000000000001",
+            "swarm": "laptop"
+          }
+        }
+      ],
+      "request": {
+        "generators": {
+          "header": {
+            "Authorization": {
+              "expression": "${authorization}",
+              "type": "ProviderState"
+            }
+          }
+        },
+        "headers": {
+          "Authorization": [
+            "Bearer contract-qits-admin"
+          ]
+        },
+        "matchingRules": {
+          "header": {
+            "Authorization": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            }
+          }
+        },
+        "method": "GET",
+        "path": "/nodes/api/swarms"
+      },
+      "response": {
+        "body": {
+          "content": [
+            {
+              "id": "qv1t2x0k9m3c7r5b8n4d6f0gh",
+              "unmanaged": [
+                {
+                  "application": "dev:example",
+                  "image": "registry.example.org/example:1",
+                  "name": "dev-example"
+                }
+              ]
+            }
+          ],
+          "contentType": "application/json",
+          "encoded": false
+        },
+        "headers": {
+          "Content-Type": [
+            "application/json"
+          ]
+        },
+        "matchingRules": {
+          "body": {
+            "$": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type",
+                  "min": 0
+                }
+              ]
+            },
+            "$[*].id": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$[*].unmanaged": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type",
+                  "min": 0
+                }
+              ]
+            },
+            "$[*].unmanaged[*].application": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$[*].unmanaged[*].image": {
+              "combine": "AND",
+              "matchers": [
+                {
+                  "match": "type"
+                }
+              ]
+            },
+            "$[*].unmanaged[*].name": {
               "combine": "AND",
               "matchers": [
                 {
@@ -4576,8 +4673,7 @@
               "matchers": [
                 {
                   "match": "type",
-                  "max": 1,
-                  "min": 1
+                  "min": 0
                 }
               ]
             },
@@ -4948,8 +5044,7 @@
               "matchers": [
                 {
                   "match": "type",
-                  "max": 1,
-                  "min": 1
+                  "min": 0
                 }
               ]
             },
