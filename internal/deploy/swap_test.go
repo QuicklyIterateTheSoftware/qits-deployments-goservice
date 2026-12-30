@@ -667,3 +667,64 @@ func TestAnUndoneRenameThatWaitsIsToldOf(t *testing.T) {
 	h.e.TellOfNodesWaits(h.ctx)
 	mustContain(t, log.String(), "waits for nodes-control")
 }
+
+// The answer to the restore is lost once, and nodes-control answers again at once.
+func TestARestoreWhoseAnswerIsLostIsNotRequestedTwice(t *testing.T) {
+	h := newRenameHarness(t)
+	pred := h.beginSwap(false)
+	begun := len(h.nodes.Called())
+	h.driver.Nodes.Pace.Patience = 5 * time.Second // so the same try asks again
+	h.docker.SetScript(func(a []string) (swarmRes, bool) {
+		if createOf(oldSvc)(a) { // while the call is served
+			h.nodes.Lose = true // for this one answer
+		}
+		return swarmRes{}, false
+	})
+	h.drain()
+	h.goOn()
+	h.wantUndone(pred)
+	// The successor is requested and removed, and the predecessor is removed before and requested after.
+	if sent := strings.Join(h.nodes.Called()[begun:], " "); sent != "DELETE PUT DELETE PUT" {
+		t.Errorf("asked for %s", sent)
+	}
+}
+
+// A try fails for a reason of its own, while an earlier one has requested the successor, and nobody has heard of it.
+func TestASuccessorThatIsRequestedIsNotUndoneForALaterTry(t *testing.T) {
+	h := newRenameHarness(t)
+	h.beginSwap(true)
+	h.docker.SetScript(func(a []string) (swarmRes, bool) {
+		if createOf(newSvc)(a) {
+			go h.nodes.Set(func() { h.nodes.Down = true })
+			h.nodes.Lose = true
+		}
+		return swarmRes{}, false
+	})
+	h.drain()
+	h.nodes.Set(func() { h.nodes.Lose, h.nodes.Down = false, false })
+	d := h.deployments(newApp)[0]
+	if d.Status != "QUEUED" || h.docker.Service(newSvc) == nil {
+		t.Fatalf("set up wrongly: %s: %s", d.Status, deref(d.Detail))
+	}
+	h.e.recordFailure(h.ctx, failedDeployment{row: d, tierName: h.env.Name, status: "FAILED", detail: "[x]", event: "[x]"})
+	h.goOn()
+	h.wantSwapped()
+}
+
+func TestAFailedRenameRestoresNothingBesideALaterDeployment(t *testing.T) {
+	h := newRenameHarness(t)
+	h.beginSwap(true)
+	d := h.stopAt(isCall("service", "rm", oldSvc))
+	status := "FAILED"
+	if err := h.q.FailRenameSwap(h.ctx, store.FailRenameSwapParams{DeploymentID: d.ID, FailedStatus: &status, FailedDetail: recorded, FailedEvent: recorded}); err != nil {
+		t.Fatal(err)
+	}
+	h.served(newApp, "3.0.0")
+	for range 2 {
+		h.restarted()
+		h.goOn()
+	}
+	if now := h.deployment(d.ID); now.Status != "SUPERSEDED" || h.count(createOf(oldSvc)) != 0 || h.docker.Service(oldSvc) != nil || len(h.openSwaps()) != 0 {
+		t.Errorf("%s: %s", now.Status, deref(now.Detail))
+	}
+}

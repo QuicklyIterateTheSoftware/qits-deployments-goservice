@@ -75,6 +75,8 @@ type renameHarness struct {
 	*harness
 	idp  *idpFake
 	logs *syncBuffer
+
+	wasThere bool // the successor, before the rename (swap_faults_test.go)
 }
 
 func newRenameHarness(t *testing.T) *renameHarness {

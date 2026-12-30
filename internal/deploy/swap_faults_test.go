@@ -99,8 +99,8 @@ func (h *renameHarness) wantUndone(pred store.PdDeployment) {
 	if s := h.docker.Service(oldSvc); s == nil || s.DeploymentID != pred.ID {
 		h.t.Errorf("the predecessor does not serve: %s", deref(d.Detail))
 	}
-	if h.docker.Service(newSvc) != nil {
-		h.t.Error("the failed successor is still there")
+	if there := h.docker.Service(newSvc) != nil; there != h.wasThere || h.wasThere && h.count(isCall("service", "rm", newSvc)) != 0 {
+		h.t.Errorf("the failed successor is there: %v, and it was there before: %v", there, h.wasThere)
 	}
 	stops, back := h.count(isCall("service", "rm", oldSvc)), h.count(createOf(oldSvc))
 	if stops > 1 || back != stops {
@@ -188,9 +188,19 @@ func outcomes(t *testing.T, run func(t *testing.T, healthy bool)) {
 // Each call to nodes-control in turn: from it on nothing is answered for a while, or its change is made and the answer is
 // lost, or the deployer is stopped, before the call arrives or after it was made.
 func TestARenameIsBrokenOffAtEachCallToNodesControl(t *testing.T) {
-	outcomes(t, func(t *testing.T, healthy bool) {
+	begin := func(t *testing.T, healthy, there bool) (*renameHarness, store.PdDeployment) {
 		h := newRenameHarness(t)
-		pred := h.beginSwap(healthy)
+		if !there {
+			return h, h.beginSwap(healthy)
+		}
+		h.wasThere = true
+		h.beforeSwap()
+		pred := h.beginSwap(true)
+		h.failNew()
+		return h, pred
+	}
+	each := func(t *testing.T, healthy, there bool) {
+		h, pred := begin(t, healthy, there)
 		begun := h.nodes.Asked
 		h.drain()
 		h.wantEnd(healthy, pred)
@@ -208,8 +218,7 @@ func TestARenameIsBrokenOffAtEachCallToNodesControl(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				for k := 1; k <= calls; k++ {
 					t.Run(fmt.Sprint(k), func(t *testing.T) {
-						h := newRenameHarness(t)
-						pred := h.beginSwap(healthy)
+						h, pred := begin(t, healthy, there)
 						ctx, stop := context.WithCancel(h.ctx)
 						defer stop()
 						at := h.nodes.Asked + k
@@ -251,7 +260,9 @@ func TestARenameIsBrokenOffAtEachCallToNodesControl(t *testing.T) {
 				}
 			})
 		}
-	})
+	}
+	outcomes(t, func(t *testing.T, healthy bool) { each(t, healthy, false) })
+	t.Run("a successor that was there before, and fails", func(t *testing.T) { each(t, false, true) })
 }
 
 // faultyTables is a pool that fails one of the writes.
