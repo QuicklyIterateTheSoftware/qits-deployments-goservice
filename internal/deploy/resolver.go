@@ -55,7 +55,15 @@ func (e *Engine) planResolverRestore(ctx context.Context, tier store.PdEnvironme
 	if plan.previous, plan.err = e.lastActive(ctx, appName, tier.ID, exceptID); plan.previous == nil {
 		return plan
 	}
-	declared, _, _, err := e.declaredBy(ctx, *plan.previous)
+	var (
+		declared spec.Spec
+		err      error
+	)
+	if stored := e.storedSpec(ctx, plan.previous.ID); stored != nil {
+		declared = stored.spec
+	} else {
+		declared, _, _, err = e.declaredBy(ctx, *plan.previous)
+	}
 	if err == nil && e.Certs != nil && declared.TLS != spec.TLSNone {
 		plan.project, err = e.projectOfRow(ctx, *plan.previous)
 	}

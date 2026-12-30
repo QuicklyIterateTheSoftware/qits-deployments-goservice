@@ -753,7 +753,7 @@ func (e *Engine) restoreResolverOf(ctx context.Context, a adoptedRow) (sentence 
 
 // restoreMissingResolver creates the last ACTIVE resolver again when the deployer was stopped
 // after it had removed the service, and says what came of it. Nothing of the service is left, so
-// this needs the version's own file from the git host.
+// this needs the version's own definition, from its stored spec or else its file from the git host.
 func (e *Engine) restoreMissingResolver(ctx context.Context, r store.PdDeployment) (sentence string, known bool) {
 	a := e.rowSpec(ctx, r)
 	plan := e.planResolverRestore(ctx, a.tier, r.ApplicationName, r.ID, nil)

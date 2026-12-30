@@ -494,6 +494,10 @@ func TestARestoredResolverIsHandedWhatOnlyTheFailedReleaseRetires(t *testing.T) 
 			h.spec(vNew, dnsSpec+"retired-settings: "+oldKey+"\n")
 			h.ship(resolverApp, vOld)
 			if c.unreadable {
+				previous := h.deployments(resolverApp)[0]
+				if _, err := h.pool.Exec(h.ctx, "DELETE FROM pd_prepared_spec WHERE deployment_id = $1", previous.ID); err != nil {
+					t.Fatal(err)
+				}
 				h.git.forget(vOld, specPath)
 			}
 			h.docker.ResetCalls()
