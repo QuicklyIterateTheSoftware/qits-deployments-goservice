@@ -19,7 +19,7 @@
       "sizeBytes": 536870912
     }
   },
-  "removed": 2,
+  "removed": 3,
   "freedBytes": 209715200,
   "failed": 1,
   "lastRemovedAt": "2026-01-01T00:00:00Z",
@@ -68,11 +68,28 @@
       "ownBytes": 4096,
       "state": "waiting",
       "unusedForSeconds": 1200
+    },
+    {
+      "kind": "network",
+      "id": "n5tw0rk9m3c7r5b8n4d6f0ghw",
+      "name": "example-net",
+      "sizeBytes": null,
+      "ownBytes": null,
+      "state": "in-use",
+      "unusedForSeconds": 0
     }
   ],
   "removals": [
     {
       "id": "00000000-0000-4000-8000-000000000003",
+      "kind": "network",
+      "name": "removed-net",
+      "at": "2026-01-01T00:00:00Z",
+      "freedBytes": null,
+      "problem": null
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000004",
       "kind": "image",
       "name": "registry.qits.example.org/qits/example:0",
       "at": "2026-01-01T00:00:00Z",
@@ -80,15 +97,15 @@
       "problem": null
     },
     {
-      "id": "00000000-0000-4000-8000-000000000004",
+      "id": "00000000-0000-4000-8000-000000000005",
       "kind": "container",
-      "name": "nodes-00000000-0000-4000-8000-000000000005",
+      "name": "nodes-00000000-0000-4000-8000-000000000006",
       "at": "2026-01-01T00:00:00Z",
       "freedBytes": null,
       "problem": null
     },
     {
-      "id": "00000000-0000-4000-8000-000000000006",
+      "id": "00000000-0000-4000-8000-000000000007",
       "kind": "image",
       "name": "registry.qits.example.org/qits/another:1",
       "at": "2026-01-01T00:00:00Z",

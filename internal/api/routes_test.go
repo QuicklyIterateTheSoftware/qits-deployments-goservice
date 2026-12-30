@@ -13,7 +13,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/hostclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/splitcheck"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm/swarmtest"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/topology"
 	"qits.wohlben.eu/qits-integrations-golib/httpx"
 	"qits.wohlben.eu/qits-integrations-golib/ids"
@@ -32,7 +32,7 @@ func TestEveryDoorMapsAFailingStoreTo500(t *testing.T) {
 	notStore := map[string]int{
 		// Whoever announces a release asks again after a 503 (qits-5297).
 		"POST /deployments/api/events/software-released": http.StatusServiceUnavailable,
-		// The resolver doors read docker, not the store (the scripted runner answers).
+		// The resolver doors read what runs, not the store.
 		"GET /deployments/api/resolver-drift":        http.StatusOK,
 		"POST /deployments/api/resolver-drift/align": http.StatusAccepted,
 		// It names no project; TestTheLiveStreamOfAFailingStore does.
@@ -301,15 +301,15 @@ func TestTheResolverDoors(t *testing.T) {
 		t.Fatalf("align without an engine = %d", rec.Code)
 	}
 
-	// qits-4769: one of the services may be the deployer's own while docker does not say which is.
+	// qits-4769: one of the services may be the deployer's own while nobody told it which.
 	silent := newHarness(t, hh.pool, nil, true)
-	delete(silent.runner.answers, selfInspect)
+	silent.h.Driver.Cfg.Self = ""
 	if rec := call(t, silent.mux, "POST", "/deployments/api/resolver-drift/align", nil, nil); rec.Code != http.StatusBadGateway {
-		t.Fatalf("align while docker is silent = %d %s", rec.Code, rec.Body)
+		t.Fatalf("align without its own name = %d %s", rec.Code, rec.Body)
 	}
 
 	// A runtime that hands out no resolvers answers 503 on both.
-	delete(hh.runner.answers, "service ls")
+	hh.docker.Control.Set(func() { hh.docker.Control.Down = true })
 	for _, c := range []struct{ method, path string }{{"GET", "/deployments/api/resolver-drift"}, {"POST", "/deployments/api/resolver-drift/align"}} {
 		if rec := call(t, hh.mux, c.method, c.path, nil, nil); rec.Code != http.StatusServiceUnavailable {
 			t.Errorf("%s %s without resolvers = %d", c.method, c.path, rec.Code)
@@ -503,10 +503,9 @@ func TestAnEnvironmentWhoseServiceStaysIsNotDeletedThroughTheDoor(t *testing.T) 
 		t.Fatal(err)
 	}
 	hh.h.Topology.Driver = hh.h.Driver
-	hh.runner.answers["service inspect"] = swarm.CmdResult{Stdout: "another-environment"}
-	hh.runner.answers["service ls"] = swarm.CmdResult{Stdout: "lev-svc"}
-	hh.runner.answers["service rm lev-svc"] = swarm.CmdResult{ExitCode: 1, Stderr: "rpc error"}
-	hh.runner.answers["network"] = swarm.CmdResult{}
+	hh.docker.Put("dev-qits-deployments-goservice", &swarmtest.Service{Tasks: "Running", Labels: map[string]string{domain.LabelEnvironment: "another"}})
+	hh.docker.Put("lev-svc", &swarmtest.Service{Tasks: "Running", Labels: map[string]string{domain.LabelEnvironment: env.ID}})
+	hh.docker.SetScript(func(args []string) (swarmtest.Result, bool) { return swarmtest.Fail("rpc error"), args[1] == "rm" })
 	path := "/deployments/api/environments/" + env.ID
 	rec := call(t, hh.mux, "DELETE", path, nil, nil)
 	if says := message(t, rec); rec.Code != 502 || !strings.Contains(says, "lev-svc") || !strings.Contains(says, "rpc error") {
@@ -515,7 +514,7 @@ func TestAnEnvironmentWhoseServiceStaysIsNotDeletedThroughTheDoor(t *testing.T) 
 	if rec := call(t, hh.mux, "GET", path, nil, nil); rec.Code != 200 {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
 	}
-	hh.runner.answers["service rm lev-svc"] = swarm.CmdResult{}
+	hh.docker.SetScript(nil)
 	if rec := call(t, hh.mux, "DELETE", path, nil, nil); rec.Code != 204 {
 		t.Fatalf("asked again: %d %s", rec.Code, rec.Body)
 	}

@@ -7,7 +7,7 @@ package deploy
 //
 // An alignment replaces the service's tasks, so only a service that swarm updates start-first is
 // moved, and one per observation. Every other one gets the new address from its next deployment.
-// Each move holds the deploy worker for one rollout, and queued deployments run between two of them.
+// A move is a deployment of the same version: nodes-control finds the present address for it.
 
 import (
 	"cmp"
@@ -17,8 +17,11 @@ import (
 	"slices"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"qits.wohlben.eu/qits-deployments-goservice/internal/homes"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
 )
 
@@ -45,10 +48,14 @@ type resolverAlignment struct {
 	tries    map[string]int
 	failures int         // in a row
 	starts   []time.Time // when services were first moved to an address
+	under    alignmentMove
 }
 
+// alignmentMove is the last move, until its deployment has ended.
+type alignmentMove struct{ service, deployment string }
+
 // AlignBehindResolver moves at most one private service from an old address of the resolver to its
-// current one, and waits for it. It runs on the worker, and not while docker watches a deployment, so none
+// current one. It runs on the worker, and not while Swarm watches a deployment, so none
 // is under way.
 func (e *Engine) AlignBehindResolver(ctx context.Context) {
 	if e.Driver == nil || len(e.watches) > 0 {
@@ -63,12 +70,12 @@ func (e *Engine) AlignBehindResolver(ctx context.Context) {
 	if (vip == a.target && time.Now().Before(a.rest)) || !e.Driver.ResolverServes(ctx, app) {
 		return
 	}
-	if vip != a.target {
+	if vip != a.target && a.under.service == "" {
 		// An address that comes back starts afresh too: services were moved away from it.
 		*a = resolverAlignment{seen: vip, target: vip, tries: map[string]int{}, starts: a.starts}
 	}
 	drift, ok := e.Driver.ResolverDrift(ctx)
-	if !ok {
+	if !ok || !e.settleAlignment(ctx, drift) {
 		return
 	}
 	if len(drift.Wanted) == 0 || drift.Wanted[0] != vip {
@@ -96,7 +103,7 @@ func (e *Engine) AlignBehindResolver(ctx context.Context) {
 		// Swarm's own default is stop-first, so an order that is not set or not read is no start-first.
 		order, _, _ := e.Driver.UpdateShape(ctx, item.Service)
 		switch {
-		case item.Service == own, "qits_"+item.Service == own, item.Verdict != "rolling", order != spec.UpdateOrderStartFirst:
+		case item.Service == own, "qits_"+item.Service == own, item.Verdict != "rolling", e.Driver.HomeOf(item.Service).State != homes.Nodes, order != spec.UpdateOrderStartFirst:
 			left = append(left, item.Service)
 		case a.tries[item.Service] < maxAlignTries:
 			open, names = append(open, item), append(names, item.Service)
@@ -126,35 +133,63 @@ func (e *Engine) AlignBehindResolver(ctx context.Context) {
 		return cmp.Compare(a.tries[x.Service], a.tries[y.Service])
 	})
 	for _, next := range open {
-		var err error
-		if home := e.Driver.HomeOf(next.Service); home.State != homes.Docker {
-			err = e.redeployAtNodes(ctx, home)
-		} else {
-			err = e.Driver.AlignResolver(ctx, next, drift.Wanted, e.resumeTimeout(ctx, next.Service))
-		}
-		if ctx.Err() != nil {
-			return
-		}
-		if errors.Is(err, swarm.ErrUpdateInProgress) {
-			continue // nothing was touched; a later observation comes back to it
+		if e.Driver.MayBeUpdating(ctx, next.Service) {
+			continue // a later observation comes back to it
 		}
 		if len(a.tries) == 0 {
 			a.starts = append(a.starts, time.Now())
 		}
 		a.tries[next.Service]++
-		if err == nil {
-			a.failures = 0
-			e.log().Info("aligned a service to the resolver's new address", "service", next.Service, "address", vip, "left", len(open)-1)
+		deployment, err := e.redeployAtNodes(ctx, e.Driver.HomeOf(next.Service))
+		if ctx.Err() != nil {
 			return
 		}
-		a.failures++
-		e.log().Warn("could not align a service to the resolver's new address; its next deployment gives it too", "service", next.Service, "address", vip, "try", a.tries[next.Service], "of", maxAlignTries, "error", err)
-		if a.failures >= maxAlignFailures {
-			a.rest = time.Now().Add(alignCheckEvery)
+		if err != nil {
+			e.alignmentFailed(next.Service, names, err.Error())
+			return
 		}
-		if a.failures == maxAlignFailures {
-			e.log().Error(fmt.Sprintf("%d alignments in a row failed, so services keep an old address of the resolver: check qits-dns; the next deployment of each gives it the new address", a.failures), "address", vip, "services", names)
-		}
+		a.under = alignmentMove{service: next.Service, deployment: deployment}
 		return
+	}
+}
+
+// settleAlignment takes what became of the last move, and reports whether the next one may begin.
+func (e *Engine) settleAlignment(ctx context.Context, drift swarm.ResolverDriftDTO) bool {
+	a := &e.alignment
+	if a.under.service == "" {
+		return true
+	}
+	row, err := store.New(e.Pool).GetDeploymentByID(ctx, a.under.deployment)
+	switch {
+	case err != nil && !errors.Is(err, pgx.ErrNoRows), err == nil && (row.Status == "QUEUED" || row.Status == "STARTING"):
+		return false
+	case err == nil && row.Status != "FAILED" && row.Status != "ROLLED_BACK":
+		a.failures = 0
+		e.log().Info("aligned a service to the resolver's new address", "service", a.under.service, "address", a.target)
+		a.under = alignmentMove{}
+		return true
+	}
+	var behind []string
+	for _, item := range drift.Services {
+		if e.Driver.HoldsOldResolver(item.Live, a.target) {
+			behind = append(behind, item.Service)
+		}
+	}
+	service := a.under.service
+	a.under = alignmentMove{}
+	e.alignmentFailed(service, behind, deref(row.Detail))
+	return time.Now().After(a.rest)
+}
+
+// alignmentFailed counts a move that failed. behind are the services that keep the old address.
+func (e *Engine) alignmentFailed(service string, behind []string, why string) {
+	a := &e.alignment
+	a.failures++
+	e.log().Warn("could not align a service to the resolver's new address; its next deployment gives it too", "service", service, "address", a.target, "try", a.tries[service], "of", maxAlignTries, "error", why)
+	if a.failures >= maxAlignFailures {
+		a.rest = time.Now().Add(alignCheckEvery)
+	}
+	if a.failures == maxAlignFailures {
+		e.log().Error(fmt.Sprintf("%d alignments in a row failed, so services keep an old address of the resolver: check qits-dns; the next deployment of each gives it the new address", a.failures), "address", a.target, "services", behind)
 	}
 }

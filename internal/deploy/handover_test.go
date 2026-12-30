@@ -7,13 +7,14 @@ import (
 	"testing"
 	"time"
 
+	"qits.wohlben.eu/qits-deployments-goservice/internal/nodescontrol"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 	"qits.wohlben.eu/qits-integrations-golib/ids"
 )
 
 func TestADeployerSwarmPutsBackSettlesItsOwnRowAndGoesOn(t *testing.T) {
 	h := newHarness(t)
-	h.docker.Self = selfSvc
+	h.runsAs(selfSvc)
 	h.docker.Put(selfSvc, &fakeSvc{Image: "registry/qits/" + selfApp + ":" + vOld, DeploymentID: "previous", Tasks: "Running", Replicas: 1})
 	h.live("qits-public")
 	h.docker.Outcome = func(image string) (string, string) {
@@ -38,16 +39,24 @@ func TestADeployerSwarmPutsBackSettlesItsOwnRowAndGoesOn(t *testing.T) {
 // The new version of the deployer does not start, swarm puts the old one back, and that one finds
 // its successor's row.
 func TestTheOldDeployerSettlesTheRowOfASuccessorThatNeverCame(t *testing.T) {
-	for name, state := range map[string]string{"swarm says it took it back": "rollback_completed", "swarm says nothing": "completed"} {
+	for name, state := range map[string]string{"nodes-control says it was put back": "rollback_completed", "nodes-control has no request of it": "completed"} {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t)
-			h.docker.Self = selfSvc
+			h.runsAs(selfSvc)
 			live := h.seedDeployment(depSeed{app: selfApp, status: "ACTIVE", version: vOld, container: selfSvc})
 			row := h.seedDeployment(depSeed{app: selfApp, status: "STARTING", version: vNew, container: selfSvc})
 			h.seedRequest(reqSeed{app: selfApp, version: vNew, repo: "r", settled: true, depID: row.ID})
 			h.docker.Put(selfSvc, &fakeSvc{Image: "registry/qits/" + selfApp + ":" + vOld, DeploymentID: live.ID, Tasks: "Running",
-				UpdateState: state, UpdateMsg: "never healthy", StartedAt: h.docker.Stamp()})
+				UpdateState: state})
+			if state == "rollback_completed" {
+				h.nodes.Set(func() {
+					s := h.nodes.Services[h.driver.HomeOf(selfSvc).ID]
+					s.Results = append([]nodescontrol.Result{{Generation: 2, Operation: nodescontrol.OperationDeploy, Deployment: &row.ID,
+						Outcome: nodescontrol.OutcomeRolledBack, Problem: sp("never healthy")}}, s.Results...)
+				})
+			}
 			h.e.SweepInFlight(h.ctx)
+			waitFor(t, func() bool { h.drain(); return h.deployment(row.ID).Status != "STARTING" })
 			want := map[string]string{"rollback_completed": "ROLLED_BACK", "completed": "FAILED"}[state]
 			if got := h.deployment(row.ID); got.Status != want || got.Interrupted || h.deployment(live.ID).Status != "ACTIVE" {
 				t.Fatalf("row %+v", got)
@@ -84,11 +93,11 @@ func TestAnInterruptedRowThatIsNotDeployedAgainFailsAndSaysSo(t *testing.T) {
 		"a redeploy of nothing": {func(h *harness) store.PdDeployment {
 			return h.seedDeployment(depSeed{app: "qits-x", status: "QUEUED", version: vNew})
 		}, "nothing is live that it could replace"},
-		"docker does not answer": {func(h *harness) store.PdDeployment {
+		"nodes-control does not answer": {func(h *harness) store.PdDeployment {
 			row := seeded(h, depSeed{status: "STARTING", container: "dev-qits-x"})
-			h.docker.SetScript(func([]string) (swarmRes, bool) { return failRes("Cannot connect to the Docker daemon"), true })
+			h.nodes.Set(func() { h.nodes.Down = true })
 			return row
-		}, "docker did not say what dev-qits-x runs"},
+		}, "nodes-control did not say what dev-qits-x runs"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t)

@@ -2,10 +2,10 @@ package deploy
 
 // A deployer that is stopped while it deploys (qits-4722). qits-deployments updates itself, and
 // swarm stops this process for it, often in the middle of another deployment. Its worker's context
-// ends with the process and with nothing else: a deadline of one deployment, or an error of docker,
+// ends with the process and with nothing else: a deadline of one deployment, or an error of nodes-control,
 // never ends it. So once that context has ended, a step that failed says nothing about the
-// deployment. The row then stays as it is, nothing is announced, and the next process asks swarm
-// what became of it (resume.go). An error docker really gave at that moment is found again there.
+// deployment. The row then stays as it is, nothing is announced, and the next process asks
+// what became of it (resume.go). An error that was really given at that moment is found again there.
 
 import (
 	"context"

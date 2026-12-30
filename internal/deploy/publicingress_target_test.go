@@ -4,7 +4,10 @@ package deploy
 
 import (
 	"slices"
+	"strings"
 	"testing"
+
+	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm/swarmtest"
 )
 
 const platformHost = "node.wohlben.eu"
@@ -23,14 +26,16 @@ func TestThePublicHostsFollowTheIngress(t *testing.T) {
 		return slices.Contains(answering, name)
 	})
 	tasks := func(lines string) {
-		h.docker.SetScript(func(args []string) (swarmRes, bool) {
-			if len(args) > 2 && args[0] == "service" && args[1] == "ps" && args[2] == ingressService {
-				return outRes(lines), true
-			}
-			return okRes, false
-		})
+		wanted := []swarmtest.Task{}
+		for line := range strings.Lines(lines) {
+			f := strings.Fields(line)
+			wanted = append(wanted, swarmtest.Task{Node: f[0], State: f[1]})
+		}
+		h.docker.Mu.Lock()
+		h.docker.Services[ingressService].Wanted = wanted
+		h.docker.Mu.Unlock()
 	}
-	const first, second = "Host-1 Running 2 minutes ago\n", "host-2 Running 1 second ago\n"
+	const first, second = "Host-1 running\n", "host-2 running\n"
 	for _, c := range []struct {
 		what, tasks string
 		answering   []string
@@ -45,8 +50,8 @@ func TestThePublicHostsFollowTheIngress(t *testing.T) {
 		{"another node, whose name is not there yet", second, []string{publicName("host-1")}, publicName("host-1")},
 		{"another node", second, []string{publicName("host-2")}, publicName("host-2")},
 		{"the public address was taken away", second, []string{platformHost}, platformHost},
-		{"a name that is no label", "host_3 Running 1 second ago\n", []string{publicName("host_3")}, platformHost},
-		{"a task that starts", "host-2 Starting 1 second ago\n", []string{publicName("host-2")}, platformHost},
+		{"a name that is no label", "host_3 running\n", []string{publicName("host_3")}, platformHost},
+		{"a task that starts", "host-2 starting\n", []string{publicName("host-2")}, platformHost},
 	} {
 		tasks(c.tasks)
 		answering = c.answering

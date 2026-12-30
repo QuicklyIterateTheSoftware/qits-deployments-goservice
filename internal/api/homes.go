@@ -39,7 +39,7 @@ func (h *Handlers) MoveServiceHome(ctx context.Context, call apigen.MoveServiceH
 		}}
 	req, err := call.Body(maxBody)
 	if err != nil {
-		return apigen.MoveServiceHome400(apigen.Message{Message: `the body must be {"home":"nodes"} or {"home":"docker"}`}), nil
+		return apigen.MoveServiceHome400(apigen.Message{Message: `the body must be {"home":"nodes"}`}), nil
 	}
 	id, err := h.movableID(ctx, call.ApplicationID())
 	if err != nil {

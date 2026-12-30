@@ -13,7 +13,6 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/resources"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
 )
 
 const plain = "routes: /x\n"
@@ -28,7 +27,7 @@ func (h *harness) running(sick string, apps ...string) (stop func()) {
 			h.t.Fatal(err)
 		}
 		h.docker.Put("dev-"+app, &fakeSvc{Image: "x/" + app + ":1.0.0", DeploymentID: live.ID, Tasks: "Running", Replicas: 1,
-			UpdateState: "completed", StartedAt: "2026-01-01 00:00:00 +0000 UTC"})
+			UpdateState: "completed", Order: "start-first", StartedAt: "2026-01-01 00:00:00 +0000 UTC"})
 	}
 	h.docker.Mu.Lock()
 	h.docker.Outcome = func(string) (string, string) { return "updating", "" }
@@ -299,9 +298,9 @@ func TestARestartInTheMiddleOfTwoWatchesSettlesBoth(t *testing.T) {
 	h.newProcess()
 	h.works()
 	h.sends("c", "2.0.2", plain)
-	h.becomes("b", "2.0.1 ROLLED_BACK")
-	h.docker.End("dev-a", "completed", "")
+	h.docker.End("dev-a", "completed", "") // one after the other is waited for
 	h.becomes("a", "2.0.0 ACTIVE")
+	h.becomes("b", "2.0.1 ROLLED_BACK")
 	h.begins("c", 1)
 	if h.updates("a") != 1 || h.updates("b") != 1 || len(h.deployments("a")) != 2 || len(h.deployments("b")) != 2 {
 		t.Fatalf("a was applied %d times, b %d times", h.updates("a"), h.updates("b"))
@@ -395,12 +394,12 @@ func TestAServiceThatChangesItsProjectKeepsTheNewOneWhileItStarts(t *testing.T) 
 	h.one("1.0.0", "")
 	h.repos["qits"]["repo-one"] = "one-service"
 	during := ""
-	h.docker.SetScript(func(args []string) (swarm.CmdResult, bool) {
+	h.docker.SetScript(func(args []string) (swarmRes, bool) {
 		if len(args) > 1 && args[0] == "service" && args[1] == "update" && args[len(args)-1] == "dev-one" {
 			h.e.settleStatements(h.ctx)
 			h.idp.set(func(f *statedIdp) { during = f.projects["dev-one"] })
 		}
-		return swarm.CmdResult{}, false
+		return swarmRes{}, false
 	})
 	h.docker.Mu.Lock()
 	h.docker.Outcome = func(string) (string, string) { return "updating", "" }
@@ -410,7 +409,10 @@ func TestAServiceThatChangesItsProjectKeepsTheNewOneWhileItStarts(t *testing.T) 
 	if during != "qits" {
 		t.Fatalf("it started with the project %q", during)
 	}
-	h.status("one", "FAILED") // docker gave no verdict in time
+	h.status("one", "QUEUED") // there is no verdict yet
+	h.docker.End("dev-one", "rollback_completed", "task failed")
+	h.goOn()
+	h.status("one", "ROLLED_BACK")
 	h.wantsProject("one", "proj-1")
 	// With the project its name changes, though the label of its host does not.
 	id := h.deployments("one")[0].ID

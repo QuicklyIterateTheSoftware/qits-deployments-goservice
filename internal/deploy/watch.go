@@ -1,8 +1,8 @@
 package deploy
 
-// qits-5570: once the new version of a service is healthy, docker watches it for swarm.Config.UpdateMonitor
+// qits-5570: once the new version of a service is healthy, Swarm watches it for swarm.Config.UpdateMonitor
 // and rolls it back when it ends in that time. The worker does not wait for that: it starts the next
-// deployment, and settles the watched one, whose row is STARTING until then, when docker has its verdict.
+// deployment, and settles the watched one, whose row is STARTING until then, when nodes-control has the verdict.
 // So one deployment starts at a time, and everything but the waiting itself stays on the worker.
 //
 // The worker does wait where the two could touch each other: see makeWay for the deployment that begins
@@ -28,15 +28,15 @@ import (
 // one would save about 20 s in a wave of 25 deployments, as most of its time are those that all wait for.
 const maxWatched = 2
 
-// watch is a deployment whose new version is healthy, or about to be, and that docker has no verdict on.
+// watch is a deployment whose new version is healthy, or about to be, and that has no verdict yet.
 type watch struct {
 	environmentID, app string
 	verdict            swarm.ConvergeResult       // set before it is sent to Engine.ended
 	settle             func(swarm.ConvergeResult) // run by the worker, once
 }
 
-// converge waits for docker's verdict on the update of s, and settles other deployments meanwhile. With
-// beside it waits only until the new version is healthy: when docker watches it then, it returns the watch,
+// converge waits for the verdict on the update of s, and settles other deployments meanwhile. With
+// beside it waits only until the new version is healthy: when Swarm watches it then, it returns the watch,
 // whose settle the caller sets.
 func (e *Engine) converge(ctx context.Context, s swarm.ServiceSpec, timeout time.Duration, beside bool) (swarm.ConvergeResult, *watch) {
 	w := &watch{environmentID: s.EnvironmentID, app: s.ApplicationName}
@@ -68,7 +68,7 @@ func (e *Engine) settleWatch(w *watch) {
 	w.settle(w.verdict)
 }
 
-// settleEnded settles what docker has a verdict on by now.
+// settleEnded settles what has a verdict by now.
 func (e *Engine) settleEnded() {
 	for {
 		select {
@@ -115,7 +115,7 @@ func (e *Engine) EnqueueAlone(fn func(context.Context)) {
 //   - one of the same application, or of one whose name or host it takes over;
 //   - one with public endpoints or ports, when it has some too: who has which is decided by what is ACTIVE;
 //   - every one, when it is this deployer, whose update ends the process, or the resolver; when its update
-//     stops something that others need, for which docker would roll a watched one back; and when it holds
+//     stops something that others need, for which Swarm would roll a watched one back; and when it holds
 //     the public name, since it is handed what the others claim there;
 //   - any, while there are more than maxWatched.
 //

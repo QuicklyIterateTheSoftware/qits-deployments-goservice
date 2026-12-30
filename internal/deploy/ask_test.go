@@ -114,7 +114,7 @@ func TestOnlyANewAskDeploysAVersionAgainThatFailed(t *testing.T) {
 	h.ask(h.keyed("1.0.0", "first"))
 	h.drain()
 	h.docker.SetScript(nil)
-	want := []string{"1.0.0 FAILED"}
+	want := []string{"1.0.0 IMAGE_MISSING"}
 	h.wantRows("qits-x", want...)
 	h.ask(h.keyed("1.0.0", "first"))
 	h.drain()

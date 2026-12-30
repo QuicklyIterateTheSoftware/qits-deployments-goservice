@@ -6,25 +6,21 @@ import (
 	"bytes"
 	"fmt"
 	"log/slog"
-	"os"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
 )
 
-const upstream = "185.12.64.1"
-
-// resolverFleet is private services behind qits-dns. A create of qits-dns gives it the next address.
+// resolverFleet is private services behind qits-dns, which nodes-control has.
 type resolverFleet struct {
 	*harness
-	vip    int               // the last byte of qits-dns's address; 0 is unreadable
-	dns    map[string]string // service -> its first resolver
-	refuse map[string]bool   // services whose alignment swarm rolls back
-	order  map[string]string // services that are not start-first; "?" is unreadable
+	vip    int               // the last byte of qits-dns's address; 0 is not known
+	dns    map[string]string // service -> its first resolver; "?" is not known
+	refuse map[string]bool   // services whose alignment is rolled back
+	order  map[string]string // services that are not start-first
 	moved  []string          // services aligned, in order
 	log    bytes.Buffer
 }
@@ -32,74 +28,66 @@ type resolverFleet struct {
 func newResolverFleet(t *testing.T, services ...string) *resolverFleet {
 	f := &resolverFleet{harness: newHarness(t), vip: 5, dns: map[string]string{}, refuse: map[string]bool{}, order: map[string]string{}}
 	f.e.Log = slog.New(slog.NewTextHandler(&f.log, nil))
-	f.driver.Cfg.ResolvConfPath = t.TempDir() + "/none"
-	f.docker.Self = "dev-self"
-	f.docker.Put(resolverSvc, &fakeSvc{Tasks: "Running", Replicas: 2, Labels: map[string]string{domain.LabelAppName: resolverApp, domain.LabelExposure: "private"}})
-	for _, s := range services {
+	f.runsAs("dev-self")
+	f.spec("1.0.0", "exposure: private\n")
+	for _, s := range append([]string{resolverSvc}, services...) {
 		f.dns[s] = "10.231.0.5"
-		f.docker.Put(s, &fakeSvc{Image: "x", Tasks: "Running", Replicas: 1, Labels: map[string]string{domain.LabelAppName: strings.TrimPrefix(s, "dev-"), domain.LabelExposure: "private"}})
+		svc := f.running100(strings.TrimPrefix(s, "dev-"))
+		svc.Labels[domain.LabelExposure], svc.Networks = "private", []string{"qits-private"}
+		f.docker.Put(s, svc)
 	}
-	f.docker.SetScript(f.answer)
+	delete(f.dns, resolverSvc)
+	f.docker.SetScript(func(args []string) (swarmRes, bool) {
+		if len(args) > 2 && args[1] == "update" && args[len(args)-1] != resolverSvc {
+			service := args[len(args)-1]
+			f.moved = append(f.moved, service)
+			f.docker.Mu.Lock()
+			f.docker.Outcome = nil
+			if f.refuse[service] {
+				f.docker.Outcome = func(string) (string, string) { return "rollback_completed", "task failed" }
+			}
+			f.docker.Mu.Unlock()
+		}
+		return swarmRes{}, false
+	})
 	return f
 }
 
 func (f *resolverFleet) address() string { return fmt.Sprintf("10.231.0.%d", f.vip) }
 
-func (f *resolverFleet) answer(args []string) (swarm.CmdResult, bool) {
-	line, last := strings.Join(args, " "), args[len(args)-1]
-	switch {
-	case strings.HasPrefix(line, "service ls -q --filter label="+domain.LabelAppName+"="+resolverApp):
-		if f.docker.Service(resolverSvc) == nil {
-			return okRes, true
-		}
-		return outRes(resolverSvc), true
-	case strings.Contains(line, "VirtualIPs"):
-		if f.vip == 0 {
-			return failRes("the daemon does not answer"), true
-		}
-		return outRes("qits-private " + f.address() + "/20"), true
-	case args[0] == "ps":
-		return outRes("c1"), slices.Contains(args, "status=running")
-	case args[0] == "cp":
-		return okRes, writeUpstream(last) == nil
-	case strings.Contains(line, "UpdateConfig"):
-		order, special := f.order[last]
-		if !special {
-			order = "start-first"
-		}
-		if order == "?" {
-			return failRes("the daemon does not answer"), true
-		}
-		return outRes(order + "|10s"), true
-	case strings.Contains(line, "DNSConfig") && f.dns[last] == "?":
-		return failRes("the daemon does not answer"), true
-	case strings.Contains(line, "DNSConfig"):
-		if first := f.dns[last]; first != "" {
-			return outRes(`{"Nameservers":["` + first + `","` + upstream + `"]}`), true
-		}
-		return outRes("null"), true
-	case strings.HasPrefix(line, "service create") && argAfter(args, "--name") == resolverSvc:
-		f.vip++
-	case strings.HasPrefix(line, "service update") && argAfter(args, "--dns-add") != "":
-		f.moved = append(f.moved, last)
-		if f.refuse[last] {
-			f.docker.Outcome = func(string) (string, string) { return "rollback_completed", "task failed" }
-		} else {
-			f.docker.Outcome = nil
-			f.dns[last] = argAfter(args, "--dns-add")
-		}
-	}
-	return swarm.CmdResult{}, false
-}
-
-func writeUpstream(path string) error {
-	return os.WriteFile(path, []byte("nameserver "+upstream+"\n"), 0o600)
-}
-
-// observe is n observations.
+// observe is n observations, each with what it has the worker do.
 func (f *resolverFleet) observe(n int) {
 	for range n {
+		f.docker.Mu.Lock()
+		if r := f.docker.Services[resolverSvc]; r != nil {
+			if r.Networks, r.Addresses = []string{"qits-private"}, map[string]string{"qits-private": f.address()}; f.vip == 0 {
+				r.Networks = nil
+			}
+		}
+		for s, first := range f.dns {
+			if svc := f.docker.Services[s]; first == "?" {
+				svc.Unknown = true
+			} else {
+				svc.Unknown, svc.DNS = false, append([]string{first}, f.docker.Upstream...)
+			}
+		}
+		for s := range f.dns {
+			order, special := f.order[s]
+			if !special {
+				order = "start-first"
+			}
+			f.docker.Services[s].Order = order
+		}
+		f.docker.Mu.Unlock()
 		f.e.AlignBehindResolver(f.ctx)
+		f.drain()
+		f.docker.Mu.Lock()
+		for s, first := range f.dns {
+			if svc := f.docker.Services[s]; first != "?" && len(svc.DNS) > 0 {
+				f.dns[s] = svc.DNS[0]
+			}
+		}
+		f.docker.Mu.Unlock()
 	}
 }
 
@@ -126,16 +114,10 @@ func settledFleet(t *testing.T, services ...string) *resolverFleet {
 	return f
 }
 
-const privateDNS = "routes: /dns\nexposure: private\n" // recreated on every deploy by the fake
-
 func TestARecreatedResolverMovesTheServicesOnItsOldAddressOneAtATime(t *testing.T) {
 	f := settledFleet(t, "dev-a", "dev-b", "dev-c", "dev-other")
 	f.dns["dev-other"] = "1.1.1.1" // a drift of another kind: its next deployment's
-	f.spec(vNew, privateDNS)
-	f.ship(resolverApp, vNew)
-	if f.vip != 6 || len(f.moved) != 0 {
-		t.Fatalf("address %s, moved %v", f.address(), f.moved)
-	}
+	f.vip++
 	f.observe(1)
 	if len(f.moved) != 0 {
 		t.Fatal("an address seen once may still change")
@@ -149,27 +131,6 @@ func TestARecreatedResolverMovesTheServicesOnItsOldAddressOneAtATime(t *testing.
 	f.observe(3)
 	if len(f.moved) != 3 || f.dns["dev-c"] != "10.231.0.6" {
 		t.Fatalf("moved %v, resolvers %v", f.moved, f.dns)
-	}
-}
-
-func TestARollbackThatRecreatedTheResolverMovesTheServicesToo(t *testing.T) {
-	f := settledFleet(t, "dev-a")
-	f.spec(vOld, privateDNS)
-	f.spec(vNew, privateDNS)
-	f.ship(resolverApp, vOld)
-	f.neverHealthy(vNew)
-	unhealthy := f.docker.Script
-	f.docker.SetScript(func(args []string) (swarm.CmdResult, bool) {
-		if res, ok := unhealthy(args); ok {
-			return res, true
-		}
-		return f.answer(args)
-	})
-	f.ship(resolverApp, vNew)
-	mustContain(t, deref(f.deployments(resolverApp)[0].Detail), "[rolled back: ")
-	f.observe(3)
-	if !slices.Equal(f.moved, []string{"dev-a"}) || f.dns["dev-a"] != f.address() || f.vip != 8 {
-		t.Fatalf("moved %v, resolvers %v, address %s", f.moved, f.dns, f.address())
 	}
 }
 
@@ -307,13 +268,13 @@ func TestTheResolverAndTheDeployerAreNotMoved(t *testing.T) {
 }
 
 func TestOnlyStartFirstServicesAreMovedAndTheOthersAreNamedOnce(t *testing.T) {
-	f := settledFleet(t, "dev-a", "dev-self", "dev-stop", "dev-unreadable", "dev-unset", "dev-z")
-	f.order = map[string]string{"dev-stop": "stop-first", "dev-unreadable": "?", "dev-unset": ""}
+	f := settledFleet(t, "dev-a", "dev-self", "dev-stop", "dev-unset", "dev-z")
+	f.order = map[string]string{"dev-stop": "stop-first", "dev-unset": ""}
 	f.vip++
 	f.observe(10)
 	f.later(10)
 	f.wantMoved(t, "dev-a", "dev-z")
-	if n := strings.Count(f.log.String(), "level=WARN"); n != 1 || !strings.Contains(f.log.String(), `services="[dev-self dev-stop dev-unreadable dev-unset]"`) {
+	if n := strings.Count(f.log.String(), "level=WARN"); n != 1 || !strings.Contains(f.log.String(), `services="[dev-self dev-stop dev-unset]"`) {
 		t.Fatalf("%d warnings:\n%s", n, f.log.String())
 	}
 	f.vip++

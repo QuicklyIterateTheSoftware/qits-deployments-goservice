@@ -21,7 +21,7 @@ func (h *harness) startsUpdated(apps ...string) (own store.PdDeployment) {
 	own = h.seedDeployment(depSeed{app: selfApp, status: "STARTING", version: vNew, container: selfSvc})
 	h.seedRequest(reqSeed{app: selfApp, version: vNew, repo: "repo-" + selfApp, settled: true, depID: own.ID})
 	h.docker.Put(selfSvc, &fakeSvc{Image: "x/" + selfApp + ":" + vNew, DeploymentID: own.ID, TaskDep: own.ID, Tasks: "Running", Replicas: 1,
-		UpdateState: "updating", StartedAt: h.docker.Stamp(), Previous: &fakeSvc{Image: "x/" + selfApp + ":" + vOld, DeploymentID: live.ID, Tasks: "Running", Replicas: 1}})
+		UpdateState: "updating", Previous: &fakeSvc{Image: "x/" + selfApp + ":" + vOld, DeploymentID: live.ID, Tasks: "Running", Replicas: 1}})
 	h.newProcess()
 	h.runsAs(selfSvc)
 	return own

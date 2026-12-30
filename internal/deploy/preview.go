@@ -2,32 +2,34 @@ package deploy
 
 import (
 	"context"
-	"sort"
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
 )
 
-// LiveEnvironment implements settings.PreviewDriver by reading the live Swarm service's env.
-func (e *Engine) LiveEnvironment(ctx context.Context, serviceName string) []string {
+// LiveEnvironment implements settings.PreviewDriver: the variables that the live service was defined with, and the names
+// of its secret ones.
+func (e *Engine) LiveEnvironment(ctx context.Context, serviceName string) (env map[string]string, secrets []string) {
 	if e.Driver == nil {
-		return nil
+		return nil, nil
 	}
-	envMap, ok := e.Driver.InspectEnv(ctx, serviceName)
-	if !ok || len(envMap) == 0 {
-		return nil
+	env, secrets, _ = e.Driver.LiveEnvironment(ctx, serviceName)
+	return env, secrets
+}
+
+// ChangedSecrets implements settings.PreviewDriver: nodes-control compares the secrets of the next deployment with those
+// of the live service, and answers with names.
+func (e *Engine) ChangedSecrets(ctx context.Context, app string, tier store.PdEnvironment, dep *store.PdDeployment) (map[string]bool, error) {
+	if e.Driver == nil {
+		return nil, nil
 	}
-	keys := make([]string, 0, len(envMap))
-	for k := range envMap {
-		keys = append(keys, k)
+	next, _, err := e.stagedSpec(ctx, app, tier, dep)
+	if err != nil {
+		return nil, err
 	}
-	sort.Strings(keys)
-	out := make([]string, 0, len(keys))
-	for _, k := range keys {
-		out = append(out, k+"="+envMap[k])
-	}
-	return out
+	return e.Driver.CompareSecrets(ctx, next)
 }
 
 // StagedEnvironment implements settings.PreviewDriver: the variables the next deployment of dep's
@@ -38,8 +40,18 @@ func (e *Engine) StagedEnvironment(ctx context.Context, app string, tier store.P
 	if e.Driver == nil {
 		return nil, nil, nil
 	}
+	next, s, err := e.stagedSpec(ctx, app, tier, dep)
+	if err != nil {
+		return nil, nil, err
+	}
+	return e.Driver.StagedEnvVars(next, e.Certs != nil && e.Certs.WillHold(ctx, s.TLS)), s.RetiredSettings, nil
+}
+
+// stagedSpec is the service of the next deployment, as far as it is known without changing anything, and its file.
+func (e *Engine) stagedSpec(ctx context.Context, app string, tier store.PdEnvironment, dep *store.PdDeployment) (next swarm.ServiceSpec, s spec.Spec, err error) {
 	var project domain.Project
-	s, commitSha, variant, repoID := spec.Defaults(), "", "", ""
+	commitSha, variant, repoID := "", "", ""
+	s = spec.Defaults()
 	if dep != nil {
 		var release store.PdDeploymentRequest
 		var err error
@@ -47,21 +59,22 @@ func (e *Engine) StagedEnvironment(ctx context.Context, app string, tier store.P
 			project, err = e.projectOf(ctx, deref(release.ProjectID), app, tier.ID)
 		}
 		if err != nil {
-			return nil, nil, domain.Conflict("what the next deployment of " + app + "@" + tagOfRow(*dep) + " states is unknown: " + err.Error())
+			return next, s, domain.Conflict("what the next deployment of " + app + "@" + tagOfRow(*dep) + " states is unknown: " + err.Error())
 		}
 		variant, repoID = deref(release.Variant), deref(release.RepoID)
 	}
-	next := e.specToDeploy(ctx, app, tier, project, s, variant, commitSha, repoID)
+	next = e.specToDeploy(ctx, app, tier, project, s, variant, commitSha, repoID)
 	if dep != nil {
 		if err := e.handPublicEndpoints(ctx, &next, tier, project, tagOfRow(*dep)); err != nil {
-			return nil, nil, err
+			return next, s, err
 		}
 	}
 	if e.Resources != nil {
 		var err error
 		if next.Resources, err = e.Resources.PreviewBindings(ctx, app, tier.Name, s.Resources); err != nil {
-			return nil, nil, err
+			return next, s, err
 		}
 	}
-	return e.Driver.StagedEnvVars(next, e.Certs != nil && e.Certs.WillHold(ctx, s.TLS)), s.RetiredSettings, nil
+	next.ResourcesComplete = true
+	return next, s, nil
 }

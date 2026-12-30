@@ -53,8 +53,8 @@ func TestAReleaseThatAddsAPortOpensIt(t *testing.T) {
 	h.ships("one", "1.0.2", "proj-1", "update_order: stop-first\npublishes: 27812:51820/udp, 27813:1/tcp\n", "")
 	h.wantPorts("dev-one", tunnelPort, "27813:1/tcp/host")
 	last := h.applied("dev-one")
-	if argv := last[len(last)-1]; slices.Contains(argv, "--publish-rm") || argAfter(argv, "--publish-add") != "published=27813,target=1,protocol=tcp,mode=host" {
-		t.Fatalf("%v", argv)
+	if got := argsAfter(last[len(last)-1], "--publish"); !slices.Equal(got, []string{"published=27812,target=51820,protocol=udp,mode=host", "published=27813,target=1,protocol=tcp,mode=host"}) {
+		t.Fatalf("%v", got)
 	}
 	h.ships("one", "1.0.3", "proj-1", "update_order: stop-first\npublishes: 27812:51821/udp\n", "")
 	h.wantPorts("dev-one", "27812:51821/udp/host")
@@ -62,7 +62,6 @@ func TestAReleaseThatAddsAPortOpensIt(t *testing.T) {
 	h.wantPorts("dev-one", "27812:51821/udp/ingress")
 }
 
-// docker removes a published port by its container port, so it cannot take one of two that share it.
 func TestOneOfTwoPortsOfAContainerPortIsClosed(t *testing.T) {
 	h := newHarness(t)
 	h.ships("one", "1.0.0", "proj-1", "update_order: stop-first\npublishes: 27812:1/tcp, 27813:1/tcp\n", "")
@@ -82,17 +81,12 @@ func TestAFailedReleaseLeavesThePortsOfTheRunningOne(t *testing.T) {
 	h.wantState("one", "27812/udp", apigen.DeclaredEndpointStateAllowed)
 }
 
-func TestAServiceWhosePortsCannotBeReadIsNotChanged(t *testing.T) {
+func TestNoPortIsTakenWhileItIsNotKnownWhoHasIt(t *testing.T) {
 	h := opensPort(t)
-	h.docker.SetScript(func(args []string) (swarmRes, bool) {
-		if len(args) == 5 && strings.Contains(args[3], "EndpointSpec") && args[4] == "dev-one" && !strings.Contains(args[3], ".Spec.Name") {
-			return failRes("docker is away"), true
-		}
-		return swarmRes{}, false
-	})
+	h.nodes.Set(func() { h.nodes.Stale = true })
 	h.docker.ResetCalls()
-	h.ships("one", "1.0.1", "proj-1", "", "")
-	if d := h.deployments("one")[0]; d.Status != "FAILED" || !strings.Contains(deref(d.Detail), "published ports of the live service dev-one could not be read") {
+	h.ships("one", "1.0.1", "proj-1", opens, "")
+	if d := h.deployments("one")[0]; d.Status == "ACTIVE" {
 		t.Fatalf("%s %s", d.Status, deref(d.Detail))
 	}
 	if got := h.applied("dev-one"); len(got) != 0 {

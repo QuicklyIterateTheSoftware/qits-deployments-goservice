@@ -23,6 +23,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm/swarmtest"
 	"qits.wohlben.eu/qits-deployments-goservice/migrations"
 	"qits.wohlben.eu/qits-integrations-golib/db"
 	"qits.wohlben.eu/qits-integrations-golib/ids"
@@ -33,44 +34,20 @@ func TestMain(m *testing.M) { os.Exit(pgtest.Run(m)) }
 
 // --- fakes -------------------------------------------------------------------------------------
 
-// fakeRunner answers `docker service ls -q` and the label inspect with the scripted services.
+// fakeRunner is a swarm with these services.
 type fakeRunner struct {
 	mu       sync.Mutex
 	services []domain.LabelledService
 	failLs   bool
-	inspect  *swarm.CmdResult // answered as it is, in place of the labels
-	calls    [][]string
 }
 
-func (r *fakeRunner) Run(_ context.Context, _ []string, _ string, _ string, args ...string) (swarm.CmdResult, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.calls = append(r.calls, append([]string(nil), args...))
-	if len(args) >= 2 && args[0] == "service" && args[1] == "ls" {
-		if r.failLs {
-			return swarm.CmdResult{ExitCode: 1, Stderr: "cannot connect to the docker daemon"}, nil
-		}
-		var ids []string
-		for i := range r.services {
-			ids = append(ids, "id"+string(rune('a'+i)))
-		}
-		return swarm.CmdResult{Stdout: strings.Join(ids, "\n")}, nil
-	}
-	if len(args) >= 2 && args[0] == "service" && args[1] == "inspect" {
-		if r.inspect != nil {
-			return *r.inspect, nil
-		}
-		var b strings.Builder
-		for _, s := range r.services {
-			raw, _ := json.Marshal(s.Labels)
-			b.WriteString(s.Service + "\t" + string(raw) + "\n")
-		}
-		return swarm.CmdResult{Stdout: b.String()}, nil
-	}
-	return swarm.CmdResult{ExitCode: 1}, errors.New("unexpected docker call")
+func driverWith(t *testing.T, r *fakeRunner) *swarm.Driver {
+	return swarmtest.Listing(t, func() ([]domain.LabelledService, bool) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return r.services, !r.failLs
+	})
 }
-
-func driverWith(r *fakeRunner) *swarm.Driver { return swarm.NewDriver(swarm.Config{}, r) }
 
 type staticTokens struct{}
 
@@ -244,7 +221,7 @@ func TestATlsWildcardServiceIsHandedTheCertificateAndItsNames(t *testing.T) {
 func TestAColdBootDeploysWithoutACertificate(t *testing.T) {
 	// qits-3261 case b: no service holds a certificate yet, so qits-certificates may not exist.
 	f := &fakeCertificates{}
-	m := &Manager{Client: certificatesPeer(t, f), Driver: driverWith(&fakeRunner{services: []domain.LabelledService{{Service: "dev-plain"}}})}
+	m := &Manager{Client: certificatesPeer(t, f), Driver: driverWith(t, &fakeRunner{services: []domain.LabelledService{{Service: "dev-plain"}}})}
 	b, serial, err := m.ForDeploy(context.Background(), "qits-none", "dev-qits-none", spec.TLSWildcard, nil)
 	if err != nil || b != nil || serial != "" {
 		t.Fatalf("cold boot: %v %q %v", b, serial, err)
@@ -262,7 +239,7 @@ func TestAColdBootDeploysWithoutACertificate(t *testing.T) {
 func TestACertificateThatCannotBeFetchedFailsTheDeployment(t *testing.T) {
 	// qits-3261: no volume fallback. A certificate is handed out on this platform, so this is no cold boot.
 	f := &fakeCertificates{}
-	m := &Manager{Client: certificatesPeer(t, f), Driver: driverWith(&fakeRunner{services: []domain.LabelledService{holder("dev-other", "4a1f")}})}
+	m := &Manager{Client: certificatesPeer(t, f), Driver: driverWith(t, &fakeRunner{services: []domain.LabelledService{holder("dev-other", "4a1f")}})}
 	_, _, err := m.ForDeploy(context.Background(), "qits-fails", "dev-qits-fails", spec.TLSWildcard, nil)
 	if err == nil || !strings.Contains(err.Error(), "certificate unavailable") || !strings.Contains(err.Error(), "no public certificate held yet") {
 		t.Fatalf("expected the refusal, got %v", err)
@@ -280,7 +257,7 @@ func TestQitsCertificatesKeepsTheCertificateItHoldsWhenItCannotAnswer(t *testing
 	// the serial its live service holds, whose secrets swarm still has.
 	f := &fakeCertificates{}
 	r := &fakeRunner{services: []domain.LabelledService{holder("dev-other", "77"), holder("dev-qits-certificates-goservice", held.Serial)}}
-	m := &Manager{Client: certificatesPeer(t, f), Driver: driverWith(r)}
+	m := &Manager{Client: certificatesPeer(t, f), Driver: driverWith(t, r)}
 	b, serial, err := m.ForDeploy(context.Background(), "qits-certificates-goservice", "dev-qits-certificates-goservice", spec.TLSWildcard, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -293,7 +270,7 @@ func TestQitsCertificatesKeepsTheCertificateItHoldsWhenItCannotAnswer(t *testing
 func TestQitsCertificatesHoldingNothingDeploysWithoutOne(t *testing.T) {
 	f := &fakeCertificates{}
 	cases := map[string]*swarm.Driver{
-		"another holds one": driverWith(&fakeRunner{services: []domain.LabelledService{holder("dev-other", "77")}}),
+		"another holds one": driverWith(t, &fakeRunner{services: []domain.LabelledService{holder("dev-other", "77")}}),
 		"no driver":         nil,
 	}
 	for name, d := range cases {
@@ -309,7 +286,7 @@ func TestServicesThatCannotBeListedAreNoColdBoot(t *testing.T) {
 	// qits-certificates itself is refused too: without the listing its held certificate is unknown,
 	// and going on would take it off the live service.
 	for _, app := range []string{"qits-unlisted", "qits-certificates-goservice"} {
-		m := &Manager{Client: certificatesPeer(t, &fakeCertificates{}), Driver: driverWith(&fakeRunner{failLs: true})}
+		m := &Manager{Client: certificatesPeer(t, &fakeCertificates{}), Driver: driverWith(t, &fakeRunner{failLs: true})}
 		b, _, err := m.ForDeploy(context.Background(), app, "dev-"+app, spec.TLSWildcard, nil)
 		if b != nil || err == nil || !strings.Contains(err.Error(), "certificate unavailable") || !strings.Contains(err.Error(), "could not be listed") {
 			t.Fatalf("%s: %v %v", app, b, err)
@@ -370,7 +347,7 @@ func ownService(service, app string) domain.LabelledService {
 
 func TestSwitchingBackFromTlsOwnDropsTheSet(t *testing.T) {
 	f := &fakeCertificates{}
-	m := &Manager{Client: certificatesPeer(t, f), Driver: driverWith(&fakeRunner{services: []domain.LabelledService{ownService("dev-repo-own-back", "repo-own-back")}})}
+	m := &Manager{Client: certificatesPeer(t, f), Driver: driverWith(t, &fakeRunner{services: []domain.LabelledService{ownService("dev-repo-own-back", "repo-own-back")}})}
 	// The service being redeployed is the one still labelled own: it does not keep the set.
 	m.Release(context.Background(), "repo-own-back", "dev-repo-own-back")
 	if !reflect.DeepEqual(f.drops, []string{"repo-own-back"}) {
@@ -381,7 +358,7 @@ func TestSwitchingBackFromTlsOwnDropsTheSet(t *testing.T) {
 func TestAnotherEnvironmentStillOnTlsOwnKeepsTheSet(t *testing.T) {
 	f := &fakeCertificates{}
 	r := &fakeRunner{services: []domain.LabelledService{ownService("dev-repo-own-other", "repo-own-other"), ownService("prod-repo-own-other", "repo-own-other")}}
-	m := &Manager{Client: certificatesPeer(t, f), Driver: driverWith(r)}
+	m := &Manager{Client: certificatesPeer(t, f), Driver: driverWith(t, r)}
 	m.Release(context.Background(), "repo-own-other", "dev-repo-own-other")
 	if len(f.drops) != 0 {
 		t.Fatalf("the set is per application, and still in use: %v", f.drops)
@@ -393,7 +370,7 @@ func TestServicesThatCannotBeListedKeepTheSetAndTheDropIsOwed(t *testing.T) {
 	ctx := context.Background()
 	f := &fakeCertificates{}
 	r := &fakeRunner{failLs: true}
-	m := &Manager{Client: certificatesPeer(t, f), Driver: driverWith(r)}
+	m := &Manager{Client: certificatesPeer(t, f), Driver: driverWith(t, r)}
 	m.Release(ctx, "x", "dev-x")
 	if len(f.drops) != 0 {
 		t.Fatalf("drops %v", f.drops)
@@ -402,36 +379,6 @@ func TestServicesThatCannotBeListedKeepTheSetAndTheDropIsOwed(t *testing.T) {
 	m.AfterDeploy(ctx, "x", "dev-x", false)
 	if !reflect.DeepEqual(f.drops, []string{"x"}) {
 		t.Fatalf("the next deployment pays the drop: %v", f.drops)
-	}
-}
-
-// The other environment's service is in the listing, but not to be read (qits-4362).
-func TestAGarbledListingKeepsTheSetAndTheDropIsOwed(t *testing.T) {
-	ctx := context.Background()
-	const x = "dev-x\t{}\n"
-	for what, answer := range map[string]swarm.CmdResult{
-		"a line without labels": {Stdout: x + "prod-x\n"},
-		"cut labels":            {Stdout: x + "prod-x\t{\"qits"},
-		"a service left out":    {Stdout: x},
-	} {
-		f := &fakeCertificates{}
-		r := &fakeRunner{services: []domain.LabelledService{{Service: "dev-x"}, ownService("prod-x", "x")}, inspect: &answer}
-		m := &Manager{Client: certificatesPeer(t, f), Driver: driverWith(r)}
-		m.Release(ctx, "x", "dev-x")
-		if len(f.drops) != 0 || !m.owedDrops["x"] {
-			t.Errorf("%s: drops %v, owed %v", what, f.drops, m.owedDrops)
-		}
-	}
-}
-
-func TestAServiceRemovedMeanwhileDoesNotHoldTheDropUp(t *testing.T) {
-	f := &fakeCertificates{}
-	r := &fakeRunner{services: []domain.LabelledService{ownService("dev-x", "x"), {Service: "dev-y"}},
-		inspect: &swarm.CmdResult{ExitCode: 1, Stdout: "dev-y\tnull\n", Stderr: "no such service: ida\n"}}
-	m := &Manager{Client: certificatesPeer(t, f), Driver: driverWith(r)}
-	m.Release(context.Background(), "x", "dev-x")
-	if !reflect.DeepEqual(f.drops, []string{"x"}) {
-		t.Fatalf("drops %v", f.drops)
 	}
 }
 
@@ -453,7 +400,7 @@ func TestAFailedDropIsTriedAgainOnTheNextDeployment(t *testing.T) {
 	ctx := context.Background()
 	f := &fakeCertificates{deleteStatus: http.StatusForbidden}
 	r := &fakeRunner{services: []domain.LabelledService{ownService("dev-x", "x")}}
-	m := &Manager{Client: certificatesPeer(t, f), Driver: driverWith(r)}
+	m := &Manager{Client: certificatesPeer(t, f), Driver: driverWith(t, r)}
 	if !m.HoldsOwn(ctx, "dev-x") || m.HoldsOwn(ctx, "dev-y") {
 		t.Fatal("the live label says who holds its own")
 	}
@@ -522,7 +469,7 @@ func newRollout(t *testing.T) *rollout {
 		t.Fatal(err)
 	}
 	r := &rollout{t: t, runner: &fakeRunner{}, envID: envID}
-	r.m = &Manager{Pool: pool, Driver: driverWith(r.runner), QueueRedeploy: func(_ context.Context, app, envName, why string) error {
+	r.m = &Manager{Pool: pool, Driver: driverWith(t, r.runner), QueueRedeploy: func(_ context.Context, app, envName, why string) error {
 		if !strings.HasPrefix(envName, "cert-rollout-") {
 			t.Errorf("redeployed into %q", envName)
 		}
@@ -927,7 +874,7 @@ func TestRolloutWithoutItsCollaboratorsDoesNothing(t *testing.T) {
 	r.m.OnIssued(context.Background(), issued("bb", ""))
 
 	// Services that cannot be listed redeploy nothing.
-	r.m.Driver = driverWith(&fakeRunner{failLs: true})
+	r.m.Driver = driverWith(t, &fakeRunner{failLs: true})
 	r.m.OnIssued(context.Background(), issued("bb", ""))
 
 	// Neither do environments that cannot be read.

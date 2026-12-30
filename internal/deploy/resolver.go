@@ -1,7 +1,7 @@
 package deploy
 
 // The resolver's rollback (qits-4310 item 4, Java DeployService.rollBackResolver, qits-2215). A
-// failed update is reverted by swarm itself. A resolver that was recreated, or whose update never
+// failed update is reverted by swarm itself. A resolver that is new, or whose update never
 // reached a verdict, has nothing swarm reverts to, and every private service asks it first, so
 // the deployer puts its last ACTIVE version back.
 
@@ -271,7 +271,6 @@ func (e *Engine) restoredSpec(ctx context.Context, tier store.PdEnvironment, fai
 			restored.Access.ServedHosts = e.Certs.ServedHosts(plan.project, tier.Name, deref(previous.BrowserHost))
 			restored.CertificateSerial = failed.CertificateSerial
 		}
-		restored.Undoes = &failed
 	}
 	restored.DeploymentID = previous.ID
 	restored.CommitSha = deref(previous.CommitSha)

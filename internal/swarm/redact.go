@@ -4,7 +4,6 @@ package swarm
 // a credential, so both pass through a redactor. In doubt it blanks too much.
 
 import (
-	"context"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -55,10 +54,9 @@ var (
 )
 
 // redactor blanks every secret the service was handed (resource credentials, the certificate key,
-// settings flagged secret or named like one, the postgres administrator's password), in the spec
-// just applied and in the one live now, which after a rollback is the predecessor's; then
-// whatever has the shape of a credential.
-func (d *Driver) redactor(ctx context.Context, s ServiceSpec) func(string) string {
+// settings flagged secret or named like one, the postgres administrator's password); then
+// whatever has the shape of a credential. nodes-control never says a secret of another version.
+func (d *Driver) redactor(s ServiceSpec) func(string) string {
 	seen := map[string]bool{}
 	add := func(value string) {
 		value = strings.TrimSpace(value)
@@ -100,9 +98,6 @@ func (d *Driver) redactor(ctx context.Context, s ServiceSpec) func(string) strin
 	}
 	named(s.ExtraEnv)
 	named(s.WithheldEnv)
-	if live, ok := d.InspectEnv(ctx, s.ServiceName); ok {
-		named(live)
-	}
 	values := make([]string, 0, len(seen))
 	for v := range seen {
 		values = append(values, v)
@@ -274,6 +269,6 @@ type redactedErr struct {
 func (e redactedErr) Error() string { return e.text }
 func (e redactedErr) Unwrap() error { return e.cause }
 
-func (d *Driver) redactedError(ctx context.Context, s ServiceSpec, err error) error {
-	return redactedErr{text: head(d.redactor(ctx, s)(err.Error()), maxApplyError), cause: err}
+func (d *Driver) redactedError(s ServiceSpec, err error) error {
+	return redactedErr{text: head(d.redactor(s)(err.Error()), maxApplyError), cause: err}
 }

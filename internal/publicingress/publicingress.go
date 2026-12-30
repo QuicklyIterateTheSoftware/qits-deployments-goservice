@@ -124,7 +124,7 @@ func (s *Service) Running(ctx context.Context) (host string, deployed bool, err 
 	}
 	services, ok := s.ingresses(ctx)
 	if !ok {
-		return "", false, errors.New("docker did not list the services")
+		return "", false, errors.New("nodes-control did not say which services there are")
 	}
 	if len(services) == 0 {
 		return "", false, nil

@@ -7,6 +7,7 @@ package deploy
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,21 +20,7 @@ const (
 	selfSvc = "dev-" + selfApp
 )
 
-// stoppable is the docker CLI of one process: it is killed with the process.
-type stoppable struct{ *fakeDocker }
-
-func (s stoppable) Run(ctx context.Context, env []string, stdin, name string, args ...string) (swarm.CmdResult, error) {
-	if err := ctx.Err(); err != nil {
-		return swarm.CmdResult{}, err
-	}
-	res, err := s.fakeDocker.Run(ctx, env, stdin, name, args...)
-	if ctx.Err() != nil && res.ExitCode != 0 {
-		return swarm.CmdResult{}, ctx.Err()
-	}
-	return res, err
-}
-
-// process is one run of the deployer over the harness's database, docker and peers.
+// process is one run of the deployer over the harness's database, swarm and peers.
 type process struct {
 	ctx  context.Context
 	stop context.CancelFunc
@@ -44,7 +31,8 @@ type process struct {
 func (h *harness) newProcess() {
 	cfg := h.driver.Cfg
 	cfg.HealthTimeout = time.Minute
-	h.driver = swarm.NewDriver(cfg, stoppable{h.docker})
+	h.driver = swarm.NewDriver(cfg)
+	h.secondHome()
 	o := h.e
 	h.e = NewEngine(&Engine{
 		Pool: o.Pool, Driver: h.driver, Topology: o.Topology, Settings: o.Settings, HostClaims: o.HostClaims,
@@ -116,10 +104,9 @@ func (h *harness) live(app string) {
 
 func (h *harness) completes(service string) {
 	h.docker.Mu.Lock()
-	defer h.docker.Mu.Unlock()
 	h.docker.Outcome = nil
-	svc := h.docker.Services[service]
-	svc.UpdateState, svc.TaskDep = "completed", svc.DeploymentID
+	h.docker.Mu.Unlock()
+	h.docker.End(service, "completed", "")
 }
 
 func TestReplayADeploymentTheSuccessorTakesOverIsNotAnnouncedAsFailed(t *testing.T) {
@@ -150,7 +137,7 @@ func TestReplayADeploymentTheSuccessorTakesOverIsNotAnnouncedAsFailed(t *testing
 
 func TestReplayADeployerBeingReplacedBeginsNoOtherDeployment(t *testing.T) {
 	h := newHarness(t)
-	h.docker.Self = selfSvc
+	h.runsAs(selfSvc)
 	h.docker.Put(selfSvc, &fakeSvc{Image: "registry/qits/" + selfApp + ":" + vOld, DeploymentID: "previous", Tasks: "Running", Replicas: 1})
 	h.live("qits-public")
 	h.newProcess()
@@ -190,7 +177,7 @@ func TestReplayADeployerBeingReplacedBeginsNoOtherDeployment(t *testing.T) {
 func TestReplayAStopBeforeTheUpdateReachedSwarm(t *testing.T) {
 	for name, at := range map[string]func([]string) bool{
 		"while the image is pulled": func(a []string) bool { return a[0] == "pull" },
-		"as docker refuses the update": func(a []string) bool {
+		"as nodes-control refuses the update": func(a []string) bool {
 			return isUpdateOf(a, "dev-qits-public") && slices.Contains(a, "--image")
 		},
 	} {
@@ -241,11 +228,7 @@ func TestReplayADeploymentThatReallyFailedAroundTheReplacementIsAnnouncedOnce(t 
 	old.end(t)
 
 	// Swarm takes the update back while no deployer runs.
-	h.docker.Mu.Lock()
-	svc := h.docker.Services["dev-qits-public"]
-	h.docker.Revert(svc)
-	svc.UpdateState, svc.UpdateMsg, svc.StartedAt = "rollback_completed", "task failed its health check", h.docker.Stamp()
-	h.docker.Mu.Unlock()
+	h.docker.End("dev-qits-public", "rollback_completed", "task failed its health check")
 
 	h.newProcess()
 	h.e.SweepInFlight(h.ctx)
@@ -255,7 +238,7 @@ func TestReplayADeploymentThatReallyFailedAroundTheReplacementIsAnnouncedOnce(t 
 	}
 	h.wantEvents("DeploymentFailed", 1)
 	p := h.events.named("DeploymentFailed")[0].Payload
-	if p["status"] != "ROLLED_BACK" || p["detail"] != "[task failed its health check]" || p["version"] != vNew || p["environmentName"] != "dev" {
+	if p["status"] != "ROLLED_BACK" || !strings.HasPrefix(p["detail"].(string), "[task failed its health check") || p["version"] != vNew || p["environmentName"] != "dev" {
 		t.Fatalf("payload %v", p)
 	}
 }

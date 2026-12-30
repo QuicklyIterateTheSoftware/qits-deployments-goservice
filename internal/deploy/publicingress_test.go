@@ -139,7 +139,7 @@ func TestTheRunningIngressIsAskedAtADeclaredHost(t *testing.T) {
 
 	h.docker.SetScript(func(args []string) (swarmRes, bool) { return failRes("away"), true })
 	if _, _, err := h.e.PublicIngress.Running(h.ctx); err == nil {
-		t.Fatal("it is known without docker")
+		t.Fatal("it is known without nodes-control")
 	}
 }
 
@@ -158,8 +158,6 @@ func TestAServiceIsToldWhereItRegisters(t *testing.T) {
 	h.docker.Service("dev-one").Env = []string{domain.EnvPublicEndpointHost + "=proj-1.public.wohlben.eu"}
 	h.ships("one", "1.0.2", "proj-1", "", "")
 	where("one", "", "")
-	all := h.applied("dev-one")
-	mustContain(t, strings.Join(all[len(all)-1], " "), "--env-rm "+domain.EnvPublicEndpointHost)
 	h.ships("two", "1.0.3", "proj-1", opens, portEntry) // a port is registered nowhere
 	where("two", "", "")
 }
@@ -463,6 +461,7 @@ func TestAnIngressThatStillHasItsTableIsDeployedAgainOnce(t *testing.T) {
 	svc := h.docker.Service(ingressService)
 	svc.Labels[domain.LabelPublicEndpoints] = "digest"
 	svc.Env = append(svc.Env, domain.EnvPublicEndpointTable+`={"version":1,"hosts":[]}`)
+	h.docker.Put(ingressService, svc) // the definition had it
 	has := func() bool {
 		svc := h.docker.Service(ingressService)
 		label := svc.Labels[domain.LabelPublicEndpoints] != ""

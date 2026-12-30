@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
 	"qits.wohlben.eu/qits-integrations-golib/ids"
@@ -62,7 +61,7 @@ func TestAReleaseOfTheSameImageAndSpecKeepsTheRunningTask(t *testing.T) {
 			if kept.Status != "ACTIVE" || deref(kept.Version) != "1.0.1" || kept.FinishedAt == nil {
 				t.Fatalf("the kept release is live: %+v", kept)
 			}
-			if deref(kept.Detail) != "[image unchanged since 1.0.0; task kept]" {
+			if deref(kept.Detail) != "[nothing changed that the service runs; task kept]" {
 				t.Fatalf("detail %q", deref(kept.Detail))
 			}
 			if previous.Status != "DECOMMISSIONED" {
@@ -79,7 +78,7 @@ func TestAReleaseOfTheSameImageAndSpecKeepsTheRunningTask(t *testing.T) {
 			}
 			// Only the service label moved; the task still carries the deployment it was started for.
 			svc := h.docker.Service("dev-qits-demo")
-			if svc.DeploymentID != kept.ID || svc.Labels[domain.LabelTaskDeployment] != previous.ID || svc.TaskDep != previous.ID {
+			if svc.DeploymentID != kept.ID || svc.TaskDep != previous.ID {
 				t.Fatalf("service %+v", svc)
 			}
 		})
@@ -102,9 +101,6 @@ func TestAChangedReleaseRollsOutAsBefore(t *testing.T) {
 				h.t.Fatal(err)
 			}
 		},
-		"a service deployed before the fingerprint": func(h *harness) {
-			delete(h.docker.Service("dev-qits-demo").Labels, domain.LabelSpecHash)
-		},
 	}
 	for name, change := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -124,7 +120,7 @@ func TestAChangedReleaseRollsOutAsBefore(t *testing.T) {
 			if u := h.imageUpdates(); len(u) != 1 {
 				t.Fatalf("expected the release applied once, got %v", h.docker.Calls)
 			}
-			if svc := h.docker.Service("dev-qits-demo"); svc.TaskDep != deps[0].ID || svc.Labels[domain.LabelSpecHash] == "" {
+			if svc := h.docker.Service("dev-qits-demo"); svc.TaskDep != deps[0].ID {
 				t.Fatalf("service %+v", svc)
 			}
 		})
@@ -178,8 +174,8 @@ func TestTheNextChangedReleaseAfterAKeptOneReplacesTheTask(t *testing.T) {
 		t.Fatalf("rows %+v", deps)
 	}
 	up := h.imageUpdates()
-	if len(up) != 1 || !slices.Contains(up[0], domain.LabelTaskDeployment) {
-		t.Fatalf("the update removes the kept-task label: %v", up)
+	if len(up) != 1 {
+		t.Fatalf("it was not updated once: %v", up)
 	}
 	if svc := h.docker.Service("dev-qits-demo"); svc.TaskDep != deps[0].ID {
 		t.Fatalf("service %+v", svc)

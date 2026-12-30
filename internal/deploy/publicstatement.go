@@ -23,7 +23,6 @@ import (
 type publicStatement struct {
 	clientID string // "" when there is nothing to state
 	during   publicgrant.Grant
-	changes  bool // the new release may publish something else than the running one
 }
 
 // states reports whether anything is stated at all.
@@ -52,7 +51,7 @@ func (e *Engine) statementOf(ctx context.Context, tier store.PdEnvironment, d en
 			"application", d.Application, "version", d.Version, "error", err)
 		during = next
 	}
-	return publicStatement{clientID: clientID, during: during, changes: !running.Equal(next)}, nil
+	return publicStatement{clientID: clientID, during: during}, nil
 }
 
 // idpClientOf is the client id of an application's service at qits-idp, "" when it has none.

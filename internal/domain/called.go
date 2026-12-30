@@ -4,7 +4,7 @@ import "fmt"
 
 // Called is a service that this deployer itself calls, at Host. The zero value is none.
 type Called struct {
-	Service string // its name in Docker
+	Service string // its name in the swarm
 	Host    string
 }
 

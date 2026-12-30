@@ -1,22 +1,16 @@
 package swarm
 
 import (
-	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"net/url"
 	"strings"
 	"testing"
-
-	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
 )
-
-func bind(source, target string) spec.BindSpec { return spec.BindSpec{Source: source, Target: target} }
 
 func cleaner(t *testing.T, s ServiceSpec) func(string) string {
 	t.Helper()
-	return newTestDriver(t, newScript()).redactor(context.Background(), s)
+	return NewDriver(Config{}).redactor(s)
 }
 
 func TestAHandedOutSecretIsBlankedInEverySpelling(t *testing.T) {
@@ -95,19 +89,5 @@ func TestNamedCredentialsAreBlankedToTheEndOfTheirValue(t *testing.T) {
 		if got := clean(in); got != want {
 			t.Errorf("%q\n got %q\nwant %q", in, got, want)
 		}
-	}
-}
-
-func TestAnApplyErrorIsRedactedAndKeepsItsCause(t *testing.T) {
-	s := baseSpec()
-	s.Resources = []ResourceBinding{{Name: "db", Values: map[string]string{"PASSWORD": "hunter2-db"}}}
-	r := absentService(newScript(), s.ServiceName).on("service create", fail("bad --env QITS_RESOURCE_DB_PASSWORD=hunter2-db"))
-	_, err := newTestDriver(t, r).Apply(context.Background(), s)
-	if err == nil || strings.Contains(err.Error(), "hunter2") || !strings.Contains(err.Error(), "docker service create "+s.ServiceName+" failed: bad") {
-		t.Fatalf("got %v", err)
-	}
-	r = absentService(newScript(), s.ServiceName).on("service create", scriptResult{err: context.Canceled})
-	if _, err := newTestDriver(t, r).Apply(context.Background(), s); !errors.Is(err, context.Canceled) {
-		t.Fatalf("got %v", err)
 	}
 }

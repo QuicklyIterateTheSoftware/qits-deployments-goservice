@@ -7,6 +7,7 @@ package deploy
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -388,17 +389,17 @@ func TestTheRunLoopRunsOptionalSweepersOnlyWhenWired(t *testing.T) {
 
 func TestLiveEnvironment(t *testing.T) {
 	h := newHarness(t)
-	h.docker.Put("dev-qits-x", &fakeSvc{Env: []string{"B=2", "A=1", "PEM=-----BEGIN CERTIFICATE-----", "abc", "-----END CERTIFICATE-----"}})
-	h.docker.Put("dev-qits-empty", &fakeSvc{})
-	got := h.e.LiveEnvironment(h.ctx, "dev-qits-x")
-	if !slices.Equal(got, []string{"A=1", "B=2", "PEM=-----BEGIN CERTIFICATE-----\nabc\n-----END CERTIFICATE-----"}) {
-		t.Fatalf("%q", got)
+	h.docker.Put("dev-qits-x", &fakeSvc{Env: []string{"B=2", "A=1", "DB_PASSWORD=x", "PEM=-----BEGIN CERTIFICATE-----\nabc\n-----END CERTIFICATE-----"}})
+	got, secrets := h.e.LiveEnvironment(h.ctx, "dev-qits-x")
+	if !maps.Equal(got, map[string]string{"A": "1", "B": "2", "PEM": "-----BEGIN CERTIFICATE-----\nabc\n-----END CERTIFICATE-----"}) || !slices.Equal(secrets, []string{"DB_PASSWORD"}) {
+		t.Fatalf("%q, secret %q", got, secrets)
 	}
-	if h.e.LiveEnvironment(h.ctx, "dev-qits-empty") != nil || h.e.LiveEnvironment(h.ctx, "missing") != nil {
+	if missing, _ := h.e.LiveEnvironment(h.ctx, "missing"); missing != nil {
 		t.Fatal("nothing live is nil")
 	}
 	h.e.Driver = nil
-	if staged, _, err := h.e.StagedEnvironment(h.ctx, "a", h.env, nil); h.e.LiveEnvironment(h.ctx, "dev-qits-x") != nil || staged != nil || err != nil {
+	live, _ := h.e.LiveEnvironment(h.ctx, "dev-qits-x")
+	if staged, _, err := h.e.StagedEnvironment(h.ctx, "a", h.env, nil); live != nil || staged != nil || err != nil {
 		t.Fatal("no driver, no environment")
 	}
 }

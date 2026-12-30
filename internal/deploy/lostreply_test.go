@@ -269,7 +269,7 @@ func (h *harness) adoptable() adoptedRow {
 	row := h.seedDeployment(depSeed{app: "a", status: "STARTING", version: "2.0.0", container: "dev-a"})
 	h.docker.Put("dev-a", &fakeSvc{
 		Image: "x/a:2.0.0", DeploymentID: row.ID, TaskDep: row.ID, Tasks: "Running", Replicas: 1,
-		UpdateState: "completed", StartedAt: h.docker.Stamp(), Labels: map[string]string{domain.LabelExposure: "private"},
+		UpdateState: "completed", Labels: map[string]string{domain.LabelExposure: "private"},
 	})
 	return h.e.rowSpec(h.ctx, row)
 }
@@ -362,7 +362,7 @@ func TestARecoveryWhoseReplyWasLostIsAnnouncedOnce(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t)
 			row := h.seedDeployment(depSeed{app: "qits-obs", status: "GONE", version: "1.0.0", container: "dev-qits-obs"})
-			h.docker.Put("dev-qits-obs", &fakeSvc{Image: obsImage + "1.0.0", Tasks: "Running"})
+			h.docker.Put("dev-qits-obs", &fakeSvc{Image: obsImage + "1.0.0", DeploymentID: row.ID, Tasks: "Running"})
 			l := h.losesReply("ACTIVE", lost)
 			h.e.Observer.ObserveOnce(h.ctx)
 			l.wantLost(t)

@@ -113,6 +113,7 @@ func TestEveryCallHasAPact(t *testing.T) {
 	contracts.Guard(t, contracts.GuardOptions{
 		Pacts: ownPacts(t),
 		Excluded: map[string]string{
+			"internal/swarm.Registry.has":                     "asks the registry of qits-artifacts whether it has an image; the registry API is not in its openapi.yml",
 			"internal/peers.BreakGlass.Do":                   "EdgeBreakGlass transport wrapper invoked by GitHostClient and IdpServiceClient",
 			"internal/peers.EgressClient.HeldVersion":        "calls qits-egress-service GET /egress/api/grant-table",
 			"internal/peers.EgressClient.PutGrantTable":      "calls qits-egress-service PUT /egress/api/grant-table",

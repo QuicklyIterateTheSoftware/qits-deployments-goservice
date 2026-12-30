@@ -1,6 +1,7 @@
 package deploy
 
 import (
+	"encoding/json"
 	"os"
 	"regexp"
 	"strings"
@@ -9,10 +10,9 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 )
 
-// The docker commands that create and update qits-public, with its real deployments.yml. The file
-// was written by the deployer before qits-5006 (commit 65ec3c0), so a difference here is one that
-// restarts the public host on 443.
-func TestTheDockerCommandsOfQitsPublicAreAsBefore(t *testing.T) {
+// What nodes-control is told of qits-public, with its real deployments.yml: a difference here is one that
+// restarts the public host on 443. The first and the next version, which reads what runs.
+func TestTheDefinitionOfQitsPublicIsAsBefore(t *testing.T) {
 	raw, err := os.ReadFile("testdata/qits-public.deployments.yml")
 	if err != nil {
 		t.Fatal(err)
@@ -30,14 +30,12 @@ func TestTheDockerCommandsOfQitsPublicAreAsBefore(t *testing.T) {
 		if d := h.deployments("qits-public")[0]; d.Status != "ACTIVE" {
 			t.Fatalf("%s %s", d.Status, deref(d.Detail))
 		}
-		h.docker.Service("dev-qits-public").Networks = nil // it is isolated, else it is created again
 	}
-	h.wantCommands("dev-qits-public", "testdata/qits-public.commands")
+	h.wantDefinitions("dev-qits-public", "testdata/qits-public.definitions.json")
 }
 
-// The same for the tunnel port of the gateway, 47812/udp. The file was written by the deployer before
-// qits-5069 (commit 63a14f0).
-func TestTheDockerCommandsOfTheGatewayAreAsBefore(t *testing.T) {
+// The same for the tunnel port of the gateway, 47812/udp.
+func TestTheDefinitionOfTheGatewayIsAsBefore(t *testing.T) {
 	raw, err := os.ReadFile("testdata/qits-gateway.deployments.yml")
 	if err != nil {
 		t.Fatal(err)
@@ -50,29 +48,29 @@ func TestTheDockerCommandsOfTheGatewayAreAsBefore(t *testing.T) {
 		if d := h.deployments("qits-gateway")[0]; d.Status != "ACTIVE" {
 			t.Fatalf("%s %s", d.Status, deref(d.Detail))
 		}
-		svc := h.docker.Service("dev-qits-gateway")
-		svc.Mounts = []string{"qits-gateway-state|/state"}
-		if create := h.docker.CallsLike("service", "create")[0]; argAfter(create, "--network") != "" {
-			name, _, _ := strings.Cut(strings.TrimPrefix(argAfter(create, "--network"), "name="), ",")
-			svc.Networks = []string{name}
-		}
 	}
 	if n := len(h.docker.CallsLike("service", "create")); n != 1 {
 		t.Fatalf("created %d times", n)
 	}
-	h.wantCommands("dev-qits-gateway", "testdata/qits-gateway.commands")
+	h.wantDefinitions("dev-qits-gateway", "testdata/qits-gateway.definitions.json")
 }
 
-func (h *harness) wantCommands(service, file string) {
+func (h *harness) wantDefinitions(service, file string) {
 	t := h.t
 	t.Helper()
 	var got strings.Builder
-	for _, argv := range h.applied(service) {
-		got.WriteString(strings.Join(argv, "\n") + "\n\n")
+	for _, req := range h.nodes.Defined() {
+		if req.Name != service {
+			continue
+		}
+		raw, err := json.MarshalIndent(req, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got.Write(append(raw, '\n'))
 	}
 	text := regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f-]{27}`).ReplaceAllString(got.String(), "<id>")
-	text = regexp.MustCompile(`"version":\d+,`).ReplaceAllString(text, `"version":<time>,`)
-	text = regexp.MustCompile(`(spec-hash=)[0-9a-f]+`).ReplaceAllString(text, "$1<of the ids above>")
+	text = regexp.MustCompile(`("version\\*":)\d{10,},`).ReplaceAllString(text, "$1<time>,")
 	if os.Getenv("QITS_GOLDEN_UPDATE") == "true" {
 		if err := os.WriteFile(file, []byte(text), 0o644); err != nil {
 			t.Fatal(err)
@@ -83,6 +81,6 @@ func (h *harness) wantCommands(service, file string) {
 		t.Fatal(err)
 	}
 	if text != string(want) {
-		t.Fatalf("the commands are\n%s\nand were\n%s", text, want)
+		t.Fatalf("the definitions are\n%s\nand were\n%s", text, want)
 	}
 }

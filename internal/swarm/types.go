@@ -1,9 +1,8 @@
-// Package swarm implements the Docker Swarm orchestration driver matching
-// qits-deployments-service's SwarmDeploymentDriver, HealthGate, and DockerCredentialFile.
+// Package swarm deploys services to a Docker swarm. nodes-control writes them, and says what runs: this service has
+// no access to Docker itself (qits-5343, qits-5768).
 package swarm
 
 import (
-	"context"
 	"strings"
 	"time"
 
@@ -18,7 +17,7 @@ const (
 	ApplyHandedOff ApplyOutcome = "HANDED_OFF"
 )
 
-// PullStatus classifies docker pull outcomes.
+// PullStatus is what the registry says of an image.
 type PullStatus string
 
 const (
@@ -28,11 +27,13 @@ const (
 	PullError        PullStatus = "ERROR"
 )
 
-// PullResult is the outcome of pulling an image.
+// PullResult is the outcome of asking for an image.
 type PullResult struct {
 	Status PullStatus
 	Detail string
-	// Unreached: neither docker nor the registry said anything of the image.
+	// Digest is that of the image, sha256:<hex>, when it is there.
+	Digest string
+	// Unreached: the registry said nothing of the image.
 	Unreached bool
 }
 
@@ -43,8 +44,8 @@ const (
 	ConvergeHealthy    ConvergeStatus = "HEALTHY"
 	ConvergeRolledBack ConvergeStatus = "ROLLED_BACK"
 	ConvergeFailed     ConvergeStatus = "FAILED"
-	// ConvergeUnknown is no verdict: nodes-control does not answer, or has no result. Only a service that
-	// is at home there has it, and its deployment is asked for again.
+	// ConvergeUnknown is no verdict: nodes-control does not answer, or has no result. The deployment is asked
+	// for again.
 	ConvergeUnknown ConvergeStatus = "UNKNOWN"
 )
 
@@ -63,7 +64,7 @@ type ConvergeResult struct {
 type Poll struct {
 	State string
 	Gone  string
-	// Unanswered: Gone is only docker's failure to answer, so whether the service exists is unknown.
+	// Unanswered: how the service goes, or whether it is there, is not known. Gone says why.
 	Unanswered bool
 }
 
@@ -142,8 +143,8 @@ type ServiceSpec struct {
 	// TakesOverPredecessor is set when the renamed_from predecessor is live in this tier: a
 	// successor that exists without the predecessor's wire alias is recreated once to gain it.
 	TakesOverPredecessor bool
-	// PutsBack is set for a service that Docker had and that was removed for a successor which failed. It
-	// comes back where it was, also when nodes-control makes the services that Docker does not have.
+	// PutsBack is set for a version that is requested again as it was, since its successor failed. Its deployment
+	// has a result at nodes-control already.
 	PutsBack bool
 	// PrivateVolumeSources maps a private volume's target to the volume the deployment already
 	// resolved for it (ResolvePrivateVolumes); a target missing here is resolved by Apply.
@@ -164,7 +165,7 @@ type ServiceSpec struct {
 	PublicClaimDigest    string
 	// PublicEndpointHost is where the service registers its https endpoints, "" when it has none.
 	PublicEndpointHost string
-	// PublicEndpointPort is the port there. It is part of SpecHash, so a service takes another one with its
+	// PublicEndpointPort is the port there. A service takes another one with its
 	// next deployment, also with an unchanged image. Nothing deploys a service because of it.
 	PublicEndpointPort int
 	TrustAnchorsPEM    string
@@ -173,36 +174,11 @@ type ServiceSpec struct {
 	// CertificateTemporary marks the public ingress as running with a temporary certificate, which a
 	// further temporary one may replace. No other service is marked.
 	CertificateTemporary bool
-	// Undoes is the failed release this spec restores a service from. An update keeps a memory
-	// limit or a mount nobody states any more, so what only the failed release declared is removed.
-	Undoes *ServiceSpec
-
-	// specHash is SpecHash of this spec, which Apply sets and writes as LabelSpecHash.
-	specHash string
 }
 
 // RunningImageInfo is returned by Driver.RunningImage for startup self-deploy adoption.
 type RunningImageInfo struct {
 	Image        string
-	UpdateState  string
-	Message      string
 	DeploymentID string
-}
-
-// CmdResult is the result of executing a CLI command.
-type CmdResult struct {
-	ExitCode int
-	Stdout   string
-	Stderr   string
-}
-
-// Combined returns stdout + stderr trimmed.
-func (r CmdResult) Combined() string {
-	s := strings.TrimSpace(r.Stdout + "\n" + r.Stderr)
-	return s
-}
-
-// Runner executes external commands (docker CLI). Abstracted for unit testing.
-type Runner interface {
-	Run(ctx context.Context, env []string, stdin string, name string, args ...string) (CmdResult, error)
+	Updating     bool // something is under way at the service
 }

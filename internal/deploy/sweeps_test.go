@@ -66,8 +66,7 @@ func TestSweepInFlightSettlements(t *testing.T) {
 		wantStatus string
 		interrupt  bool
 	}{
-		{"a row deployed by a release is adopted on its version", "1.0.1", "registry/qits-x:1.0.1", true, "STARTING", "dev-qits-x", "ACTIVE", false},
-		{"a service running a newer version supersedes the row", "1.0.1", "registry/qits-x:1.0.2", true, "STARTING", "dev-qits-x", "SUPERSEDED", false},
+		{"a service that no deployment made is not the row's", "1.0.1", "registry/qits-x:1.0.1", true, "STARTING", "dev-qits-x", "FAILED", true},
 		{"a service still running an older version interrupts the row", "1.0.1", "registry/qits-x:1.0.0", true, "STARTING", "dev-qits-x", "FAILED", true},
 		{"a sha row whose service runs another image cannot be ordered", "", "registry/qits-x", true, "STARTING", "dev-qits-x", "FAILED", true},
 		{"a starting row with no service still fails", "1.0.1", "", false, "STARTING", "dev-qits-x", "FAILED", true},
@@ -79,7 +78,7 @@ func TestSweepInFlightSettlements(t *testing.T) {
 			h := newHarness(t)
 			row := h.seedDeployment(depSeed{app: "qits-x", status: c.status, version: c.version, container: c.container})
 			if c.present {
-				h.docker.Put("dev-qits-x", &fakeSvc{Image: c.image, Tasks: "Running"})
+				h.docker.Put("dev-qits-x", &fakeSvc{Image: c.image, ByHand: true, Tasks: "Running"})
 			}
 			h.e.SweepInFlight(h.ctx)
 			got := h.deployment(row.ID)
@@ -89,12 +88,7 @@ func TestSweepInFlightSettlements(t *testing.T) {
 			if c.status == "QUEUED" && len(h.docker.Calls) != 0 {
 				t.Fatalf("the runtime was asked: %v", h.docker.Calls)
 			}
-			if c.wantStatus == "SUPERSEDED" {
-				mustContain(t, deref(got.Detail), "is already running 1.0.2")
-				if len(h.events.all()) != 0 {
-					t.Fatal("a superseded row announces nothing")
-				}
-			}
+
 		})
 	}
 }
@@ -126,10 +120,7 @@ func (h *harness) interrupted(app, spec string, state string) (previous, row sto
 	}
 	row = h.seedDeployment(depSeed{app: app, status: "STARTING", version: vNew, container: "dev-" + app, routes: "/x"})
 	h.seedRequest(reqSeed{app: app, version: vNew, repo: "repo-" + app, settled: true, depID: row.ID})
-	if res, _ := h.docker.Run(h.ctx, nil, "", "docker", "service", "update", "--image", "registry/qits/"+app+":"+vNew,
-		"--label-add", domain.LabelDeployment+"="+row.ID, "dev-"+app); res.ExitCode != 0 {
-		h.t.Fatal(res.Stderr)
-	}
+	h.docker.Deploy("dev-"+app, "registry/qits/"+app+":"+vNew, row.ID)
 	h.events.reset()
 	h.docker.ResetCalls()
 	return previous, row
@@ -139,27 +130,20 @@ func TestADeploymentInterruptedInItsHealthWaitIsNotLiveBeforeSwarmSaysSo(t *test
 	h := newHarness(t)
 	previous, row := h.interrupted("qits-x", "routes: /x\n", "updating")
 	h.e.SweepInFlight(h.ctx)
-	got := h.deployment(row.ID)
-	if got.Status != "FAILED" || got.Interrupted || h.deployment(previous.ID).Status != "ACTIVE" {
-		t.Fatalf("row %+v, previous %s", got, h.deployment(previous.ID).Status)
+	if a, b := h.deployment(previous.ID).Status, h.deployment(row.ID).Status; a != "ACTIVE" || b != "QUEUED" || len(h.events.all()) != 0 {
+		t.Fatalf("previous %s, row %s, events %v", a, b, h.events.names())
 	}
-	mustContain(t, deref(got.Detail), "did not converge")
-	if len(h.events.named("DeploymentFailed")) != 1 || len(h.events.named("DeploymentActive")) != 0 {
-		t.Fatalf("events %v", h.events.names())
+	h.docker.End("dev-qits-x", "completed", "")
+	h.goOn()
+	if a, b := h.deployment(previous.ID).Status, h.deployment(row.ID).Status; a != "DECOMMISSIONED" || b != "ACTIVE" {
+		t.Fatalf("previous %s, row %s", a, b)
 	}
 }
 
 func TestAnInterruptedDeploymentSwarmRollsBackMeanwhileEndsRolledBack(t *testing.T) {
 	h := newHarness(t)
 	previous, row := h.interrupted("qits-x", "routes: /x\n", "updating")
-	svc := h.docker.Service("dev-qits-x")
-	h.docker.SetScript(func(args []string) (swarmRes, bool) {
-		if len(args) > 3 && strings.HasPrefix(args[3], "{{if .UpdateStatus}}") && svc.Previous != nil {
-			h.docker.Revert(svc)
-			svc.UpdateState, svc.UpdateMsg = "rollback_completed", "update rolled back"
-		}
-		return swarmRes{}, false
-	})
+	time.AfterFunc(20*time.Millisecond, func() { h.docker.End("dev-qits-x", "rollback_completed", "update rolled back") })
 	h.e.SweepInFlight(h.ctx)
 	if a, b := h.deployment(previous.ID).Status, h.deployment(row.ID).Status; a != "ACTIVE" || b != "ROLLED_BACK" {
 		t.Fatalf("previous %s, row %s", a, b)
@@ -176,7 +160,7 @@ func TestAnInterruptedResolverThatNeverGoesHealthyIsPutBack(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t)
-			previous, row := h.interrupted(resolverApp, "routes: /dns\nhealth_path: /dns/live\n", "updating")
+			previous, row := h.interrupted(resolverApp, "routes: /dns\nhealth_path: /dns/live\n", "paused")
 			if tc.gitDown {
 				h.git.Close()
 			}
@@ -187,48 +171,39 @@ func TestAnInterruptedResolverThatNeverGoesHealthyIsPutBack(t *testing.T) {
 			}
 			mustContain(t, deref(got.Detail), "[rolled back: "+resolverApp)
 			mustContain(t, deref(got.Detail), tc.want)
-			if svc := h.docker.Service(resolverSvc); svc.TaskDep != previous.ID || !strings.HasSuffix(svc.Image, ":"+vOld) {
+			if svc := h.docker.Service(resolverSvc); svc.DeploymentID != previous.ID || !strings.HasSuffix(svc.Image, ":"+vOld) {
 				t.Fatalf("service %+v", svc)
 			}
 		})
 	}
 }
 
-func TestAResolverRemovedAndNotCreatedAgainBeforeARestartIsCreated(t *testing.T) {
-	for _, gitDown := range []bool{false, true} {
-		h := newHarness(t)
-		previous, row := h.interrupted(resolverApp, "routes: /dns\nexposure: private\nhealth_path: /dns/live\n", "updating")
-		h.docker.Mu.Lock()
-		delete(h.docker.Services, resolverSvc)
-		h.docker.Mu.Unlock()
-		if gitDown {
-			h.git.Close()
-		}
-		h.e.SweepInFlight(h.ctx)
-		got := h.deployment(row.ID)
-		if got.Status != "FAILED" || !got.Interrupted || h.deployment(previous.ID).Status != "ACTIVE" {
-			t.Fatalf("row %+v", got)
-		}
-		applied := h.applied(resolverSvc)
-		if gitDown {
-			mustContain(t, deref(got.Detail), "the resolver has NO service")
-			continue
-		}
-		if len(applied) != 1 || applied[0][1] != "create" || !strings.HasSuffix(appliedImage(applied[0]), "/qits/"+resolverApp+":"+vOld) {
-			t.Fatalf("applied %v", applied)
-		}
-		mustContain(t, argAfter(applied[0], "--health-cmd"), "/dns/live")
-		mustContain(t, deref(got.Detail), "[rolled back: ")
+func TestAFailedResolverThatIsGoneIsCreatedAgain(t *testing.T) {
+	h := newHarness(t)
+	previous, row := h.interrupted(resolverApp, "routes: /dns\nexposure: private\nhealth_path: /dns/live\n", "paused")
+	h.docker.Mu.Lock()
+	delete(h.docker.Services, resolverSvc)
+	h.docker.Mu.Unlock()
+	h.e.SweepInFlight(h.ctx)
+	got := h.deployment(row.ID)
+	if got.Status != "FAILED" || h.deployment(previous.ID).Status != "ACTIVE" {
+		t.Fatalf("row %+v", got)
 	}
+	applied := h.applied(resolverSvc)
+	if len(applied) != 1 || applied[0][1] != "create" || !strings.HasSuffix(appliedImage(applied[0]), "/qits/"+resolverApp+":"+vOld) {
+		t.Fatalf("applied %v", applied)
+	}
+	mustContain(t, argAfter(applied[0], "--health-cmd"), "/dns/live")
+	mustContain(t, deref(got.Detail), "[rolled back: ")
 }
 
-// A daemon that does not answer has not said the resolver is gone.
+// A nodes-control that does not answer has not said the resolver is gone.
 func TestAnUnreadableResolverIsNotCreatedAgain(t *testing.T) {
 	h := newHarness(t)
 	_, row := h.interrupted(resolverApp, "routes: /dns\n", "updating")
-	h.docker.SetScript(func([]string) (swarmRes, bool) { return failRes("Cannot connect to the Docker daemon"), true })
+	h.nodes.Set(func() { h.nodes.Down = true })
 	h.e.SweepInFlight(h.ctx)
-	if n := len(h.applied(resolverSvc)); n != 0 || h.deployment(row.ID).Status != "FAILED" {
+	if n := len(h.applied(resolverSvc)); n != 0 || h.deployment(row.ID).Status != "QUEUED" {
 		t.Fatalf("%d applies", n)
 	}
 }
@@ -256,23 +231,12 @@ func TestASelfUpdateEndsActiveOnSwarmsVerdictWithoutBlockingStartup(t *testing.T
 	if a, b := h.deployment(previous.ID).Status, h.deployment(row.ID).Status; a != "ACTIVE" || b != "STARTING" {
 		t.Fatalf("before the verdict: previous %s, row %s", a, b)
 	}
-	h.docker.Mu.Lock()
-	h.docker.Services["dev-qits-deployments"].UpdateState = "completed"
-	h.docker.Mu.Unlock()
+	h.docker.End("dev-qits-deployments", "completed", "")
 	waitFor(t, func() bool { return h.deployment(row.ID).Status == "ACTIVE" })
 	if h.deployment(previous.ID).Status != "DECOMMISSIONED" {
 		t.Fatal("the predecessor is decommissioned")
 	}
 	waitFor(t, func() bool { return len(h.events.named("DeploymentActive")) == 1 })
-}
-
-func TestASelfUpdateWithoutAVerdictInTimeIsActiveWhileItRuns(t *testing.T) {
-	h := newHarness(t)
-	_, row := h.interrupted("qits-deployments", "routes: /deployments\n", "updating")
-	h.runsAs("dev-qits-deployments")
-	h.docker.Service("dev-qits-deployments").TaskDep = row.ID
-	h.e.SweepInFlight(h.ctx)
-	waitFor(t, func() bool { h.drain(); return h.deployment(row.ID).Status == "ACTIVE" })
 }
 
 func TestSweepInFlightWithoutADriverFailsEverything(t *testing.T) {
@@ -722,7 +686,7 @@ func TestAnAdoptedDeploymentWhoseAccessCannotBeReadIsAnnouncedByTheObservation(t
 	row := h.seedDeployment(depSeed{app: "qits-x", status: "STARTING", version: "1.0.1", container: "dev-qits-x"})
 	h.docker.Put("dev-qits-x", &fakeSvc{Image: "registry.qits.wohlben.eu/qits/qits-x:1.0.1", DeploymentID: row.ID, UpdateState: "completed",
 		Tasks: "Running", Replicas: 1, Labels: map[string]string{domain.LabelExposure: "private"}})
-	h.dockerFails(labelsOf)
+	h.dockerFails(func(args []string) bool { return args[1] == "ls" })
 	h.e.SweepInFlight(h.ctx)
 	if len(h.events.all()) != 0 || h.deployment(pred.ID).Status != "ACTIVE" {
 		t.Fatalf("events %v", h.events.all())

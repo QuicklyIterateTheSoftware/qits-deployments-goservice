@@ -21,36 +21,23 @@ import (
 	"qits.wohlben.eu/qits-integrations-golib/ids"
 )
 
-// NetworkInfo describes an existing Docker network belonging to an environment.
-type NetworkInfo struct {
-	Name          string
-	EnvironmentID string
-	Kind          string // "bundle" or "application"
-	AppName       *string
-}
-
-// Driver abstracts the Docker operations EnvironmentOperations performs on create/delete.
+// Driver is what the environments ask of the swarm.
 type Driver interface {
-	EnsureNetwork(ctx context.Context, net NetworkInfo) error
-	Networks(ctx context.Context) ([]NetworkInfo, error)
 	// OwnServiceIn names the deployer's own service when it belongs to the environment, else "".
 	// An error means that it cannot be told.
 	OwnServiceIn(ctx context.Context, environmentID string) (string, error)
-	// LabelledServices are the services that exist. False when docker did not answer.
+	// LabelledServices are the services that exist. False when they are not known.
 	LabelledServices(ctx context.Context) ([]domain.LabelledService, bool)
 	// RemoveEnvironmentContainers removes the services of the environment. An error means that one of
 	// them may still run.
 	RemoveEnvironmentContainers(ctx context.Context, environmentID string) error
-	DetachPlatformPlane(ctx context.Context, networks []string) error
-	RemoveNetwork(ctx context.Context, name string) error
 }
 
 // Service manages pd_environment, pd_service, and pd_service_link rows.
 type Service struct {
-	Pool          *db.Pool
-	Driver        Driver
-	LegacyNetwork string
-	Log           *slog.Logger
+	Pool   *db.Pool
+	Driver Driver
+	Log    *slog.Logger
 
 	catalogMu sync.Mutex
 }
@@ -329,16 +316,6 @@ func (s *Service) CreateEnvironment(ctx context.Context, req CreateEnvironmentRe
 
 	s.log().Info("environment created", "environment", created.Name, "environmentId", created.ID, "designated", created.Designated)
 
-	if s.Driver != nil {
-		if err := s.Driver.EnsureNetwork(ctx, NetworkInfo{
-			Name:          created.Network,
-			EnvironmentID: created.ID,
-			Kind:          "bundle",
-		}); err != nil {
-			s.log().Warn("failed to ensure bundle network for new environment", "network", created.Network, "error", err)
-		}
-	}
-
 	return envToDTO(created, []ApplicationDTO{}), nil
 }
 
@@ -444,7 +421,7 @@ func (s *Service) refuseRenameInUse(ctx context.Context, q *store.Queries, env s
 	// A stopped service, or one whose deployment failed, has no such row and exists all the same.
 	services, ok := s.Driver.LabelledServices(ctx)
 	if !ok {
-		return domain.BadGateway("docker did not say what runs in environment " + env.Name + ", so it was not renamed: try again")
+		return domain.BadGateway("nodes-control did not say what runs in environment " + env.Name + ", so it was not renamed: try again")
 	}
 	for _, svc := range services {
 		if svc.Label(domain.LabelEnvironment) == env.ID {
@@ -480,7 +457,7 @@ func (s *Service) DeleteEnvironment(ctx context.Context, envID string) error {
 		}
 	}
 
-	// 1. Remove the services. While one runs, or docker does not say, everything else stays, so that
+	// 1. Remove the services. While one runs, or that is not known, everything else stays, so that
 	// the platform still knows it and the deletion can be asked for again (qits-4799).
 	if s.Driver != nil {
 		if err := s.Driver.RemoveEnvironmentContainers(ctx, envID); err != nil {
@@ -488,40 +465,7 @@ func (s *Service) DeleteEnvironment(ctx context.Context, envID string) error {
 		}
 	}
 
-	// 2. Collect networks (excluding configured legacy network).
-	netSet := map[string]struct{}{env.Network: {}}
-	if s.Driver != nil {
-		nets, err := s.Driver.Networks(ctx)
-		if err != nil {
-			s.log().Warn("failed listing networks, so only the bundle network is removed", "environmentId", envID, "error", err)
-		}
-		for _, n := range nets {
-			if n.EnvironmentID == envID {
-				netSet[n.Name] = struct{}{}
-			}
-		}
-	}
-	if legacy := strings.TrimSpace(s.LegacyNetwork); legacy != "" {
-		delete(netSet, legacy)
-	}
-	networks := make([]string, 0, len(netSet))
-	for n := range netSet {
-		networks = append(networks, n)
-	}
-
-	// 3-4. Remove the networks. One that is left over runs nothing, so it does not stop the deletion.
-	if s.Driver != nil {
-		if err := s.Driver.DetachPlatformPlane(ctx, networks); err != nil {
-			s.log().Warn("failed detaching platform plane from networks", "environmentId", envID, "error", err)
-		}
-		for _, n := range networks {
-			if err := s.Driver.RemoveNetwork(ctx, n); err != nil {
-				s.log().Warn("failed removing network", "network", n, "error", err)
-			}
-		}
-	}
-
-	// 5. Delete the deployment rows, the links and the environment row, all or none.
+	// 2. Delete the deployment rows, the links and the environment row, all or none.
 	err = domain.InTx(ctx, s.Pool, func(tx pgx.Tx) error {
 		q := store.New(tx)
 		if _, err := q.GetEnvironmentByID(ctx, envID); errors.Is(err, pgx.ErrNoRows) {

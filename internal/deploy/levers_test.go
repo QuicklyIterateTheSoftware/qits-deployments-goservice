@@ -20,7 +20,6 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/topology"
 	"qits.wohlben.eu/qits-integrations-golib/ids"
 )
@@ -121,11 +120,11 @@ func TestScaleKeepsAnInFlightStatusAndARefusedScaleLeavesTheRowAlone(t *testing.
 	}
 	h2 := newHarness(t)
 	d2 := h2.seedDeployment(depSeed{app: "qits-y", status: "ACTIVE", version: "1", container: "dev-qits-y"})
-	h2.docker.SetScript(func(args []string) (swarm.CmdResult, bool) {
+	h2.docker.SetScript(func(args []string) (swarmRes, bool) {
 		if len(args) > 1 && args[1] == "update" {
 			return failRes("no such service"), true
 		}
-		return swarm.CmdResult{}, false
+		return swarmRes{}, false
 	})
 	if _, err := h2.e.Scale(h2.ctx, h2.appID("qits-y"), ip(0), "a"); err != nil {
 		t.Fatal(err)
@@ -162,7 +161,7 @@ func TestARestartBouncesTheServiceAndCreatesNoDeploymentRow(t *testing.T) {
 		t.Fatalf("%v %+v", err, res)
 	}
 	h.drain()
-	if len(h.docker.CallsLike("service", "update", "--detach", "--force", "dev-qits-x")) != 1 {
+	if len(h.docker.CallsLike("service", "update", "--force", "dev-qits-x")) != 1 {
 		t.Fatalf("calls %v", h.docker.Calls)
 	}
 	if len(h.deployments("qits-x")) != 1 {
@@ -569,7 +568,7 @@ func TestStartRefusesTheDeployerAndARedeploySaysItReplacesItself(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHarness(t)
 			t.Setenv(domain.EnvApplication, c.started)
-			h.docker.Self = c.self
+			h.runsAs(c.self)
 			h.served(c.app, "1.0.0")
 			_, err := h.e.Start(h.ctx, h.appID(c.app))
 			if c.own {
@@ -617,7 +616,7 @@ func TestAReleaseARedeployAndARolloutUpdateTheDeployer(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t)
 			t.Setenv(domain.EnvApplication, app)
-			h.docker.Self = "dev-" + app
+			h.runsAs("dev-" + app)
 			h.docker.Put("dev-"+app, &fakeSvc{Image: "old", Tasks: "Running"})
 			h.spec("1.0.0", "routes: /deployments\n")
 			h.spec("1.0.1", "routes: /deployments\n")
@@ -809,11 +808,11 @@ func TestRollback(t *testing.T) {
 	t.Run("a rollback whose image is gone ends IMAGE_MISSING and the serving deployment stays", func(t *testing.T) {
 		h, active := setup(t)
 		h.spec("1.0.2", "routes: /x\n")
-		h.docker.SetScript(func(args []string) (swarm.CmdResult, bool) {
+		h.docker.SetScript(func(args []string) (swarmRes, bool) {
 			if args[0] == "pull" {
 				return failRes("manifest unknown"), true
 			}
-			return swarm.CmdResult{}, false
+			return swarmRes{}, false
 		})
 		if _, err := h.e.Rollback(h.ctx, h.appID("qits-x"), &RollbackRequest{Version: "1.0.2", Reason: "r"}, "alice"); err != nil {
 			t.Fatal(err)
@@ -1084,7 +1083,7 @@ func TestRetireRefusals(t *testing.T) {
 	h.seedDeployment(depSeed{app: "qits-busy", status: "STARTING", version: "1", container: "c"})
 	h.seedDeployment(depSeed{app: "qits-plat", status: "ACTIVE", version: "1", container: "c", noEnv: true})
 	h.seedDeployment(depSeed{app: "qits-deployments", status: "ACTIVE", version: "1", container: "dev-qits-deployments"})
-	h.docker.Self = "qits_dev-qits-deployments"
+	h.runsAs("dev-qits-deployments")
 	cases := []struct {
 		id     string
 		status int

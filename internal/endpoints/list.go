@@ -19,7 +19,7 @@ import (
 type List struct {
 	Endpoints []Shown       `json:"endpoints"`
 	Refused   []RefusedFile `json:"refusedFiles"`
-	// OpenPortsKnown: docker said which ports are published. Without it a port that no endpoint
+	// OpenPortsKnown: nodes-control said which ports are published. Without it a port that no endpoint
 	// declares may be missing.
 	OpenPortsKnown bool `json:"openPortsKnown"`
 }
@@ -36,8 +36,8 @@ type Shown struct {
 	// ContainerPort is where a published port leads, null for a path and while it is not known.
 	ContainerPort *int `json:"containerPort"`
 	Deployed      bool `json:"deployed"`
-	// Open: docker reports the port as published by the application's service. Null for a path, and
-	// when docker did not say.
+	// Open: the swarm reports the port as published by the application's service. Null for a path, and
+	// when that is not known.
 	Open *bool `json:"open"`
 	// StillServed: the path is live at the public ingress, although the application does not have it. It
 	// ends with the process that registered it. Null for a port, and while the ingress cannot be asked.
@@ -70,7 +70,7 @@ const undeclaredID = "undeclared:"
 // cookies.
 type LivePath struct{ Project, Application, Path string }
 
-// List is every declared endpoint, every refused file, every port that docker reports as published and
+// List is every declared endpoint, every refused file, every port that the swarm reports as published and
 // every path that is live at the public ingress, whatever is declared.
 func (s *Service) List(ctx context.Context) (List, error) {
 	out, err := s.declared(ctx)
@@ -93,7 +93,7 @@ func (s *Service) addOpenPorts(ctx context.Context, out *List) error {
 	}
 	published, ok := s.Published(ctx)
 	if !ok {
-		s.log().Warn("docker did not say which ports are published, so the endpoints are listed without it")
+		s.log().Warn("nodes-control did not say which ports are published, so the endpoints are listed without it")
 		return nil
 	}
 	environments, err := store.New(s.Pool).ListEnvironments(ctx)

@@ -95,11 +95,9 @@ func TestTheIngressTakesPort443AndGivesItBack(t *testing.T) {
 	h.ingressIsActive()
 	h.wantPorts(ingressService, port443B, port8443)
 	argv := strings.Join(h.applied(ingressService)[0], " ")
-	mustContain(t, argv, "--publish-add published=443,target=8444,protocol=tcp,mode=host")
+	mustContain(t, argv, "--publish published=443,target=8444,protocol=tcp,mode=host")
 	mustContain(t, argv, "--health-cmd curl -fsS http://localhost:8080/q/health/ready || exit 1 ")
-	if strings.Contains(argv, "--publish-rm") {
-		t.Fatalf("8443 is touched: %s", argv)
-	}
+	mustContain(t, argv, "--publish published=8443,target=8443,protocol=tcp,mode=host")
 	h.wantHas("public-ingress 443/tcp, public-ingress 8443/tcp")
 	h.rollsBack(ingressApp, "1.0.0")
 	h.ingressIsActive()
@@ -152,7 +150,7 @@ func TestTheDeployerIsNeverRolledBack(t *testing.T) {
 				}
 				h.served(c.app, "1.0.1")
 				h.spec("1.0.0", stopFirst)
-				h.docker.Self = c.self
+				h.runsAs(c.self)
 				_, err := h.e.Rollback(h.ctx, h.appID(c.app), &RollbackRequest{Version: "1.0.0", Reason: "r", AcceptDowntime: accept}, "desk")
 				if got := statusOf(t, err); got != c.status || len(h.e.workCh) != 0 {
 					t.Fatalf("%d %v, queued %d", got, err, len(h.e.workCh))

@@ -106,7 +106,7 @@ func TestAVerdictBeforeARestartIsAnnouncedByTheNextProcess(t *testing.T) {
 	t.Run("a recovery by observation", func(t *testing.T) {
 		h := newHarness(t)
 		row := h.seedDeployment(depSeed{app: "qits-obs", status: "GONE", version: "1.0.0", container: "dev-qits-obs"})
-		h.docker.Put("dev-qits-obs", &fakeSvc{Image: obsImage + "1.0.0", Tasks: "Running"})
+		h.docker.Put("dev-qits-obs", &fakeSvc{Image: obsImage + "1.0.0", DeploymentID: row.ID, Tasks: "Running"})
 		h.diesAfter("ACTIVE", func() { h.e.Observer.ObserveOnce(h.ctx) })
 		h.wantVerdict("DeploymentActive", map[string]any{"deploymentId": row.ID})
 	})

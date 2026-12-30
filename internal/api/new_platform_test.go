@@ -5,12 +5,10 @@ package api
 // were started by hand.
 
 import (
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -19,7 +17,6 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/homes"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/nodescontrol"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm/swarmtest"
 	"qits.wohlben.eu/qits-integrations-golib/auth"
 )
@@ -28,58 +25,8 @@ type newPlatform struct {
 	*waiting
 	docker *swarmtest.Docker
 	header http.Header
-	// silent is that docker does not list the services.
+	// silent is that it is not known what runs.
 	silent bool
-	mu     sync.Mutex
-	taken  map[string]string // nodes-control's services: the names by their ids
-}
-
-// ServeHTTP is nodes-control, as far as a takeover and an update need it.
-func (p *newPlatform) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	id, sub, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/nodes/api/services/"), "/")
-	var req nodescontrol.Request
-	var takeover struct{ Application string }
-	if r.Method == http.MethodPut {
-		_ = json.NewDecoder(r.Body).Decode(&req)
-	} else if sub == "takeover" {
-		_ = json.NewDecoder(r.Body).Decode(&takeover)
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.docker.Mu.Lock()
-	defer p.docker.Mu.Unlock()
-	if sub == "takeover" {
-		for name, svc := range p.docker.Services {
-			if svc.Labels[domain.LabelApplication] == takeover.Application {
-				p.taken[id] = name
-				svc.Labels[nodescontrol.LabelID] = id
-			}
-		}
-	}
-	name, known := p.taken[id]
-	if !known {
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = w.Write([]byte(`{"code":"unknown-service","message":"none"}`))
-		return
-	}
-	svc := p.docker.Services[name]
-	if r.Method == http.MethodPut {
-		svc.Image, svc.DeploymentID, svc.TaskDep = req.Image, req.Deployment, req.Deployment
-		svc.Labels = map[string]string{nodescontrol.LabelID: id}
-		for k, v := range req.Labels {
-			svc.Labels[k] = v
-		}
-	}
-	operation := nodescontrol.OperationDeploy
-	if svc.DeploymentID == "" {
-		operation = nodescontrol.OperationTakeover
-	}
-	result := nodescontrol.Result{Generation: 1, Operation: operation, Deployment: &svc.DeploymentID, Outcome: nodescontrol.OutcomeHealthy}
-	if sub == "results" {
-		_ = json.NewEncoder(w).Encode([]nodescontrol.Result{result})
-		return
-	}
-	_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "name": name, "state": "running", "wanted": "running", "generation": 1, "result": result})
 }
 
 // startedAs is the service that the bootstrap starts for app: nodes-control's by a command, and the others' by a stack.
@@ -92,31 +39,26 @@ func startedAs(app string) string {
 
 func startNewPlatform(t *testing.T) *newPlatform {
 	t.Helper()
-	p := &newPlatform{waiting: newWaiting(t), docker: swarmtest.New(), taken: map[string]string{}}
+	p := &newPlatform{waiting: newWaiting(t), docker: swarmtest.New()}
 	if _, err := p.pool.Exec(t.Context(), "DELETE FROM pd_environment"); err != nil {
 		t.Fatal(err)
 	}
 	for _, app := range []string{"nodes-control", "qits-oci-postgresql-private", "qits-deployments-goservice", "qits-idp-goservice"} {
-		p.docker.Put(startedAs(app), &swarmtest.Service{Image: "x/" + app + ":seed", Tasks: "Running", Replicas: 1,
+		p.docker.Put(startedAs(app), &swarmtest.Service{Image: "x/" + app + ":seed", ByHand: true, Tasks: "Running", Replicas: 1,
 			Labels: map[string]string{domain.LabelApplication: "dev:" + app}})
 	}
 	// It reads its first certificate there, and its deployments hand it over in another way (qits-5906).
 	seed := p.docker.Service("dev-nodes-control")
 	seed.Mounts, seed.ReadOnly = []string{"qits-certificates-seed-tls|/run/qits/seed-tls"}, []string{"/run/qits/seed-tls"}
-	p.docker.Self = "qits_dev-qits-deployments-goservice"
-	p.docker.SetScript(func(args []string) (swarm.CmdResult, bool) {
-		return swarmtest.Fail("the manager does not answer"), p.silent && len(args) > 2 && args[1] == "ls"
+	p.docker.SetScript(func(args []string) (swarmtest.Result, bool) {
+		return swarmtest.Fail("the manager does not answer"), p.silent && len(args) > 1 && args[1] == "ls"
 	})
-	nodes := httptest.NewServer(p)
-	t.Cleanup(nodes.Close)
 	loaded, err := homes.Load(t.Context(), p.pool)
 	if err != nil {
 		t.Fatal(err)
 	}
 	o := p.h.Deploy
-	driver := swarm.NewDriver(o.Driver.Cfg, p.docker)
-	driver.UseNodes(&swarm.NodesHome{Homes: loaded, Client: nodescontrol.New(nodes.URL, "", noToken{}), NewServices: homes.Nodes,
-		KeepCopies: []string{"nodes-control", "qits-oci-postgresql-private"}})
+	driver := p.docker.Driver(t, o.Driver.Cfg, loaded)
 	p.h.Driver, p.h.Topology.Driver = driver, driver
 	p.h.Deploy = deploy.NewEngine(&deploy.Engine{
 		Pool: o.Pool, Driver: driver, Topology: p.h.Topology, Settings: o.Settings, GitHost: o.GitHost, Release: o.Release,
@@ -330,7 +272,7 @@ func TestEveryRequestOfTheBootstrapOnANewPlatform(t *testing.T) {
 func TestAnUnknownServiceStaysUnknownToAMove(t *testing.T) {
 	p := startNewPlatform(t)
 	p.hasItsEnvironment()
-	p.docker.Put("dev-made", &swarmtest.Service{DeploymentID: "d-1", Labels: map[string]string{
+	p.docker.Put("dev-made", &swarmtest.Service{ByHand: true, DeploymentID: "d-1", Labels: map[string]string{
 		domain.LabelApplication: "dev:made", domain.LabelDeployment: "d-1"}})
 	for _, c := range []struct {
 		path string
@@ -346,8 +288,8 @@ func TestAnUnknownServiceStaysUnknownToAMove(t *testing.T) {
 			t.Errorf("%s: %s", c.path, says)
 		}
 	}
-	if len(p.taken) != 0 {
-		t.Fatalf("%v", p.taken)
+	if called := p.docker.Control.Called(); len(called) != 0 {
+		t.Fatalf("%v", called)
 	}
 	// What deletes for good, and every other operation, knows a name only from the deployer's own rows.
 	for _, c := range [][2]string{{"retire", `{}`}, {"decommission", `{}`}, {"restart", ""}, {"scale", `{"replicas":0}`}, {"redeploy", ""}} {

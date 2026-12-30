@@ -100,31 +100,18 @@ func ptr[T any](v T) *T { return &v }
 type fakeDriver struct {
 	mu         sync.Mutex
 	calls      []string
-	existing   []NetworkInfo
-	networkErr error
-	failAll    error // of the network calls
 	reapErr    error // a service could not be removed
 	duringReap func()
 	own        string // the deployer's own service, when the environment holds it
 	ownErr     error
 	services   []domain.LabelledService
-	silent     bool // docker does not list the services
+	silent     bool // the services are not known
 }
 
 func (d *fakeDriver) record(s string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.calls = append(d.calls, s)
-}
-
-func (d *fakeDriver) EnsureNetwork(_ context.Context, n NetworkInfo) error {
-	d.record("ensureNetwork:" + n.Name + ":" + n.Kind + ":" + n.EnvironmentID)
-	return d.failAll
-}
-
-func (d *fakeDriver) Networks(context.Context) ([]NetworkInfo, error) {
-	d.record("networks")
-	return d.existing, d.networkErr
 }
 
 func (d *fakeDriver) OwnServiceIn(context.Context, string) (string, error) {
@@ -143,16 +130,6 @@ func (d *fakeDriver) RemoveEnvironmentContainers(_ context.Context, envID string
 	return d.reapErr
 }
 
-func (d *fakeDriver) DetachPlatformPlane(_ context.Context, networks []string) error {
-	d.record("detachPlatformPlane:" + strings.Join(sortedCopy(networks), ","))
-	return d.failAll
-}
-
-func (d *fakeDriver) RemoveNetwork(_ context.Context, name string) error {
-	d.record("removeNetwork:" + name)
-	return d.failAll
-}
-
 func (d *fakeDriver) snapshot() []string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -166,16 +143,6 @@ func (d *fakeDriver) indexOf(prefix string) int {
 		}
 	}
 	return -1
-}
-
-func (d *fakeDriver) removedNetworks() []string {
-	var out []string
-	for _, c := range d.snapshot() {
-		if n, ok := strings.CutPrefix(c, "removeNetwork:"); ok {
-			out = append(out, n)
-		}
-	}
-	return out
 }
 
 func sortedCopy(in []string) []string {

@@ -86,7 +86,7 @@ func TestARetirementAfterTheEnvironmentWasRenamedRemovesTheServiceThatRuns(t *te
 			h.renameEnv("new")
 			h.belongings(app)
 			for name, labelled := range c.lives {
-				svc := &fakeSvc{Tasks: "Running", Replicas: 1}
+				svc := &fakeSvc{Tasks: "Running", Replicas: 1, DeploymentID: row.ID}
 				if labelled {
 					svc.Labels = h.labels(app)
 				}
@@ -192,15 +192,14 @@ func TestTheDeployerKnowsItsOwnServiceAfterItsEnvironmentWasRenamed(t *testing.T
 		name, self, started, container string
 		status                         int
 	}{
-		{"docker says so", "dev-" + app, "", "dev-" + app, http.StatusConflict},
+		{"it was told so", "dev-" + app, "", "dev-" + app, http.StatusConflict},
 		{"its labels say so", "dev-" + app, "", "", http.StatusConflict},
-		{"docker is silent", "", app, "dev-" + app, http.StatusConflict},
 		{"nothing says so", "", "", "dev-" + app, http.StatusBadGateway},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHarness(t)
 			h.startedAs(c.started)
-			h.docker.Self = c.self
+			h.runsAs(c.self)
 			row := h.seedDeployment(depSeed{app: app, status: "ACTIVE", version: "1", container: c.container})
 			h.renameEnv("new")
 			h.belongings(app)

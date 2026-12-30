@@ -144,7 +144,7 @@ var errKeepsTrusted = errors.New("the running service keeps its certificate")
 
 // KeepTrusted is why offered must not be deployed as the certificate of the public ingress app, or
 // nil: it is temporary, and the ingress runs with one that is not known to be. Nobody outside trusts a
-// temporary one, and no service could register its paths. While docker does not list the services, what
+// temporary one, and no service could register its paths. While the services are not known, what
 // the ingress runs with is not known either. The first deployment may start with a temporary one.
 func (m *Manager) KeepTrusted(ctx context.Context, envID, app, service string, offered *swarm.ResourceBinding) error {
 	if offered == nil || !offered.Temporary {

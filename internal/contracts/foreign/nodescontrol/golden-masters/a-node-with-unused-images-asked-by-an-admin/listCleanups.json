@@ -21,7 +21,7 @@
           "sizeBytes": 536870912
         }
       },
-      "removed": 2,
+      "removed": 3,
       "freedBytes": 209715200,
       "failed": 1,
       "lastRemovedAt": "2026-01-01T00:00:00Z"

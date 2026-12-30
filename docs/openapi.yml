@@ -332,7 +332,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Message"
         "502":
-          description: Docker did not say which service this deployer runs as, and it
+          description: This deployer was not told which service it runs as, and it
             may be this one; nothing was done
           content:
             application/json:
@@ -358,23 +358,22 @@ paths:
         - qits:desk
   /deployments/api/applications/{applicationId}/home:
     put:
-      summary: "Move an application's service to nodes-control, or back to Docker"
-      description: "The move is queued on the deploy worker. A move to nodes-control compares first, and does not begin when tasks would be replaced or when that is not known. A service that no deployment has made yet is taken over without a comparison. Neither way restarts a task."
+      summary: "Move an application's service to nodes-control"
+      description: "The move is queued on the deploy worker. It compares first, and does not begin when tasks would be replaced or when that is not known. A service that no deployment has made yet is taken over without a comparison. No task is restarted."
       operationId: moveServiceHome
       x-qits-action:
         version: 1
         command: deployments homes move
-        summary: "Move the service of one application to its other home: `nodes`, where nodes-control updates it for the deployer, or `docker`, where the deployer does so itself. The running tasks stay. A move to nodes compares first and is refused when it would replace a task or when that is not known."
+        summary: "Have nodes-control take over the service of one application that it does not have. The running tasks stay. It compares first and is refused when it would replace a task or when that is not known."
         notes:
         - "Run `qits deployments homes compare` first: it shows what the move would change, and changes nothing."
         - "The deployer does the work after it answers, so the answer has the home of before. `qits deployments homes list` shows how far it is: taking-over, then nodes, or docker with the problem."
         - "A move that breaks off is finished or undone by the deployer itself, also after a restart. While nodes-control does not answer it stays taking-over or handing-back, and deployments of this application wait."
-        - "Asked for the home that the service has, nothing happens."
+        - "When nodes-control has the service already, nothing happens. When somebody removed the label qits.nodes.id by hand, it is taken over again."
         - "A service that was started by hand, before its first deployment, moves too. There is nothing to compare: it only gets labels, and its first deployment brings its definition. It has to have the label qits.platform.deployments.application with <environment>:<application>."
-        - "HTTP 400: neither nodes nor docker, or no --environment. HTTP 404: no such application there. HTTP 409: the comparison forbids it, a deployment is in flight, the service is in another move, it was started by hand and its label is missing or on two services, nodes-control still has the service of before, or this deployer has no nodes-control. HTTP 502: Docker or nodes-control did not answer. Each is exit 1, and nothing was changed."
+        - "HTTP 400: neither nodes nor docker, or no --environment. HTTP 409 for docker: the deployer has no access to Docker any more. HTTP 404: no such application there. HTTP 409 for nodes: the comparison forbids it, a deployment is in flight, the service is in another move, it was started by hand and its label is missing or on two services, nodes-control still has the service of before, or this deployer has no nodes-control. HTTP 502: nodes-control did not answer, or it is not known what runs. Each is exit 1, and nothing was changed."
         examples:
         - "qits deployments homes move --application qits-stt-goservice --environment dev --to nodes"
-        - "qits deployments homes move --application qits-stt-goservice --environment dev --to docker"
         args:
           applicationId: { option: --application, completes: deployments applications }
           environment: { completes: deployments environments }
@@ -427,7 +426,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/HomeRefused"
         "502":
-          description: "Docker or nodes-control did not answer; nothing was changed"
+          description: "nodes-control did not answer, or it is not known what runs; nothing was changed"
           content:
             application/json:
               schema:
@@ -464,7 +463,7 @@ paths:
         - "`blocked` says why the move is refused, and is empty when it may go ahead. A service whose settings changed since its last deployment is blocked by that: redeploy it first."
         - "A service that nodes-control has already is compared with its live deployment."
         - "A service that was started by hand has nothing to compare before its first deployment."
-        - "HTTP 409: nothing live to compare, a deployment is in flight, or this deployer has no nodes-control. HTTP 502: Docker or nodes-control did not answer."
+        - "HTTP 409: nothing live to compare, a deployment is in flight, or this deployer has no nodes-control. HTTP 502: nodes-control did not answer, or it is not known what runs."
         examples:
         - "qits deployments homes compare --application qits-stt-goservice --environment dev"
         args:
@@ -512,7 +511,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Message"
         "502":
-          description: "Docker or nodes-control did not answer"
+          description: "nodes-control did not answer, or it is not known what runs"
           content:
             application/json:
               schema:
@@ -603,7 +602,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Message"
         "502":
-          description: "Docker could not say how the service is reached, or which\
+          description: "It is not known how the service is reached, or which\
             \ service this deployer runs as; nothing was retired"
           content:
             application/json:
@@ -769,7 +768,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Message"
         "502":
-          description: Docker did not say which service this deployer runs as, and it
+          description: This deployer was not told which service it runs as, and it
             may be this one; nothing was done
           content:
             application/json:
@@ -1681,7 +1680,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Message"
         "502":
-          description: Docker did not say what runs in the environment to rename;
+          description: It is not known what runs in the environment to rename;
             nothing was changed
           content:
             application/json:
@@ -1759,7 +1758,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Message"
         "502":
-          description: "Docker could not say whether it holds this deployer's own\
+          description: "It is not known whether it holds this deployer's own\
             \ service, or one of its services could not be removed: nothing else was\
             \ deleted, and the deletion can be asked for again"
           content:
@@ -2005,7 +2004,7 @@ paths:
       description: "What is declared, with every port in `publishes:` of a deployments.yml, and which\
         \ application has it. A path is public once it is deployed\
         \ and not refused, and the public ingress runs. The path\
-        \ prefixes of public.yml are not in it, see /deployments/api/public-claims. A port that docker\
+        \ prefixes of public.yml are not in it, see /deployments/api/public-claims. A port that the swarm\
         \ reports as published is always in it, whatever is declared."
       operationId: listEndpoints
       x-qits-action:
@@ -2015,10 +2014,10 @@ paths:
         notes:
         - "STATE: allowed is what a release declares. It is reviewed on its release request, and public once it is deployed. undeclared is what is open or served and declared no more."
         - "REFUSED says why the application does not have the endpoint, for example because another one has it, or because the public hosts would have too many cookie names or the credential of the service cannot state it beside its others. It gets it by itself once that has changed."
-        - "OPEN is what docker reports of a port. One that no deployed release publishes is listed too, with an id that begins with undeclared: deploying or retiring its application closes it."
+        - "OPEN is what the swarm reports of a port. One that no deployed release publishes is listed too, with an id that begins with undeclared: deploying or retiring its application closes it."
         - "STILL SERVED: the path is live at the public ingress although the application does not have it, by what the ingress last said. It ends with the process that registered it. A path that no deployed release declares is listed for that time."
         - "NOTE says when a public path serves a longer one of the same application that is refused."
-        - "-o json also has openPortsKnown, false when docker did not say which ports are open, and the files that are invalid or could not be read: refusedFiles. Such an application keeps the endpoints it had."
+        - "-o json also has openPortsKnown, false when it is not known which ports are open, and the files that are invalid or could not be read: refusedFiles. Such an application keeps the endpoints it had."
         examples:
         - "qits deployments endpoints list"
         - "qits deployments endpoints list -o json"
@@ -2174,7 +2173,7 @@ paths:
         - "-o json adds the resolver applications the deployer prefers and the --dns list it hands out."
         - "Verdicts: match (nothing to do), rolling (the next deployment moves the resolvers by a rolling update), recreate (the next deployment recreates the service), none (no --dns at all: a resolver such as qits-dns, or created while no resolver was found), unreadable (the inspect failed), unknown (no list to compare with; `why` says why)."
         - "A container gets its resolvers when it is created or updated, so a changed resolver setting reaches each service only with its own next deployment; this shows which still wait for it. `align` moves the rolling ones now."
-        - "HTTP 503: this deployer hands out no resolvers (it does not run on swarm)."
+        - "HTTP 503: the deployer does not know what runs or what the resolver is."
         examples:
         - "qits deployments resolver-drift"
         - "qits deployments resolver-drift -o json"
@@ -2226,7 +2225,7 @@ paths:
         notes:
         - "Services with another verdict are left as they are: a recreate still waits for its own deployment."
         - "The move is queued on the deploy worker, so the answer is the report as it stood before the move, printed like `qits deployments resolver-drift`: the services marked rolling are the ones it moves. Run `qits deployments resolver-drift` again later to see them match."
-        - "HTTP 503: this deployer hands out no resolvers (it does not run on swarm); nothing was queued."
+        - "HTTP 503: the deployer does not know what runs or what the resolver is; nothing was queued."
         examples:
         - "qits deployments resolver-drift align"
         - "qits deployments resolver-drift align -o json"
@@ -2246,7 +2245,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ResolverDriftDto"
         "502":
-          description: Docker did not say which service this deployer runs as; nothing
+          description: This deployer was not told which service it runs as; nothing
             was queued
           content:
             application/json:
@@ -2273,12 +2272,12 @@ paths:
         - qits:system
   /deployments/api/service-homes:
     get:
-      summary: "Every service of the platform, and who updates it: this deployer with Docker, or nodes-control"
+      summary: "Every service of the platform, and whether nodes-control has it"
       operationId: listServiceHomes
       x-qits-action:
         version: 1
         command: deployments homes list
-        summary: "List every service of the platform with its home: docker, where the deployer updates it itself, or nodes, where nodes-control does so for the deployer."
+        summary: "List every service of the platform with its home: nodes, where nodes-control updates it for the deployer. docker says that nodes-control does not have the service, so the deployer cannot change it before `qits deployments homes move --to nodes`."
         notes:
         - "taking-over, handing-back and removing are moves that have not ended: the deployer goes on with them by itself, and deployments of that application wait."
         - "problem is what became of the last move when it did not go as planned. nodesId is the service's id at nodes-control: `qits nodes services show` takes it."
@@ -2302,7 +2301,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ServiceHomeList"
         "502":
-          description: "Docker did not list the services"
+          description: "It is not known what runs"
           content:
             application/json:
               schema:
@@ -2830,7 +2829,7 @@ x-qits-action-groups:
     - "A change reaches the application on its next deployment; `preview` shows what that deployment would change."
     - "A secret's value is never shown: the service does not send it back."
   deployments homes:
-    summary: "Who updates each service of the platform: the deployer with Docker, or nodes-control for it, and the move from one to the other."
+    summary: "Which services of the platform nodes-control has, and the move of one that it does not have."
     notes:
     - "`list` shows them, `compare` says what a move to nodes-control would change, and `move` moves one application."
   deployments public-edge:
@@ -2864,18 +2863,18 @@ components:
     HomeState:
       type: string
       enum: [docker, taking-over, nodes, handing-back, removing]
-      description: "Who updates a service: docker, this deployer with the Docker command line; nodes, nodes-control. The others are moves between the two that have not ended: neither changes the service then."
+      description: "Who updates a service: nodes, nodes-control. docker says that nodes-control does not have it, and then nobody updates it. The others are moves that have not ended."
     ServiceHome:
       type: object
       required: [service, applicationName, environmentName, home, nodesId, problem, changedAt, changedBy]
       properties:
-        service: { type: string, description: "The service's name in Docker" }
+        service: { type: string, description: "The service's name in the swarm" }
         applicationName: { type: string }
         environmentName: { type: [string, "null"] }
         home: { $ref: "#/components/schemas/HomeState" }
         nodesId: { type: [string, "null"], description: "Its id at nodes-control" }
         problem: { type: [string, "null"], description: "What became of the last move, when it did not go as planned" }
-        changedAt: { type: [string, "null"], format: date-time, description: "Null for a service that never had another home than docker" }
+        changedAt: { type: [string, "null"], format: date-time, description: "Null for a service that nodes-control never had" }
         changedBy: { type: [string, "null"] }
     ServiceHomeList:
       type: object
@@ -2891,7 +2890,7 @@ components:
         home:
           type: string
           enum: [nodes, docker]
-          description: "Where to: nodes, or back to docker"
+          description: "nodes. docker is refused: the deployer has no access to Docker any more"
     HomeChange:
       type: object
       required: [field, name, change, replacesTasks]
@@ -2941,7 +2940,7 @@ components:
             $ref: "#/components/schemas/RefusedEndpointFile"
         openPortsKnown:
           type: boolean
-          description: "False when docker did not say which ports are published. A port that no endpoint declares may be missing then"
+          description: "False when it is not known which ports are published. A port that no endpoint declares may be missing then"
     DeclaredEndpoint:
       type: object
       required: [id, environmentName, projectSlug, applicationName, kind, target, cookies, containerPort,
@@ -2981,8 +2980,8 @@ components:
           description: "False: no deployed release declares it"
         open:
           type: [boolean, "null"]
-          description: "Docker reports the port as published by the application's service. Null for a\
-            \ path, and when docker did not say"
+          description: "The swarm reports the port as published by the application's service. Null for a\
+            \ path, and when that is not known"
         stillServed:
           type: [boolean, "null"]
           description: "The path is live at the public ingress although the application does not have it, by\

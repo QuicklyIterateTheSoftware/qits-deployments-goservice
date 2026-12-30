@@ -15,7 +15,6 @@ import (
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
 	"qits.wohlben.eu/qits-integrations-golib/publicgrant"
 )
 
@@ -158,11 +157,11 @@ func newStatedHarness(t *testing.T) *statedHarness {
 		}
 		jsonReply(http.StatusOK, map[string]any{"project": map[string]string{"slug": slug}})(w, r)
 	})
-	h.docker.SetScript(func(args []string) (swarm.CmdResult, bool) {
+	h.docker.SetScript(func(args []string) (swarmRes, bool) {
 		if len(args) > 1 && args[0] == "service" && (args[1] == "create" && argAfter(args, "--name") == "dev-one" || args[1] == "update" && args[len(args)-1] == "dev-one") {
 			h.during = append(h.during, h.idp.of("dev-one"))
 		}
-		return swarm.CmdResult{}, false
+		return swarmRes{}, false
 	})
 	return h
 }
@@ -408,8 +407,8 @@ func TestASuccessorStatesThePaths(t *testing.T) {
 	h.wants("one", "no client")
 }
 
-// A kept process would keep the certificate that states the old access.
-func TestANewStatementStartsANewProcess(t *testing.T) {
+// nodes-control keeps the process, since nothing that it runs with changed.
+func TestAServiceWhoseProcessIsKeptStatesItsNewAccess(t *testing.T) {
 	h := newStatedHarness(t)
 	for _, v := range []string{"1.0.0", "1.0.1", "1.0.2"} {
 		h.docker.Digests["registry.qits.wohlben.eu/qits/one:"+v] = "registry.qits.wohlben.eu/qits/one@sha256:feed"
@@ -418,9 +417,7 @@ func TestANewStatementStartsANewProcess(t *testing.T) {
 	h.one("1.0.1", joinPath)
 	mustContain(t, deref(h.deployments("one")[0].Detail), "task kept")
 	h.one("1.0.2", joinPath+"    access: key\n")
-	if d := h.deployments("one")[0]; d.Status != "ACTIVE" || d.Detail != nil {
-		t.Fatalf("%s %s", d.Status, deref(d.Detail))
-	}
+	h.status("one", "ACTIVE")
 	h.wants("one", "/join key")
 }
 
@@ -452,11 +449,11 @@ func (h *statedHarness) wantsProject(app, want string) {
 func TestTheCredentialOfAServiceNamesItsProject(t *testing.T) {
 	h := newStatedHarness(t)
 	during := ""
-	h.docker.SetScript(func(args []string) (swarm.CmdResult, bool) {
+	h.docker.SetScript(func(args []string) (swarmRes, bool) {
 		if len(args) > 1 && args[0] == "service" && args[1] == "create" && argAfter(args, "--name") == "dev-one" {
 			h.idp.set(func(f *statedIdp) { during = f.projects["dev-one"] })
 		}
-		return swarm.CmdResult{}, false
+		return swarmRes{}, false
 	})
 	h.one("1.0.0", "") // it publishes nothing
 	h.status("one", "ACTIVE")

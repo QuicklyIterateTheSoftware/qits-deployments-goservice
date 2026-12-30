@@ -467,7 +467,7 @@ func TestAReleaseByHandDoesNotLoseTheOwedOne(t *testing.T) {
 // The deployer releases itself while a second environment and other releases wait.
 func TestTheDeployersOwnReleaseIsDeployedOnceOverItsRestart(t *testing.T) {
 	h := newHarness(t)
-	h.docker.Self = selfSvc
+	h.runsAs(selfSvc)
 	h.docker.Put(selfSvc, &fakeSvc{Image: "registry/qits/" + selfApp + ":" + vOld, DeploymentID: "previous", Tasks: "Running", Replicas: 1})
 	h.live(selfApp)
 	h.git.answer("3.0.0", specPath, http.StatusServiceUnavailable, "")

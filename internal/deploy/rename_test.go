@@ -18,7 +18,6 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/settings"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
 )
 
 const (
@@ -185,12 +184,6 @@ func createOf(svc string) func([]string) bool {
 	return func(c []string) bool { return isCall("service", "create")(c) && argAfter(c, "--name") == svc }
 }
 
-func awaitOf(svc string) func([]string) bool {
-	return func(c []string) bool {
-		return len(c) > 3 && c[1] == "inspect" && strings.HasPrefix(c[3], "{{if .UpdateStatus}}") && c[len(c)-1] == svc
-	}
-}
-
 func (h *renameHarness) creates(svc string) [][]string {
 	var out [][]string
 	for _, c := range h.docker.CallsLike("service", "create") {
@@ -201,22 +194,20 @@ func (h *renameHarness) creates(svc string) [][]string {
 	return out
 }
 
-// failConvergence makes svc's update status say its task never went healthy.
-func (h *renameHarness) failConvergence(svc string, also func(args []string) (swarm.CmdResult, bool)) {
-	h.docker.SetScript(func(args []string) (swarm.CmdResult, bool) {
-		if awaitOf(svc)(args) {
-			return outRes("paused||the task never went healthy"), true
+// failConvergence has every version of svc end as failed.
+func (h *renameHarness) failConvergence(svc string, also func(args []string) (swarmRes, bool)) {
+	h.docker.Outcome = func(image string) (string, string) {
+		if strings.Contains(image, "/"+strings.TrimPrefix(svc, "dev-")+":") {
+			return "paused", "the task never went healthy"
 		}
-		if also != nil {
-			return also(args)
-		}
-		return swarm.CmdResult{}, false
-	})
+		return "completed", ""
+	}
+	h.docker.SetScript(also)
 }
 
 // volumes answers `docker volume ls` for the named volumes as present.
-func volumes(present ...string) func(args []string) (swarm.CmdResult, bool) {
-	return func(args []string) (swarm.CmdResult, bool) {
+func volumes(present ...string) func(args []string) (swarmRes, bool) {
+	return func(args []string) (swarmRes, bool) {
 		if len(args) > 1 && args[0] == "volume" && args[1] == "ls" {
 			name := strings.TrimPrefix(args[len(args)-1], "name=")
 			if slices.Contains(present, name) {
@@ -224,7 +215,7 @@ func volumes(present ...string) func(args []string) (swarm.CmdResult, bool) {
 			}
 			return outRes(""), true
 		}
-		return swarm.CmdResult{}, false
+		return swarmRes{}, false
 	}
 }
 
@@ -255,9 +246,9 @@ func TestAStartFirstSwapGoesLiveBesideThePredecessorAndThenRetiresIt(t *testing.
 		t.Fatalf("predecessor %+v", retired)
 	}
 	// start-first: created and gated beside the predecessor, which goes after.
-	create, await, remove := h.at(createOf(newSvc)), h.at(awaitOf(newSvc)), h.at(isCall("service", "rm", oldSvc))
-	if !(create >= 0 && create < await && await < remove) {
-		t.Fatalf("order create %d await %d remove %d", create, await, remove)
+	create, remove := h.at(createOf(newSvc)), h.at(isCall("service", "rm", oldSvc))
+	if !(create >= 0 && create < remove) {
+		t.Fatalf("order create %d remove %d", create, remove)
 	}
 	if n := len(h.docker.CallsLike("service", "rm")); n != 1 {
 		t.Fatalf("removals %d", n)
@@ -408,7 +399,13 @@ func TestACompletedRenameWhoseOwnVolumeExistsKeepsItAndIsNotForcedStopOld(t *tes
 	// The predecessor is long retired and the application has run on its own volume since; a
 	// stale predecessor volume may still sit on the host. The own volume wins, nothing is forced.
 	h := newRenameHarness(t)
-	h.docker.SetScript(volumes(newApp+"-data", oldApp+"-data"))
+	var asked []string
+	h.docker.SetScript(func(args []string) (swarmRes, bool) {
+		if args[0] == "volume" {
+			asked = append(asked, args[len(args)-1])
+		}
+		return volumes(newApp+"-data", oldApp+"-data")(args)
+	})
 
 	if d := h.deploySuccessor(newVer, "volumes: private:data:/data\n"); d.Status != "ACTIVE" {
 		t.Fatalf("successor %+v", d)
@@ -416,8 +413,7 @@ func TestACompletedRenameWhoseOwnVolumeExistsKeepsItAndIsNotForcedStopOld(t *tes
 	if got := mountOf(h.creates(newSvc)[0]); len(got) != 1 || !strings.Contains(got[0], "source="+newApp+"-data,target=/data") {
 		t.Fatalf("its own data: %v", got)
 	}
-	asked := h.docker.CallsLike("volume", "ls")
-	if len(asked) != 1 || asked[0][len(asked[0])-1] != "name="+newApp+"-data" {
+	if len(asked) != 1 || asked[0] != "name="+newApp+"-data" {
 		t.Fatalf("own present settles it: %v", asked)
 	}
 	if len(h.docker.CallsLike("service", "rm")) != 0 {
@@ -433,11 +429,11 @@ func TestARenamedVolumeTheRuntimeCannotAnswerAboutFailsTheRowBeforeAnythingMoves
 	h := newRenameHarness(t)
 	h.deployPredecessor(idpOnly)
 	h.docker.ResetCalls()
-	h.docker.SetScript(func(args []string) (swarm.CmdResult, bool) {
+	h.docker.SetScript(func(args []string) (swarmRes, bool) {
 		if len(args) > 1 && args[0] == "volume" {
-			return failRes("Cannot connect to the Docker daemon"), true
+			return failRes("nodes-control answered 503"), true
 		}
-		return swarm.CmdResult{}, false
+		return swarmRes{}, false
 	})
 
 	d := h.deploySuccessor(newVer, idpOnly+"volumes: private:data:/data\n")
@@ -445,7 +441,7 @@ func TestARenamedVolumeTheRuntimeCannotAnswerAboutFailsTheRowBeforeAnythingMoves
 		t.Fatalf("successor %+v", d)
 	}
 	mustContain(t, deref(d.Detail), newApp+"-data")
-	mustContain(t, deref(d.Detail), "Cannot connect to the Docker daemon")
+	mustContain(t, deref(d.Detail), "nodes-control answered 503")
 	if len(h.docker.CallsLike("pull")) != 0 || len(h.docker.CallsLike("service", "create")) != 0 || len(h.docker.CallsLike("service", "rm")) != 0 {
 		t.Fatalf("nothing moved: %v", h.docker.Calls)
 	}
@@ -468,9 +464,8 @@ func TestAScaledDownShellIsAnOrdinaryDeploymentFollowedByTheRetirement(t *testin
 	if h.deployments(oldApp)[0].Status != "DECOMMISSIONED" {
 		t.Fatal("retired")
 	}
-	await, remove := h.at(awaitOf(newSvc)), h.at(isCall("service", "rm", oldSvc))
-	if !(await >= 0 && await < remove) {
-		t.Fatalf("the shell goes after the gate: await %d remove %d", await, remove)
+	if create, remove := h.at(createOf(newSvc)), h.at(isCall("service", "rm", oldSvc)); !(create >= 0 && create < remove) {
+		t.Fatalf("the shell goes last: create %d remove %d", create, remove)
 	}
 	if h.at(isCall("service", "rm", newSvc)) >= 0 {
 		t.Fatal("never the successor")
@@ -573,7 +568,7 @@ func TestAPredecessorsIdpClientThatASettingStillNamesIsNotDeleted(t *testing.T) 
 
 func TestRenamingTheDeployerIsRefusedBeforeAnythingMoves(t *testing.T) {
 	h := newRenameHarness(t)
-	h.docker.Self = newSvc
+	h.runsAs(newSvc)
 	h.deployPredecessor(idpOnly)
 	h.put(oldApp, "GREETING", "hello", false)
 	h.docker.ResetCalls()
@@ -678,7 +673,7 @@ func TestAfterARenamesRetirementNoDropDateLandsOnADatabaseTheSuccessorHolds(t *t
 	}
 }
 
-func TestADeclaredAliasMissingFromTheLiveServiceRecreatesItWithTheEnvironmentPutIn(t *testing.T) {
+func TestADeclaredAliasGetsTheEnvironmentPutIn(t *testing.T) {
 	h := newRenameHarness(t)
 	h.spec("1.0.0", "routes: /demo\n")
 	h.announce(rel{app: "qits-demo", version: "1.0.0"})
@@ -689,13 +684,9 @@ func TestADeclaredAliasMissingFromTheLiveServiceRecreatesItWithTheEnvironmentPut
 	if d := h.deployments("qits-demo")[0]; d.Status != "ACTIVE" {
 		t.Fatalf("row %+v", d)
 	}
-	if len(h.docker.CallsLike("service", "update")) != 0 || len(h.docker.CallsLike("service", "rm", "dev-qits-demo")) != 1 {
-		t.Fatalf("an update could never carry the alias: %v", h.docker.Calls)
+	if !strings.Contains(strings.Join(h.docker.CallsLike("service", "update")[0], " "), "alias=registry.dev.localhost") {
+		t.Fatalf("the environment is put in: %v", h.docker.Calls)
 	}
-	if !strings.Contains(strings.Join(h.docker.CallsLike("service", "create")[0], " "), "alias=registry.dev.localhost") {
-		t.Fatal("the environment is put in")
-	}
-	// Once it answers to it, the next deployment is an ordinary update.
 	h.docker.ResetCalls()
 	h.spec("1.0.2", "routes: /demo\naliases: registry.${QITS_ENVIRONMENT}.localhost\n")
 	h.announce(rel{app: "qits-demo", version: "1.0.2"})

@@ -622,7 +622,6 @@ func (h *Handlers) AlignResolvers(ctx context.Context, _ apigen.AlignResolversCa
 	}
 	if h.Deploy != nil {
 		if err := h.Deploy.EnqueueLeverAlone(func(wctx context.Context) {
-			h.Driver.AlignResolvers(wctx)
 			h.Deploy.AlignAtNodes(wctx, dto)
 		}); err != nil {
 			return refuse(err, refusals[apigen.AlignResolversAnswer]{503: apigen.AlignResolvers503})

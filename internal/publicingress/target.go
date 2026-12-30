@@ -29,7 +29,7 @@ func (s *Service) target(node string) string {
 // CheckTarget points the public hosts to the node that the ingress runs on (qits-5017). It leaves what
 // they point to only for a name at which the ingress answers right now. So they stay where they are
 // until the node's public address is recorded and qits-dns serves it, while the ingress is dark, and
-// while DNS, docker or a certificate fails.
+// while DNS, nodes-control or a certificate fails.
 func (s *Service) CheckTarget(ctx context.Context) error {
 	if s.Driver == nil || s.Domain == "" {
 		return nil

@@ -11,9 +11,8 @@ import (
 	"qits.wohlben.eu/qits-integrations-golib/apicall"
 )
 
-// HomeState: Who updates a service: docker, this deployer with the Docker command line;
-// nodes, nodes-control. The others are moves between the two that have not ended: neither
-// changes the service then.
+// HomeState: Who updates a service: nodes, nodes-control. docker says that nodes-control does
+// not have it, and then nobody updates it. The others are moves that have not ended.
 type HomeState struct{ isHomeState string }
 
 // The values of HomeState. There are no others: the zero HomeState is no value, and is not written.
@@ -64,7 +63,7 @@ func (e *HomeState) UnmarshalText(text []byte) (err error) {
 
 // ServiceHome is the document's schema.
 type ServiceHome struct {
-	// The service's name in Docker
+	// The service's name in the swarm
 	Service         string    `json:"service"`
 	ApplicationName string    `json:"applicationName"`
 	EnvironmentName *string   `json:"environmentName"`
@@ -73,7 +72,7 @@ type ServiceHome struct {
 	NodesID *string `json:"nodesId"`
 	// What became of the last move, when it did not go as planned
 	Problem *string `json:"problem"`
-	// Null for a service that never had another home than docker
+	// Null for a service that nodes-control never had
 	ChangedAt *time.Time `json:"changedAt"`
 	ChangedBy *string    `json:"changedBy"`
 }
@@ -83,7 +82,8 @@ type ServiceHomeList struct {
 	Services []ServiceHome `json:"services"`
 }
 
-// MoveHomeRequestHome: Where to: nodes, or back to docker
+// MoveHomeRequestHome: nodes. docker is refused: the deployer has no access to Docker any
+// more
 type MoveHomeRequestHome struct{ isMoveHomeRequestHome string }
 
 // The values of MoveHomeRequestHome. There are no others: the zero MoveHomeRequestHome is no value, and is not written.
@@ -125,7 +125,7 @@ func (e *MoveHomeRequestHome) UnmarshalText(text []byte) (err error) {
 
 // MoveHomeRequest is the document's schema.
 type MoveHomeRequest struct {
-	// Where to: nodes, or back to docker
+	// nodes. docker is refused: the deployer has no access to Docker any more
 	Home MoveHomeRequestHome `json:"home"`
 }
 
@@ -167,8 +167,8 @@ type HomeRefused struct {
 type EndpointList struct {
 	Endpoints    []DeclaredEndpoint    `json:"endpoints"`
 	RefusedFiles []RefusedEndpointFile `json:"refusedFiles"`
-	// False when docker did not say which ports are published. A port that no endpoint declares
-	// may be missing then
+	// False when it is not known which ports are published. A port that no endpoint declares may
+	// be missing then
 	OpenPortsKnown bool `json:"openPortsKnown"`
 }
 
@@ -274,8 +274,8 @@ type DeclaredEndpoint struct {
 	ContainerPort *int32 `json:"containerPort"`
 	// False: no deployed release declares it
 	Deployed bool `json:"deployed"`
-	// Docker reports the port as published by the application's service. Null for a path, and
-	// when docker did not say
+	// The swarm reports the port as published by the application's service. Null for a path, and
+	// when that is not known
 	Open *bool `json:"open"`
 	// The path is live at the public ingress although the application does not have it, by what
 	// the ingress last said. Null for a port, and while the ingress cannot be asked
@@ -1773,8 +1773,8 @@ func RestartApplication409(body Message) RestartApplicationAnswer {
 	return RestartApplicationAnswer{apicall.JSON(409, body)}
 }
 
-// RestartApplication502 answers 502. Docker did not say which service this deployer runs as,
-// and it may be this one; nothing was done
+// RestartApplication502 answers 502. This deployer was not told which service it runs as, and
+// it may be this one; nothing was done
 func RestartApplication502(body Message) RestartApplicationAnswer {
 	return RestartApplicationAnswer{apicall.JSON(502, body)}
 }
@@ -1858,7 +1858,8 @@ func MoveServiceHome409(body HomeRefused) MoveServiceHomeAnswer {
 	return MoveServiceHomeAnswer{apicall.JSON(409, body)}
 }
 
-// MoveServiceHome502 answers 502. Docker or nodes-control did not answer; nothing was changed
+// MoveServiceHome502 answers 502. nodes-control did not answer, or it is not known what runs;
+// nothing was changed
 func MoveServiceHome502(body Message) MoveServiceHomeAnswer {
 	return MoveServiceHomeAnswer{apicall.JSON(502, body)}
 }
@@ -1929,7 +1930,8 @@ func CompareServiceHome409(body Message) CompareServiceHomeAnswer {
 	return CompareServiceHomeAnswer{apicall.JSON(409, body)}
 }
 
-// CompareServiceHome502 answers 502. Docker or nodes-control did not answer
+// CompareServiceHome502 answers 502. nodes-control did not answer, or it is not known what
+// runs
 func CompareServiceHome502(body Message) CompareServiceHomeAnswer {
 	return CompareServiceHomeAnswer{apicall.JSON(502, body)}
 }
@@ -2008,7 +2010,7 @@ func RetireApplication409(body Message) RetireApplicationAnswer {
 	return RetireApplicationAnswer{apicall.JSON(409, body)}
 }
 
-// RetireApplication502 answers 502. Docker could not say how the service is reached, or which
+// RetireApplication502 answers 502. It is not known how the service is reached, or which
 // service this deployer runs as; nothing was retired
 func RetireApplication502(body Message) RetireApplicationAnswer {
 	return RetireApplicationAnswer{apicall.JSON(502, body)}
@@ -2183,8 +2185,8 @@ func ScaleApplication409(body Message) ScaleApplicationAnswer {
 	return ScaleApplicationAnswer{apicall.JSON(409, body)}
 }
 
-// ScaleApplication502 answers 502. Docker did not say which service this deployer runs as,
-// and it may be this one; nothing was done
+// ScaleApplication502 answers 502. This deployer was not told which service it runs as, and
+// it may be this one; nothing was done
 func ScaleApplication502(body Message) ScaleApplicationAnswer {
 	return ScaleApplicationAnswer{apicall.JSON(502, body)}
 }
@@ -2941,8 +2943,8 @@ func UpdateEnvironment409(body Message) UpdateEnvironmentAnswer {
 	return UpdateEnvironmentAnswer{apicall.JSON(409, body)}
 }
 
-// UpdateEnvironment502 answers 502. Docker did not say what runs in the environment to
-// rename; nothing was changed
+// UpdateEnvironment502 answers 502. It is not known what runs in the environment to rename;
+// nothing was changed
 func UpdateEnvironment502(body Message) UpdateEnvironmentAnswer {
 	return UpdateEnvironmentAnswer{apicall.JSON(502, body)}
 }
@@ -3027,7 +3029,7 @@ func DeleteEnvironment409(body Message) DeleteEnvironmentAnswer {
 	return DeleteEnvironmentAnswer{apicall.JSON(409, body)}
 }
 
-// DeleteEnvironment502 answers 502. Docker could not say whether it holds this deployer's own
+// DeleteEnvironment502 answers 502. It is not known whether it holds this deployer's own
 // service, or one of its services could not be removed: nothing else was deleted, and the
 // deletion can be asked for again
 func DeleteEnvironment502(body Message) DeleteEnvironmentAnswer {
@@ -3392,8 +3394,8 @@ func AlignResolvers202(body ResolverDriftDto) AlignResolversAnswer {
 	return AlignResolversAnswer{apicall.JSON(202, body)}
 }
 
-// AlignResolvers502 answers 502. Docker did not say which service this deployer runs as;
-// nothing was queued
+// AlignResolvers502 answers 502. This deployer was not told which service it runs as; nothing
+// was queued
 func AlignResolvers502(body Message) AlignResolversAnswer {
 	return AlignResolversAnswer{apicall.JSON(502, body)}
 }
@@ -3428,7 +3430,7 @@ func ListServiceHomes200(body ServiceHomeList) ListServiceHomesAnswer {
 	return ListServiceHomesAnswer{apicall.JSON(200, body)}
 }
 
-// ListServiceHomes502 answers 502. Docker did not list the services
+// ListServiceHomes502 answers 502. It is not known what runs
 func ListServiceHomes502(body Message) ListServiceHomesAnswer {
 	return ListServiceHomesAnswer{apicall.JSON(502, body)}
 }
@@ -3947,14 +3949,13 @@ func RegisterPdApplicationController(mux apicall.Mux, h PdApplicationControllerE
 // PdHomeControllerEndpoints are the operations of the tag Pd Home Controller.
 type PdHomeControllerEndpoints interface {
 	// MoveServiceHome answers PUT /deployments/api/applications/{applicationId}/home.
-	// Move an application's service to nodes-control, or back to Docker
+	// Move an application's service to nodes-control
 	MoveServiceHome(ctx context.Context, call MoveServiceHomeCall) (MoveServiceHomeAnswer, error)
 	// CompareServiceHome answers GET /deployments/api/applications/{applicationId}/home/comparison.
 	// What nodes-control would change on an application's service if it had it now
 	CompareServiceHome(ctx context.Context, call CompareServiceHomeCall) (CompareServiceHomeAnswer, error)
 	// ListServiceHomes answers GET /deployments/api/service-homes.
-	// Every service of the platform, and who updates it: this deployer with Docker, or
-	// nodes-control
+	// Every service of the platform, and whether nodes-control has it
 	ListServiceHomes(ctx context.Context, call ListServiceHomesCall) (ListServiceHomesAnswer, error)
 }
 

@@ -40,7 +40,7 @@ type Service struct {
 	Pool     *db.Pool
 	GitHost  *peers.GitHostClient
 	Projects *projects.Directory
-	// Published is what the running services publish. False when docker did not say.
+	// Published is what the running services publish. False when that is not known.
 	Published func(ctx context.Context) ([]swarm.PublishedPort, bool)
 	// OldHostCookies counts the cookie names of public.qits.<domain> in an environment.
 	OldHostCookies func(ctx context.Context, environmentID string) (int, error)
@@ -267,7 +267,7 @@ func (s *Service) publishers(ctx context.Context, d Deploying, eps []Endpoint) m
 	}
 	published, ok := s.Published(ctx)
 	if !ok {
-		s.log().Warn("docker did not say which ports are published, so a clash with one is not reported", "application", d.Application)
+		s.log().Warn("nodes-control did not say which ports are published, so a clash with one is not reported", "application", d.Application)
 		return nil
 	}
 	out, own := map[string]string{}, map[string]bool{}

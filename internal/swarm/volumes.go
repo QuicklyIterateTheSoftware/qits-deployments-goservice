@@ -9,34 +9,15 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
 )
 
-// VolumeState is what the host answered about one named volume.
+// VolumeState is what the machines of the swarm have of one named volume.
 type VolumeState string
 
 const (
 	VolumePresent VolumeState = "PRESENT"
 	VolumeAbsent  VolumeState = "ABSENT"
-	// VolumeUnknown is a host that could not answer. It is never read as absent.
+	// VolumeUnknown is that a machine did not say. It is never read as absent.
 	VolumeUnknown VolumeState = "UNKNOWN"
 )
-
-// VolumeExists asks the host whether the named volume exists. `docker volume ls`
-// filters by substring, so only an exact line is a match. A failed or refused
-// call is VolumeUnknown with the host's own words as the detail.
-func (d *Driver) VolumeExists(ctx context.Context, name string) (VolumeState, string) {
-	res, err := d.docker(ctx, "volume", "ls", "--quiet", "--filter", "name="+name)
-	if err != nil {
-		return VolumeUnknown, err.Error()
-	}
-	if res.ExitCode != 0 {
-		return VolumeUnknown, strings.TrimSpace(res.Combined())
-	}
-	for _, line := range strings.Split(res.Stdout, "\n") {
-		if strings.TrimSpace(line) == name {
-			return VolumePresent, ""
-		}
-	}
-	return VolumeAbsent, ""
-}
 
 // ownPrivateVolume is the name the Java deployer gave a private volume, and the
 // one every application that was never renamed mounts: "<application>-<name>".
@@ -56,7 +37,7 @@ func renamedPredecessor(s ServiceSpec) string {
 
 // resolvePrivateVolumes decides, before a service is created or recreated, which
 // docker volume each declared private volume mounts. The result maps a target to
-// its source and is what buildCreateArgv mounts.
+// its source.
 //
 //   - A volume the live service already mounts at the target (not a bind) is
 //     kept as is, so a recreate never drops data for a new, empty volume.

@@ -17,7 +17,7 @@ const (
 )
 
 // crashesSaid are the deployments, by id, that a line was logged for already: that they crashed, and that
-// docker did not say whether they did.
+// it is not known whether they did.
 type crashesSaid struct{ crashed, unanswered map[string]bool }
 
 func newCrashesSaid() crashesSaid {
@@ -62,7 +62,7 @@ func (e *Engine) reportCrashes(ctx context.Context, said crashesSaid) {
 		crashes, answered := e.Driver.Crashes(ctx, deref(r.ContainerName), r.ID, r.CreatedAt, *r.FinishedAt)
 		if !answered && !said.unanswered[r.ID] && !stopping(ctx) {
 			said.unanswered[r.ID] = true
-			e.log().Warn("docker did not say whether a new version crashed; it is asked again, and this is logged once",
+			e.log().Warn("nodes-control did not say whether a new version crashed; it is asked again, and this is logged once",
 				"application", r.ApplicationName, "version", deref(r.Version), "service", deref(r.ContainerName), "deployment", r.ID)
 		}
 		if len(crashes) == 0 || crashes[0].At.After(r.FinishedAt.Add(crashWindow)) {

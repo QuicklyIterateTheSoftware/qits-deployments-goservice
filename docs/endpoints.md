@@ -66,13 +66,10 @@ endpoints:
 
 The published ports of a running service follow its deployed release (qits-5069):
 
-- A release without a `publishes:` entry closes the port, one with a new entry opens it. An
-  update that changes no port states none, so docker leaves them as they are.
-- docker removes a published port by its container port and mode. Where a release drops one of two
-  published ports of the same container port, the service is created again.
-- **In host mode a container port can have one host port.** docker binds the last one alone and still
+- A release without a `publishes:` entry closes the port, one with a new entry opens it.
+- **In host mode a container port can have one host port.** Docker binds the last one alone and still
   reports both as published, so the list would call a closed port open (qits-5347).
-- The list has every port that docker reports as published, whatever is declared, and says of each
+- The list has every port that the swarm reports as published, whatever is declared, and says of each
   whether it is `open`. One that no deployed release publishes is `undeclared`.
 
 ## The public ingress

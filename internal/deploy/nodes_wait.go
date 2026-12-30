@@ -62,7 +62,7 @@ func (e *Engine) CheckNodes(ctx context.Context) (any bool) {
 	e.retryMu.Unlock()
 	for _, job := range waiting {
 		service := domain.WireAlias(job.tier.Name, job.appName)
-		ready := (answers || e.Driver.HomeOf(service).State == homes.Docker) && e.Driver.ReadyAtNodes(ctx, service)
+		ready := answers && e.Driver.ReadyAtNodes(ctx, service)
 		e.retryMu.Lock()
 		if now, held := e.heldRedeploys[job.depID]; held && now.triedAt.Equal(job.triedAt) {
 			now.nodesReady = ready

@@ -214,40 +214,45 @@ func (h *harness) interruptedRunning(app string) (event string, dep store.PdDepl
 	event = h.seedOrphan(owedSeed{app: app, version: "2.0.0"})
 	h.seedRequest(reqSeed{app: app, version: "2.0.0", repo: "repo-" + app, settled: true, depID: dep.ID, pkg: "qits/" + app})
 	h.docker.Put("dev-"+app, &fakeSvc{Image: "x/" + app + ":2.0.0", DeploymentID: dep.ID, TaskDep: dep.ID, Tasks: "Running", Replicas: 1,
-		UpdateState: "completed", StartedAt: h.docker.Stamp()})
+		UpdateState: "completed"})
 	h.docker.ResetCalls()
 	h.newProcess()
 	return event, dep
 }
 
-func TestAnInterruptedDeploymentIsNotRepeatedWhileDockerDoesNotAnswer(t *testing.T) {
-	for name, silent := range map[string]func(args []string) bool{
-		"the list of services": func(args []string) bool { return len(args) > 1 && args[0] == "service" && args[1] == "ls" },
-		"anything":             func([]string) bool { return true },
+func TestAnInterruptedDeploymentIsNotRepeatedWhileItIsNotKnownWhatRuns(t *testing.T) {
+	for name, nothing := range map[string]bool{
+		"what the swarm has": false,
+		"nodes-control":      true,
 	} {
 		for _, app := range []string{"a", selfApp} {
 			t.Run(name+", "+app, func(t *testing.T) {
 				h := newHarness(t)
 				ev, dep := h.interruptedRunning(app)
 				out := h.logs()
-				h.docker.SetScript(func(args []string) (swarmRes, bool) {
-					return failRes("Cannot connect to the Docker daemon"), silent(args)
-				})
+				h.nodes.Set(func() { h.nodes.Down, h.nodes.Stale = nothing, !nothing })
 				h.e.SweepInFlight(h.ctx)
 				for range 3 {
 					h.e.OwedReleaseSweep(h.ctx)
 				}
-				h.drain()
-				if name == "anything" || app != selfApp { // the deployer's own verdict may come from its tasks
-					h.wantOutcome(ev, "")
+				if !nothing || app != selfApp { // its own verdict is asked for until there is one
+					h.drain()
+				}
+				if n := h.updates(app); n != 0 { // its row waits
+					t.Fatalf("deployed %d times more", n)
+				}
+				if s := h.deployment(dep.ID).Status; nothing && s != "QUEUED" && s != "STARTING" {
+					t.Fatalf("the row is %s", s)
 				}
 				if n := strings.Count(out.String(), "is not deployed again yet"); n > 1 {
 					t.Fatalf("said %d times", n)
 				}
-				h.docker.SetScript(nil)
-				h.e.OwedReleaseSweep(h.ctx) // docker answers, and the observation has not looked yet
+				h.nodes.Set(func() { h.nodes.Down, h.nodes.Stale = false, false })
+				h.e.OwedReleaseSweep(h.ctx) // it answers, and the observation has not looked yet
 				h.e.Observer.ObserveOnce(h.ctx)
 				h.e.OwedReleaseSweep(h.ctx)
+				h.e.CheckNodes(h.ctx)
+				h.e.RetryRedeploys(h.ctx)
 				h.drain()
 				if n := h.updates(app); n != 0 {
 					t.Fatalf("deployed %d times more", n)
@@ -261,18 +266,20 @@ func TestAnInterruptedDeploymentIsNotRepeatedWhileDockerDoesNotAnswer(t *testing
 	}
 }
 
-// The other answer: docker runs another version, so the interrupted one is deployed again.
-func TestAnInterruptedDeploymentThatDockerDoesNotRunIsRepeated(t *testing.T) {
+// The other answer: the swarm runs another version, so the interrupted one is deployed again.
+func TestAnInterruptedDeploymentThatIsNotWhatRunsIsRepeated(t *testing.T) {
 	h := newHarness(t)
 	ev, dep := h.interruptedRunning("a")
-	h.docker.SetScript(func([]string) (swarmRes, bool) { return failRes("Cannot connect to the Docker daemon"), true })
+	h.nodes.Set(func() { h.nodes.Down = true })
 	h.e.SweepInFlight(h.ctx)
-	h.docker.SetScript(nil)
+	h.nodes.Set(func() { h.nodes.Down = false })
 	h.docker.Put("dev-a", &fakeSvc{Image: "x/a:1.0.0", DeploymentID: "another", TaskDep: "another", Tasks: "Running", Replicas: 1, UpdateState: "completed"})
 	h.e.OwedReleaseSweep(h.ctx)
+	h.e.CheckNodes(h.ctx)
+	h.e.RetryRedeploys(h.ctx)
 	h.drain()
-	h.wantOutcome(ev, "DISCHARGED")
-	if h.state("a") != "2.0.0 ACTIVE" || h.deployment(dep.ID).Status != "FAILED" || h.updates("a") != 1 {
+	h.wantOutcome(ev, "ALREADY_REQUESTED") // on the same row, which waited
+	if h.state("a") != "2.0.0 ACTIVE" || h.deployment(dep.ID).Status != "ACTIVE" || h.updates("a") != 1 {
 		t.Fatalf("rows %v, %d updates", h.rowsIn(h.env, "a"), h.updates("a"))
 	}
 }
@@ -744,7 +751,7 @@ func TestDeferredSettlementsDoNotClobberNewerOrSettledState(t *testing.T) {
 		depA := h.seedDeployment(depSeed{app: "a", status: "STARTING", version: "2.0.0", container: "dev-a"})
 		h.docker.Put("dev-a", &fakeSvc{
 			Image: "x/a:2.0.0", DeploymentID: depA.ID, TaskDep: depA.ID, Tasks: "Running", Replicas: 1,
-			UpdateState: "completed", StartedAt: h.docker.Stamp(),
+			UpdateState: "completed",
 		})
 		a := h.e.rowSpec(h.ctx, depA)
 
@@ -894,13 +901,11 @@ func TestAnInterruptedDeploymentStillUpdatingIsNotRepeated(t *testing.T) {
 	ev, dep := h.interruptedRunning("a")
 	h.docker.Put("dev-a", &fakeSvc{
 		Image: "x/a:2.0.0", DeploymentID: dep.ID, TaskDep: "old-dep", Tasks: "Running", Replicas: 1,
-		UpdateState: "updating", StartedAt: h.docker.Stamp(),
+		UpdateState: "updating",
 	})
-	h.docker.SetScript(func([]string) (swarmRes, bool) {
-		return failRes("Cannot connect to the Docker daemon"), true
-	})
+	h.nodes.Set(func() { h.nodes.Down = true })
 	h.e.SweepInFlight(h.ctx)
-	h.docker.SetScript(nil)
+	h.nodes.Set(func() { h.nodes.Down = false })
 
 	// While swarm is still updating with the old task running (ServesDeployment == false), do not redeploy.
 	h.e.OwedReleaseSweep(h.ctx)
@@ -908,15 +913,16 @@ func TestAnInterruptedDeploymentStillUpdatingIsNotRepeated(t *testing.T) {
 	if n := h.updates("a"); n != 0 {
 		t.Fatalf("redeployed %d times while still updating", n)
 	}
-	h.wantOutcome(ev, "")
 
 	// Once the update finishes, observation recovers the interrupted deployment.
 	h.docker.Put("dev-a", &fakeSvc{
 		Image: "x/a:2.0.0", DeploymentID: dep.ID, TaskDep: dep.ID, Tasks: "Running", Replicas: 1,
-		UpdateState: "completed", StartedAt: h.docker.Stamp(),
+		UpdateState: "completed",
 	})
 	h.e.Observer.ObserveOnce(h.ctx)
 	h.e.OwedReleaseSweep(h.ctx)
+	h.e.CheckNodes(h.ctx)
+	h.e.RetryRedeploys(h.ctx)
 	h.drain()
 	if n := h.updates("a"); n != 0 {
 		t.Fatalf("deployed %d times after completion", n)

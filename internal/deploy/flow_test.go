@@ -22,7 +22,6 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/resources"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
 	"qits.wohlben.eu/qits-integrations-golib/ids"
 )
 
@@ -106,11 +105,10 @@ func TestPullOutcomes(t *testing.T) {
 		wantStatus string
 		wantDetail string
 	}{
-		{"a missing image is its own recorded outcome", "manifest unknown: manifest unknown", false, "IMAGE_MISSING", "[manifest unknown"},
-		{"a missing image is never deployed from the local store", "manifest unknown", true, "IMAGE_MISSING", "[manifest unknown"},
-		{"a refused registry names the credential", "unauthorized: authentication required", false, "FAILED", "[image pull failed: unauthorized"},
-		{"a refused registry deploys an image this node holds", "pull access denied", true, "ACTIVE", ""},
-		{"a failed pull with no held image is still failed", "failed to register layer", false, "FAILED", "[image pull failed: failed to register layer"},
+		{"a missing image is its own recorded outcome", "manifest unknown: manifest unknown", false, "IMAGE_MISSING", "[the registry has no image"},
+		{"a missing image is never deployed, though it had one before", "manifest unknown", true, "IMAGE_MISSING", "[the registry has no image"},
+		{"a refused registry names the credential", "unauthorized: authentication required", false, "FAILED", "[the image is not to be had: the registry refused this deployer"},
+		{"a registry that does not say it is waited for", "internal error", false, "QUEUED", "it answered 502"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -120,11 +118,11 @@ func TestPullOutcomes(t *testing.T) {
 			if c.digest {
 				h.docker.Digests[ref] = "registry.qits.wohlben.eu/qits/qits-demo@sha256:abc"
 			}
-			h.docker.SetScript(func(args []string) (swarm.CmdResult, bool) {
+			h.docker.SetScript(func(args []string) (swarmRes, bool) {
 				if args[0] == "pull" {
 					return failRes(c.pullOut), true
 				}
-				return swarm.CmdResult{}, false
+				return swarmRes{}, false
 			})
 			h.announce(rel{app: "qits-demo", version: "1.0.0"})
 			d := h.deployments("qits-demo")[0]
@@ -139,6 +137,12 @@ func TestPullOutcomes(t *testing.T) {
 					t.Fatal("nothing should be applied after a failed pull")
 				}
 				failed := h.events.named("DeploymentFailed")
+				if c.wantStatus == "QUEUED" {
+					if len(failed) != 0 {
+						t.Fatalf("failure event %v", failed)
+					}
+					return
+				}
 				if len(failed) != 1 || failed[0].Payload["status"] != c.wantStatus {
 					t.Fatalf("failure event %v", failed)
 				}
@@ -151,11 +155,11 @@ func TestAVersionWhoseDeploymentFailedDeploysWhenItIsReleasedAgain(t *testing.T)
 	h := newHarness(t)
 	h.spec("1.0.0", "routes: /demo\n")
 	fail := true
-	h.docker.SetScript(func(args []string) (swarm.CmdResult, bool) {
+	h.docker.SetScript(func(args []string) (swarmRes, bool) {
 		if args[0] == "pull" && fail {
 			return failRes("manifest unknown"), true
 		}
-		return swarm.CmdResult{}, false
+		return swarmRes{}, false
 	})
 	h.announce(rel{app: "qits-demo", version: "1.0.0"})
 	fail = false
@@ -172,12 +176,12 @@ const snapshotRace = `failed to cleanup "extract-1": snapshot extract-1 does not
 // failPulls scripts the first n pulls to answer out (n < 0: every pull).
 func failPulls(h *harness, n int, out string) {
 	failed := 0
-	h.docker.SetScript(func(args []string) (swarm.CmdResult, bool) {
+	h.docker.SetScript(func(args []string) (swarmRes, bool) {
 		if args[0] == "pull" && (n < 0 || failed < n) {
 			failed++
 			return failRes(out), true
 		}
-		return swarm.CmdResult{}, false
+		return swarmRes{}, false
 	})
 }
 
@@ -201,7 +205,7 @@ func TestAPullThatFailsTwiceAndThenSucceedsDeploys(t *testing.T) {
 	}
 }
 
-func TestAPullThatAlwaysFailsFailsTheDeploymentAfterFourAttempts(t *testing.T) {
+func TestAnImageThatIsNeverConfirmedIsWaitedForAfterFourAttempts(t *testing.T) {
 	h := newHarness(t)
 	h.e.PullRetryDelays = []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond}
 	h.spec("1.0.0", "routes: /demo\n")
@@ -209,11 +213,10 @@ func TestAPullThatAlwaysFailsFailsTheDeploymentAfterFourAttempts(t *testing.T) {
 	h.announce(rel{app: "qits-demo", version: "1.0.0"})
 
 	d := h.deployments("qits-demo")[0]
-	if d.Status != "FAILED" {
+	if d.Status != "QUEUED" {
 		t.Fatalf("status %s (%s)", d.Status, deref(d.Detail))
 	}
-	// The error, not a progress line.
-	mustContain(t, deref(d.Detail), "[image pull failed: failed to cleanup")
+	mustContain(t, deref(d.Detail), "the registry did not say whether it has")
 	if got := len(h.docker.CallsLike("pull")); got != 4 {
 		t.Fatalf("one pull and three retries, got %d", got)
 	}
@@ -279,18 +282,18 @@ func TestConvergenceOutcomes(t *testing.T) {
 		h.spec("1.0.0", "routes: /demo\n")
 		h.spec("1.0.1", "routes: /demo\n")
 		h.announce(rel{app: "qits-demo", version: "1.0.0"})
-		h.docker.Service("dev-qits-demo").Tasks = "Starting 1 second ago"
+		h.docker.Outcome = func(string) (string, string) { return "paused", "update paused due to failure" }
 		h.announce(rel{app: "qits-demo", version: "1.0.1"})
 		deps := h.deployments("qits-demo")
 		if deps[0].Status != "FAILED" || deps[1].Status != "ACTIVE" {
 			t.Fatalf("rows %+v", deps)
 		}
-		mustContain(t, deref(deps[0].Detail), "did not converge")
+		mustContain(t, deref(deps[0].Detail), "update paused due to failure")
 		failed := h.events.named("DeploymentFailed")
 		if len(failed) != 1 {
 			t.Fatalf("expected one failure event, got %v", h.events.names())
 		}
-		mustContain(t, failed[0].Payload["detail"].(string), "did not converge")
+		mustContain(t, failed[0].Payload["detail"].(string), "update paused due to failure")
 	})
 	t.Run("a rolled back update ends ROLLED_BACK carrying swarm's own words", func(t *testing.T) {
 		h := newHarness(t)
@@ -302,8 +305,8 @@ func TestConvergenceOutcomes(t *testing.T) {
 		}
 		h.announce(rel{app: "qits-demo", version: "1.0.1"})
 		deps := h.deployments("qits-demo")
-		if deps[0].Status != "ROLLED_BACK" || !strings.HasPrefix(deref(deps[0].Detail), "[rollback completed: task failed health check]\n--- all tasks:\n") {
-			t.Fatalf("rows %+v", deps[0])
+		if deps[0].Status != "ROLLED_BACK" || !strings.HasPrefix(deref(deps[0].Detail), "[rollback completed: task failed health check") {
+			t.Fatalf("%s %q", deps[0].Status, deref(deps[0].Detail))
 		}
 		if deps[1].Status != "ACTIVE" {
 			t.Fatal("predecessor should keep serving")
@@ -312,48 +315,23 @@ func TestConvergenceOutcomes(t *testing.T) {
 	t.Run("a refused apply is a failed deployment", func(t *testing.T) {
 		h := newHarness(t)
 		h.spec("1.0.0", "routes: /demo\n")
-		h.docker.SetScript(func(args []string) (swarm.CmdResult, bool) {
+		h.docker.SetScript(func(args []string) (swarmRes, bool) {
 			if len(args) > 1 && args[0] == "service" && args[1] == "create" {
 				return failRes("network not found"), true
 			}
-			return swarm.CmdResult{}, false
+			return swarmRes{}, false
 		})
 		h.announce(rel{app: "qits-demo", version: "1.0.0"})
 		d := h.deployments("qits-demo")[0]
 		if d.Status != "FAILED" {
 			t.Fatalf("row %+v", d)
 		}
-		mustContain(t, deref(d.Detail), "[apply failed: docker service create dev-qits-demo failed: network not found")
-	})
-	t.Run("an unreadable network fails the deployment and leaves the service alone", func(t *testing.T) {
-		h := newHarness(t)
-		h.spec("1.0.0", "routes: /demo\n")
-		h.spec("1.0.1", "routes: /demo\n")
-		h.announce(rel{app: "qits-demo", version: "1.0.0"})
-		h.docker.Service("dev-qits-demo").Networks = []string{"netid"}
-		h.docker.ResetCalls()
-		h.docker.SetScript(func(args []string) (swarm.CmdResult, bool) {
-			if len(args) > 3 && args[0] == "network" && args[3] == "{{.Name}}" {
-				return failRes("Error response from daemon: rpc error: context deadline exceeded"), true
-			}
-			return swarm.CmdResult{}, false
-		})
-		h.announce(rel{app: "qits-demo", version: "1.0.1"})
-		deps := h.deployments("qits-demo")
-		if deps[0].Status != "FAILED" || deps[1].Status != "ACTIVE" {
-			t.Fatalf("rows %+v", deps)
-		}
-		mustContain(t, deref(deps[0].Detail), "could not be read")
-		for _, verb := range []string{"rm", "create", "update"} {
-			if calls := h.docker.CallsLike("service", verb); len(calls) != 0 {
-				t.Fatalf("the live service was touched: %v", calls)
-			}
-		}
+		mustContain(t, deref(d.Detail), "network not found")
 	})
 	t.Run("a self update leaves the row STARTING for whoever survives", func(t *testing.T) {
 		h := newHarness(t)
 		h.spec("1.0.0", "routes: /deployments\n")
-		h.docker.Self = "dev-qits-deployments"
+		h.runsAs("dev-qits-deployments")
 		h.docker.Put("dev-qits-deployments", &fakeSvc{Image: "old", Tasks: "Running"})
 		h.announce(rel{app: "qits-deployments", version: "1.0.0"})
 		d := h.deployments("qits-deployments")[0]
@@ -384,7 +362,7 @@ func TestADeclaredImageNameIsPulledInsteadOfTheApplicationName(t *testing.T) {
 	h := newHarness(t)
 	h.spec("1.0.0", "image: qits-shared\n")
 	h.announce(rel{app: "qits-demo", version: "1.0.0"})
-	if len(h.docker.CallsLike("pull", "registry.qits.wohlben.eu/qits/qits-shared:1.0.0")) != 1 {
+	if len(h.docker.CallsLike("pull", "registry/qits/qits-shared:1.0.0")) != 1 {
 		t.Fatalf("pulls %v", h.docker.CallsLike("pull"))
 	}
 }
@@ -491,12 +469,9 @@ func TestExposureReachesTheDriverAndTheAnnouncement(t *testing.T) {
 			if len(active) != 1 || active[0].Payload["exposure"] != c.wantExposure {
 				t.Fatalf("active %v / %v", active, h.events.names())
 			}
-			ensured := h.docker.CallsLike("network", "inspect", "--format", "{{.ID}}")
-			if c.ensure != (len(ensured) == 1) {
-				t.Fatalf("network ensure calls %v", ensured)
-			}
-			if c.ensure && ensured[0][len(ensured[0])-1] != c.wantNet {
-				t.Fatalf("ensured %v", ensured)
+			nets := argsAfter(h.docker.CallsLike("service", "create")[0], "--network")
+			if c.ensure != (len(nets) == 1) || c.ensure && !strings.HasPrefix(nets[0], "name="+c.wantNet+",") {
+				t.Fatalf("networks %v", nets)
 			}
 		})
 	}
@@ -612,9 +587,6 @@ func TestCertificates(t *testing.T) {
 		if h.deployments("qits-demo")[0].Status != "ACTIVE" {
 			t.Fatalf("row %+v", h.deployments("qits-demo")[0])
 		}
-		if len(h.docker.CallsLike("secret", "create")) != 2 {
-			t.Fatalf("secrets %v", h.docker.CallsLike("secret"))
-		}
 		create := h.docker.CallsLike("service", "create")[0]
 		if len(argsAfter(create, "--secret")) != 2 {
 			t.Fatalf("create argv lacks secrets %v", create)
@@ -647,11 +619,11 @@ func TestCertificates(t *testing.T) {
 		h := newHarness(t)
 		h.certSrv.handle(jsonReply(503, map[string]string{}))
 		h.docker.Put("dev-qits-demo", &fakeSvc{Tasks: "Running", Labels: map[string]string{domain.LabelCertificateSerial: "01", domain.LabelTLS: "wildcard"}})
-		h.docker.SetScript(func(args []string) (swarm.CmdResult, bool) {
+		h.docker.SetScript(func(args []string) (swarmRes, bool) {
 			if args[0] == "service" && args[1] == "ls" {
 				return failRes("daemon busy"), true
 			}
-			return swarm.CmdResult{}, false
+			return swarmRes{}, false
 		})
 		h.spec("1.0.0", "routes: /demo\ningress: direct\ntls: wildcard\n")
 		h.announce(rel{app: "qits-demo", version: "1.0.0"})
@@ -753,7 +725,7 @@ func TestTrustAnchorsAreHandedToTheService(t *testing.T) {
 func pulledImages(h *harness) []string {
 	var out []string
 	for _, argv := range h.docker.CallsLike("pull") {
-		out = append(out, strings.TrimPrefix(argv[1], "registry.qits.wohlben.eu/qits/"))
+		out = append(out, strings.TrimPrefix(argv[1], "registry/qits/"))
 	}
 	return out
 }
@@ -1091,34 +1063,4 @@ func TestDeploymentRowToDTOSplitsRetiredSettings(t *testing.T) {
 	}
 	raw, _ := json.Marshal(dto)
 	mustContain(t, string(raw), `"status":"ACTIVE"`)
-}
-
-// A second update of a service finds the first one's terminal status until swarm has taken the
-// new one in, while the start-first predecessor still answers as healthy.
-func TestAnUpdateIsNotLiveOnThePreviousUpdatesStatus(t *testing.T) {
-	for name, old := range map[string]string{"completed": "completed", "rolled back": "rollback_completed", "none": ""} {
-		t.Run(name, func(t *testing.T) {
-			h := newHarness(t)
-			for _, v := range []string{"1.0.0", "1.0.1"} {
-				h.spec(v, "routes: /demo\n")
-			}
-			h.ship("qits-demo", "1.0.0")
-			svc := h.docker.Service("dev-qits-demo")
-			svc.UpdateState, svc.StartedAt = old, "2026-12-21 10:00:00.123456789 +0000 UTC"
-			// The update is accepted and its status stays the old one.
-			h.docker.Outcome = func(string) (string, string) { return "", "" }
-			h.docker.SetScript(func(args []string) (swarmRes, bool) {
-				if len(args) > 3 && strings.HasPrefix(args[3], "{{if .UpdateStatus}}") {
-					return outRes(old + "|2026-12-21 10:00:00.123456789 +0000 UTC|"), true
-				}
-				return swarmRes{}, false
-			})
-			h.ship("qits-demo", "1.0.1")
-			rows := h.deployments("qits-demo")
-			if rows[0].Status != "FAILED" || rows[1].Status != "ACTIVE" {
-				t.Fatalf("new row %s: %s; old row %s", rows[0].Status, deref(rows[0].Detail), rows[1].Status)
-			}
-			mustContain(t, deref(rows[0].Detail), "did not converge")
-		})
-	}
 }

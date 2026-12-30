@@ -189,8 +189,11 @@ func TestOwnUpdateDefersBehindQueuedLeversAndDeployments(t *testing.T) {
 
 	// Verify docker update order: selfSvc must come AFTER qits-a, qits-b, qits-c, qits-d.
 	var touched []string
-	for _, call := range h.docker.CallsLike("service", "update") {
-		touched = append(touched, call[len(call)-1])
+	for _, call := range h.docker.CallsLike("service") {
+		if call[1] == "update" || call[1] == "scale" {
+			name, _, _ := strings.Cut(call[len(call)-1], "=")
+			touched = append(touched, name)
+		}
 	}
 	selfIdx := slices.Index(touched, selfSvc)
 	if selfIdx < 0 {

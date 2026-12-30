@@ -6,12 +6,11 @@ import (
 	"log/slog"
 	"os"
 	"slices"
-	"strings"
-	"sync"
 	"testing"
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/certs"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm/swarmtest"
 	"qits.wohlben.eu/qits-eventstream-golib"
 	"qits.wohlben.eu/qits-integrations-golib/pgtest"
 )
@@ -202,30 +201,13 @@ func TestARenameNamesItsRepository(t *testing.T) {
 
 // --- CertificateIssued / CertificateExpiring routing --------------------------------------------
 
-type countingRunner struct {
-	mu    sync.Mutex
-	calls [][]string
-}
-
-func (r *countingRunner) Run(_ context.Context, _ []string, _ string, _ string, args ...string) (swarm.CmdResult, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.calls = append(r.calls, slices.Clone(args))
-	// Refuse the listing: the rollout stops right after asking, which is all routing needs.
-	return swarm.CmdResult{ExitCode: 1}, nil
-}
-
-func (r *countingRunner) count() int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return len(r.calls)
-}
-
 func TestCertificateEventsAreRoutedByName(t *testing.T) {
 	ctx := context.Background()
-	runner := &countingRunner{}
+	asked := 0
+	// The listing is not known: the rollout stops right after asking, which is all routing needs.
+	driver := swarmtest.Listing(t, func() ([]domain.LabelledService, bool) { asked++; return nil, false })
 	mgr := &certs.Manager{
-		Driver:        swarm.NewDriver(swarm.Config{}, runner),
+		Driver:        driver,
 		QueueRedeploy: func(context.Context, string, string, string) error { return nil },
 		Log:           quiet,
 	}
@@ -235,8 +217,8 @@ func TestCertificateEventsAreRoutedByName(t *testing.T) {
 	if err := l.Handle(ctx, nil, eventstream.Frame{Name: "CertificateIssued", Payload: `{"kind":"public","serial":"0a1b"}`}); err != nil {
 		t.Fatal(err)
 	}
-	if runner.count() != 1 || strings.Join(runner.calls[0], " ") != "service ls -q" {
-		t.Fatalf("issued: runner calls = %v", runner.calls)
+	if asked != 1 {
+		t.Fatalf("issued: asked %d times", asked)
 	}
 
 	// Expiring, with the expiring serial being the current one: OnExpiring stops before the
@@ -244,15 +226,15 @@ func TestCertificateEventsAreRoutedByName(t *testing.T) {
 	if err := l.Handle(ctx, nil, eventstream.Frame{Name: "CertificateExpiring", Payload: `{"serial":"0a1b","currentSerial":"0a1b"}`}); err != nil {
 		t.Fatal(err)
 	}
-	if runner.count() != 1 {
-		t.Fatalf("expiring with current serial must not roll out: %v", runner.calls)
+	if asked != 1 {
+		t.Fatalf("expiring with current serial must not roll out: asked %d times", asked)
 	}
 	// Expiring with a newer current serial does reach the rollout.
 	if err := l.Handle(ctx, nil, eventstream.Frame{Name: "CertificateExpiring", Payload: `{"serial":"0a1b","currentSerial":"0c2d"}`}); err != nil {
 		t.Fatal(err)
 	}
-	if runner.count() != 2 {
-		t.Fatalf("expiring: runner calls = %v", runner.calls)
+	if asked != 2 {
+		t.Fatalf("expiring: asked %d times", asked)
 	}
 
 	// Unreadable payloads and unknown names are settled without effect.
@@ -265,8 +247,8 @@ func TestCertificateEventsAreRoutedByName(t *testing.T) {
 			t.Fatalf("%s: %v", f.Name, err)
 		}
 	}
-	if runner.count() != 2 {
-		t.Fatalf("no further rollout: %v", runner.calls)
+	if asked != 2 {
+		t.Fatalf("no further rollout: asked %d times", asked)
 	}
 
 	// No manager wired: nothing to do.

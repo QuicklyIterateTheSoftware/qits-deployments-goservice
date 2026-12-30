@@ -23,6 +23,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/egress"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/endpoints"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/feed"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/homes"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/hostclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/projects"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
@@ -32,6 +33,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/splitcheck"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm/swarmtest"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/topology"
 	"qits.wohlben.eu/qits-deployments-goservice/migrations"
 	"qits.wohlben.eu/qits-integrations-golib/auth"
@@ -126,24 +128,6 @@ func (f *fakeHostChecker) Check(_ context.Context, repository, project, declarat
 	return f.resp, f.err
 }
 
-// scriptedRunner answers docker argv from a table keyed by the joined argv prefix; anything else
-// exits 1.
-type scriptedRunner struct {
-	answers map[string]swarm.CmdResult
-	calls   []string
-}
-
-func (r *scriptedRunner) Run(_ context.Context, _ []string, _ string, _ string, args ...string) (swarm.CmdResult, error) {
-	joined := strings.Join(args, " ")
-	r.calls = append(r.calls, joined)
-	for prefix, res := range r.answers {
-		if strings.HasPrefix(joined, prefix) {
-			return res, nil
-		}
-	}
-	return swarm.CmdResult{ExitCode: 1, Stderr: "not scripted"}, nil
-}
-
 // --- the server ------------------------------------------------------------------------------
 
 type harness struct {
@@ -152,7 +136,7 @@ type harness struct {
 	pool   *db.Pool
 	split  *fakeSplitChecker
 	hosts  *fakeHostChecker
-	runner *scriptedRunner
+	docker *swarmtest.Docker
 }
 
 func migratedPool(t *testing.T) *db.Pool {
@@ -191,15 +175,16 @@ func closedPool(t *testing.T) *db.Pool {
 	return pool
 }
 
-// selfInspect is how the driver asks docker which service it runs as.
-const selfInspect = `inspect --format {{index .Config.Labels "com.docker.swarm.service.name"}}`
-
 // newHarness builds every service over pool, with the optional routes registered. validator nil
 // with disableAuth true is the test posture; a validator enforces bearers.
 func newHarness(t *testing.T, pool *db.Pool, validator *auth.Validator, disableAuth bool) *harness {
 	t.Helper()
-	runner := &scriptedRunner{answers: map[string]swarm.CmdResult{"service ls": {ExitCode: 0}, selfInspect: {Stdout: "dev-qits-deployments-goservice"}}}
-	driver := swarm.NewDriver(swarm.Config{}, runner)
+	loaded, err := homes.Load(t.Context(), pool)
+	if err != nil {
+		loaded = &homes.Homes{} // a pool that is closed
+	}
+	docker := swarmtest.New()
+	driver := docker.Driver(t, swarm.DefaultConfig(), loaded)
 	split := &fakeSplitChecker{result: splitcheck.Result{Ok: true}}
 	hosts := &fakeHostChecker{}
 	endpointsSvc := &endpoints.Service{Pool: pool}
@@ -220,7 +205,7 @@ func newHarness(t *testing.T, pool *db.Pool, validator *auth.Validator, disableA
 		Live:         feed.New(t.Context(), pool, func(context.Context, string) string { return "" }, nil),
 	}
 	mux, _ := h.RouteSet()
-	return &harness{h: h, mux: mux, pool: pool, split: split, hosts: hosts, runner: runner}
+	return &harness{h: h, mux: mux, pool: pool, split: split, hosts: hosts, docker: docker}
 }
 
 // call sends a request carrying raw body (nil for none) and a header set.

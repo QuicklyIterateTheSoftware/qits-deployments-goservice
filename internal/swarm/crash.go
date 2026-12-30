@@ -2,13 +2,12 @@ package swarm
 
 import (
 	"context"
-	"encoding/json"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/nodescontrol"
 )
 
 const (
@@ -16,7 +15,6 @@ const (
 	clockSkew = 5 * time.Second
 	// nodeSettles is how long before a change of its node a task can have ended because of it.
 	nodeSettles = time.Minute
-	readTimeout = 20 * time.Second
 )
 
 // Crash is a task that ended by itself.
@@ -26,84 +24,52 @@ type Crash struct {
 	Reason   string
 }
 
-type taskStatus struct {
-	Timestamp       time.Time
-	State           string
-	Message, Err    string
-	ContainerStatus *struct{ ExitCode int }
-}
-
 // Crashes are the tasks of a deployment that ended by themselves after it went live, the first one first.
 // created and active are when it was asked for and when it was recorded as live. It leaves out what a
 // change of the service ended, such as a restart, another scale or the next deployment, and what ended
-// with its node. False when docker did not answer.
+// with its node. False while that is not known.
+//
+// nodes-control does not say which deployment a task is of. Those of the version that is live have its image and ended
+// after it was live. So a task of the version before counts as one of this only when both have the same image, and it
+// failed later than this one was live.
 func (d *Driver) Crashes(ctx context.Context, service, deploymentID string, created, active time.Time) ([]Crash, bool) {
-	ctx, cancel := context.WithTimeout(ctx, readTimeout)
-	defer cancel()
+	all, err := d.look(ctx)
+	if err != nil {
+		return nil, false
+	}
 	service = d.LiveName(ctx, service)
-	res, err := d.docker(ctx, "service", "inspect", "--format", "{{json .UpdatedAt}}|{{json .UpdateStatus}}", service)
-	if err != nil || res.ExitCode != 0 {
+	svc, err := d.detail(ctx, service)
+	if err != nil || svc.Live == nil {
 		return nil, false
 	}
-	updatedRaw, statusRaw, _ := strings.Cut(strings.TrimSpace(res.Stdout), "|")
-	var updated time.Time
-	var status struct {
-		State                  string
-		StartedAt, CompletedAt *time.Time
+	if svc.Live.Labels[domain.LabelDeployment] != deploymentID {
+		return nil, true // another version is live
 	}
-	if json.Unmarshal([]byte(updatedRaw), &updated) != nil || json.Unmarshal([]byte(statusRaw), &status) != nil {
-		return nil, false
-	}
-	// Live since swarm ended its update, which is a moment before the deployment was recorded.
+	// Live since its tasks were healthy, which is a moment before the deployment was recorded.
 	since := active
-	if status.State == "completed" && status.StartedAt != nil && status.CompletedAt != nil &&
-		status.StartedAt.After(created.Add(-clockSkew)) && status.CompletedAt.Before(active) {
-		since = *status.CompletedAt
+	if r := svc.Result; r != nil && r.Deployment != nil && *r.Deployment == deploymentID && r.HealthySince != nil &&
+		r.HealthySince.After(created.Add(-clockSkew)) && r.HealthySince.Before(active) {
+		since = *r.HealthySince
 	}
-
-	res, err = d.docker(ctx, "service", "ps", service, "--no-trunc", "--format", "{{.ID}}")
-	if err != nil || res.ExitCode != 0 {
-		return nil, false
-	}
-	ids := strings.Fields(res.Stdout)
-	if len(ids) == 0 {
-		return nil, true
-	}
-	res, err = d.docker(ctx, append([]string{"inspect", "--type", "task", "--format",
-		"{{.NodeID}}|{{index .Spec.ContainerSpec.Labels " + strconv.Quote(domain.LabelDeployment) + "}}|{{json .Status}}"}, ids...)...)
-	if err != nil || res.ExitCode != 0 {
-		return nil, false
-	}
+	updated := svc.Live.UpdatedAt
 	var crashes []Crash
-	for line := range strings.Lines(res.Stdout) {
-		p := strings.SplitN(strings.TrimSpace(line), "|", 3)
-		if len(p) < 3 || p[1] != deploymentID {
+	for _, t := range svc.Tasks {
+		if t.Since == nil || !slices.Contains([]string{"failed", "rejected", "complete"}, t.State) || !t.Since.After(since) || !sameImage(t.Image, svc.Live.Image) {
 			continue
 		}
-		var st taskStatus
-		if json.Unmarshal([]byte(p[2]), &st) != nil {
-			return nil, false
-		}
-		if !slices.Contains([]string{"failed", "rejected", "complete"}, st.State) || !st.Timestamp.After(since) {
+		if updated.After(active) && t.Since.After(updated.Add(-clockSkew)) {
 			continue
 		}
-		if updated.After(active) && st.Timestamp.After(updated.Add(-clockSkew)) {
-			continue
-		}
-		left, answered := d.nodeLeft(ctx, p[0], st.Timestamp)
-		if !answered {
+		left, known := nodeLeft(all.swarm, t)
+		if !known {
 			return nil, false
 		}
 		if left {
 			continue
 		}
-		c := Crash{At: st.Timestamp, Reason: st.Err}
-		if c.Reason == "" {
-			c.Reason = st.Message
-		}
-		c.Reason = head(d.redactor(ctx, ServiceSpec{ServiceName: service})(c.Reason), maxTaskError)
-		if st.ContainerStatus != nil {
-			c.ExitCode = &st.ContainerStatus.ExitCode
+		c := Crash{At: *t.Since, ExitCode: t.ExitCode}
+		if t.Error != nil {
+			c.Reason = head(d.redactor(ServiceSpec{ServiceName: service})(*t.Error), maxTaskError)
 		}
 		crashes = append(crashes, c)
 	}
@@ -111,26 +77,33 @@ func (d *Driver) Crashes(ctx context.Context, service, deploymentID string, crea
 	return crashes, true
 }
 
-// nodeLeft reports whether a task that ended at at may have ended with its node: the node is gone, down or
-// drained, or it changed its state about then or later. Swarm writes a node, and so its UpdatedAt, when the
-// node registers, goes down, or changes its description, role, labels or availability, and when another
-// manager leads; a heartbeat writes nothing (swarmkit, manager/dispatcher).
-func (d *Driver) nodeLeft(ctx context.Context, node string, at time.Time) (left, answered bool) {
-	if node == "" {
+// sameImage reports whether both are the same image. Swarm may have added the digest to one of them.
+func sameImage(a, b string) bool {
+	ra, da, _ := strings.Cut(a, "@")
+	rb, db, _ := strings.Cut(b, "@")
+	if da != "" && db != "" {
+		return da == db
+	}
+	return ra == rb
+}
+
+// nodeLeft reports whether a task may have ended with its node: the node is gone, down or drained, or it changed its
+// state about then or later. Swarm writes a node when it registers, goes down, or changes its description, role, labels
+// or availability, and when another manager leads; a heartbeat writes nothing (swarmkit, manager/dispatcher).
+func nodeLeft(swarm nodescontrol.Swarm, t nodescontrol.Task) (left, known bool) {
+	if t.Node == nil {
 		return false, true
 	}
-	res, err := d.docker(ctx, "node", "inspect", "--format", "{{.Status.State}}|{{.Spec.Availability}}|{{json .UpdatedAt}}", node)
-	if err != nil {
+	i := slices.IndexFunc(swarm.Nodes, func(n nodescontrol.SwarmNode) bool { return n.ID == t.Node.ID })
+	if i < 0 {
+		return true, true
+	}
+	n := swarm.Nodes[i]
+	if n.State != "ready" || n.Availability != "active" {
+		return true, true
+	}
+	if n.ChangedAt == nil {
 		return false, false
 	}
-	if res.ExitCode != 0 {
-		said := strings.ToLower(res.Combined())
-		return true, strings.Contains(said, "no such node") || strings.Contains(said, "not found")
-	}
-	p := append(strings.SplitN(strings.TrimSpace(res.Stdout), "|", 3), "", "")
-	var changed time.Time
-	if json.Unmarshal([]byte(p[2]), &changed) != nil {
-		return false, false
-	}
-	return p[0] != "ready" || p[1] != "active" || changed.After(at.Add(-nodeSettles)), true
+	return n.ChangedAt.After(t.Since.Add(-nodeSettles)), true
 }

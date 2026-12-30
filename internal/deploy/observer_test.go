@@ -16,7 +16,7 @@ func TestAFailedLatestRowWhoseOwnContainerIsHealthyIsRecoveredAndAnnouncedOnce(t
 	h := newHarness(t)
 	cause := ids.New().String()
 	failed := h.seedDeployment(depSeed{app: "qits-obs", status: "FAILED", version: "1.0.0", container: "dev-qits-obs", detail: "[container exited]", routes: "/recovered", causation: cause})
-	h.docker.Put("dev-qits-obs", &fakeSvc{Image: obsImage + "1.0.0", Tasks: "Running 1 second ago"})
+	h.docker.Put("dev-qits-obs", &fakeSvc{Image: obsImage + "1.0.0", DeploymentID: failed.ID, Tasks: "Running 1 second ago"})
 
 	h.e.Observer.ObserveOnce(h.ctx)
 
@@ -49,16 +49,13 @@ func TestAFailedLatestRowWhoseOwnContainerIsHealthyIsRecoveredAndAnnouncedOnce(t
 	}
 }
 
-func TestARecoveredRowWhoseServiceRunsAnotherImageIsNotAnnounced(t *testing.T) {
+func TestAServiceThatNoDeploymentMadeRecoversNoRow(t *testing.T) {
 	h := newHarness(t)
 	failed := h.seedDeployment(depSeed{app: "qits-obs", status: "FAILED", version: "1.0.0", container: "dev-qits-obs"})
-	h.docker.Put("dev-qits-obs", &fakeSvc{Image: obsImage + "0.9.0", Tasks: "Running"})
+	h.docker.Put("dev-qits-obs", &fakeSvc{Image: obsImage + "1.0.0", ByHand: true, Tasks: "Running"})
 	h.e.Observer.ObserveOnce(h.ctx)
-	if h.deployment(failed.ID).Status != "ACTIVE" {
-		t.Fatal("a healthy service under the row's name settles it")
-	}
-	if len(h.events.named("DeploymentActive")) != 0 {
-		t.Fatal("another image is not this version live")
+	if h.deployment(failed.ID).Status != "FAILED" || len(h.events.named("DeploymentActive")) != 0 {
+		t.Fatalf("row %s, events %v", h.deployment(failed.ID).Status, h.events.names())
 	}
 }
 
@@ -183,7 +180,7 @@ func TestAFailedRowIsLeftAloneWhileItsServiceCannotBeReadOrItsPredecessorStillRu
 	}
 	h.docker.Service("dev-qits-obs").TaskDep = failed.ID
 	h.docker.SetScript(func(args []string) (swarmRes, bool) {
-		return failRes("rpc error"), len(args) > 3 && args[1] == "inspect" && strings.Contains(args[3], "ContainerSpec.Image")
+		return failRes("rpc error"), len(args) > 1 && args[1] == "inspect"
 	})
 	h.e.Observer.ObserveOnce(h.ctx)
 	if got := h.deployment(failed.ID).Status; got != "FAILED" {
@@ -224,7 +221,7 @@ func TestAGoneOrStoppedRowWhoseContainerCameBackIsRecoveredAndAnnouncedOnce(t *t
 		t.Run(status, func(t *testing.T) {
 			h := newHarness(t)
 			row := h.seedDeployment(depSeed{app: "qits-obs", status: status, version: "1.0.0", container: "dev-qits-obs", detail: "[scaled to 0 by alice at t0: the deployment is otherwise untouched]"})
-			h.docker.Put("dev-qits-obs", &fakeSvc{Image: obsImage + "1.0.0", Tasks: "Running"})
+			h.docker.Put("dev-qits-obs", &fakeSvc{Image: obsImage + "1.0.0", DeploymentID: row.ID, Tasks: "Running"})
 			h.e.Observer.ObserveOnce(h.ctx)
 			got := h.deployment(row.ID)
 			if got.Status != "ACTIVE" || !strings.Contains(deref(got.Detail), "recovered by observation") {
@@ -241,7 +238,7 @@ func TestAGoneOrStoppedRowWhoseContainerCameBackIsRecoveredAndAnnouncedOnce(t *t
 func TestAGoneRowWhoseServiceRunsAnotherImageIsNotAnnounced(t *testing.T) {
 	h := newHarness(t)
 	h.seedDeployment(depSeed{app: "qits-obs", status: "GONE", version: "1.0.0", container: "dev-qits-obs"})
-	h.docker.Put("dev-qits-obs", &fakeSvc{Image: obsImage + "0.9.0", Tasks: "Running"})
+	h.docker.Put("dev-qits-obs", &fakeSvc{Image: obsImage + "1.0.0", ByHand: true, Tasks: "Running"})
 	h.e.Observer.ObserveOnce(h.ctx)
 	if len(h.events.named("DeploymentActive")) != 0 {
 		t.Fatal("another image is not this version live")
@@ -332,16 +329,13 @@ func TestAQueuedOrStartingRowOrOneWithoutAContainerIsNeverTouched(t *testing.T) 
 	if h.deployment(q.ID).Status != "QUEUED" || h.deployment(s.ID).Status != "STARTING" || h.deployment(n.ID).Status != "FAILED" {
 		t.Fatal("untouched rows expected")
 	}
-	if len(h.docker.CallsLike("service", "ps")) != 0 {
-		t.Fatal("nothing should even be observed")
-	}
 }
 
 func TestARecoveredRowRetiresThePredecessorItsOwnCutoverNeverDecommissioned(t *testing.T) {
 	h := newHarness(t)
 	pred := h.seedDeployment(depSeed{app: "qits-obs", status: "ACTIVE", version: "1", container: "dev-qits-obs-old"})
 	rec := h.seedDeployment(depSeed{app: "qits-obs", status: "FAILED", version: "2", container: "dev-qits-obs"})
-	h.docker.Put("dev-qits-obs", &fakeSvc{Tasks: "Running"})
+	h.docker.Put("dev-qits-obs", &fakeSvc{DeploymentID: rec.ID, Tasks: "Running"})
 	h.e.Observer.ObserveOnce(h.ctx)
 	if h.deployment(rec.ID).Status != "ACTIVE" || h.deployment(pred.ID).Status != "DECOMMISSIONED" {
 		t.Fatal("one ACTIVE row per (application, tier)")
@@ -388,24 +382,23 @@ func TestIsDeadObservation(t *testing.T) {
 	}
 }
 
-// dockerFails answers every docker call for which match is true with a daemon that is not there.
+// dockerFails leaves out what the swarm was asked for where match is true.
 func (h *harness) dockerFails(match func(args []string) bool) {
 	h.docker.SetScript(func(args []string) (swarmRes, bool) {
-		return failRes("Cannot connect to the Docker daemon at unix:///var/run/docker.sock"), match(args)
+		return failRes("Cannot connect to the Docker daemon"), match(args)
 	})
 }
 
 func labelsOf(args []string) bool {
-	return len(args) > 3 && args[1] == "inspect" && strings.Contains(args[3], "{{.Spec.Name}}")
+	return len(args) > 1 && args[1] == "inspect"
 }
 
 // qits-4310: qits-dns keeps the newest event, so a private service announced as public is
 // unreachable until its next deployment.
 func TestARecoveryNeverGuessesTheExposure(t *testing.T) {
 	unreadable := map[string]func(args []string) bool{
-		"the listing":       func(args []string) bool { return len(args) > 1 && args[0] == "service" && args[1] == "ls" },
-		"the labels":        labelsOf,
-		"the running image": func(args []string) bool { return len(args) > 3 && strings.Contains(args[3], "ContainerSpec.Image") },
+		"the listing": func(args []string) bool { return len(args) > 1 && args[0] == "service" && args[1] == "ls" },
+		"the labels":  labelsOf,
 	}
 	for _, status := range []string{"GONE", "SCALED_TO_ZERO", "FAILED"} {
 		for what, match := range unreadable {
@@ -430,10 +423,10 @@ func TestARecoveryNeverGuessesTheExposure(t *testing.T) {
 	}
 }
 
-func TestAListedServiceWithoutLabelsIsAnnouncedPublic(t *testing.T) {
+func TestAServiceWithoutTheLabelOfItsExposureIsAnnouncedPublic(t *testing.T) {
 	h := newHarness(t)
-	h.seedDeployment(depSeed{app: "qits-obs", status: "GONE", version: "1.0.0", container: "dev-qits-obs"})
-	h.docker.Put("dev-qits-obs", &fakeSvc{Image: obsImage + "1.0.0", Tasks: "Running"})
+	row := h.seedDeployment(depSeed{app: "qits-obs", status: "GONE", version: "1.0.0", container: "dev-qits-obs"})
+	h.docker.Put("dev-qits-obs", &fakeSvc{Image: obsImage + "1.0.0", DeploymentID: row.ID, Tasks: "Running"})
 	h.e.Observer.ObserveOnce(h.ctx)
 	if active := h.events.named("DeploymentActive"); len(active) != 1 || active[0].Payload["exposure"] != "public" {
 		t.Fatalf("events %v", active)
@@ -457,7 +450,7 @@ func TestARefusedRedeployDoesNotHideTheRowBelowIt(t *testing.T) {
 	h := newHarness(t)
 	stopped := h.seedDeployment(depSeed{app: "qits-obs", status: "SCALED_TO_ZERO", version: "1.0.0", container: "dev-qits-obs"})
 	h.seedDeployment(depSeed{app: "qits-obs", status: "FAILED", version: "1.0.0"})
-	h.docker.Put("dev-qits-obs", &fakeSvc{Image: obsImage + "1.0.0", Tasks: "Running"})
+	h.docker.Put("dev-qits-obs", &fakeSvc{Image: obsImage + "1.0.0", DeploymentID: stopped.ID, Tasks: "Running"})
 	h.e.Observer.ObserveOnce(h.ctx)
 	if got := h.deployment(stopped.ID).Status; got != "ACTIVE" {
 		t.Fatalf("row %s", got)
@@ -469,5 +462,25 @@ func TestARefusedRedeployDoesNotHideTheRowBelowIt(t *testing.T) {
 	h.e.Observer.ObserveOnce(h.ctx)
 	if got := h.deployment(old.ID).Status; got != "GONE" {
 		t.Fatalf("row %s", got)
+	}
+}
+
+func TestTheServicesThatNodesControlDoesNotHaveAreNamedOnce(t *testing.T) {
+	h := newHarness(t)
+	logs := h.logged()
+	h.docker.Put("dev-a", &fakeSvc{Tasks: "Running", ByHand: true})
+	h.docker.Put("dev-b", &fakeSvc{Tasks: "Running"})
+	const told = "nodes-control does not have these services"
+	h.nodes.Set(func() { h.nodes.Down = true })
+	h.e.Observer.ObserveOnce(h.ctx)
+	if strings.Contains(logs.String(), told) {
+		t.Fatal("told while it is not known")
+	}
+	h.nodes.Set(func() { h.nodes.Down = false })
+	for range 3 {
+		h.e.Observer.ObserveOnce(h.ctx)
+	}
+	if strings.Count(logs.String(), told) != 1 || !strings.Contains(logs.String(), "services=[dev-a]") {
+		t.Fatalf("the log says\n%s", logs)
 	}
 }

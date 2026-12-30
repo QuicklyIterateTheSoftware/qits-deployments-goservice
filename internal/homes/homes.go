@@ -1,5 +1,5 @@
-// Package homes keeps who writes each swarm service (qits-5343): this deployer with the Docker command line,
-// or nodes-control. A service has one writer, so whoever is about to write asks here first.
+// Package homes keeps under which id nodes-control has each service (qits-5343), and what of a takeover is still to
+// be done. nodes-control writes them all (qits-5768).
 package homes
 
 import (
@@ -20,7 +20,7 @@ import (
 type State string
 
 const (
-	// Docker: this deployer writes the service. So is every service that has no row.
+	// Docker: nodes-control does not have the service, so nobody writes it. So is every service that has no row.
 	Docker State = "docker"
 	// TakingOver: nodes-control was asked to take the service over, and has not said that it has.
 	TakingOver State = "taking-over"
@@ -37,7 +37,7 @@ func (s State) Moving() bool { return s == TakingOver || s == HandingBack || s =
 
 // Home is one service's.
 type Home struct {
-	Service     string // its name in Docker
+	Service     string // its name in the swarm
 	Application string // <environment id>:<application>
 	State       State
 	ID          string // at nodes-control; "" when it was never there
@@ -84,7 +84,7 @@ func Load(ctx context.Context, pool *db.Pool) (*Homes, error) {
 	return h, nil
 }
 
-// Of is the home of a service by its name in Docker. The seed stack's name of a service, qits_<name>, is
+// Of is the home of a service by its name in the swarm. The seed stack's name of a service, qits_<name>, is
 // another service.
 func (h *Homes) Of(service string) Home {
 	h.mu.RLock()
@@ -95,12 +95,12 @@ func (h *Homes) Of(service string) Home {
 	return Home{Service: service, State: Docker}
 }
 
-// Away are the services that this deployer must not write, by name.
+// Away are the services that nodes-control has, or is taking over or handing back, by name.
 func (h *Homes) Away() []Home {
 	return slices.DeleteFunc(h.All(), func(home Home) bool { return home.State == Docker })
 }
 
-// All are the services that have or had another home than Docker, by name.
+// All are the services that nodes-control has or had, by name.
 func (h *Homes) All() []Home {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
@@ -112,8 +112,8 @@ func (h *Homes) All() []Home {
 	return out
 }
 
-// Set stores a home, and answers once it is stored. In doubt the stricter one counts in memory: whoever is on
-// the way to nodes-control is not written by Docker, also when the database did not say that it has the row.
+// Set stores a home, and answers once it is stored. In doubt the new one counts in memory for
+// a service on the way to nodes-control, also when the database did not say that it has the row.
 func (h *Homes) Set(ctx context.Context, home Home) error {
 	home.ChangedAt = time.Now().UTC().Truncate(time.Microsecond)
 	if home.State != TakingOver {

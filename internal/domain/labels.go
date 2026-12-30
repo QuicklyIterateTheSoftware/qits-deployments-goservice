@@ -33,33 +33,22 @@ const (
 // ingress without it that has a serial counts as trusted, as does one from before this label.
 const LabelCertificateTemporary = LabelPrefix + "certificate-temporary"
 
-// The labels that let a release which changes nothing keep the running task (qits-4730).
-const (
-	// LabelSpecHash is the fingerprint of what the last Apply asked swarm to run, the deployment
-	// and the commit left out (swarm.SpecHash). A service label only: it never changes a task.
-	LabelSpecHash = LabelPrefix + "spec-hash"
-	// LabelTaskDeployment names the deployment whose tasks still run after a release that changed
-	// nothing kept them: their container label names it, while the service label names the
-	// release. Every Apply removes it, since the tasks it starts are its own.
-	LabelTaskDeployment = LabelPrefix + "task-deployment"
-)
-
 // Deployer-injected environment variable names matching DeploymentDriver.
 const (
-	EnvEnvironment       = "QITS_ENVIRONMENT"
-	EnvApplication       = "QITS_APPLICATION"
-	EnvVariant           = "QITS_VARIANT"
-	EnvDomain            = "QITS_DOMAIN"
-	EnvTrustAnchors      = "QITS_TRUST_ANCHORS"
-	EnvPublicClaimTable  = "QITS_PUBLIC_CLAIM_TABLE"
-	EnvResourcePrefix    = "QITS_RESOURCE_"
-	EnvServerPassword    = "POSTGRES_PASSWORD"
-	EnvTLSCertFile       = "QITS_TLS_CERT_FILE"
-	EnvTLSKeyFile        = "QITS_TLS_KEY_FILE"
-	EnvServedHosts       = "QITS_SERVED_HOSTS"
-	TLSMountTarget       = "/run/qits/tls"
-	CertificateResource  = "certificate"
-	DefaultUpstreamPort  = 8080
+	EnvEnvironment      = "QITS_ENVIRONMENT"
+	EnvApplication      = "QITS_APPLICATION"
+	EnvVariant          = "QITS_VARIANT"
+	EnvDomain           = "QITS_DOMAIN"
+	EnvTrustAnchors     = "QITS_TRUST_ANCHORS"
+	EnvPublicClaimTable = "QITS_PUBLIC_CLAIM_TABLE"
+	EnvResourcePrefix   = "QITS_RESOURCE_"
+	EnvServerPassword   = "POSTGRES_PASSWORD"
+	EnvTLSCertFile      = "QITS_TLS_CERT_FILE"
+	EnvTLSKeyFile       = "QITS_TLS_KEY_FILE"
+	EnvServedHosts      = "QITS_SERVED_HOSTS"
+	TLSMountTarget      = "/run/qits/tls"
+	CertificateResource = "certificate"
+	DefaultUpstreamPort = 8080
 )
 
 // Where a service with an https endpoint registers it (qits-5006). The table is handed to nobody any more
@@ -79,7 +68,7 @@ var IdpRegistrarKeys = []string{
 	"QITS_IDP_SERVICE_CLIENT_MANAGERS",
 }
 
-// LabelledService is a running swarm service and its labels read from Docker.
+// LabelledService is a running swarm service and its labels, as nodes-control says them.
 type LabelledService struct {
 	Service string
 	Labels  map[string]string

@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/nodescontrol"
 )
 
 const (
@@ -20,32 +20,18 @@ const (
 	vNew        = "2026.1116.100000"
 )
 
-// neverHealthy makes an update to an image tagged version stay "updating", the predecessor's task
-// Running beside it, and a task of a service created with it stay in Starting. Either has a failed
-// task and its log behind it.
+// neverHealthy makes an update to an image tagged version fail its health check, with the output of its task. Swarm does
+// not put the version before back either.
 func (h *harness) neverHealthy(version string) {
+	h.docker.Mu.Lock()
+	defer h.docker.Mu.Unlock()
 	h.docker.Outcome = func(image string) (string, string) {
 		if strings.HasSuffix(image, ":"+version) {
-			return "updating", ""
+			return "paused", ""
 		}
 		return "completed", ""
 	}
-	h.docker.SetScript(func(args []string) (swarm.CmdResult, bool) {
-		if len(args) > 2 && args[0] == "service" && args[1] == "ps" {
-			svc := h.docker.Service(args[2])
-			if svc == nil || !strings.HasSuffix(svc.Image, ":"+version) {
-				return swarm.CmdResult{}, false
-			}
-			if strings.Contains(argAfter(args, "--format"), "{{.Error}}") {
-				return outRes("task1|" + svc.Image + "|Shutdown|Failed 1 second ago|task: non-zero exit (1)"), true
-			}
-			return swarm.CmdResult{}, false
-		}
-		if len(args) > 1 && args[0] == "service" && args[1] == "logs" && args[len(args)-1] == "task1" {
-			return outRes("no upstream"), true
-		}
-		return swarm.CmdResult{}, false
-	})
+	h.nodes.Failed = []nodescontrol.FailedTask{{ID: "task1", State: "failed", Error: sp("task: non-zero exit (1)"), Log: sp("no upstream")}}
 }
 
 // applied are the creates and updates of svc, in order.
@@ -73,9 +59,8 @@ func (h *harness) ship(app, version string) {
 
 func TestAResolverThatNeverGoesHealthyPutsThePreviousVersionBackAndFailsTheNewOne(t *testing.T) {
 	for name, tc := range map[string]struct{ spec, verb string }{
-		// The fake attaches a service to qits-net only, so a private one is recreated every time.
-		"recreated": {"routes: /dns\nexposure: private\n", "create"},
-		"updated":   {"routes: /dns\n", "update"},
+		"private": {"routes: /dns\nexposure: private\n", "update"},
+		"public":  {"routes: /dns\n", "update"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t)
@@ -103,7 +88,7 @@ func TestAResolverThatNeverGoesHealthyPutsThePreviousVersionBackAndFailsTheNewOn
 			for _, want := range []string{
 				"[rolled back: " + resolverApp + " " + vNew + " failed its health check",
 				previous.ID + " (" + vOld + ") was recreated]",
-				"did not converge", "task task1: Failed 1 second ago", "no upstream",
+				"the health check said no", "task task1: failed", "no upstream",
 			} {
 				mustContain(t, detail, want)
 			}
@@ -133,24 +118,27 @@ func TestAResolverThatNeverGoesHealthyPutsThePreviousVersionBackAndFailsTheNewOn
 	}
 }
 
-func TestAResolverWhoseRecreateIsRefusedIsPutBackToo(t *testing.T) {
+// A refused definition changed nothing, so nothing is put back.
+func TestAResolverWhoseDefinitionIsRefusedRunsOn(t *testing.T) {
 	h := newHarness(t)
 	h.spec(vOld, "routes: /dns\nexposure: private\n")
 	h.spec(vNew, "routes: /dns\nexposure: private\n")
 	h.ship(resolverApp, vOld)
-	h.docker.SetScript(func(args []string) (swarm.CmdResult, bool) {
-		if args[0] == "service" && args[1] == "create" && strings.HasSuffix(args[len(args)-1], ":"+vNew) {
+	h.docker.SetScript(func(args []string) (swarmRes, bool) {
+		if args[0] == "service" && args[1] == "update" && strings.HasSuffix(appliedImage(args), ":"+vNew) {
 			return failRes("no suitable node"), true
 		}
-		return swarm.CmdResult{}, false
+		return swarmRes{}, false
 	})
 	h.ship(resolverApp, vNew)
 	rows := h.deployments(resolverApp)
 	if rows[0].Status != "FAILED" || rows[1].Status != "ACTIVE" {
 		t.Fatalf("rows %+v", rows)
 	}
-	mustContain(t, deref(rows[0].Detail), "[rolled back: ")
 	mustContain(t, deref(rows[0].Detail), "no suitable node")
+	if n := len(h.docker.CallsLike("service", "update")); n != 1 {
+		t.Fatalf("%d updates", n)
+	}
 	if svc := h.docker.Service(resolverSvc); svc == nil || !strings.HasSuffix(svc.Image, ":"+vOld) {
 		t.Fatalf("service %+v", svc)
 	}
@@ -162,12 +150,13 @@ func TestARollbackThatIsRefusedOrDoesNotConvergeSaysSo(t *testing.T) {
 		h.spec(vOld, "routes: /dns\n")
 		h.spec(vNew, "routes: /dns\n")
 		h.ship(resolverApp, vOld)
-		h.docker.SetScript(func(args []string) (swarm.CmdResult, bool) {
+		h.docker.SetScript(func(args []string) (swarmRes, bool) {
 			if args[0] == "service" && args[1] == "update" && strings.HasSuffix(argAfter(args, "--image"), ":"+vOld) {
 				return failRes("update out of sequence"), true
 			}
-			return outRes("Starting 1 second ago"), args[0] == "service" && args[1] == "ps"
+			return swarmRes{}, false
 		})
+		h.neverHealthy(vNew)
 		h.ship(resolverApp, vNew)
 		detail := deref(h.deployments(resolverApp)[0].Detail)
 		mustContain(t, detail, "and rolling back to ")
@@ -179,11 +168,14 @@ func TestARollbackThatIsRefusedOrDoesNotConvergeSaysSo(t *testing.T) {
 		h.spec(vOld, "routes: /dns\n")
 		h.spec(vNew, "routes: /dns\n")
 		h.ship(resolverApp, vOld)
-		h.docker.SetScript(func(args []string) (swarm.CmdResult, bool) {
-			return outRes("Starting 1 second ago"), args[0] == "service" && args[1] == "ps"
-		})
+		h.docker.Outcome = func(image string) (string, string) {
+			if strings.HasSuffix(image, ":"+vNew) {
+				return "paused", ""
+			}
+			return "updating", ""
+		}
 		h.ship(resolverApp, vNew)
-		mustContain(t, deref(h.deployments(resolverApp)[0].Detail), "was recreated, though it has not converged yet: service "+resolverSvc+" did not converge")
+		mustContain(t, deref(h.deployments(resolverApp)[0].Detail), "was recreated, though it has not converged yet: nodes-control has no result for "+resolverSvc)
 	})
 }
 
@@ -286,7 +278,10 @@ func TestAResolverRestoreHandsWhatADeployHands(t *testing.T) {
 		t.Fatalf("restored %v", restored)
 	}
 	// The same version from the same claims, settings and certificate: the same service, whole.
-	sorted := func(argv []string) []string { return slices.Sorted(slices.Values(argv)) }
+	sorted := func(argv []string) []string {
+		i := slices.Index(argv, "--replicas")
+		return slices.Sorted(slices.Values(slices.DeleteFunc(slices.Clone(argv[i:]), func(a string) bool { return a == "--image" || a == resolverSvc })))
+	}
 	if !slices.Equal(sorted(deployed), sorted(restored)) {
 		t.Fatalf("the restore hands what a deploy hands:\n%q\n%q", deployed, restored)
 	}
@@ -320,35 +315,25 @@ func TestARolledBackDeploymentRecordsItsFailedTasksWithoutTheSecretsItWasHanded(
 	if err := h.pool.QueryRow(h.ctx, `SELECT password FROM pd_resource WHERE application_name = 'qits-demo'`).Scan(&password); err != nil || password == "" {
 		t.Fatalf("password %q: %v", password, err)
 	}
-	failedImage := ""
-	h.docker.Outcome = func(image string) (string, string) {
-		failedImage = image
-		return "rollback_completed", "update rolled back"
-	}
-	h.docker.SetScript(func(args []string) (swarm.CmdResult, bool) {
-		switch {
-		case args[0] == "service" && args[1] == "ps" && strings.Contains(argAfter(args, "--format"), "{{.Error}}"):
-			return outRes("t9|" + failedImage + "|Shutdown|Failed 2 seconds ago|exit 1"), true
-		case args[0] == "service" && args[1] == "logs":
-			return outRes("cannot log in as demo with " + password + ", pin pin-4711"), true
-		}
-		return swarm.CmdResult{}, false
+	h.docker.Outcome = func(string) (string, string) { return "rollback_completed", "update rolled back" }
+	h.nodes.Set(func() {
+		h.nodes.Failed = []nodescontrol.FailedTask{{ID: "t9", State: "failed", Error: sp("exit 1"), Log: sp("cannot log in as demo with " + password + ", pin pin-4711")}}
 	})
 	h.ship("qits-demo", "1.0.1")
 	d := h.deployments("qits-demo")[0]
 	detail := deref(d.Detail)
-	if d.Status != "ROLLED_BACK" || !strings.HasPrefix(detail, "[update rolled back]\nfailed tasks of ") {
+	if d.Status != "ROLLED_BACK" || !strings.HasPrefix(detail, "[update rolled back (unhealthy)]\nfailed tasks of ") {
 		t.Fatalf("%s: %s", d.Status, detail)
 	}
-	mustContain(t, detail, "--- task t9: Failed 2 seconds ago — exit 1\ncannot log in as demo with ***, pin ***")
+	mustContain(t, detail, "--- task t9: failed — exit 1\ncannot log in as demo with ***, pin ***")
 	sent := h.events.named("DeploymentFailed")
 	if len(sent) != 1 {
 		t.Fatalf("events %+v", sent)
 	}
 	// The event says what failed, without a line of any log.
 	published := sent[0].Payload["detail"].(string)
-	mustContain(t, published, "[update rolled back]\nfailed tasks of ")
-	mustContain(t, published, "--- task t9: Failed 2 seconds ago — exit 1")
+	mustContain(t, published, "[update rolled back (unhealthy)]\nfailed tasks of ")
+	mustContain(t, published, "--- task t9: failed — exit 1")
 	if strings.Contains(published, "cannot log in") || strings.Contains(published, "service log") {
 		t.Fatalf("published a log: %s", published)
 	}
@@ -373,7 +358,7 @@ func TestARestoredResolverIsConfiguredByItsOwnRelease(t *testing.T) {
 	}
 	restored := applied[1]
 	mustContain(t, argAfter(restored, "--health-cmd"), "/dns/q/health/live")
-	if argAfter(restored, "--limit-memory") != "0" || argAfter(restored, "--replicas") != "2" {
+	if argAfter(restored, "--limit-memory") != "" || argAfter(restored, "--replicas") != "2" {
 		t.Fatalf("restored %v", restored)
 	}
 	if d := deref(h.deployments(resolverApp)[0].Detail); strings.Contains(d, "configuration") {
@@ -383,8 +368,7 @@ func TestARestoredResolverIsConfiguredByItsOwnRelease(t *testing.T) {
 
 func TestARestoreWhoseOwnConfigurationCannotBeReadSaysWhatItUsed(t *testing.T) {
 	for name, tc := range map[string]struct{ exposure, want string }{
-		"updated: swarm's own copy":                {"", "was recreated from swarm's copy of it"},
-		"recreated: the failed release's settings": {"exposure: private\n", "was recreated with the failed release's configuration"},
+		"swarm's own copy": {"", "was recreated from swarm's copy of it"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t)
@@ -408,14 +392,14 @@ func TestARestoreWhoseOwnConfigurationCannotBeReadSaysWhatItUsed(t *testing.T) {
 	}
 }
 
-func TestDockersOwnErrorIsStoredWithoutTheSecretsItRepeats(t *testing.T) {
+func TestARefusalIsStoredWithoutTheSecretsItRepeats(t *testing.T) {
 	h := newHarness(t)
 	h.spec("1.0.0", "routes: /demo\nresources: postgresql:db\n")
-	h.docker.SetScript(func(args []string) (swarm.CmdResult, bool) {
+	h.docker.SetScript(func(args []string) (swarmRes, bool) {
 		if args[0] == "service" && args[1] == "create" {
 			return failRes("invalid argument: " + strings.Join(args, " ")), true
 		}
-		return swarm.CmdResult{}, false
+		return swarmRes{}, false
 	})
 	h.ship("qits-demo", "1.0.0")
 	var password string
@@ -423,7 +407,7 @@ func TestDockersOwnErrorIsStoredWithoutTheSecretsItRepeats(t *testing.T) {
 		t.Fatalf("password %q: %v", password, err)
 	}
 	detail := deref(h.deployments("qits-demo")[0].Detail)
-	mustContain(t, detail, "[apply failed: docker service create")
+	mustContain(t, detail, "[apply failed: nodes-control answered 400 refused: invalid argument: service create")
 	if strings.Contains(detail, password) || strings.Contains(h.events.named("DeploymentFailed")[0].Payload["detail"].(string), password) {
 		t.Fatal("the password was kept")
 	}

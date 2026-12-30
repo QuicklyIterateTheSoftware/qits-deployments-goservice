@@ -1,8 +1,8 @@
 package swarm
 
-// The home of a service that Docker does not have yet, and the way of a hand-started copy (qits-5767). The
-// bootstrap of a platform starts some services by hand, as qits_<name>. Where nodes-control writes new
-// services, the first deployment of one has it remove that copy and make the service.
+// The home of a service that the swarm does not have yet, and the way of a hand-started copy (qits-5767). The
+// bootstrap of a platform starts some services by hand, as qits_<name>. The first deployment of one has nodes-control
+// remove that copy and make the service.
 //
 // The home of the service itself is stored first. So whatever breaks off after that is found again: a
 // service whose home is nodes, beside which there is a copy, still has to lose the copy.
@@ -18,7 +18,6 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/homes"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/nodescontrol"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
 	"qits.wohlben.eu/qits-integrations-golib/ids"
 )
 
@@ -28,29 +27,29 @@ const deployer = "qits-deployments"
 // copyOf is the name of the hand-started copy of a service.
 func copyOf(service string) string { return "qits_" + service }
 
-// newAtNodes reports whether nodes-control makes the services that Docker does not have.
-func (d *Driver) newAtNodes() bool { return d.HasNodes() && d.Nodes.NewServices == homes.Nodes }
-
-// serviceMissing reports whether docker answered that it has no service of exactly this name.
-func (d *Driver) serviceMissing(ctx context.Context, name string) bool {
-	return noSuchService(d.docker(ctx, "service", "inspect", "--format", "{{.ID}}", name))
-}
-
-// firstHome stores nodes-control as the home of a service that Docker does not have, before anything is asked
-// of nodes-control. A service that is there keeps its home, and so do this deployer's own, one that takes over
-// from its predecessor, which happens in Docker, and one that is put back there.
-func (d *Driver) firstHome(ctx context.Context, s ServiceSpec) (home homes.Home, away bool, err error) {
-	if !d.newAtNodes() || s.TakesOverPredecessor || s.PutsBack || d.ServiceExists(ctx, s.ServiceName) {
+// homeFor is the home of the service that s is for. fresh is one that was stored just now, before anything is asked of
+// nodes-control, for a service that is not there. One that runs without nodes-control has to be moved there first.
+func (d *Driver) homeFor(ctx context.Context, s ServiceSpec) (home homes.Home, fresh bool, err error) {
+	if !d.HasNodes() {
+		return home, false, errors.New("nodes-control is not configured, so nothing can be deployed")
+	}
+	if home, away := d.away(s.ServiceName); away {
 		return home, false, nil
 	}
-	if !d.serviceMissing(ctx, s.ServiceName) {
-		return home, false, fmt.Errorf("docker did not say whether the service %s is there; nothing was changed", s.ServiceName)
+	all, err := d.lookPatiently(ctx)
+	if err != nil {
+		return home, false, fmt.Errorf("%s was not changed: %w", s.ServiceName, err)
 	}
-	switch self, err := d.IsSelf(ctx, s.ServiceName); {
-	case err != nil:
-		return home, false, fmt.Errorf("%s was not changed, since it may be this deployer's own service: %w", s.ServiceName, err)
-	case self:
-		return home, false, nil
+	if f, there := all.services[s.ServiceName]; there && f.svc != nil && f.svc.State == nodescontrol.StateEnding {
+		return home, false, notKnown{fmt.Errorf("nodes-control still removes another service %s, %s", s.ServiceName, f.svc.ID)}
+	} else if there && f.svc != nil {
+		return home, false, fmt.Errorf("nodes-control has the service %s as %s, which this deployer does not know as its own; it was not changed", s.ServiceName, f.svc.ID)
+	} else if there {
+		return home, false, notAtNodes(s.ServiceName)
+	}
+	twin := copyOf(s.ServiceName)
+	if _, there := all.services[twin]; there && d.isOwnName(twin) {
+		return home, false, notAtNodes(twin)
 	}
 	home = homes.Home{Service: s.ServiceName, Application: s.ApplicationID, State: homes.Nodes, ID: ids.New().String(), ChangedBy: deployer}
 	return home, true, d.Nodes.Homes.Set(ctx, home)
@@ -85,22 +84,13 @@ func (d *Driver) dropCopy(ctx context.Context, s ServiceSpec, twin string, home 
 	if state == homes.Docker {
 		labels, ok := d.serviceLabels(ctx, twin)
 		if !ok {
-			return fmt.Errorf("docker does not say which labels %s has; nothing was changed", twin)
+			return notKnown{fmt.Errorf("it is not known which labels %s has; nothing was changed", twin)}
 		}
 		if err := HandStarted(labels, s.ApplicationID, s.EnvironmentName, s.ApplicationName); err != nil {
 			return fmt.Errorf("%s is in the way of %s and was not removed: %w", twin, s.ServiceName, err)
 		}
 	}
 	if state != homes.Removing {
-		if !d.serviceMissing(ctx, twin) {
-			twinMounts, read := d.inspectMounts(ctx, twin)
-			if !read {
-				return fmt.Errorf("the mounts of the live service %s could not be read; it was not changed", twin)
-			}
-			if err := d.refuseDroppedMounts(ctx, s, twin, twinMounts, requestedMounts(req)); err != nil {
-				return err
-			}
-		}
 		if err := d.wouldTake(ctx, home, req, twin); err != nil {
 			return err
 		}
@@ -110,13 +100,24 @@ func (d *Driver) dropCopy(ctx context.Context, s ServiceSpec, twin string, home 
 			}
 		}
 	}
-	d.Nodes.replacing.Store(s.ServiceName, replacement{spec: s, req: req})
 	if state == homes.Docker {
-		d.log().Info("nodes-control removes the hand-started copy before it makes the successor", "copy", twin, "service", s.ServiceName)
+		d.log().Info("nodes-control takes over the hand-started copy, and removes it before it makes the successor", "copy", twin, "service", s.ServiceName)
 		if err := d.MoveToNodes(ctx, ServiceSpec{ServiceName: twin, ApplicationID: s.ApplicationID}, deployer); err != nil {
 			return err
 		}
+		state = homes.Nodes
 	}
+	if state == homes.Nodes && !d.serviceMissing(ctx, twin) {
+		// What it mounts is known only now that nodes-control has it. The takeover has changed its labels only.
+		svc, err := d.inspected(ctx, twin)
+		if err != nil {
+			return fmt.Errorf("the mounts of the live service %s are not known; it was not removed: %w", twin, err)
+		}
+		if err := refuseDroppedMounts(s, twin, true, mountsIn(svc.Inspect), requestedMounts(req)); err != nil {
+			return errors.Join(err, d.handBack(ctx, twin, deployer))
+		}
+	}
+	d.Nodes.replacing.Store(s.ServiceName, replacement{spec: s, req: req})
 	return d.RemoveService(ctx, twin)
 }
 
@@ -252,14 +253,15 @@ func (d *Driver) replacementRequested(s ServiceSpec) {
 
 // ReplacesCopy reports whether a deployment of service would have nodes-control remove a hand-started copy.
 func (d *Driver) ReplacesCopy(ctx context.Context, service string) bool {
-	if !d.newAtNodes() {
+	if d.Nodes == nil {
 		return false
 	}
 	twin := copyOf(service)
 	return d.Nodes.Homes.Of(twin).State != homes.Docker || !d.serviceMissing(ctx, twin)
 }
 
-// finishReplacements requests the services whose copy is gone and which could not be requested right after that.
+// finishReplacements requests the services whose hand-started copy or predecessor is gone and which could not be requested
+// right after that.
 // A deployment is tried again from its start, and that may need what the copy did: a file of the git host, a token
 // of qits-idp. So the prepared request is sent without them, and the deployment finds it done. The requests
 // have secrets, and so are in memory only: a new process has none.
@@ -286,10 +288,12 @@ func (d *Driver) finishReplacements(ctx context.Context, pace Pace) {
 		}
 		if err != nil {
 			d.Nodes.replacing.Delete(name)
-			d.log().Warn("the successor of a hand-started copy was refused", "service", name, "error", d.redactedError(ctx, prepared.spec, err))
+			d.log().Warn("a service whose predecessor was removed for it was refused", "service", name, "error", d.redactedError(prepared.spec, err))
 		} else {
-			d.replacementRequested(prepared.spec)
-			d.log().Info("the successor of a hand-started copy is requested", "service", name)
+			if d.replacementRequested(prepared.spec); prepared.spec.PutsBack {
+				d.Nodes.replacing.Delete(name) // nobody waits for its result
+			}
+			d.log().Info("a service whose predecessor was removed for it is requested", "service", name)
 		}
 		return true
 	})
@@ -316,18 +320,48 @@ func takeoverKey(labels map[string]string, application string) string {
 	return application
 }
 
-// Retake takes over a hand-started service again whose home is nodes from an earlier life of the platform:
-// nodes-control has forgotten that one. It is refused while nodes-control still has it.
+// Retake has nodes-control take over a service that it does not have, also when its home is nodes already: one from an
+// earlier life of the platform, or one whose label somebody took off by hand. It is refused while nodes-control has it.
 func (d *Driver) Retake(ctx context.Context, s ServiceSpec, by string) error {
-	if home, away := d.away(s.ServiceName); away {
-		if err := d.Forgotten(ctx, home); err != nil {
+	home, away := d.away(d.LiveName(ctx, s.ServiceName))
+	if !away {
+		home, away = d.away(s.ServiceName)
+	}
+	if away {
+		switch unlabelled, err := d.Retakable(ctx, home); {
+		case err != nil:
 			return err
-		}
-		if err := d.Nodes.Homes.Forget(ctx, home.Service); err != nil {
-			return err
+		case unlabelled:
+			// nodes-control never takes an id again, and has the name under this one.
+			if err := d.handBack(ctx, home.Service, by); err != nil {
+				return err
+			}
+		default:
+			if err := d.Nodes.Homes.Forget(ctx, home.Service); err != nil {
+				return err
+			}
 		}
 	}
 	return d.MoveToNodes(ctx, s, by)
+}
+
+// Retakable is nil when a service whose home is nodes, and that runs without the label of nodes-control, may be taken
+// over again. unlabelled says that nodes-control still has a request for it, under which it finds no service.
+func (d *Driver) Retakable(ctx context.Context, home homes.Home) (unlabelled bool, _ error) {
+	if home.State != homes.Nodes {
+		return false, moving(home)
+	}
+	var svc nodescontrol.Service
+	found := false
+	err := d.ask(ctx, d.Nodes.Pace, func() (err error) { svc, found, err = d.Nodes.Client.Get(ctx, home.ID); return err })
+	if err == nil && found && svc.State != nodescontrol.StateGone {
+		err = stillHas(home)
+	}
+	return found, err
+}
+
+func stillHas(home homes.Home) error {
+	return fmt.Errorf("nodes-control still has %s as %s, which is not the service that runs: remove it there, and wait until it is gone", home.Service, home.ID)
 }
 
 // Forgotten is nil when nodes-control says that it has no such service.
@@ -342,7 +376,7 @@ func (d *Driver) Forgotten(ctx context.Context, home homes.Home) error {
 		return err
 	})
 	if err == nil && found {
-		err = fmt.Errorf("nodes-control still has %s as %s, which is not the service that runs: remove it there, and wait until it is gone", home.Service, home.ID)
+		err = stillHas(home)
 	}
 	return err
 }
@@ -354,12 +388,10 @@ func (d *Driver) renew(ctx context.Context, home *homes.Home) error {
 }
 
 // putNodes requests a definition. nodes-control never takes the id of a service again that ended there, and one
-// that Docker does not have either is not the one that the id was for: such a service gets a new id. One that
-// Docker has under the id is told again with it, as after nodes-control lost its database.
-//
-// Under a new id nodes-control knows nothing of the service that Docker had, whose tasks may still stop. So it is
-// asked only when they are gone, also without a private volume: until then their memory counts there.
+// that the swarm does not have either is not the one that the id was for: such a service gets a new id. One that
+// has the label of nodes-control is told again with its id, as after nodes-control lost its database.
 func (d *Driver) putNodes(ctx context.Context, s ServiceSpec, home homes.Home, fresh bool, req nodescontrol.Request, pace Pace) error {
+	defer d.changed()
 	put := func() error {
 		err := d.ask(ctx, pace, func() error {
 			// Also before each further try: the one whose answer was lost may have arrived, and be decided. What is
@@ -378,51 +410,36 @@ func (d *Driver) putNodes(ctx context.Context, s ServiceSpec, home homes.Home, f
 		}
 		return err
 	}
-	otherwise := fmt.Errorf("%s was removed or handed back at nodes-control, and Docker still has it: move its home to docker, and to nodes again if that is wanted", home.Service)
-	drained := func() error {
-		margin := pace.Drained
-		if before, waited := d.Nodes.undrained.Load(home.Service); waited && before == s.DeploymentID {
-			margin = -spec.MaxStopGracePeriod // a retry looks once: the worker has others to deploy
+	otherwise := fmt.Errorf("%s runs without the label %s, so nodes-control does not write it, and it was not changed: if that is not meant, take it over again (`qits deployments homes move --to nodes`), and then deploy", home.Service, nodescontrol.LabelID)
+	if !fresh {
+		if _, err := d.lookPatiently(ctx); err != nil {
+			return err
 		}
-		for _, name := range []string{copyOf(home.Service), home.Service} {
-			if err := d.waitDrainedFor(ctx, name, s, margin, true); err != nil {
-				if ctx.Err() != nil {
-					return ctx.Err()
+		f, there, err := d.find(ctx, home.Service)
+		if err != nil {
+			return err
+		}
+		if there && !f.has() {
+			// The swarm may show a label a moment late.
+			if f, there, err = d.settled(ctx, home.Service, func(f fact, there bool) bool { return !there || f.has() }); err != nil {
+				return err
+			}
+			if there && !f.has() {
+				return otherwise
+			}
+		}
+		if !there {
+			found := false
+			if err := d.ask(ctx, pace, func() (err error) {
+				_, found, err = d.Nodes.Client.Get(ctx, home.ID)
+				return err
+			}); err != nil {
+				return err
+			}
+			if !found {
+				if err := d.renew(ctx, &home); err != nil {
+					return err
 				}
-				d.Nodes.undrained.Store(home.Service, s.DeploymentID)
-				return notKnown{fmt.Errorf("tasks of %s have not ended, or docker does not say, so its successor is not requested yet: %w", name, err)}
-			}
-		}
-		d.Nodes.undrained.Delete(home.Service)
-		return nil
-	}
-	if fresh {
-		if err := drained(); err != nil {
-			return err
-		}
-	}
-	missing := !fresh && d.serviceMissing(ctx, home.Service)
-	labelled, read := true, true
-	if !fresh && !missing {
-		labelled, read = d.serviceLabelled(ctx, home.Service)
-	}
-	if missing || read && !labelled {
-		found := false
-		if err := d.ask(ctx, pace, func() (err error) {
-			_, found, err = d.Nodes.Client.Get(ctx, home.ID)
-			return err
-		}); err != nil {
-			return err
-		}
-		if !found && !missing {
-			return otherwise
-		}
-		if !found {
-			if err := drained(); err != nil {
-				return err
-			}
-			if err := d.renew(ctx, &home); err != nil {
-				return err
 			}
 		}
 	}
@@ -434,11 +451,11 @@ func (d *Driver) putNodes(ctx context.Context, s ServiceSpec, home homes.Home, f
 	if err := d.awaitUnknown(ctx, home, pace.Patience); err != nil {
 		return err
 	}
-	if !d.serviceMissing(ctx, home.Service) {
-		return otherwise
-	}
-	if err := drained(); err != nil {
+	switch _, there, err := d.settled(ctx, home.Service, func(_ fact, there bool) bool { return !there }); {
+	case err != nil:
 		return err
+	case there:
+		return otherwise
 	}
 	if err := d.renew(ctx, &home); err != nil {
 		return err
@@ -446,14 +463,8 @@ func (d *Driver) putNodes(ctx context.Context, s ServiceSpec, home homes.Home, f
 	return put()
 }
 
-// AtNodes reports whether the live service, or its hand-started copy, has the label of nodes-control.
+// AtNodes reports whether nodes-control writes the live service, or its hand-started copy.
 func (d *Driver) AtNodes(ctx context.Context, name string) (has, known bool) {
-	return d.serviceLabelled(ctx, d.LiveName(ctx, name))
-}
-
-// StillHandStarted reports whether a service that runs without the label of a deployment is one that a bootstrap
-// has started, for sure: nodes-control writes the service, or makes the new ones.
-func (d *Driver) StillHandStarted(name string) bool {
-	_, away := d.away(name)
-	return away || d.newAtNodes()
+	f, there, err := d.findLive(ctx, name)
+	return f.has(), err == nil && there
 }

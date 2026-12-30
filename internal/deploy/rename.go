@@ -20,7 +20,6 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/topology"
 )
 
 // selfRenameRefusal is the row detail of a deployer whose spec declares renamed_from (Java
@@ -130,21 +129,13 @@ func (e *Engine) renameOf(ctx context.Context, depID, appName string, tier store
 	}, nil
 }
 
-// isOwnService reports whether serviceName is the service this deployer runs as. Docker decides.
-// While it does not answer, the name this process was started under still says yes, but no other
-// name says no: the answer is then an error, and nothing that stops the service may go on.
+// isOwnService reports whether serviceName is the service this deployer runs as, by the
+// names that it was started with. Without them the answer is an error, and nothing that stops the service may go on.
 func (e *Engine) isOwnService(ctx context.Context, serviceName string) (bool, error) {
 	if e.Driver == nil {
 		return false, nil
 	}
-	own, err := e.Driver.IsSelf(ctx, serviceName)
-	if err != nil {
-		tier, app := strings.TrimSpace(os.Getenv(domain.EnvEnvironment)), strings.TrimSpace(os.Getenv(domain.EnvApplication))
-		if tier != "" && app != "" && serviceName == domain.WireAlias(tier, app) {
-			return true, nil
-		}
-	}
-	return own, err
+	return e.Driver.IsSelf(ctx, serviceName)
 }
 
 // refuseOwnService is the answer to a caller whose request would stop serviceName: 409 with why
@@ -164,8 +155,8 @@ func (e *Engine) refuseOwnService(ctx context.Context, serviceName, why string) 
 var deployerNames = []string{"qits-deployments-goservice", "qits-deployments"}
 
 // isDeployer reports whether appName in tier envID is this deployer. The known names and the one it
-// was started with decide without docker, so a docker that does not answer lets none of them
-// through. Docker is asked for any other name. While it does not answer that one, the answer is no:
+// was started with decide alone. For any other name the service that it runs as
+// is compared. While that is not known, the answer is no:
 // a start or a redeploy goes on, and swarm.Driver.Apply decides again before it touches a service.
 func (e *Engine) isDeployer(ctx context.Context, appName string, envID *string) bool {
 	if slices.Contains(deployerNames, appName) || appName == strings.TrimSpace(os.Getenv(domain.EnvApplication)) {
@@ -192,10 +183,11 @@ func (e *Engine) isDeployer(ctx context.Context, appName string, envID *string) 
 // stopPredecessor is the stop-old half of a live swap: the predecessor's service goes before the
 // successor's is created, because the successor binds what the predecessor holds (a published
 // port or its private volume) or asked never to run beside its old self (stop-first). The image
-// was pulled already, so the gap is the successor's start.
-func (e *Engine) stopPredecessor(ctx context.Context, appName, serviceName string, tier store.PdEnvironment, s spec.Spec, r *renameCutover, pinned []string) {
+// is known to be there, so the gap is its pull and the successor's start. Until the removal is confirmed the successor is
+// not made: the two must not run beside each other.
+func (e *Engine) stopPredecessor(ctx context.Context, appName, serviceName string, tier store.PdEnvironment, s spec.Spec, r *renameCutover, pinned []string) error {
 	if r.service == serviceName {
-		return
+		return nil
 	}
 	why := "it publishes a host port"
 	switch {
@@ -208,14 +200,11 @@ func (e *Engine) stopPredecessor(ctx context.Context, appName, serviceName strin
 	}
 	e.log().Info(fmt.Sprintf("Rename cutover %s -> %s in %s: stopping %s first (%s), then creating the successor",
 		r.predecessor, appName, tier.Name, r.service, why))
-	if err := e.Driver.RemoveService(ctx, r.service); err != nil {
-		e.log().Warn("could not remove the predecessor for its successor", "service", r.service, "error", err)
-	}
+	return e.Driver.RemoveService(ctx, r.service)
 }
 
 // restorePredecessor puts back a predecessor that a stop-old swap stopped for a successor that
-// did not go live. It is created again from its last ACTIVE row: that row's image, which is
-// still on the host (no pull), under its own name and address, on the claims as they now stand
+// did not go live. It is created again from its last ACTIVE row: that row's image, under its own name and address, on the claims as they now stand
 // (a transferred database keeps its role and password). What the row cannot say is taken from
 // the successor's spec, which is the same repository one release later. A successor this
 // deployment created is removed first: it holds the ports and the old address. It returns the
@@ -229,10 +218,11 @@ func (e *Engine) restorePredecessor(ctx context.Context, tier store.PdEnvironmen
 		}
 	}
 	restored := e.predecessorSpec(ctx, tier, s, r, successorBindings)
-	if restored.PlacementNetwork != "" {
-		_ = e.Driver.EnsureNetwork(ctx, topology.NetworkInfo{Name: restored.PlacementNetwork, EnvironmentID: tier.ID})
-	}
-	if _, err := e.Driver.Apply(ctx, restored); err != nil {
+	if _, err := e.Driver.Apply(ctx, restored); errors.Is(err, swarm.ErrNotKnown) {
+		e.log().Error(fmt.Sprintf("Rename cutover %s -> %s failed, and it is not known whether %s serves again", pred, s.Application, pred), "error", err)
+		return "the successor did not go live after its predecessor " + pred + " was stopped for it, and " + pred +
+			" is requested again from its last ACTIVE deployment " + rowDesc + ", but nodes-control has not said that it has it: " + err.Error()
+	} else if err != nil {
 		e.log().Error(fmt.Sprintf("Rename cutover %s -> %s failed and %s could NOT be restored: %v", pred, s.Application, pred, err))
 		return "the successor did not go live after its predecessor " + pred + " was stopped for it, and restoring " + pred +
 			" from its last ACTIVE deployment " + rowDesc + " was refused — " + pred + " is NOT serving: " + err.Error()

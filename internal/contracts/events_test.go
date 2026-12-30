@@ -20,6 +20,7 @@ import (
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/bus"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/deploy"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/homes"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/hostclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
@@ -193,7 +194,7 @@ func scenarios(t *testing.T, use func(*eventRecorder)) []contracts.EventScenario
 	}
 }
 
-// deployer is the engine with its worker running, on a scripted docker and one environment.
+// deployer is the engine with its worker running, on a swarm of its own and one environment.
 type deployer struct {
 	engine *deploy.Engine
 	docker *swarmtest.Docker
@@ -228,7 +229,11 @@ func newDeployer(t testing.TB, file string) *deployer {
 
 	cfg := swarm.DefaultConfig()
 	cfg.PlatformDomain = "wohlben.eu"
-	driver := swarm.NewDriver(cfg, d.docker)
+	loaded, err := homes.Load(ctx, b.pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	driver := d.docker.Driver(t, cfg, loaded)
 	githost := &peers.GitHostClient{BaseURL: b.githostSrv.URL, Tokens: staticToken("tok")}
 	d.engine = deploy.NewEngine(&deploy.Engine{
 		Pool: b.pool, Driver: driver,
@@ -252,7 +257,7 @@ func newDeployer(t testing.TB, file string) *deployer {
 
 // missing makes the registry not have the image of that name.
 func (d *deployer) missing(image string) {
-	d.docker.SetScript(func(args []string) (swarm.CmdResult, bool) {
+	d.docker.SetScript(func(args []string) (swarmtest.Result, bool) {
 		last := args[len(args)-1]
 		return swarmtest.Fail("manifest unknown"), args[0] == "pull" && strings.HasSuffix(last, "/"+image+":"+firstVersion)
 	})

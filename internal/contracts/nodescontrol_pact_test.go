@@ -79,7 +79,7 @@ func nodesControlPact(t *testing.T) contracts.ConsumerPact {
 	// row is a call whose answer is a refusal with code, or none when it is "".
 	row := func(trigger contracts.Trigger, state, operation, code string, body any, reads []string, call func(context.Context, *nodescontrol.Client, map[string]string) error) contracts.GoldenRow {
 		r := contracts.GoldenRow{Trigger: trigger, State: state, OperationID: operation, Variant: state,
-			Client: "internal/nodescontrol.Client.do", RequestHeaders: map[string]string{"Authorization": "{authorization}"}, Consumes: reads}
+			Client: "internal/nodescontrol.Client.call", RequestHeaders: map[string]string{"Authorization": "{authorization}"}, Consumes: reads}
 		if code != "" {
 			r.Consumes, r.Exact = refused, []string{"code"}
 		}
@@ -129,6 +129,28 @@ func nodesControlPact(t *testing.T) contracts.ConsumerPact {
 		})
 		r.Exact = []string{"state"}
 		return r
+	}
+	// swarms is what the deployer reads of what runs, before everything it does.
+	swarms := func(trigger contracts.Trigger) contracts.GoldenRow {
+		r := row(trigger, healthy, "listSwarms", "", nil, []string{"[].id", "[].actingManager.target", "[].liveAt", "[].nodes[].id", "[].nodes[].hostname", "[].nodes[].state", "[].nodes[].availability",
+			"[].nodes[].changedAt", "[].upstreamDns", "[].abilities", "[].unmanaged"}, func(ctx context.Context, c *nodescontrol.Client, _ map[string]string) error {
+			got, _, err := c.Swarms(ctx)
+			if err == nil && (len(got) != 1 || got[0].LiveAt == nil || len(got[0].Nodes) == 0 || got[0].Nodes[0].ChangedAt == nil || len(got[0].Abilities) == 0) {
+				err = fmt.Errorf("the swarms read %+v", got)
+			}
+			return err
+		})
+		return r
+	}
+	services := func(trigger contracts.Trigger) contracts.GoldenRow {
+		return row(trigger, "a service that was taken over"+by, "listServices", "", nil, []string{"[].id", "[].consumer", "[].swarm", "[].name", "[].wanted", "[].state", "[].running", "[].live.labels", "[].live.image", "[].live.replicas",
+			"[].live.networks[].name", "[].live.networks[].address", "[].live.dns", "[].live.updatedAt"}, func(ctx context.Context, c *nodescontrol.Client, p map[string]string) error {
+			got, err := c.Services(ctx, "qv1t2x0k9m3c7r5b8n4d6f0gh")
+			if err == nil && (len(got) != 1 || got[0].Live == nil || got[0].Live.Image == "" || len(got[0].Live.Networks) == 0) {
+				err = fmt.Errorf("the services read %+v", got)
+			}
+			return err
+		})
 	}
 	outcome := func(trigger contracts.Trigger, state, deployment, want string) contracts.GoldenRow {
 		r := row(trigger, state, "listServiceResults", "", nil, results, func(ctx context.Context, c *nodescontrol.Client, p map[string]string) error {
@@ -194,6 +216,24 @@ func nodesControlPact(t *testing.T) contracts.ConsumerPact {
 		put(move, "a service that was taken over"+by, ""),
 		put(appReleased, "a healthy service in a swarm that is away"+by, ""),
 		get(appReleased, healthy, true),
+		swarms(appReleased),
+		services(appReleased),
+		row(appReleased, "a swarm without services"+by, "listSwarmVolumeNodes", "", nil, []string{"[].id", "[].hostname", "[].state", "[].availability"},
+			func(ctx context.Context, c *nodescontrol.Client, p map[string]string) error {
+				got, err := c.VolumeNodes(ctx, p["swarm"], "example-data")
+				if err == nil && (len(got) != 1 || got[0].Hostname == "") {
+					err = fmt.Errorf("the nodes read %+v", got)
+				}
+				return err
+			}),
+		row(appReleased, "a service that nobody requested"+by, "listOrphans", "", nil, []string{"[].kind", "[].id", "[].name"},
+			func(ctx context.Context, c *nodescontrol.Client, p map[string]string) error {
+				got, err := c.OrphanServices(ctx)
+				if err == nil && len(got) != 1 {
+					err = fmt.Errorf("the orphans read %v", got)
+				}
+				return err
+			}),
 		get(appReleased, unknown, false),
 		ending(appReleased, "a service that was removed"+by),
 		ending(move, "a service that was handed back"+by),

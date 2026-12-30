@@ -58,11 +58,6 @@ func quiet(t *testing.T) {
 	} {
 		t.Setenv(k, "")
 	}
-	// Any docker call the engine makes fails fast instead of reaching a daemon.
-	t.Setenv("QITS_DEPLOYMENTS_CONTAINER_RUNTIME", "/nonexistent/docker")
-	old := credentialDir
-	credentialDir = t.TempDir()
-	t.Cleanup(func() { credentialDir = old })
 }
 
 type fakeTokens struct{}

@@ -2,11 +2,11 @@ package deploy
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/homes"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm/swarmtest"
 )
 
@@ -46,14 +46,14 @@ func TestAResumedDeploymentKeepsTheDefinitionItBeganWith(t *testing.T) {
 			h.atNodes("a")
 			h.docker.Service("dev-a").Mounts = []string{"a-data|/data"}
 			h.spec("2.0.0", withData)
-			h.nodes.set(func() { h.nodes.down = true })
+			h.nodes.Set(func() { h.nodes.Down = true })
 			h.announce(rel{app: "a", version: "2.0.0"})
 			h.isNow("a", "2.0.0 QUEUED")
 			answer(h, "2.0.0")
-			h.nodes.set(func() { h.nodes.down = false })
+			h.nodes.Set(func() { h.nodes.Down = false })
 			h.nextProcess()
 			h.isNow("a", "2.0.0 ACTIVE")
-			got := h.nodes.defined()
+			got := h.nodes.Defined()
 			if len(got) != 1 || len(got[0].Volumes) != 1 || got[0].Volumes[0].Name != "a-data" || got[0].Update.Order != "stop-first" {
 				t.Fatalf("requested %+v", got)
 			}
@@ -126,7 +126,7 @@ func TestAMissingDefinitionFailsAServiceThatHadOne(t *testing.T) {
 			}
 			untouched := func(t *testing.T, h *harness) {
 				t.Helper()
-				if got := h.dockerWrites("dev-a"); len(got) != 0 {
+				if got := h.applied("dev-a"); len(got) != 0 {
 					t.Fatalf("it was changed: %q", got)
 				}
 			}
@@ -234,8 +234,8 @@ func TestAnUpdateAtNodesControlDropsNoMount(t *testing.T) {
 			}
 			h.isNow("a", "2.0.0 FAILED")
 			mustContain(t, deref(h.deployments("a")[0].Detail), c.refused)
-			if len(h.nodes.defined()) != 0 || h.homeOf("a").State != homes.Nodes {
-				t.Fatalf("requested %+v", h.nodes.defined())
+			if len(h.nodes.Defined()) != 0 || h.homeOf("a").State != homes.Nodes {
+				t.Fatalf("requested %+v", h.nodes.Defined())
 			}
 		})
 	}
@@ -293,10 +293,10 @@ func TestAHandStartedCopyKeepsItsWritableMounts(t *testing.T) {
 					t.Fatal("the successor was created")
 				}
 				if atNodes {
-					if len(h.nodes.defined()) != 0 {
-						t.Fatalf("nodes-control was asked: %+v", h.nodes.defined())
+					if len(h.nodes.Defined()) != 0 {
+						t.Fatalf("nodes-control was asked: %+v", h.nodes.Defined())
 					}
-					if h.homeOf("a").State != homes.Docker || len(h.rows()) != 0 {
+					if h.homeOf("a").State != homes.Docker || slices.ContainsFunc(h.rows(), func(r string) bool { return !strings.HasSuffix(r, " docker") }) {
 						t.Fatalf("fresh nodes home was not forgotten: %q", h.rows())
 					}
 				}
@@ -331,7 +331,7 @@ func TestARollbackThatWouldDropAMountIsRefusedAtOnce(t *testing.T) {
 			h.docker.ResetCalls()
 			definedBefore := 0
 			if atNodes {
-				definedBefore = len(h.nodes.defined())
+				definedBefore = len(h.nodes.Defined())
 			}
 
 			_, err := h.e.Rollback(h.ctx, h.appID("a"), &RollbackRequest{Version: "1.0.0", Reason: "regression"}, "alice")
@@ -345,15 +345,15 @@ func TestARollbackThatWouldDropAMountIsRefusedAtOnce(t *testing.T) {
 			if len(h.deployments("a")) != 2 {
 				t.Fatalf("rollback queued a deployment row: %+v", h.deployments("a"))
 			}
-			if got := h.dockerWrites("dev-a"); len(got) != 0 {
+			if got := h.applied("dev-a"); len(got) != 0 {
 				t.Fatalf("live service was touched: %q", got)
 			}
-			if atNodes && len(h.nodes.defined()) != definedBefore {
-				t.Fatalf("nodes-control was asked: %+v", h.nodes.defined())
+			if atNodes && len(h.nodes.Defined()) != definedBefore {
+				t.Fatalf("nodes-control was asked: %+v", h.nodes.Defined())
 			}
 		})
 	}
-	t.Run("docker unreadable returns 502", func(t *testing.T) {
+	t.Run("what runs is not known: 502", func(t *testing.T) {
 		h := newHarness(t)
 		h.spec("1.0.0", "routes: /a\n")
 		h.announce(rel{app: "a", version: "1.0.0"})
@@ -361,11 +361,11 @@ func TestARollbackThatWouldDropAMountIsRefusedAtOnce(t *testing.T) {
 		h.spec("2.0.0", withData)
 		h.announce(rel{app: "a", version: "2.0.0"})
 		h.isNow("a", "2.0.0 ACTIVE")
-		h.docker.SetScript(func(args []string) (swarm.CmdResult, bool) {
+		h.docker.SetScript(func(args []string) (swarmRes, bool) {
 			if len(args) >= 2 && args[0] == "service" && args[1] == "inspect" {
 				return swarmtest.Fail("daemon unavailable"), true
 			}
-			return swarm.CmdResult{}, false
+			return swarmRes{}, false
 		})
 
 		_, err := h.e.Rollback(h.ctx, h.appID("a"), &RollbackRequest{Version: "1.0.0", Reason: "regression"}, "alice")

@@ -1,7 +1,7 @@
 package deploy
 
-// The scenario harness: one migrated database per package (pgtest), a scripted
-// docker CLI behind swarm.Runner, httptest servers behind every peer client, and
+// The scenario harness: one migrated database per package (pgtest), a swarm
+// behind nodes-control (swarmtest), httptest servers behind every peer client, and
 // a recording qits-events endpoint behind a real eventstream bus. Each test gets
 // truncated tables, so tests are independent but must not run in parallel.
 
@@ -28,7 +28,6 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/egress"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/endpoints"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/homes"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/hostclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
@@ -100,11 +99,11 @@ func truncateAll(t *testing.T, pool *db.Pool) {
 
 // ---------------------------------------------------------------- docker
 
-// The scripted docker CLI is swarmtest.Docker, which the golden masters use too.
+// The swarm is swarmtest.Docker, which the golden masters use too.
 type (
 	fakeDocker = swarmtest.Docker
 	fakeSvc    = swarmtest.Service
-	swarmRes   = swarm.CmdResult
+	swarmRes   = swarmtest.Result
 )
 
 var (
@@ -461,16 +460,14 @@ type harness struct {
 	artifact *peerServer
 	certSrv  *peerServer
 	pg       *fakePg
-	nodes    *fakeNodes // no service is at home there unless a test puts it there
-	// newServices is the setting for the home of a service that docker does not have; "" as on a running platform.
-	newServices homes.State
+	nodes    *swarmtest.Nodes
 	newToken func(context.Context) error // nil for none
 	e           *Engine
 	env         store.PdEnvironment
 }
 
 // newHarness seeds one designated tier "dev" and wires an Engine with every
-// collaborator real except the docker CLI and the peer services.
+// collaborator real except the swarm and the peer services.
 func newHarness(t *testing.T) *harness {
 	t.Helper()
 	t.Setenv("QITS_EVENTSTREAM_ENABLED", "true")
@@ -485,7 +482,8 @@ func newHarness(t *testing.T) *harness {
 	cfg := swarm.DefaultConfig()
 	cfg.HealthTimeout = time.Millisecond
 	cfg.Log = discardLog
-	h.driver = swarm.NewDriver(cfg, h.docker)
+	cfg.Self = h.docker.Self
+	h.driver = swarm.NewDriver(cfg)
 	h.secondHome()
 	h.git = newFakeGitHost(t)
 	h.events = newEventsRecorder(t)
@@ -544,12 +542,13 @@ func newHarness(t *testing.T) *harness {
 	return h
 }
 
-// runsAs goes on as a process of the service self, with a driver that has not asked docker yet.
+// runsAs goes on as a process of the service self, with a driver that has not asked nodes-control yet.
 func (h *harness) runsAs(self string) {
 	h.docker.Self = self
-	h.driver = swarm.NewDriver(h.driver.Cfg, h.docker)
+	h.driver.Cfg.Self = self
+	h.driver = swarm.NewDriver(h.driver.Cfg)
 	h.secondHome()
-	h.e.Driver = h.driver
+	h.e.Driver, h.e.Topology.Driver = h.driver, h.driver
 }
 
 // seedProject records a project as its lifecycle events do.

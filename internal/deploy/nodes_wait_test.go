@@ -82,7 +82,7 @@ func TestADeploymentThatWaitsLongForNodesControlIsToldOfOnce(t *testing.T) {
 	h := newHarness(t)
 	desk, log := newIssueDesk(h), h.logged()
 	h.atNodes("a")
-	h.nodes.set(func() { h.nodes.down = true })
+	h.nodes.Set(func() { h.nodes.Down = true })
 	h.spec("2.0.0", plain)
 	h.announce(rel{app: "a", version: "2.0.0"})
 	const told = "The deployment of dev-a waits for nodes-control"
@@ -109,7 +109,7 @@ func TestADeploymentThatWaitsLongForNodesControlIsToldOfOnce(t *testing.T) {
 	mustContain(t, issue["description"], "2.0.0. It goes on by itself once nodes-control answers. See `qits deployments homes list`")
 	mustContain(t, log.String(), "level=WARN msg=\""+told)
 
-	h.nodes.set(func() { h.nodes.down = false })
+	h.nodes.Set(func() { h.nodes.Down = false })
 	if !h.e.CheckNodes(h.ctx) {
 		t.Fatal("it cannot go on")
 	}
@@ -124,12 +124,47 @@ func TestADeploymentThatWaitsLongForNodesControlIsToldOfOnce(t *testing.T) {
 	}
 }
 
+// A first deployment whose question nobody can answer waits without end, whatever limit there is for a slow answer.
+func TestADeploymentThatWaitsForANodeThatIsAwayIsToldOf(t *testing.T) {
+	h := newHarness(t)
+	desk, log := newIssueDesk(h), h.logged()
+	copy := h.byHand("a")
+	h.nodes.Set(func() { h.nodes.NoCompare = nodescontrol.CodeNodeAway })
+	h.driver.Nodes.Pace.Unanswered = 0
+	h.spec("1.0.0", plain)
+	h.announce(rel{app: "a", version: "1.0.0"})
+	h.later("14 minutes")
+	h.goOn()
+	h.e.TellOfNodesWaits(h.ctx)
+	if len(desk.opened) != 0 {
+		t.Fatalf("told after 14 minutes: %v", desk.opened)
+	}
+	h.later("2 minutes")
+	for range 3 {
+		h.goOn()
+		h.e.TellOfNodesWaits(h.ctx)
+	}
+	h.isNow("a", "1.0.0 QUEUED")
+	mustContain(t, deref(h.deployments("a")[0].Detail), nodescontrol.CodeNodeAway)
+	if n := strings.Count(log.String(), "The deployment of dev-a waits for nodes-control"); n != 1 || len(desk.opened) != 1 || h.docker.Service(copy) == nil {
+		t.Fatalf("%d issues, %d times in the log", len(desk.opened), n)
+	}
+
+	h.nodes.Set(func() { h.nodes.NoCompare = "" })
+	h.goOn()
+	h.isNow("a", "1.0.0 ACTIVE")
+	h.e.TellOfNodesWaits(h.ctx)
+	if len(desk.resolved) != 1 || h.nodesWaits() != 0 {
+		t.Fatalf("resolved %v, %d waits", desk.resolved, h.nodesWaits())
+	}
+}
+
 func TestAnIssueWhoseAnswerWasLostIsNotFiledTwice(t *testing.T) {
 	h := newHarness(t)
 	desk := newIssueDesk(h)
 	log := h.logged()
 	h.atNodes("a")
-	h.nodes.set(func() { h.nodes.down = true })
+	h.nodes.Set(func() { h.nodes.Down = true })
 	h.spec("2.0.0", plain)
 	h.announce(rel{app: "a", version: "2.0.0"})
 	h.later("16 minutes")
@@ -155,7 +190,7 @@ func TestAMoveThatHangsIsToldOfOnce(t *testing.T) {
 			h := newHarness(t)
 			desk, log := newIssueDesk(h), h.logged()
 			h.atDocker("a")
-			h.nodes.set(func() { h.nodes.down = true })
+			h.nodes.Set(func() { h.nodes.Down = true })
 			h.home("a", state, id)
 			for range 3 { // each try writes the home
 				h.driver.FinishMoves(h.ctx)
@@ -174,7 +209,7 @@ func TestAMoveThatHangsIsToldOfOnce(t *testing.T) {
 			if len(desk.opened) != 1 || strings.Count(log.String(), "The move of dev-a hangs, "+string(state)) != 1 {
 				t.Fatalf("%v\n%s", desk.opened, log)
 			}
-			h.nodes.set(func() { h.nodes.down = false })
+			h.nodes.Set(func() { h.nodes.Down = false })
 			h.driver.NodesAnswer(h.ctx)
 			h.driver.FinishMoves(h.ctx)
 			if home := h.homeOf("a"); home.State != ends {
@@ -197,7 +232,7 @@ func TestTheDeployersOwnWaitIsToldOf(t *testing.T) {
 	if _, err := h.pool.Exec(h.ctx, "UPDATE pd_deployment SET status = 'STARTING' WHERE id = $1", row.ID); err != nil {
 		t.Fatal(err)
 	}
-	h.nodes.set(func() { h.nodes.down = true })
+	h.nodes.Set(func() { h.nodes.Down = true })
 	ctx, stop := context.WithCancel(h.ctx)
 	defer stop()
 	row.Status = "STARTING"
@@ -231,8 +266,8 @@ func TestTheWorkerDoesNotWaitWithTheDeploymentsThatWait(t *testing.T) {
 	}
 	h.atNodes("moving")
 	h.home("moving", homes.HandingBack, h.homeOf("moving").ID)
-	h.atDocker("nodes-control")
-	h.nodes.set(func() { h.nodes.down = true })
+	h.atNodes("nodes-control")
+	h.nodes.Set(func() { h.nodes.Down = true })
 	h.spec("2.0.0", plain)
 	begun := time.Now()
 	for _, app := range apps {
@@ -242,7 +277,7 @@ func TestTheWorkerDoesNotWaitWithTheDeploymentsThatWait(t *testing.T) {
 	if took := time.Since(begun); took > 3*patience {
 		t.Errorf("five deployments held the worker for %s, with a patience of %s", took, patience)
 	}
-	asked := func() (n int) { h.nodes.set(func() { n = h.nodes.asked }); return n }
+	asked := func() (n int) { h.nodes.Set(func() { n = h.nodes.Asked }); return n }
 	before := asked()
 	for range 3 {
 		h.driver.FinishMoves(h.ctx)
@@ -253,12 +288,12 @@ func TestTheWorkerDoesNotWaitWithTheDeploymentsThatWait(t *testing.T) {
 	}
 	h.spec("2.0.1", plain)
 	h.announce(rel{app: "nodes-control", version: "2.0.1"})
-	if got := h.state("nodes-control"); got != "2.0.1 ACTIVE" {
+	if got := h.state("nodes-control"); got != "2.0.1 QUEUED" { // nobody else could make it
 		t.Fatalf("nodes-control is %q", got)
 	}
 
 	// A new one does not wait for a manager either, which has been away for a minute then.
-	h.nodes.set(func() { h.nodes.down, h.nodes.swarmAway, h.nodes.outcome = false, true, nodescontrol.OutcomePending })
+	h.nodes.Set(func() { h.nodes.Down, h.nodes.SwarmAway, h.nodes.Outcome = false, true, nodescontrol.OutcomePending })
 	h.atNodes("f")
 	h.spec("2.0.0", plain)
 	h.driver.Nodes.Pace.Away = time.Hour
@@ -268,21 +303,21 @@ func TestTheWorkerDoesNotWaitWithTheDeploymentsThatWait(t *testing.T) {
 	}
 
 	// The same when nodes-control answers and nobody in the swarm does what it says, or another request is under way.
-	h.nodes.set(func() { h.nodes.down, h.nodes.swarmAway = false, true })
+	h.nodes.Set(func() { h.nodes.Down, h.nodes.SwarmAway = false, true })
 	if h.e.CheckNodes(h.ctx) {
 		t.Error("ready without a manager")
 	}
 	id := h.homeOf("a").ID
-	h.nodes.set(func() {
-		h.nodes.swarmAway, h.nodes.outcome = false, nodescontrol.OutcomeHealthy
-		for _, app := range apps {
-			h.nodes.services[h.homeOf(app).ID].results[0].Outcome = nodescontrol.OutcomePending
+	h.nodes.Set(func() {
+		h.nodes.SwarmAway, h.nodes.Outcome = false, nodescontrol.OutcomeHealthy
+		for _, app := range append(apps, "nodes-control") {
+			h.nodes.Services[h.homeOf(app).ID].Results[0].Outcome = nodescontrol.OutcomePending
 		}
 	})
 	if h.e.CheckNodes(h.ctx) {
 		t.Error("ready while another request is under way")
 	}
-	h.nodes.set(func() { h.nodes.services[id].results[0].Outcome = nodescontrol.OutcomeHealthy })
+	h.nodes.Set(func() { h.nodes.Services[id].Results[0].Outcome = nodescontrol.OutcomeHealthy })
 	if !h.e.CheckNodes(h.ctx) {
 		t.Fatal("nothing can go on")
 	}

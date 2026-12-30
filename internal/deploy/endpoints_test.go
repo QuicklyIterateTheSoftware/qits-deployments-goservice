@@ -323,7 +323,9 @@ func TestTheFileChangesNothingOfTheDeployedService(t *testing.T) {
 			if _, err := h.pool.Exec(h.ctx, "TRUNCATE pd_deployment, pd_deployment_request, pd_auto_resolve, pd_deployment_access"); err != nil {
 				t.Fatal(err)
 			}
-			h.docker.Answer([]string{"service", "rm", "dev-one"})
+			if err := h.driver.RemoveService(h.ctx, "dev-one"); err != nil {
+				t.Fatal(err)
+			}
 			h.docker.ResetCalls()
 		}
 	}

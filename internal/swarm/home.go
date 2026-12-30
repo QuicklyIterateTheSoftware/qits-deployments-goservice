@@ -1,11 +1,10 @@
 package swarm
 
-// The second home of a service (qits-5343): nodes-control writes it, and this deployer asks for that. What
-// the driver does for a service branches here, at the top of each operation, by the service's home. A
-// service at home in Docker takes the way it always took.
+// The services at nodes-control (qits-5343, qits-5768), which writes them for this deployer. A service that it does not
+// have yet, such as one that a bootstrap started by hand, is not changed here before nodes-control has taken it over.
 //
 // nodes-control that does not answer has said nothing: what was asked for may be done, under way or lost. So
-// it is asked again, and Docker is never the way out. A definition is not sent a second time unread: when
+// it is asked again. A definition is not sent a second time unread: when
 // nodes-control has a request of the deployment, its result is the verdict (qits-5908). To nodes-control the same
 // definition can be a new one: once it has put the version before back, or when a field has changed since.
 
@@ -18,7 +17,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/homes"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/nodescontrol"
 	"qits.wohlben.eu/qits-integrations-golib/ids"
@@ -32,8 +30,8 @@ type Pace struct {
 	Away       time.Duration // while a result is waited for
 	Overdue    time.Duration // for a result, beyond twice the timeout of the deployment
 	Removal    time.Duration
-	LabelsGone time.Duration // for Docker to show what nodes-control has confirmed
-	Drained    time.Duration // for the tasks of before, beyond their stop grace period
+	LabelsGone time.Duration // for the swarm to show what nodes-control has confirmed
+	Fresh      time.Duration // that what runs is not asked again (look)
 	Asked      time.Duration // for a comparison on the worker
 	Compared   time.Duration // for one beside it
 	Unanswered time.Duration // without any comparison, until a deployment gives up
@@ -41,7 +39,7 @@ type Pace struct {
 
 var usualPace = Pace{
 	Poll: 2 * time.Second, Patience: 15 * time.Second, Busy: 2 * time.Minute, Away: time.Minute,
-	Overdue: time.Minute, Removal: 3 * time.Minute, LabelsGone: 30 * time.Second, Drained: recreateDrainMargin,
+	Overdue: time.Minute, Removal: 3 * time.Minute, LabelsGone: 30 * time.Second, Fresh: time.Second,
 	Asked: 5 * time.Second, Compared: 25 * time.Second, Unanswered: 15 * time.Minute,
 }
 
@@ -49,13 +47,11 @@ var usualPace = Pace{
 type NodesHome struct {
 	Homes  *homes.Homes
 	Client *nodescontrol.Client
-	// Swarm is how nodes-control knows this swarm. Empty is Docker's own id of it.
+	// Swarm is how nodes-control knows this swarm. Empty is found out (findSwarm).
 	Swarm string
 	// Username and Password are what a node pulls an image of the platform's registry with.
 	Username string
 	Password nodescontrol.Secret
-	// NewServices is the home of a service that Docker does not have yet. Empty is Docker.
-	NewServices homes.State
 	// KeepCopies are the applications whose hand-started copy is never replaced: without it the successor cannot
 	// be made.
 	KeepCopies []string
@@ -66,7 +62,15 @@ type NodesHome struct {
 	Pace Pace
 
 	mu   sync.Mutex
-	seen string // Docker's id of the swarm
+	seen string // the swarm that was found
+
+	changes     atomic.Int64 // how often this process has asked for a change
+	lookMu      sync.Mutex
+	looked      *facts
+	lookedAt    time.Time
+	lookedAfter int64     // changes
+	blindSince  time.Time // when look began to fail
+	blindTold   bool
 
 	// quiet is true from when nodes-control used up a patience until it answers again. Meanwhile nothing has
 	// patience with it, so that a silence holds the deploy worker once and not once for each service.
@@ -74,20 +78,17 @@ type NodesHome struct {
 
 	replacing sync.Map // of replacement by service, see finishReplacements
 	questions sync.Map // of *question by service, see wouldTake
-	undrained sync.Map // the deployment that has waited in vain for the tasks of before, by service
 }
 
-// UseNodes gives services a second home, and guards those that have it from every docker command that this
-// driver's Runner is given. It is called before anything else.
+// UseNodes gives the driver nodes-control. It is called before anything else.
 func (d *Driver) UseNodes(n *NodesHome) {
 	if n.Pace == (Pace{}) {
 		n.Pace = usualPace
 	}
 	d.Nodes = n
-	d.Runner = guard{Runner: d.Runner, homes: n.Homes}
 }
 
-// HasNodes reports whether there is a nodes-control to give a service to.
+// HasNodes reports whether there is a nodes-control.
 func (d *Driver) HasNodes() bool {
 	return d.Nodes != nil && d.Nodes.Client != nil && d.Nodes.Client.BaseURL != ""
 }
@@ -99,7 +100,7 @@ func (d *Driver) HomeOf(name string) homes.Home {
 	}
 	home := d.Nodes.Homes.Of(name)
 	if home.State == homes.Docker {
-		if twin := d.Nodes.Homes.Of("qits_" + name); twin.State != homes.Docker {
+		if twin := d.Nodes.Homes.Of(copyOf(name)); twin.State != homes.Docker {
 			return twin
 		}
 	}
@@ -122,7 +123,7 @@ func (n notKnown) Unwrap() error        { return n.cause }
 func (n notKnown) Is(target error) bool { return target == ErrNotKnown }
 
 func moving(home homes.Home) error {
-	return notKnown{fmt.Errorf("%s is %s: it moves between Docker and nodes-control, and waits for that", home.Service, home.State)}
+	return notKnown{fmt.Errorf("%s is %s at nodes-control, and waits for that", home.Service, home.State)}
 }
 
 func pause(ctx context.Context, d time.Duration) bool {
@@ -169,30 +170,28 @@ func (d *Driver) ask(ctx context.Context, pace Pace, call func() error) error {
 	}
 }
 
-// swarmID is how nodes-control knows this swarm.
-func (d *Driver) swarmID(ctx context.Context) (string, error) {
-	n := d.Nodes
-	if n == nil {
-		return "", errors.New("nodes-control is not configured")
+// notAtNodes is the refusal to change a service that nodes-control does not have.
+func notAtNodes(service string) error {
+	return fmt.Errorf("nodes-control does not have the service %s, so it was not changed: move it there first (`qits deployments homes move --to nodes`)", service)
+}
+
+// homeOfLive is the home of a service that is to be changed where it runs. Any other than at nodes-control is an error.
+func (d *Driver) homeOfLive(ctx context.Context, name string) (homes.Home, error) {
+	home, away := d.away(name)
+	if away {
+		return home, nil
 	}
-	if n.Swarm != "" {
-		return n.Swarm, nil
+	if _, err := d.lookPatiently(ctx); err != nil {
+		return home, err
 	}
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	if n.seen != "" {
-		return n.seen, nil
+	f, there, err := d.findLive(ctx, name)
+	switch {
+	case err != nil:
+		return home, err
+	case !there:
+		return home, fmt.Errorf("there is no service %s", name)
 	}
-	res, err := d.docker(ctx, "info", "--format", "{{if .Swarm.Cluster}}{{.Swarm.Cluster.ID}}{{end}}")
-	if err != nil {
-		return "", err
-	}
-	id := strings.TrimSpace(res.Stdout)
-	if res.ExitCode != 0 || id == "" {
-		return "", fmt.Errorf("docker did not say which swarm this is: %s", res.Combined())
-	}
-	n.seen = id
-	return id, nil
+	return home, notAtNodes(f.name)
 }
 
 // applyNodes requests s as the service's next version. fresh is a home that was stored just now.
@@ -221,11 +220,20 @@ func (d *Driver) applyNodes(ctx context.Context, s ServiceSpec, home homes.Home,
 			return ApplyApplied, nil
 		}
 	}
-	req, mounted, err := d.definitionOver(ctx, s, home.Service)
+	def, err := d.definition(ctx, s, home.Service)
 	if err != nil {
 		return "", err
 	}
-	if err := d.refuseDroppedMounts(ctx, s, home.Service, mounted, requestedMounts(req)); err != nil {
+	req := def.req
+	if def.lost {
+		var c nodescontrol.Comparison
+		if err := d.ask(ctx, d.Nodes.Pace, func() (err error) { c, err = d.Nodes.Client.Compare(ctx, req); return err }); err != nil {
+			return "", err
+		}
+		if err := refuseLosses(s, home.Service, c); err != nil {
+			return "", err
+		}
+	} else if err := refuseDroppedMounts(s, home.Service, def.byHand, def.mounts, requestedMounts(req)); err != nil {
 		return "", err
 	}
 	if r, prepared := d.Nodes.replacing.Load(s.ServiceName); prepared && r.(replacement).spec.DeploymentID != s.DeploymentID {
@@ -238,7 +246,7 @@ func (d *Driver) applyNodes(ctx context.Context, s ServiceSpec, home homes.Home,
 		}
 		d.Nodes.replacing.Store(s.ServiceName, replacement{spec: s, req: req}) // the version before is not requested again
 	}
-	if home.Service == s.ServiceName && d.newAtNodes() {
+	if home.Service == s.ServiceName {
 		if err := d.removeCopy(ctx, s, home, fresh, req); err != nil {
 			return "", err
 		}
@@ -247,10 +255,14 @@ func (d *Driver) applyNodes(ctx context.Context, s ServiceSpec, home homes.Home,
 	pace := d.Nodes.Pace
 	pace.Busy = pace.Patience
 	err = d.putNodes(ctx, s, home, fresh, req, pace)
-	if err == nil {
+	switch {
+	case err == nil:
 		d.replacementRequested(s)
-	} else if !errors.Is(err, ErrNotKnown) {
+	case !errors.Is(err, ErrNotKnown):
 		d.Nodes.replacing.Delete(s.ServiceName)
+	case fresh && (s.PutsBack || s.TakesOverPredecessor):
+		// What served before was removed for it, so it is requested as soon as nodes-control answers.
+		d.Nodes.replacing.Store(s.ServiceName, replacement{spec: s, req: req})
 	}
 	if err != nil {
 		return "", err
@@ -275,15 +287,15 @@ func (d *Driver) NodesAnswer(ctx context.Context) bool {
 	return true
 }
 
-// ReadyAtNodes reports whether a request for a service would be begun and decided now: it is at home at one of
-// the two, nodes-control answers, a manager of the swarm calls it, and nothing is under way there.
+// ReadyAtNodes reports whether a request for a service would be begun and decided now: it is in no move, nodes-control
+// answers and says what runs, a manager of the swarm calls it, and nothing is under way there.
 func (d *Driver) ReadyAtNodes(ctx context.Context, service string) bool {
 	home, away := d.away(service)
-	if !away {
-		return true
-	}
-	if home.State != homes.Nodes || !d.NodesAnswer(ctx) {
+	if away && home.State != homes.Nodes || !d.NodesAnswer(ctx) {
 		return false
+	}
+	if _, err := d.look(ctx); err != nil || !away {
+		return err == nil
 	}
 	svc, found, err := d.Nodes.Client.Get(ctx, home.ID)
 	if err != nil {
@@ -348,7 +360,7 @@ func (d *Driver) awaitNodes(ctx context.Context, s ServiceSpec, home homes.Home,
 		why := ""
 		switch {
 		case err != nil:
-			why = d.redactor(ctx, s)(err.Error())
+			why = d.redactor(s)(err.Error())
 		case !found:
 			return unknown("nodes-control does not know the service " + home.Service + " any more; it is requested again")
 		default:
@@ -367,7 +379,8 @@ func (d *Driver) awaitNodes(ctx context.Context, s ServiceSpec, home homes.Home,
 				if r, prepared := d.Nodes.replacing.Load(s.ServiceName); prepared && r.(replacement).spec.DeploymentID == s.DeploymentID {
 					d.Nodes.replacing.Delete(s.ServiceName)
 				}
-				return d.verdict(ctx, s, r)
+				d.changed()
+				return d.verdict(s, r)
 			}
 			if r.HealthySince != nil && healthy != nil {
 				healthy()
@@ -393,8 +406,9 @@ func (d *Driver) awaitNodes(ctx context.Context, s ServiceSpec, home homes.Home,
 	}
 }
 
-// verdict is a result as a deployment's: the sentence, and the failed tasks as failure tells them.
-func (d *Driver) verdict(ctx context.Context, s ServiceSpec, r nodescontrol.Result) ConvergeResult {
+// verdict is a result as a deployment's: the sentence, and the failed tasks, each with the end of its log. The Event has
+// no line of any log.
+func (d *Driver) verdict(s ServiceSpec, r nodescontrol.Result) ConvergeResult {
 	status, sentence := ConvergeFailed, "the new version failed"
 	switch r.Outcome {
 	case nodescontrol.OutcomeHealthy:
@@ -404,7 +418,7 @@ func (d *Driver) verdict(ctx context.Context, s ServiceSpec, r nodescontrol.Resu
 	case nodescontrol.OutcomeSuperseded:
 		sentence = "nodes-control was asked for another version before it began this one"
 	}
-	clean := d.redactor(ctx, s)
+	clean := d.redactor(s)
 	if r.Problem != nil && *r.Problem != "" {
 		sentence = *r.Problem
 	}
@@ -437,6 +451,10 @@ func (d *Driver) verdict(ctx context.Context, s ServiceSpec, r nodescontrol.Resu
 		}
 		detail.WriteString("\n" + out)
 	}
+	if len(r.FailedTasks) > 0 {
+		detail.WriteString(fmt.Sprintf("\n(nodes-control keeps %d failed tasks at most. The present tasks: qits swarm services show --service %s; the whole log of one: qits swarm containers logs)",
+			failedTasksKept, d.HomeOf(s.ServiceName).Service))
+	}
 	return ConvergeResult{Status: status, Detail: head(detail.String(), maxEvidence), Event: head(event.String(), maxEvidence)}
 }
 
@@ -452,29 +470,29 @@ func (d *Driver) leverNodes(ctx context.Context, home homes.Home, do, deployment
 	if err := d.ask(ctx, d.Nodes.Pace, func() error { return call(deployment) }); err != nil {
 		return fmt.Errorf("could not %s %s through nodes-control: %w", do, home.Service, err)
 	}
+	d.changed()
 	return nil
 }
 
+// removeAtNodes removes a service there, and returns once its tasks have ended. One whose removal has begun is looked at
+// once: FinishMoves goes on with it.
 func (d *Driver) removeAtNodes(ctx context.Context, home homes.Home) error {
 	if home.State != homes.Nodes && home.State != homes.Removing {
 		return moving(home)
 	}
-	if home.State == homes.Nodes {
-		home.State, home.Problem = homes.Removing, ""
-		if err := d.Nodes.Homes.Set(ctx, home); err != nil {
-			return err
-		}
+	pace := d.Nodes.Pace
+	if home.State == homes.Removing {
+		pace.Patience, pace.Busy, pace.Removal = 0, 0, 0
 	}
-	if err := d.finishRemoval(ctx, home, d.Nodes.Pace); err != nil {
+	home.State, home.Problem = homes.Removing, ""
+	if err := d.Nodes.Homes.Set(ctx, home); err != nil {
 		return err
 	}
-	if d.HomeOf(home.Service).State == homes.Docker && !d.ServiceGone(ctx, home.Service) {
-		return fmt.Errorf("nodes-control does not know %s any more and Docker still has it, so its home is Docker again: remove it once more", home.Service)
-	}
-	return nil
+	return d.finishRemoval(ctx, home, pace)
 }
 
-// finishRemoval asks for the removal and waits until nodes-control has confirmed it.
+// finishRemoval asks for the removal and waits until nodes-control has confirmed it, which it does once the tasks have
+// ended.
 func (d *Driver) finishRemoval(ctx context.Context, home homes.Home, pace Pace) error {
 	if err := d.ask(ctx, pace, func() error { _, err := d.Nodes.Client.Remove(ctx, home.ID); return err }); err != nil {
 		return fmt.Errorf("nodes-control did not take the removal of %s: %w", home.Service, err)
@@ -482,24 +500,38 @@ func (d *Driver) finishRemoval(ctx context.Context, home homes.Home, pace Pace) 
 	if err := d.awaitUnknown(ctx, home, pace.Removal); err != nil {
 		return err
 	}
+	f, there, err := d.settled(ctx, home.Service, func(_ fact, there bool) bool { return !there })
+	switch {
+	case err != nil:
+		return notKnown{fmt.Errorf("it is not known whether %s is gone: %w", home.Service, err)}
+	case !there:
+		return d.Nodes.Homes.Forget(ctx, home.Service)
+	}
+	// nodes-control says that it has no such service, as after it lost its database.
+	home.Problem = "nodes-control did not know this service when it was to remove it"
+	if f.has() {
+		// The service still has its label, so a deployment requests it again under the same id.
+		home.State = homes.Nodes
+		return errors.Join(fmt.Errorf("%s, and %s still runs: remove it there (`qits nodes orphans remove`), or deploy it again before it is removed", home.Problem, home.Service),
+			d.Nodes.Homes.Set(ctx, home))
+	}
+	home.State, home.ID = homes.Docker, ""
+	return errors.Join(fmt.Errorf("%s: %w", home.Problem, notAtNodes(home.Service)), d.Nodes.Homes.Set(ctx, home))
+}
+
+// settled looks at a service until it is as nodes-control has confirmed: the swarm says so a moment later. It gives up
+// after Pace.LabelsGone, with what was seen last.
+func (d *Driver) settled(ctx context.Context, service string, as func(f fact, there bool) bool) (f fact, there bool, err error) {
 	for until := time.Now().Add(d.Nodes.Pace.LabelsGone); ; {
-		if d.ServiceGone(ctx, home.Service) {
-			return d.Nodes.Homes.Forget(ctx, home.Service)
-		}
-		if time.Now().After(until) {
-			break
+		d.changed()
+		f, there, err = d.find(ctx, service)
+		if err == nil && as(f, there) || time.Now().After(until) {
+			return f, there, err
 		}
 		if !pause(ctx, d.Nodes.Pace.Poll) {
-			return ctx.Err()
+			return f, there, ctx.Err()
 		}
 	}
-	if !d.ServiceExists(ctx, home.Service) {
-		return notKnown{fmt.Errorf("docker does not say whether %s is gone", home.Service)}
-	}
-	// nodes-control says that it has no such service, as after it lost its database: nobody else writes it.
-	home.State, home.ID = homes.Docker, ""
-	home.Problem = "nodes-control did not know this service when it was to remove it"
-	return d.Nodes.Homes.Set(ctx, home)
 }
 
 // awaitUnknown waits until nodes-control says that it has no such service.
@@ -519,26 +551,4 @@ func (d *Driver) awaitUnknown(ctx context.Context, home homes.Home, patience tim
 			return ctx.Err()
 		}
 	}
-}
-
-// serviceLabelled reports whether the live service still carries nodes-control's label.
-func (d *Driver) serviceLabelled(ctx context.Context, service string) (labelled, known bool) {
-	labels, ok := d.serviceLabels(ctx, service)
-	return labels[nodescontrol.LabelID] != "", ok
-}
-
-// taskTemplateDeployment is the deployment that the present task template of a service was made for, when the
-// service is s's: nodes-control keeps the tasks of a version that changes nothing, and with them the template.
-func (d *Driver) taskTemplateDeployment(ctx context.Context, s ServiceSpec) string {
-	const label = `"` + domain.LabelDeployment + `"`
-	res, err := d.docker(ctx, "service", "inspect", "--format",
-		"{{index .Spec.Labels "+label+"}}|{{index .Spec.TaskTemplate.ContainerSpec.Labels "+label+"}}", s.ServiceName)
-	if err != nil || res.ExitCode != 0 {
-		return ""
-	}
-	dep, tasks, _ := strings.Cut(strings.TrimSpace(res.Stdout), "|")
-	if strings.TrimSpace(dep) != s.DeploymentID {
-		return ""
-	}
-	return strings.TrimSpace(tasks)
 }

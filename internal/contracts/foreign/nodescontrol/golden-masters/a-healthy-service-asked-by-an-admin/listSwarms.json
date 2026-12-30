@@ -6,6 +6,7 @@
       "target": "laptop"
     },
     "away": false,
+    "liveAt": "2026-01-01T00:00:00Z",
     "managers": 1,
     "nodes": [
       {
@@ -14,6 +15,7 @@
         "role": "manager",
         "state": "ready",
         "availability": "active",
+        "changedAt": "2026-01-01T00:00:00Z",
         "node": {
           "id": "00000000-0000-4000-8000-000000000002",
           "target": "laptop"
@@ -25,6 +27,7 @@
         "role": "worker",
         "state": "ready",
         "availability": "active",
+        "changedAt": "2026-01-01T00:00:00Z",
         "node": {
           "id": "00000000-0000-4000-8000-000000000003",
           "target": "platform"
@@ -38,7 +41,8 @@
       "compare",
       "existing-secret",
       "healthy-since",
-      "image-here"
+      "image-here",
+      "live"
     ],
     "unmanaged": []
   }

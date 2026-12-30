@@ -12,9 +12,9 @@ import (
 	"time"
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/nodescontrol"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/settings"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
 	"qits.wohlben.eu/qits-integrations-golib/ids"
 )
 
@@ -135,7 +135,7 @@ func TestARetiredSettingIsWithheldAtOnceAndDeletedByTheSecondReleaseThatRetiresI
 		t.Fatal("a release that retires it is not handed it")
 	}
 	update := h.docker.CallsLike("service", "update")[0]
-	if !slices.Contains(argsAfter(update, "--env-rm"), oldKey) || !slices.Contains(argsAfter(update, "--env-add"), "KEPT=k") {
+	if strings.Contains(strings.Join(argsAfter(update, "--env"), " "), oldKey+"=") || !slices.Contains(argsAfter(update, "--env"), "KEPT=k") {
 		t.Fatalf("update %v", update)
 	}
 	h.want(true)
@@ -464,19 +464,9 @@ func TestAVariantRetiresItsOwnSettingsOnly(t *testing.T) {
 
 func TestARetiredSecretIsRedactedInTheFailureOfItsRelease(t *testing.T) {
 	h := newRetiredHarness(t)
-	failedImage := ""
-	h.docker.Outcome = func(image string) (string, string) {
-		failedImage = image
-		return "rollback_completed", "update rolled back"
-	}
-	h.docker.SetScript(func(args []string) (swarm.CmdResult, bool) {
-		switch {
-		case args[0] == "service" && args[1] == "ps" && strings.Contains(argAfter(args, "--format"), "{{.Error}}"):
-			return outRes("t9|" + failedImage + "|Shutdown|Failed 2 seconds ago|exit 1"), true
-		case args[0] == "service" && args[1] == "logs":
-			return outRes("cannot log in with " + oldPin), true
-		}
-		return swarm.CmdResult{}, false
+	h.docker.Outcome = func(string) (string, string) { return "rollback_completed", "update rolled back" }
+	h.nodes.Set(func() {
+		h.nodes.Failed = []nodescontrol.FailedTask{{ID: "t9", State: "failed", Error: sp("exit 1"), Log: sp("cannot log in with " + oldPin)}}
 	})
 	h.ship(shop, "2.0.0")
 	d := h.deployments(shop)[0]
@@ -487,7 +477,7 @@ func TestARetiredSecretIsRedactedInTheFailureOfItsRelease(t *testing.T) {
 }
 
 func TestARestoredResolverIsHandedWhatOnlyTheFailedReleaseRetires(t *testing.T) {
-	const dnsSpec = "routes: /dns\nexposure: private\n" // recreated, so swarm has no copy to go back to
+	const dnsSpec = "routes: /dns\nexposure: private\n"
 	for name, c := range map[string]struct {
 		unreadable bool
 		old        string
@@ -510,6 +500,12 @@ func TestARestoredResolverIsHandedWhatOnlyTheFailedReleaseRetires(t *testing.T) 
 			h.neverHealthy(vNew)
 			h.ship(resolverApp, vNew)
 			applied := h.applied(resolverSvc)
+			if c.unreadable { // nodes-control puts the version before back from its own copy
+				if svc := h.docker.Service(resolverSvc); len(applied) != 1 || !strings.HasSuffix(svc.Image, ":"+vOld) || !slices.Contains(svc.Env, oldKey+"="+oldPin) {
+					t.Fatalf("applied %v, runs %+v", applied, svc)
+				}
+				return
+			}
 			if len(applied) != 2 {
 				t.Fatalf("applied %v", applied)
 			}

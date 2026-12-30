@@ -243,9 +243,9 @@ type Engine struct {
 	// touches it.
 	undecided map[string]string
 
-	// watches are the deployments that docker still watches (watch.go). The worker alone touches it.
+	// watches are the deployments that Swarm still watches (watch.go). The worker alone touches it.
 	watches []*watch
-	// ended has every deployment that docker gave its verdict on, for the worker to settle.
+	// ended has every deployment that has its verdict, for the worker to settle.
 	ended chan *watch
 
 	// Own-service update deferral and lever gating (own_update.go).
@@ -1031,7 +1031,7 @@ func causedBy(ctx context.Context, cause *string) context.Context {
 }
 
 // executeDeployment deploys one row. An own-service deployment is deferred behind queued work when
-// Run's worker loop is active (own_update.go). While docker watches the new version it returns, and
+// Run's worker loop is active (own_update.go). While Swarm watches the new version it returns, and
 // the row is settled later on the worker (watch.go). projectNamed is the project its release names,
 // by id or slug. It reports whether the deployment began, now or before; else the tables did not
 // answer, nothing was changed, and the row is still QUEUED.
@@ -1179,12 +1179,6 @@ func (e *Engine) executeDeploymentNow(ctx context.Context, depID, appName string
 
 	if rename != nil {
 		rename.project = project
-		if rename.live && e.Driver != nil {
-			if err := e.refuseMovedRename(rename.service, serviceName); err != nil {
-				fail("FAILED", "["+err.Error()+"; nothing was changed]")
-				return
-			}
-		}
 	}
 	deploying := endpoints.Deploying{EnvironmentID: tier.ID, Application: appName, Version: version, Project: project.Slug, Publishes: s.Publishes}
 	if rename != nil {
@@ -1275,7 +1269,7 @@ func (e *Engine) executeDeploymentNow(ctx context.Context, depID, appName string
 		}
 	}
 
-	// 2. Pull image (with stop-first digest pinning).
+	// 2. Ask for the image (with stop-first digest pinning).
 	imgName := s.Image
 	if imgName == "" {
 		imgName = appName
@@ -1288,18 +1282,20 @@ func (e *Engine) executeDeploymentNow(ctx context.Context, depID, appName string
 			fail("IMAGE_MISSING", "["+pr.Detail+"]")
 			return
 		case swarm.PullAuthRefused, swarm.PullError:
-			if e.Driver.LocalDigest(ctx, imageRef) == "" {
+			// What the registry itself needs cannot wait for it. nodes-control then takes the image that the node has,
+			// and without one it fails the version and changes nothing.
+			needed := e.neededFor(appName, tier, project, s)
+			if needed == "" || e.Driver.ReplacesCopy(ctx, serviceName) {
 				if pr.Unreached && e.waitForNeed(ctx, row, tier, domain.NotReached(errors.New(pr.Detail))) {
 					return
 				}
-				fail("FAILED", "[image pull failed: "+pr.Detail+"]")
+				fail("FAILED", "[the image is not to be had: "+pr.Detail+"]")
 				return
 			}
+			e.log().Warn("the registry did not confirm an image; the deployment goes on, since others need the service", "application", appName, "for", needed, "image", imageRef, "detail", pr.Detail)
 		case swarm.PullOK:
 			if s.UpdateOrder == spec.UpdateOrderStopFirst {
-				if digest := e.Driver.LocalDigest(ctx, imageRef); digest != "" {
-					imageRef = digest
-				}
+				imageRef = swarm.WithDigest(imageRef, pr.Digest)
 			}
 		}
 	}
@@ -1378,22 +1374,12 @@ func (e *Engine) executeDeploymentNow(ctx context.Context, depID, appName string
 	// service still carries beyond these is a leftover the update removes (qits-5000).
 	svcSpec.ResourcesComplete = e.Resources != nil || len(s.Resources) == 0
 
-	// A release that would change nothing but its deployment id and commit keeps the running task
-	// (qits-4730): the same image by digest and the same spec otherwise. A rename that takes over a
-	// live predecessor always applies. So does one that may publish something else: only a new process
-	// gets a certificate that says so at once (qits-5263).
 	keptDetail, settled := "", false
 	containerNameRecorded := false
 	var watching *watch
 	var failed func(swarm.ConvergeResult)
-	if e.Driver != nil && (rename == nil || !rename.live) && !statement.changes {
-		if previous, kept := e.Driver.KeepRunning(ctx, svcSpec); kept {
-			keptDetail = "[image unchanged since " + e.versionOfDeployment(ctx, previous) + "; task kept]"
-		}
-	}
-
-	if e.Driver != nil && keptDetail == "" {
-		// Again: another service may have got a port during the image pull.
+	if e.Driver != nil {
+		// Again: another service may have got a port meanwhile.
 		if _, blocked := e.declareEndpoints(ctx, deploying); blocked != "" {
 			fail("FAILED", "[not deployed: "+blocked+"; no service was changed]")
 			return
@@ -1407,7 +1393,7 @@ func (e *Engine) executeDeploymentNow(ctx context.Context, depID, appName string
 			return
 		}
 		// A failed one states the running release alone again. One that is left to the next process keeps
-		// what both may publish, and so does one that docker still watches.
+		// what both may publish, and so does one that Swarm still watches.
 		defer func() {
 			if watching == nil && !settled && statement.clientID != "" {
 				e.settleStatements(ctx)
@@ -1420,15 +1406,23 @@ func (e *Engine) executeDeploymentNow(ctx context.Context, depID, appName string
 		containerNameRecorded = q.UpdateDeploymentContainerName(ctx, store.UpdateDeploymentContainerNameParams{
 			ID: depID, ContainerName: &serviceName,
 		}) == nil
-		if svcSpec.PlacementNetwork != "" {
-			_ = e.Driver.EnsureNetwork(ctx, topology.NetworkInfo{Name: svcSpec.PlacementNetwork, EnvironmentID: tier.ID})
-		}
 		// A live predecessor the successor cannot start beside is stopped first: the successor is
 		// stop-first, publishes a host port, or mounts the predecessor's private volume.
 		stopOld := rename != nil && rename.live &&
 			(s.UpdateOrder == spec.UpdateOrderStopFirst || len(pinnedVolumes) > 0 || len(s.Publishes) > 0)
 		if stopOld {
-			e.stopPredecessor(ctx, appName, serviceName, tier, s, rename, pinnedVolumes)
+			if err := e.stopPredecessor(ctx, appName, serviceName, tier, s, rename, pinnedVolumes); err != nil {
+				if stopping(ctx) {
+					fail("FAILED", err.Error()) // leaves the row to the next process
+					return
+				}
+				if errors.Is(err, swarm.ErrNotKnown) && e.waitForNodes(ctx, row, tier, err.Error()) {
+					settled = true
+					return
+				}
+				fail("FAILED", "[the predecessor "+rename.service+" was not removed, so its successor was not made: "+err.Error()+"]")
+				return
+			}
 		}
 		timeout := e.convergeTimeout(s)
 		// What a failed resolver is put back to is read now, while names still resolve.
@@ -1710,14 +1704,6 @@ func (e *Engine) retireUndeclaredIdpClient(ctx context.Context, appName, envName
 	if still, err := e.Resources.IdpClientOwed(ctx, appName, envName); err == nil && !still {
 		e.log().Info("retired the idp client the deployment no longer declares", "application", appName, "environment", envName)
 	}
-}
-
-// versionOfDeployment is the version deployment id released, else its id.
-func (e *Engine) versionOfDeployment(ctx context.Context, id string) string {
-	if row, err := store.New(e.Pool).GetDeploymentByID(ctx, id); err == nil && deref(row.Version) != "" {
-		return *row.Version
-	}
-	return "deployment " + id
 }
 
 // settingsFor is a place's stored settings as environment variables, and the keys flagged secret. A

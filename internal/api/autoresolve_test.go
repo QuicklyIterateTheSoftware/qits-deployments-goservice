@@ -18,6 +18,7 @@ import (
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/bus"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/deploy"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/homes"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/settings"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
@@ -125,7 +126,11 @@ func newWaiting(t *testing.T) *waiting {
 		t.Fatal(err)
 	}
 	quiet, announcer := slog.New(slog.DiscardHandler), bus.NewAnnouncer(stream)
-	driver := swarm.NewDriver(swarm.DefaultConfig(), swarmtest.New())
+	loaded, err := homes.Load(t.Context(), pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	driver := swarmtest.New().Driver(t, swarm.DefaultConfig(), loaded)
 	w.h.Deploy = deploy.NewEngine(&deploy.Engine{
 		Pool: pool, Driver: driver, Topology: &topology.Service{Pool: pool, Driver: driver},
 		Settings: &settings.Service{Pool: pool}, GitHost: &peers.GitHostClient{BaseURL: githost, Tokens: noToken{}},

@@ -25,6 +25,20 @@ type Observer struct {
 
 	mu      sync.Mutex
 	strikes map[string]int
+
+	unmanaged string // the services that tellOfUnmanaged has named
+}
+
+// tellOfUnmanaged names the services that nodes-control does not have (qits-5768), once for each set of them. The
+// others are deployed as ever. These run on, and are refused a deployment, a restart and a removal until they are moved.
+func (o *Observer) tellOfUnmanaged(ctx context.Context) {
+	names, known := o.Engine.Driver.NotAtNodes(ctx)
+	if !known || strings.Join(names, " ") == o.unmanaged {
+		return
+	}
+	if o.unmanaged = strings.Join(names, " "); len(names) > 0 {
+		o.Engine.log().Warn("nodes-control does not have these services, so this deployer can only move them there: they run on, and each is refused a deployment, a restart, a scale and a removal until `qits deployments homes move --to nodes` (a copy that a bootstrap started by hand is replaced by the first deployment of its service)", "services", names)
+	}
 }
 
 // ObserveOnce executes one observation pass across each place's newest deployment row, its newest
@@ -35,6 +49,7 @@ func (o *Observer) ObserveOnce(ctx context.Context) {
 	if o.Engine == nil || o.Engine.Driver == nil {
 		return
 	}
+	o.tellOfUnmanaged(ctx)
 	q := store.New(o.Engine.Pool)
 	rows, err := q.ListLatestObservableDeployments(ctx)
 	if err != nil {
@@ -57,12 +72,12 @@ func (o *Observer) ObserveOnce(ctx context.Context) {
 		}
 		seen[r.ID] = true
 		if o.Engine.watched(deref(r.EnvironmentID), r.ApplicationName) {
-			continue // docker decides whether this older version comes back
+			continue // Swarm decides whether this older version comes back
 		}
 		cname := *r.ContainerName
 		observed := o.Engine.Driver.Observe(ctx, cname)
 		if observed.Unanswered {
-			continue // docker's failure says nothing of the service: no strike, and none forgotten
+			continue // what is not known says nothing of the service: no strike, and none forgotten
 		}
 		at := settlingTime()
 
@@ -180,7 +195,7 @@ func (o *Observer) ObserveOnce(ctx context.Context) {
 // became of that other row: swarm or the deployer put it back, and recovering this row would
 // record the wrong version as live and decommission the one that serves. A service whose image
 // cannot be read is no proof either; the next pass asks again. A service without the label is
-// judged by its name, and one with this row's label by its tasks, since a start-first predecessor
+// no deployment's, and one with this row's label by its tasks, since a start-first predecessor
 // may still be the one running.
 func (o *Observer) serves(ctx context.Context, row store.PdDeployment, service string) bool {
 	info, ok := o.Engine.Driver.RunningImage(ctx, service)
@@ -188,7 +203,7 @@ func (o *Observer) serves(ctx context.Context, row store.PdDeployment, service s
 		return false
 	}
 	if info.DeploymentID == "" {
-		return !o.Engine.Driver.StillHandStarted(service)
+		return false // it was started by hand
 	}
 	return info.DeploymentID == row.ID && o.Engine.Driver.ServesDeployment(ctx, swarm.ServiceSpec{
 		ServiceName: o.Engine.Driver.LiveName(ctx, service), DeploymentID: row.ID,

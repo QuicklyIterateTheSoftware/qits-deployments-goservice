@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -22,7 +23,11 @@ import (
 
 // PreviewDriver supplies live and staged environment maps for GET /settings/preview/{app}/{env}.
 type PreviewDriver interface {
-	LiveEnvironment(ctx context.Context, serviceName string) []string
+	// LiveEnvironment is what the live service was defined with, and the names of its secret variables: nobody says
+	// their values.
+	LiveEnvironment(ctx context.Context, serviceName string) (env map[string]string, secrets []string)
+	// ChangedSecrets are the secrets, by name, that the next deployment of dep's version changes on the live service.
+	ChangedSecrets(ctx context.Context, app string, tier store.PdEnvironment, dep *store.PdDeployment) (map[string]bool, error)
 	// StagedEnvironment is what the next deployment of dep's version states, dep nil when there is
 	// none, and the settings that version retires, which it is not handed.
 	StagedEnvironment(ctx context.Context, app string, tier store.PdEnvironment, dep *store.PdDeployment) (env, retired []string, err error)
@@ -251,7 +256,7 @@ func (s *Service) Preview(ctx context.Context, app, env, extras string) (Preview
 
 	next := map[string]string{}
 	running := map[string]string{}
-	var retired []string
+	var retired, liveSecrets []string
 	if s.Driver != nil {
 		var staged []string
 		staged, retired, err = s.Driver.StagedEnvironment(ctx, app, tier, dep)
@@ -259,7 +264,9 @@ func (s *Service) Preview(ctx context.Context, app, env, extras string) (Preview
 			return PreviewDTO{}, err
 		}
 		next = parseEnvPairs(staged)
-		running = parseEnvPairs(s.Driver.LiveEnvironment(ctx, serviceName))
+		var live map[string]string
+		live, liveSecrets = s.Driver.LiveEnvironment(ctx, serviceName)
+		maps.Copy(running, live)
 	}
 	secretKeys := map[string]bool{}
 	for _, r := range rows {
@@ -270,6 +277,18 @@ func (s *Service) Preview(ctx context.Context, app, env, extras string) (Preview
 			next[r.SettingKey] = r.Value
 		}
 	}
+
+	// The live value of a secret stays with nodes-control, which says whether the next one is another.
+	changedSecrets, secretsKnown := map[string]bool{}, true
+	for _, k := range liveSecrets {
+		secretKeys[k], running[k] = true, ""
+	}
+	if slices.ContainsFunc(liveSecrets, func(k string) bool { _, stays := next[k]; return stays }) {
+		if changedSecrets, err = s.Driver.ChangedSecrets(ctx, app, tier, dep); err != nil {
+			secretsKnown = false
+		}
+	}
+	var unknown []string
 
 	allKeysSet := make(map[string]struct{}, len(next)+len(running))
 	for k := range next {
@@ -309,7 +328,11 @@ func (s *Service) Preview(ctx context.Context, app, env, extras string) (Preview
 			kept = append(kept, PreviewEntryDTO{Key: k, Value: mask(runVal), Secret: sec})
 		case !inNext:
 			removed = append(removed, PreviewEntryDTO{Key: k, Value: mask(runVal), Secret: sec})
-		case nextVal == runVal:
+		case slices.Contains(liveSecrets, k) && !secretsKnown:
+			unknown = append(unknown, k)
+		case slices.Contains(liveSecrets, k) && changedSecrets[k]:
+			changed = append(changed, PreviewChangeDTO{Key: k, Secret: true})
+		case slices.Contains(liveSecrets, k), nextVal == runVal:
 			unchanged++
 		default:
 			changed = append(changed, PreviewChangeDTO{Key: k, From: mask(runVal), To: mask(nextVal), Secret: sec})
@@ -320,6 +343,12 @@ func (s *Service) Preview(ctx context.Context, app, env, extras string) (Preview
 	if strings.TrimSpace(extras) == "include" {
 		shownKept = kept
 	}
+	text := previewText(added, removed, changed, shownKept, unchanged)
+	if len(unknown) > 0 {
+		text += "\nNot known whether they change, since nodes-control did not compare them: " + strings.Join(unknown, ", ") + "."
+	} else if len(liveSecrets) > 0 {
+		text += "\nThe values of secrets were compared at nodes-control, without being shown."
+	}
 	return PreviewDTO{
 		Application:    app,
 		Environment:    env,
@@ -329,7 +358,7 @@ func (s *Service) Preview(ctx context.Context, app, env, extras string) (Preview
 		Changed:        changed,
 		Kept:           kept,
 		Unchanged:      int32(unchanged),
-		Text:           previewText(added, removed, changed, shownKept, unchanged),
+		Text:           text,
 	}, nil
 }
 

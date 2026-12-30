@@ -138,7 +138,6 @@ func TestAServiceServesTheNamesOfItsOwnProject(t *testing.T) {
 
 	// A redeploy has no request of its own and keeps the project.
 	applies := len(h.applied("dev-nodes-api"))
-	h.docker.Service("dev-nodes-api").Labels[domain.LabelSpecHash] = "another"
 	if _, err := h.e.Redeploy(h.ctx, h.appID("nodes-api")); err != nil {
 		t.Fatal(err)
 	}

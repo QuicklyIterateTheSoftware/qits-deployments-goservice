@@ -416,7 +416,7 @@ func (e *Engine) Rollback(ctx context.Context, applicationID string, req *Rollba
 			if req.AcceptDowntime == nil || !*req.AcceptDowntime {
 				return RollbackResponse{}, domain.Conflict(fmt.Sprintf("%s is stop-first at %s: a rollback would stop it before its successor starts; acceptDowntime: true in the request allows it", appName, targetVer))
 			}
-			// Docker is asked here: isDeployer says no for a name it does not know while docker is silent.
+			// Asked here: isDeployer says no for a name it does not know while the answer is not known.
 			if err := e.refuseOwnService(ctx, service, fmt.Sprintf("%s is this deployer's own service (%s): a rollback would stop the process that has to carry it out", appName, service)); err != nil {
 				return RollbackResponse{}, err
 			}
@@ -556,12 +556,12 @@ func (e *Engine) Retire(ctx context.Context, applicationID string, keepDatabase 
 	if err := refuseOwn(svcName); err != nil {
 		return RetireResponse{}, err
 	}
-	// Read here, where a docker that does not answer can still refuse: the retirement announces the
+	// Read here, where what is not known can still refuse: the retirement announces the
 	// access and removes the service. A service that is gone already is announced as public.
 	access := liveAccess{exposure: string(spec.ExposurePublic)}
 	live, ok := e.liveServicesOf(ctx, tier.ID, appName, svcName)
 	if !ok {
-		return RetireResponse{}, domain.BadGateway(fmt.Sprintf("docker could not say how %s is reached, so nothing was retired: try again", svcName))
+		return RetireResponse{}, domain.BadGateway(fmt.Sprintf("nodes-control did not say how %s is reached, so nothing was retired: try again", svcName))
 	}
 	for _, s := range live {
 		if err := refuseOwn(s.Service); err != nil {
@@ -621,7 +621,7 @@ func serviceOf(rows []store.PdDeployment, envName, appName string) string {
 }
 
 // liveServicesOf are the services that run a place now, the recorded one first: that one, or its
-// seed twin, and every other that its labels give to the place. False when docker did not answer.
+// seed twin, and every other that its labels give to the place. False when they are not known.
 func (e *Engine) liveServicesOf(ctx context.Context, envID, appName, recorded string) ([]domain.LabelledService, bool) {
 	if e.Driver == nil {
 		return nil, true
@@ -645,11 +645,11 @@ func (e *Engine) liveServicesOf(ctx context.Context, envID, appName, recorded st
 }
 
 func (e *Engine) executeRetire(ctx context.Context, appName string, tier store.PdEnvironment, svcName, newestDepID, actor string, access liveAccess) {
-	// The services go first: while one runs, or docker does not say, it keeps all that it needs, and
+	// The services go first: while one runs, or that is not known, it keeps all that it needs, and
 	// its rows still say that it is deployed, so the retirement can be asked for again.
 	live, ok := e.liveServicesOf(ctx, tier.ID, appName, svcName)
 	if !ok {
-		e.log().Warn("docker did not list the services, so nothing was retired; retire it again", "application", appName, "environment", tier.Name)
+		e.log().Warn("nodes-control did not say which services there are, so nothing was retired; retire it again", "application", appName, "environment", tier.Name)
 		return
 	}
 	for _, s := range live {

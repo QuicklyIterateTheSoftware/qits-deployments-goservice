@@ -1,13 +1,13 @@
 package swarm
 
 // What an update may take from a running service (qits-5906). A volume or bind that a release does not
-// declare any more is dropped when its service is created again in Docker, and by every update of
-// nodes-control, whose definitions are complete. The next task then starts without the data. So such an
+// declare any more is dropped by every update, as a definition at nodes-control is complete. The next task then starts without the data. So such an
 // update is refused, unless the deployments.yml names the path in retired-mounts.
 
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -43,126 +43,102 @@ func requestedMounts(req nodescontrol.Request) map[string]string {
 	return out
 }
 
-// droppedMounts reports the mounts of live that next would drop or replace, excluding paths in
-// s.RetiredMounts (and read-only mounts when service was started by hand).
-func (d *Driver) droppedMounts(ctx context.Context, s ServiceSpec, service string, live, next map[string]string) (said, paths []string, err error) {
+// droppedMounts reports the mounts of live that next would drop or replace, excluding paths in s.RetiredMounts. byHand
+// says that live was started by hand: whoever did may have mounted what a deployment hands it in another way, such as
+// its certificate, so only what it writes to is kept then.
+func droppedMounts(s ServiceSpec, byHand bool, live map[string]mount, next map[string]string) (said, paths []string) {
 	if s.PutsBack {
-		return nil, nil, nil
+		return nil, nil
 	}
-	var dropped []string
-	for _, path := range sortedKeys(live) {
+	for _, path := range slices.Sorted(maps.Keys(live)) {
+		had := live[path]
 		// Without a source it is no named volume and no bind.
-		if live[path] != "" && next[path] != live[path] && !slices.Contains(s.RetiredMounts, path) {
-			dropped = append(dropped, path)
+		if had.source == "" || next[path] == had.source || slices.Contains(s.RetiredMounts, path) || byHand && had.readOnly {
+			continue
 		}
-	}
-	if len(dropped) == 0 {
-		return nil, nil, nil
-	}
-	labels, read := d.serviceLabels(ctx, service)
-	if !read {
-		return nil, nil, fmt.Errorf("the labels of the live service %s could not be read; it was not changed", service)
-	}
-	if labels[domain.LabelDeployment] == "" {
-		// Whoever started it by hand may have mounted what a deployment hands it in another way, such as its
-		// certificate. What it writes to is kept here too.
-		written, read := d.writableMounts(ctx, service)
-		if !read {
-			return nil, nil, fmt.Errorf("the mounts of the live service %s could not be read; it was not changed", service)
-		}
-		dropped = slices.DeleteFunc(dropped, func(path string) bool { return !written[path] })
-	}
-	if len(dropped) == 0 {
-		return nil, nil, nil
-	}
-	said = make([]string, len(dropped))
-	for i, path := range dropped {
-		said[i] = live[path] + " at " + path
+		text := had.source + " at " + path
 		if other := next[path]; other != "" {
-			said[i] += " (for " + other + ")"
+			text += " (for " + other + ")"
 		}
+		said, paths = append(said, text), append(paths, path)
 	}
-	return said, dropped, nil
+	return said, paths
 }
 
 // refuseDroppedMounts is an error when service, which mounts live, would lose one of those with next in their
 // place. What a deployment puts back is as it was before, and is not asked.
-func (d *Driver) refuseDroppedMounts(ctx context.Context, s ServiceSpec, service string, live, next map[string]string) error {
-	said, dropped, err := d.droppedMounts(ctx, s, service, live, next)
-	if err != nil {
-		return err
-	}
-	if len(dropped) == 0 {
+func refuseDroppedMounts(s ServiceSpec, service string, byHand bool, live map[string]mount, next map[string]string) error {
+	said, paths := droppedMounts(s, byHand, live, next)
+	if len(paths) == 0 {
 		return nil
 	}
+	return wouldLose(service, said, paths)
+}
+
+func wouldLose(service string, said, paths []string) error {
 	return fmt.Errorf("%s would lose what it mounts now: %s. It was not changed. If that is meant, say `retired-mounts: %s` in the deployments.yml of the release",
-		service, strings.Join(said, ", "), strings.Join(dropped, ", "))
+		service, strings.Join(said, ", "), strings.Join(paths, ", "))
+}
+
+// refuseLosses is refuseDroppedMounts for a service of which only a comparison says what it mounts: one with the label
+// of nodes-control that it has no request for.
+func refuseLosses(s ServiceSpec, service string, c nodescontrol.Comparison) error {
+	if s.PutsBack {
+		return nil
+	}
+	if c.Found == nil {
+		return notKnown{fmt.Errorf("what %s mounts now is not known, so it was not changed", service)}
+	}
+	var paths []string
+	for _, ch := range c.Changes {
+		if (ch.Field == "volumes" || ch.Field == "binds") && ch.Change != "added" && ch.Name != nil && !slices.Contains(s.RetiredMounts, *ch.Name) {
+			paths = append(paths, *ch.Name)
+		}
+	}
+	if len(paths) == 0 {
+		return nil
+	}
+	return wouldLose(service, paths, paths)
 }
 
 // RefuseDroppedPredecessorMounts refuses a rename whose successor s would leave behind a volume or
 // bind that predecessorService still mounts.
 func (d *Driver) RefuseDroppedPredecessorMounts(ctx context.Context, s ServiceSpec, predecessorService string) error {
-	live := d.LiveName(ctx, predecessorService)
-	if !d.ServiceExists(ctx, live) {
-		if d.ServiceGone(ctx, predecessorService) {
-			return nil
-		}
-		return fmt.Errorf("docker did not say whether the predecessor service %s is there; nothing was changed", predecessorService)
+	live, byHand, there, err := d.liveMounts(ctx, predecessorService)
+	if err != nil || !there {
+		return err
 	}
-	predMounts, read := d.inspectMounts(ctx, live)
-	if !read {
-		return fmt.Errorf("the mounts of the live service %s could not be read; it was not changed", live)
-	}
-	return d.refuseDroppedMounts(ctx, s, live, predMounts, mountsOf(s, s.PrivateVolumeSources))
+	return refuseDroppedMounts(s, d.LiveName(ctx, predecessorService), byHand, live, mountsOf(s, s.PrivateVolumeSources))
 }
 
 // DroppedMounts reports the mounts of the live service that s would drop or replace. Empty when the
-// service is gone. An error means Docker could not answer or the service's mounts or labels could not
-// be read.
+// service is gone. An error means that it is not known.
 func (d *Driver) DroppedMounts(ctx context.Context, s ServiceSpec, service string) (said, paths []string, err error) {
-	liveName := d.LiveName(ctx, service)
-	if !d.ServiceExists(ctx, liveName) {
-		if d.ServiceGone(ctx, service) {
-			return nil, nil, nil
-		}
-		return nil, nil, fmt.Errorf("docker did not say whether the live service %s is there", service)
+	live, byHand, there, err := d.liveMounts(ctx, service)
+	if err != nil || !there {
+		return nil, nil, err
 	}
-	liveMounts, read := d.inspectMounts(ctx, liveName)
-	if !read {
-		return nil, nil, fmt.Errorf("the mounts of the live service %s could not be read", liveName)
-	}
-	sources, err := d.resolvePrivateVolumes(ctx, s, liveMounts)
+	sources, err := d.resolvePrivateVolumes(ctx, s, sourcesOf(live))
 	if err != nil {
 		return nil, nil, err
 	}
-	return d.droppedMounts(ctx, s, liveName, liveMounts, mountsOf(s, sources))
+	said, paths = droppedMounts(s, byHand, live, mountsOf(s, sources))
+	return said, paths, nil
 }
 
-func (d *Driver) writableMounts(ctx context.Context, service string) (map[string]bool, bool) {
-	res, err := d.docker(ctx, "service", "inspect", "--format",
-		"{{range .Spec.TaskTemplate.ContainerSpec.Mounts}}{{if not .ReadOnly}}{{.Target}}{{println}}{{end}}{{end}}", service)
-	if err != nil || res.ExitCode != 0 {
-		return nil, false
+// liveMounts is what a service, or its hand-started copy, mounts, and whether no deployment made it.
+func (d *Driver) liveMounts(ctx context.Context, service string) (live map[string]mount, byHand, there bool, err error) {
+	if _, err := d.lookPatiently(ctx); err != nil {
+		return nil, false, false, err
 	}
-	out := map[string]bool{}
-	for _, path := range strings.Fields(res.Stdout) {
-		out[path] = true
+	name := d.LiveName(ctx, service)
+	f, there, err := d.find(ctx, name)
+	if err != nil || !there {
+		return nil, false, there, err
 	}
-	return out, true
-}
-
-// leavingMounts are the live mounts that an update has to name, since it never removes one by itself: those that
-// the release retires, and for a restore those that only the failed release declared.
-func leavingMounts(s ServiceSpec, live map[string]string) []string {
-	leaving := slices.Clone(s.RetiredMounts)
-	if s.Undoes != nil {
-		leaving = append(leaving, mountTargets(*s.Undoes)...)
+	svc, err := d.inspected(ctx, name)
+	if err != nil {
+		return nil, false, true, fmt.Errorf("the mounts of the live service %s are not known: %w", name, err)
 	}
-	var out []string
-	for _, path := range leaving {
-		if _, mounted := live[path]; mounted && !slices.Contains(mountTargets(s), path) && !slices.Contains(out, path) {
-			out = append(out, path)
-		}
-	}
-	return out
+	return mountsIn(svc.Inspect), f.labels()[domain.LabelDeployment] == "", true, nil
 }

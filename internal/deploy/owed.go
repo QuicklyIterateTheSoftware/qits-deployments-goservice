@@ -716,9 +716,9 @@ func (e *Engine) takeUp(ctx context.Context, in ReleaseInput) (deploy func(), er
 	return deploy, err
 }
 
-// unsettledDeployment is why an interrupted release must not be deployed again now, or "": docker does not
+// unsettledDeployment is why an interrupted release must not be deployed again now, or "": nodes-control does not
 // say what became of its deployment, or that is starting or live, and the observation records it. The
-// deployment was settled as failed only because docker had not answered at the start (qits-5570).
+// deployment was settled as failed only because nobody had answered at the start (qits-5570).
 func (e *Engine) unsettledDeployment(ctx context.Context, in ReleaseInput, tiers []store.PdEnvironment) string {
 	if e.Driver == nil {
 		return ""
@@ -729,7 +729,7 @@ func (e *Engine) unsettledDeployment(ctx context.Context, in ReleaseInput, tiers
 			continue
 		}
 		service := e.Driver.LiveName(ctx, domain.WireAlias(tiers[i].Name, r.ApplicationName))
-		silent := "docker does not say what " + service + " runs"
+		silent := "nodes-control does not say what " + service + " runs"
 		info, ok := e.Driver.RunningImage(ctx, service)
 		if !ok {
 			if e.Driver.ServiceGone(ctx, service) {
@@ -738,17 +738,16 @@ func (e *Engine) unsettledDeployment(ctx context.Context, in ReleaseInput, tiers
 			return silent
 		}
 		if info.DeploymentID == "" {
-			if !imageCarriesTag(info.Image, in.Version) || e.Driver.StillHandStarted(domain.WireAlias(tiers[i].Name, r.ApplicationName)) {
-				continue
-			}
-		} else if row, err := store.New(e.Pool).GetDeploymentByID(ctx, info.DeploymentID); errors.Is(err, pgx.ErrNoRows) {
+			continue // it was started by hand
+		}
+		if row, err := store.New(e.Pool).GetDeploymentByID(ctx, info.DeploymentID); errors.Is(err, pgx.ErrNoRows) {
 			continue
 		} else if err != nil {
 			return "what " + service + " runs could not be read: " + err.Error()
 		} else if row.Status != "FAILED" || !row.Interrupted || deref(row.Version) != in.Version {
 			continue
 		}
-		if info.UpdateState == "updating" || e.Driver.ServesDeployment(ctx, swarm.ServiceSpec{ServiceName: service, DeploymentID: info.DeploymentID}) {
+		if info.Updating || e.Driver.ServesDeployment(ctx, swarm.ServiceSpec{ServiceName: service, DeploymentID: info.DeploymentID}) {
 			return service + " runs it already, and the observation records that"
 		}
 		if e.Driver.Observe(ctx, service).Unanswered {

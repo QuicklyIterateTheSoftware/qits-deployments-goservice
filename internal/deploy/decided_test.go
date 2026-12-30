@@ -25,12 +25,12 @@ var changes = map[string]func(h *harness){
 func (h *harness) breaksOff(change func(h *harness)) (id string) {
 	h.t.Helper()
 	id = h.atNodes("a")
-	h.nodes.set(func() { h.nodes.outcome = nodescontrol.OutcomePending })
+	h.nodes.Set(func() { h.nodes.Outcome = nodescontrol.OutcomePending })
 	h.certificate("A1", false)
 	h.spec("2.0.0", plain+"tls: wildcard\ningress: direct\n")
 	h.announce(rel{app: "a", version: "2.0.0"})
 	h.isNow("a", "2.0.0 QUEUED")
-	if got := h.nodes.defined(); len(got) != 1 || len(got[0].SecretFiles) == 0 {
+	if got := h.nodes.Defined(); len(got) != 1 || len(got[0].SecretFiles) == 0 {
 		h.t.Fatalf("requested %d times, or without a certificate", len(got))
 	}
 	change(h)
@@ -45,7 +45,7 @@ func (h *harness) endedOnce(outcome string) {
 	}
 	h.goOn() // and nothing comes after it
 	h.isNow("a", "2.0.0 "+want)
-	if n := len(h.nodes.defined()); n != 1 {
+	if n := len(h.nodes.Defined()); n != 1 {
 		h.t.Fatalf("it ran %d times", n)
 	}
 	h.nodesCalled("PUT")
@@ -61,28 +61,28 @@ func TestADecidedVersionIsNotRequestedAgain(t *testing.T) {
 	for _, outcome := range []string{nodescontrol.OutcomeRolledBack, nodescontrol.OutcomeHealthy} {
 		for name, goesOn := range map[string]func(h *harness, id string){
 			"the same process": func(h *harness, id string) {
-				h.nodes.finish(id, outcome)
+				h.nodes.Finish(id, outcome)
 				h.goOn()
 			},
 			"a new process": func(h *harness, id string) {
-				h.nodes.finish(id, outcome)
+				h.nodes.Finish(id, outcome)
 				h.nextProcess()
 			},
 			"a new process before the verdict": func(h *harness, id string) {
 				h.nextProcess()
 				h.isNow("a", "2.0.0 QUEUED")
-				h.nodes.finish(id, outcome)
+				h.nodes.Finish(id, outcome)
 				h.goOn()
 			},
 			"both are away, and it is long ago": func(h *harness, id string) {
 				if _, err := h.pool.Exec(h.ctx, "UPDATE pd_deployment SET created_at = created_at - interval '3 hours'"); err != nil {
 					h.t.Fatal(err)
 				}
-				h.nodes.set(func() { h.nodes.down = true })
+				h.nodes.Set(func() { h.nodes.Down = true })
 				h.nextProcess()
 				h.isNow("a", "2.0.0 QUEUED")
-				h.nodes.set(func() { h.nodes.down = false })
-				h.nodes.finish(id, outcome)
+				h.nodes.Set(func() { h.nodes.Down = false })
+				h.nodes.Finish(id, outcome)
 				h.nextProcess()
 			},
 		} {
@@ -101,7 +101,7 @@ func TestADecidedVersionIsNotRequestedAgain(t *testing.T) {
 func TestAVersionThatIsDecidedBetweenTwoTriesIsNotRequestedAgain(t *testing.T) {
 	h := newHarness(t)
 	h.atNodes("a")
-	h.nodes.set(func() { h.nodes.lose, h.nodes.outcome = true, nodescontrol.OutcomeRolledBack })
+	h.nodes.Set(func() { h.nodes.Lose, h.nodes.Outcome = true, nodescontrol.OutcomeRolledBack })
 	h.spec("2.0.0", plain)
 	h.announce(rel{app: "a", version: "2.0.0"})
 	h.endedOnce(nodescontrol.OutcomeRolledBack)
@@ -112,14 +112,14 @@ func TestAnOlderTryOfADeploymentIsNoVerdict(t *testing.T) {
 	h := newHarness(t)
 	id := h.breaksOff(changes["another setting"])
 	dep := h.deployments("a")[0].ID
-	h.nodes.set(func() {
-		s := h.nodes.services[id]
-		s.results[0].Outcome = nodescontrol.OutcomeRolledBack
-		s.results = append([]nodescontrol.Result{{Generation: 3, Operation: "deploy", Deployment: &dep, Outcome: "pending"}}, s.results...)
+	h.nodes.Set(func() {
+		s := h.nodes.Services[id]
+		s.Results[0].Outcome = nodescontrol.OutcomeRolledBack
+		s.Results = append([]nodescontrol.Result{{Generation: 3, Operation: "deploy", Deployment: &dep, Outcome: "pending"}}, s.Results...)
 	})
 	h.goOn()
 	h.isNow("a", "2.0.0 QUEUED")
-	h.nodes.finish(id, nodescontrol.OutcomeHealthy)
+	h.nodes.Finish(id, nodescontrol.OutcomeHealthy)
 	h.goOn()
 	h.endedOnce(nodescontrol.OutcomeHealthy)
 }
@@ -128,14 +128,14 @@ func TestAnOlderTryOfADeploymentIsNoVerdict(t *testing.T) {
 func TestATakeoverIsNoResultOfADeployment(t *testing.T) {
 	h := newHarness(t)
 	id := h.atNodes("a")
-	h.nodes.set(func() { h.nodes.down = true })
+	h.nodes.Set(func() { h.nodes.Down = true })
 	h.spec("2.0.0", plain)
 	h.announce(rel{app: "a", version: "2.0.0"})
 	dep := h.deployments("a")[0].ID
-	h.nodes.set(func() {
-		h.nodes.down = false
-		s := h.nodes.services[id]
-		s.results = append([]nodescontrol.Result{{Generation: 2, Operation: nodescontrol.OperationTakeover, Deployment: &dep, Outcome: nodescontrol.OutcomeHealthy}}, s.results...)
+	h.nodes.Set(func() {
+		h.nodes.Down = false
+		s := h.nodes.Services[id]
+		s.Results = append([]nodescontrol.Result{{Generation: 2, Operation: nodescontrol.OperationTakeover, Deployment: &dep, Outcome: nodescontrol.OutcomeHealthy}}, s.Results...)
 	})
 	h.goOn()
 	h.endedOnce(nodescontrol.OutcomeHealthy)
@@ -145,11 +145,11 @@ func TestATakeoverIsNoResultOfADeployment(t *testing.T) {
 func TestAResolverIsPutBackAlthoughItsResultIsDecided(t *testing.T) {
 	h := newHarness(t)
 	h.atNodes(resolverApp)
-	h.nodes.set(func() {
-		h.nodes.outcome = nodescontrol.OutcomeFailed
-		h.nodes.after = func(int) {
-			if len(h.nodes.bodies) == 1 {
-				h.nodes.outcome = nodescontrol.OutcomeHealthy
+	h.nodes.Set(func() {
+		h.nodes.Outcome = nodescontrol.OutcomeFailed
+		h.nodes.After = func(int) {
+			if len(h.nodes.Bodies) == 1 {
+				h.nodes.Outcome = nodescontrol.OutcomeHealthy
 			}
 		}
 	})
@@ -159,7 +159,7 @@ func TestAResolverIsPutBackAlthoughItsResultIsDecided(t *testing.T) {
 	d := h.deployments(resolverApp)
 	mustContain(t, deref(d[0].Detail), "[rolled back: ")
 	h.nodesCalled("PUT", "PUT")
-	if got := h.nodes.defined(); len(got) != 2 || got[0].Deployment != d[0].ID || got[1].Deployment != d[1].ID {
+	if got := h.nodes.Defined(); len(got) != 2 || got[0].Deployment != d[0].ID || got[1].Deployment != d[1].ID {
 		t.Fatalf("%d requests", len(got))
 	}
 }

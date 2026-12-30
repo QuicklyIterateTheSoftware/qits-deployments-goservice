@@ -79,7 +79,7 @@ func (h *Handlers) applicationID(ctx context.Context, ref string) (string, error
 }
 
 // movableID is applicationID for a move to the other home. That one also takes a service that was started by hand,
-// before its first deployment (qits-5899): only Docker knows it, by its name and its label. No other operation takes
+// before its first deployment (qits-5899): only the swarm knows it, by its name and its label. No other operation takes
 // it, since there is nothing of the deployer's yet that it could work on.
 func (h *Handlers) movableID(ctx context.Context, ref string) (string, error) {
 	id, err := h.applicationID(ctx, ref)

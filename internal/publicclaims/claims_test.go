@@ -24,6 +24,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm/swarmtest"
 	"qits.wohlben.eu/qits-deployments-goservice/migrations"
 	"qits.wohlben.eu/qits-integrations-golib/db"
 	"qits.wohlben.eu/qits-integrations-golib/ids"
@@ -757,26 +758,8 @@ type labelRunner struct {
 	services []domain.LabelledService
 }
 
-func (r *labelRunner) Run(_ context.Context, _ []string, _ string, _ string, args ...string) (swarm.CmdResult, error) {
-	if r.fail {
-		return swarm.CmdResult{ExitCode: 1, Stderr: "no swarm"}, nil
-	}
-	if len(args) >= 2 && args[0] == "service" && args[1] == "ls" {
-		var ids []string
-		for i := range r.services {
-			ids = append(ids, fmt.Sprintf("id%d", i))
-		}
-		return swarm.CmdResult{Stdout: strings.Join(ids, "\n")}, nil
-	}
-	if len(args) >= 2 && args[0] == "service" && args[1] == "inspect" {
-		var lines []string
-		for _, s := range r.services {
-			labels, _ := json.Marshal(s.Labels)
-			lines = append(lines, s.Service+"\t"+string(labels))
-		}
-		return swarm.CmdResult{Stdout: strings.Join(lines, "\n")}, nil
-	}
-	return swarm.CmdResult{ExitCode: 1}, nil
+func (r *labelRunner) driver(t *testing.T) *swarm.Driver {
+	return swarmtest.Listing(t, func() ([]domain.LabelledService, bool) { return r.services, !r.fail })
 }
 
 type rolloutFixture struct {
@@ -791,7 +774,7 @@ const rolloutEnvironment = "public-name-rollout"
 func newRolloutFixture(t *testing.T) *rolloutFixture {
 	f := newFixture(t)
 	rf := &rolloutFixture{fixture: f, envID: f.env(rolloutEnvironment), runner: &labelRunner{}}
-	f.svc.Driver = swarm.NewDriver(swarm.Config{}, rf.runner)
+	f.svc.Driver = rf.runner.driver(t)
 	f.svc.QueueRedeploy = func(_ context.Context, app, envName, why string) error {
 		rf.redeploys = append(rf.redeploys, app+" in "+envName+": "+why)
 		return nil
@@ -1150,7 +1133,7 @@ func TestAGoneDatabaseIsAnErrorOrNoAnswer(t *testing.T) {
 	f.env("dev")
 	gone := openPool(t)
 	gone.Close()
-	svc := &Service{Pool: gone, Driver: swarm.NewDriver(swarm.Config{}, &labelRunner{}),
+	svc := &Service{Pool: gone, Driver: (&labelRunner{}).driver(t),
 		QueueRedeploy: func(context.Context, string, string, string) error {
 			t.Fatal("redeploy queued without a database")
 			return nil

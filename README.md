@@ -38,13 +38,13 @@ record, so a restart of this service loses none. That holds for a release off th
 `POST /deployments/api/events/software-released`, and for `qits deployments start` (qits-5297).
 
 - After a start the releases that wait are deployed at once, the oldest first and before those that arrive
-  meanwhile. The next version of this service, and what must be deployed alone, waits until swarm has its
+  meanwhile. The next version of this service, and what must be deployed alone, waits until Swarm has its
   verdict on this service's own update (qits-5570).
 - A deployment that needs something which cannot be reached (the database server, qits-certificates, qits-idp,
   the registry) changes nothing and stays `QUEUED`, with the reason in its `detail`. It is tried again every
   30 s for 10 minutes, counted from this service's start if that is later, and then fails. A refusal fails it
   at once (qits-5570).
-- A deployment that a restart interrupted is not repeated while docker does not say what became of it, nor
+- A deployment that a restart interrupted is not repeated while nodes-control does not say what became of it, nor
   when the service turns out to run it (qits-5570).
 - An announcement at the door deploys its version whatever is on record for it: also one that failed, or
   one that runs. A caller that may have to send it again gives it an `idempotencyKey`: under the same key
@@ -128,18 +128,18 @@ read again, and what was met meanwhile starts.
 
 ## Bad versions
 
-Docker rolls a new version back by itself when it does not become healthy, or when it ends within 30 seconds
-after it did (60 for qits-dns). A version that crashes later is started again by Docker and stays
+Swarm rolls a new version back by itself when it does not become healthy, or when it ends within 30 seconds
+after it did (60 for qits-dns). A version that crashes later is started again by Swarm and stays
 (qits-5570). When that happens in the first 5 minutes after the deployment became ACTIVE, this service logs
 one error, `<application> crashed soon after its deployment and was not rolled back`, with the version, the exit
-code and Docker's reason. The error becomes an issue (`qits observe issues list`), and the deployment has the
+code and Swarm's reason. The error becomes an issue (`qits observe issues list`), and the deployment has the
 same in its detail. Going back is up to a person: `qits deployments rollback`. A task that ended because the
 service was restarted, scaled or deployed again, or because its node went away, is not a crash.
 
 ## Many deployments in a row
 
 One deployment starts at a time, in the order they were queued. The next one starts as soon as the new version
-of the last one is healthy, while Docker still watches that one for its 30 seconds (qits-5570). Until Docker
+of the last one is healthy, while Swarm still watches that one for its 30 seconds (qits-5570). Until nodes-control
 has its verdict the watched one is `STARTING`; then it is `ACTIVE`, which is when `DeploymentActive` is sent, or
 `ROLLED_BACK`. So up to three deployments are `STARTING` at once: two watched ones and the one that starts.
 One that waits for another is still `QUEUED`.
@@ -157,33 +157,44 @@ This service, the resolver, the service with the public name, and what others ne
 only when nothing is watched. So does an alignment of the resolver. When this service restarts in the middle,
 the new process settles what was watched before it deploys anything.
 
-## Where a service is at home
+## nodes-control writes the services
 
-Each swarm service has one writer (qits-5343): this service with the Docker command line, which is the home
-`docker`, or nodes-control, which is the home `nodes`. Every service is at home in `docker` until somebody moves
-it, but for new services with the setting `QITS_DEPLOYMENTS_NEW_SERVICE_HOME`. `pd_service_home` has the services
-that are or were elsewhere.
+This service has no access to Docker (qits-5768). nodes-control creates, changes and removes every service, and says
+what runs. This service decides what runs, sends nodes-control the complete definition, and waits for its result.
+
+- **What runs** it reads from `GET /nodes/api/swarms` and `GET /nodes/api/services`. "Not known" is never "none": while
+  nodes-control does not answer, or the manager of the swarm has said nothing for a minute, nothing is concluded,
+  changed or removed. It is asked again, and a WARN says it when that lasts.
+- **The image** is asked for at the registry before anything is changed. When the registry does not answer, the
+  deployment waits. One of a service that the registry itself needs goes on.
+- **Networks** are part of a definition. nodes-control creates a missing one and removes it when nobody uses it. A new
+  environment has none before its first deployment.
+- **Values of secrets** come back from nobody. The settings preview says only whether they change.
+- **A failed deployment** has up to three failed tasks in its detail, each with the last 6 KiB of its log. More say
+  `qits swarm services show --service <name>` and `qits swarm containers logs`.
+
+A service that was made by hand is not known to nodes-control. It runs on, a WARN names it, and until it is moved it is
+refused a deployment, a restart, a scale and a removal. The others are deployed as ever. Two calls look and one moves:
 
 ```bash
 qits deployments homes list
 qits deployments homes compare --application qits-stt-goservice --environment dev              # changes nothing
 qits deployments homes move --application qits-stt-goservice --environment dev --to nodes
-qits deployments homes move --application qits-stt-goservice --environment dev --to docker
 ```
 
-- A move to `nodes` first asks nodes-control what it would change. It does not begin when a task would be
+- The home `nodes` is the only one. `docker` in the list says that nodes-control does not have the service, and a move
+  there is refused. `pd_service_home` keeps the id of each service at nodes-control.
+- A move first asks nodes-control what it would change. It does not begin when a task would be
   replaced, when something would fail, or when that is not known: the answer is a 409 with the comparison. It is
   compared once more right before the takeover, and `homes list` has the `problem` if it then stops.
 - nodes-control takes the service over with its task, and then gets its complete definition, as the live
   deployment made it. Without a definition it could not put the service back when it disappears.
-- The home and the id at nodes-control are stored before nodes-control is asked. During a move
-  (`taking-over`, `handing-back`, `removing`) nobody writes the service, and its deployments wait. This service
+- The id at nodes-control is stored before nodes-control is asked. During a move
+  (`taking-over`, `handing-back`, `removing`) the deployments of the service wait. This service
   goes on with the move after a restart and with every observation. A takeover that fails is handed back; the
   next one has a new id.
-- Of a service that is not at home in `docker` this service only reads. `internal/swarm/guard.go` refuses every
-  Docker command that would write it, whichever way it came.
 - While nodes-control does not answer, a deployment stays `QUEUED` with `[waiting for nodes-control …]`, without a
-  time limit. It never falls back to Docker. Other services are deployed meanwhile, nodes-control itself too.
+  time limit. Other services are deployed meanwhile, nodes-control itself too.
 - A deployment of nodes-control, the service `<environment>-nodes-control`, is refused before anything is changed when
   it would serve another host than `nodes.<QITS_DOMAIN>`, where this service calls it (qits-5916). The usual cause is
   that the `project.yml` of its project does not say `supports_environments: false`. A project event changes no
@@ -202,19 +213,18 @@ qits deployments homes move --application qits-stt-goservice --environment dev -
   the service, since when, and what to do, and is resolved when the wait is over. `pd_nodes_wait` keeps
   this, so a restart neither counts anew nor tells twice.
 - A service that ended at nodes-control, or that neither of the two has any more, gets a new id with its next
-  deployment, which waits until the old one has ended. One that Docker still has under its id keeps it, as after
-  nodes-control lost its database.
-- A service that is renamed, before or after, has to be at home in `docker`.
-- After a move back the first deployment may replace the task although nothing else changed.
+  deployment, which waits until the old one has ended. One that still runs under its id keeps it, as after
+  nodes-control lost its database: the next deployment tells nodes-control its definition again.
+- A rename makes a service with the new name, and the old one is removed. When both cannot run at once, the new one is
+  made only after nodes-control has confirmed that the old one is gone.
 
 ### On a new platform
 
 The bootstrap starts some services by hand, as `qits_<environment>-<application>`, then nodes-control and an agent, and
-only then this service deploys (qits-5767). With `QITS_DEPLOYMENTS_NEW_SERVICE_HOME=nodes` nodes-control makes each
-service that Docker does not have under the name `<environment>-<application>`. A service that is there keeps its
-home, and so does this service itself. A first deployment
+only then this service deploys (qits-5767). It needs no Docker socket at any moment. Without nodes-control it starts,
+creates the environment, and keeps settings, and that is all it can do. A first deployment
 
-1. stores nodes-control as the home of the service, under a new id;
+1. stores a new id of the service;
 2. when there is a hand-started copy, asks nodes-control whether it would take the service once the copy is gone
    (`POST /nodes/api/services/comparison?replaces=qits_<name>`), and gets a new token of qits-idp;
 3. has nodes-control take over the copy and remove it, and waits until it is gone;
@@ -231,8 +241,12 @@ has the name, that the request is invalid or too large, and what lets the defini
 is missing. A nodes-control that is older than nodes-75 does not say whether there is room, and the copy goes without
 that. It never goes without a comparison: when the agent is too old to make one, the deployment fails, and when there is
 no answer, or one that says why there is no comparison, it waits for up to 15 minutes and then fails with the reason.
+That limit is only for these two. While the agent of the manager's node is away (`node-away`), or nodes-control itself, the
+deployment waits without end, and goes on by itself when the agent is back. After 15 minutes it is told of: a WARN and an
+issue, as above.
 The question does not find what changes after it: somebody else takes the room or the name, or nodes-control does not
-answer any more. When there is no room only after the copy went, the deployment waits for it. A service that Docker has already is not replaced in this way, and a rename is cut over in Docker.
+answer any more. When there is no room only after the copy went, the deployment waits for it. A service that
+runs under its own name already is not replaced in this way.
 
 The copy may be what a retry needs. What was read of the release is stored with every deployment ("The definition of a
 deployment"), and a retry asks the git host for nothing, also after a restart. The prepared request
@@ -250,9 +264,9 @@ What the bootstrap has to do, in this order:
    `qits.platform.deployments.application=<environment>:<application>`, such as `dev:qits-idp-service`, with the name of the
    environment and not its id, which does not exist yet. The value has to be on one service only. The label
    `qits.platform.deployments.deployment` stays away: it says that a deployment made the service.
-2. **The hand-started copy of this service gets `QITS_DEPLOYMENTS_NEW_SERVICE_HOME=nodes`, and so do its stored
-   settings,** before its first deployment, which else ends the setting:
-   `PUT /deployments/api/settings/qits-deployments-goservice/<environment>/QITS_DEPLOYMENTS_NEW_SERVICE_HOME`.
+2. **The hand-started copy of this service gets `QITS_ENVIRONMENT=<environment>`**, so that it knows its own service, and its
+   sign-in at qits-idp. It gets no Docker socket and no group of Docker. `QITS_DEPLOYMENTS_NEW_SERVICE_HOME` and
+   `QITS_PLATFORM_DEPLOYMENTS_REGISTRY_AUTH` mean nothing any more. They are ignored, also as stored settings.
 3. When nodes-control answers and its agent is the manager of the swarm, **nodes-control, Postgres and this service move**,
    one after the other. They keep their service and its name, and only get labels:
    `PUT /deployments/api/applications/<application>/home?environment=<environment>` with `{"home":"nodes"}`, for `nodes-control`,
@@ -260,7 +274,7 @@ What the bootstrap has to do, in this order:
    anything is done. `GET /deployments/api/service-homes` says how far it is: go on when the service is `nodes`; when it
    is `docker` with a `problem`, that is why it was not moved. The same call again is right at any time. Before its first
    deployment this service knows the application only from the running service and its label. So a 404 says that no
-   such service runs, and a 502 that Docker did not answer: then ask again. No other call takes such an application by
+   such service runs, and a 502 that it is not known what runs: then ask again. No other call takes such an application by
    its name.
    Without the move the first deployment of Postgres or of nodes-control fails if there is only its copy, since
    it cannot be replaced without itself.
@@ -268,8 +282,8 @@ What the bootstrap has to do, in this order:
 5. In a second run, no service with the label `qits.nodes.id` may be in the stack: `docker stack deploy` would write
    over the labels of nodes-control.
 6. When the platform is set up again with its volumes, nodes-control still has the services of before. Every entry
-   whose id is not the label `qits.nodes.id` of a service in Docker is removed there (`DELETE /nodes/api/services/<id>`),
-   also when Docker has a service of that name, such as nodes-control started by hand again. Otherwise the name stays
+   whose id is not the label `qits.nodes.id` of a service in the swarm is removed there (`DELETE /nodes/api/services/<id>`),
+   also when the swarm has a service of that name, such as nodes-control started by hand again. Otherwise the name stays
    taken, and the move or the first deployment fails. It is done before the agent joins, and none may be `ending`
    before step 3. The homes stored here need no change: a move or a deployment gives the service a new id.
 
@@ -283,20 +297,31 @@ When nodes-control is broken and a service has to go back now, on its machine:
 docker service update --image <old image> <name>
 ```
 
-Not `docker service rollback`: right after a takeover Docker's version before has the same image, so the rollback
+Not `docker service rollback`: right after a takeover the version before has the same image, so the rollback
 changes no image. What is changed by hand stays until the next deployment. So deploy the old version once
-nodes-control works again, or move the service to `docker`.
+nodes-control works again.
 
-If nodes-control has lost its database, a move back to `docker` ends with a `problem` that names the label to
-remove: `docker service update --label-rm qits.nodes.id <name>`.
+**The label `qits.nodes.id` was removed by hand.** nodes-control then does not write the service, and its deployments
+fail and say so. Somebody took the label off on purpose or by mistake, so this service never takes it over by itself.
+When it was a mistake, this one call takes it over again, also when `homes list` says `nodes`:
+
+```bash
+qits deployments homes move --application <application> --environment <environment> --to nodes
+```
+
+**nodes-control has lost its database.** The services run on with their labels. Deploy each one again
+(`qits deployments redeploy`): it is requested under the id that it has.
+
+**nodes-control itself is down.** Then nothing can be deployed, nodes-control neither. Start its last good image with the
+command above.
 
 ### Settings
 
 | Variable | Without it |
 | --- | --- |
 | `QITS_DEPLOYMENTS_NODES_URL` | `https://nodes.<QITS_DOMAIN>`, dialled at `<environment>-nodes-control:443` first |
-| `QITS_DEPLOYMENTS_NODES_SWARM` | Docker's own id of the swarm |
-| `QITS_DEPLOYMENTS_NEW_SERVICE_HOME` | `docker`: this service makes those that Docker does not have yet. `nodes`: nodes-control does. Another value, or `nodes` without an address of nodes-control, ends the start |
+| `QITS_DEPLOYMENTS_NODES_SWARM` | the only swarm that nodes-control has; of several the one with services of this deployer |
+| `QITS_ENVIRONMENT`, `QITS_APPLICATION` | this service does not know which one is its own, and deploys nothing; the application is `qits-deployments-goservice` |
 
 ## The definition of a deployment
 
@@ -311,8 +336,8 @@ A deployment goes on with what it began with, and an update takes no data away w
   for a release by hand, an approval and a deployment that is tried again. A repository that never had the file
   still deploys with the defaults by hand, and is refused off the bus.
 - **An update that would drop a volume or a bind of the running service is refused**, before anything is changed.
-  A mount counts as dropped too when another volume or directory would take its path. Docker drops one when the
-  service is created again (a plain update leaves it), nodes-control with every update. When it is meant, the
+  A mount counts as dropped too when another volume or directory would take its path. nodes-control drops it with
+  the update. When it is meant, the
   release says so with the paths in the container:
 
 ```yaml
@@ -391,7 +416,7 @@ settled gets the date from the next sweep. Volumes stay.
 ## Databases of applications
 
 This service creates and drops the databases of applications with SQL over connections of its own (qits-5766),
-as the superuser of `<environment>-qits-oci-postgresql-private`. It needs neither Docker nor nodes-control for it.
+as the superuser of `<environment>-qits-oci-postgresql-private`. It does not need nodes-control for it.
 
 - Each job has its own connection and ends after 2 minutes at the latest. Each statement is sent alone, as
   `CREATE DATABASE` and `DROP DATABASE` refuse a transaction.

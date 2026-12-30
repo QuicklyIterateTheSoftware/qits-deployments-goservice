@@ -34,7 +34,7 @@ var nodesRelease = rel{app: "nodes-control", version: "2.0.0", project: "p-nodes
 const saysFalse = "dev-nodes-control would serve dev.nodes.wohlben.eu, but qits-deployments and the agents call it at https://nodes.wohlben.eu: set `supports_environments: false`"
 
 func TestNodesControlIsNotDeployedAwayFromItsHost(t *testing.T) {
-	for _, state := range []homes.State{homes.Docker, homes.Nodes} {
+	for _, state := range []homes.State{homes.Nodes} {
 		t.Run(string(state), func(t *testing.T) {
 			h := newHarness(t)
 			h.nodesControl(state, true)
@@ -42,9 +42,6 @@ func TestNodesControlIsNotDeployedAwayFromItsHost(t *testing.T) {
 			h.isNow("nodes-control", "2.0.0 FAILED")
 			mustContain(t, deref(h.deployments("nodes-control")[0].Detail), saysFalse)
 			h.nodesCalled()
-			if wrote := h.writesOf("dev-nodes-control"); len(wrote) > 0 {
-				t.Fatalf("docker was asked %q", wrote)
-			}
 
 			h.seedProject("p-nodes", "nodes", false) // as the refusal says
 			h.spec("2.0.1", nodesFile)
@@ -69,11 +66,11 @@ func TestNodesControlIsNotDeployedAwayFromItsHost(t *testing.T) {
 func TestAProjectThatChangesMeanwhileDecidesNoRequest(t *testing.T) {
 	h := newHarness(t)
 	h.nodesControl(homes.Nodes, false)
-	h.nodes.set(func() { h.nodes.outcome = nodescontrol.OutcomePending })
+	h.nodes.Set(func() { h.nodes.Outcome = nodescontrol.OutcomePending })
 	h.announce(nodesRelease)
 	h.isNow("nodes-control", "2.0.0 QUEUED")
 	h.seedProject("p-nodes", "nodes", true)
-	h.nodes.finish(h.homeOf("nodes-control").ID, nodescontrol.OutcomeHealthy)
+	h.nodes.Finish(h.homeOf("nodes-control").ID, nodescontrol.OutcomeHealthy)
 	h.goOn()
 	h.isNow("nodes-control", "2.0.0 ACTIVE")
 	h.nodesCalled("PUT")
@@ -113,7 +110,7 @@ func TestTheResultOfAnotherDeploymentIsNoVerdict(t *testing.T) {
 	h.atNodes("a")
 	h.spec("1.0.1", plain)
 	h.announce(rel{app: "a", version: "1.0.1"})
-	h.nodes.set(func() { h.nodes.allOf = true })
+	h.nodes.Set(func() { h.nodes.AllOf = true })
 	h.spec("2.0.0", plain)
 	h.announce(rel{app: "a", version: "2.0.0"})
 	h.isNow("a", "2.0.0 ACTIVE")
@@ -124,12 +121,12 @@ func TestA404ThatIsNotOfNodesControlFailsNothing(t *testing.T) {
 	for _, times := range []int{1, 1000} {
 		h := newHarness(t)
 		h.atNodes("a")
-		h.nodes.set(func() { h.nodes.foreign = times })
+		h.nodes.Set(func() { h.nodes.Foreign = times })
 		h.spec("2.0.0", plain)
 		h.announce(rel{app: "a", version: "2.0.0"})
 		if times > 1 {
 			h.isNow("a", "2.0.0 QUEUED")
-			h.nodes.set(func() { h.nodes.foreign = 0 })
+			h.nodes.Set(func() { h.nodes.Foreign = 0 })
 			h.goOn()
 		}
 		h.isNow("a", "2.0.0 ACTIVE")

@@ -17,9 +17,9 @@ func (h *harness) startedAs(app string) {
 	h.t.Setenv(domain.EnvApplication, app)
 }
 
-// stops counts the calls that stop, remove or restart a service.
+// stops counts the calls that scale, remove or restart a service.
 func (h *harness) stops() int {
-	return len(h.docker.CallsLike("service", "rm")) + len(h.docker.CallsLike("service", "update"))
+	return len(h.docker.CallsLike("service", "rm")) + len(h.docker.CallsLike("service", "update")) + len(h.docker.CallsLike("service", "scale"))
 }
 
 func TestALeverThatStopsTheDeployerIsRefusedWithItsReason(t *testing.T) {
@@ -37,10 +37,8 @@ func TestALeverThatStopsTheDeployerIsRefusedWithItsReason(t *testing.T) {
 		msg                      string
 	}{
 		{"the deployer", selfApp, selfSvc, selfApp, http.StatusConflict, "is this deployer's own service"},
-		{"the deployer, by the seed's name", selfApp, "qits_" + selfSvc, "", http.StatusConflict, "is this deployer's own service"},
-		{"the deployer while docker is silent", selfApp, "", selfApp, http.StatusConflict, "is this deployer's own service"},
-		{"the deployer under an unknown name while docker is silent", selfApp, "", "", http.StatusBadGateway, "may be this deployer's own service, so nothing was done"},
-		{"another application while docker is silent", "qits-x", "", selfApp, http.StatusBadGateway, "may be this deployer's own service, so nothing was done"},
+		{"the deployer that was not told its name", selfApp, "", "", http.StatusBadGateway, "may be this deployer's own service, so nothing was done"},
+		{"another application of a deployer that was not told its name", "qits-x", "", "", http.StatusBadGateway, "may be this deployer's own service, so nothing was done"},
 		{"another application", "qits-x", selfSvc, selfApp, 0, ""},
 		{"a leftover of the old name", "qits-deployments", selfSvc, selfApp, 0, ""},
 	} {
@@ -48,7 +46,7 @@ func TestALeverThatStopsTheDeployerIsRefusedWithItsReason(t *testing.T) {
 			t.Run(lever+", "+c.name, func(t *testing.T) {
 				h := newHarness(t)
 				h.startedAs(c.started)
-				h.docker.Self = c.self
+				h.runsAs(c.self)
 				row := h.served(c.app, "1.0.0")
 				h.docker.Put("dev-"+c.app, &fakeSvc{Tasks: "Running", Replicas: 1})
 				err := pull(h, c.app)
@@ -77,7 +75,7 @@ func TestALeverThatStopsTheDeployerIsRefusedWithItsReason(t *testing.T) {
 	}
 	// Scaling up stops nothing, so it needs no answer.
 	h := newHarness(t)
-	h.docker.Self = ""
+	h.runsAs("")
 	h.served(selfApp, "1.0.0")
 	if _, err := h.e.Scale(h.ctx, h.appID(selfApp), ip(1), "a"); err != nil {
 		t.Fatal(err)
@@ -88,14 +86,13 @@ func TestARenameOfTheRunningDeployerIsRefusedBeforeAnythingMoves(t *testing.T) {
 	for _, order := range []string{"stop-first", "start-first"} {
 		for _, c := range []struct{ name, self, started, detail string }{
 			{"the deployer", oldSvc, oldApp, deployerRenamedRefusal(newApp, oldApp)},
-			{"the deployer while docker is silent", "", oldApp, "may be this deployer's own service, which a rename would remove, so nothing was changed"},
-			{"docker is silent", "", selfApp, "may be this deployer's own service, which a rename would remove, so nothing was changed"},
+			{"a deployer that was not told its name", "", "", "may be this deployer's own service, which a rename would remove, so nothing was changed"},
 			{"another application", selfSvc, selfApp, ""},
 		} {
 			t.Run(order+", "+c.name, func(t *testing.T) {
 				h := newRenameHarness(t)
 				h.startedAs(c.started)
-				h.docker.Self = c.self
+				h.runsAs(c.self)
 				body := idpOnly + "update_order: " + order + "\n"
 				old := h.served(oldApp, oldVer)
 				h.docker.Put(oldSvc, &fakeSvc{Image: "old", DeploymentID: old.ID, Tasks: "Running", Replicas: 1})
@@ -119,13 +116,12 @@ func TestARenameOfTheRunningDeployerIsRefusedBeforeAnythingMoves(t *testing.T) {
 	}
 }
 
-// A deployment that swarm cannot apply in place removes the service and creates it again. Taken for
-// another application, the deployer would remove itself and nobody would create it.
-func TestADeploymentChangesNothingWhileDockerDoesNotSayWhichServiceIsTheOwn(t *testing.T) {
+// Taken for another application, the deployer could remove itself, and nobody would create it again.
+func TestADeployerThatWasNotToldItsNameDeploysNothing(t *testing.T) {
 	deploy := func(t *testing.T, app, self string) (*harness, string) {
 		h := newHarness(t)
-		h.startedAs(selfApp)
-		h.docker.Self = self
+		h.startedAs("")
+		h.runsAs(self)
 		h.docker.Put("dev-"+app, &fakeSvc{Image: "old", Tasks: "Running", Replicas: 1, Networks: []string{"qits-elsewhere"}})
 		h.served(app, "1.0.0")
 		h.spec("1.0.1", "routes: /x\n")
@@ -143,39 +139,29 @@ func TestADeploymentChangesNothingWhileDockerDoesNotSayWhichServiceIsTheOwn(t *t
 		}
 		mustContain(t, row, "dev-"+app+" was not changed, since it may be this deployer's own service")
 	}
-	if h, row := deploy(t, selfApp, selfSvc); !strings.HasPrefix(row, "STARTING") || len(h.docker.CallsLike("service", "rm")) != 0 {
-		t.Fatalf("the deployer updates itself in place: %s", row)
-	}
-	if h, row := deploy(t, "qits-x", selfSvc); !strings.HasPrefix(row, "ACTIVE") || len(h.docker.CallsLike("service", "rm")) != 1 {
-		t.Fatalf("another application is created again: %s", row)
-	}
 }
 
 func TestDeletingAnEnvironmentNeverRemovesTheDeployer(t *testing.T) {
 	for _, c := range []struct {
 		name, self string
 		inTier     bool // the deployer runs in the tier to delete
+		silent     bool // nodes-control does not answer
 		status     int
 	}{
-		{"it holds the deployer", "dev-self", true, http.StatusConflict},
-		{"docker is silent", "", true, http.StatusBadGateway},
-		{"it holds other applications only", "dev-self", false, 0},
+		{"it holds the deployer", "dev-self", true, false, http.StatusConflict},
+		{"nodes-control is silent", "dev-self", true, true, http.StatusBadGateway},
+		{"it holds other applications only", "dev-self", false, false, 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHarness(t)
-			h.docker.Self = c.self
+			h.runsAs(c.self)
 			gone := h.seedEnv("gone", false)
 			tier := h.env.ID
 			if c.inTier {
 				tier = gone.ID
 			}
-			h.docker.SetScript(func(args []string) (swarmRes, bool) {
-				if len(args) > 4 && args[1] == "inspect" && strings.Contains(args[3], domain.LabelEnvironment) {
-					return outRes(tier), true
-				}
-				return swarmRes{}, false
-			})
-			h.docker.Put("dev-self", &fakeSvc{Tasks: "Running"})
+			h.docker.Put("dev-self", &fakeSvc{Tasks: "Running", Labels: map[string]string{domain.LabelEnvironment: tier}})
+			h.nodes.Set(func() { h.nodes.Down = c.silent })
 			h.docker.Put("gone-qits-x", &fakeSvc{Tasks: "Running", Labels: map[string]string{domain.LabelEnvironment: gone.ID}})
 			row := h.seedDeployment(depSeed{app: "qits-x", status: "ACTIVE", version: "1", container: "gone-qits-x", env: &gone.ID})
 			err := h.e.Topology.DeleteEnvironment(h.ctx, gone.ID)
@@ -212,13 +198,13 @@ func TestDeletingAnEnvironmentDeletesNothingWhileAServiceMayRun(t *testing.T) {
 		says  string
 		gone  bool // the other service was removed before
 	}{
-		{"docker does not remove one", isService("rm", "gone-qits-y"), "rpc error: code = Unavailable", true},
-		{"docker cannot be reached for one", isService("rm", "gone-qits-y"), "dial tcp: lookup docker: no such host", true},
-		{"docker does not list them", isService("ls", ""), "Cannot connect to the Docker daemon", false},
+		{"one is not removed", isService("rm", "gone-qits-y"), "rpc error: code = Unavailable", true},
+		{"nodes-control cannot be reached for one", isService("rm", "gone-qits-y"), "dial tcp: lookup docker: no such host", true},
+		{"what runs is not known", isService("ls", ""), "is not known", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHarness(t)
-			h.docker.Self = "dev-self"
+			h.runsAs("dev-self")
 			gone := h.seedEnv("gone", false)
 			labels := map[string]string{domain.LabelEnvironment: gone.ID}
 			h.docker.Put("dev-self", &fakeSvc{Tasks: "Running"})
@@ -275,34 +261,17 @@ func TestDeletingAnEnvironmentDeletesNothingWhileAServiceMayRun(t *testing.T) {
 	}
 }
 
-// After a restart the deployer's own row is its own while docker is silent too: by the name this
-// process was started under. No other row is taken for it.
-func TestTheStartupKnowsItsOwnRowWhileDockerIsSilent(t *testing.T) {
-	t.Run("its update has no verdict in time", func(t *testing.T) {
-		for app, want := range map[string]string{selfApp: "ACTIVE", "qits-x": "FAILED"} {
-			h := newHarness(t)
-			h.startedAs(selfApp)
-			h.docker.Self = ""
-			row := h.seedDeployment(depSeed{app: app, status: "STARTING", version: vNew, container: "dev-" + app})
-			h.docker.Put("dev-"+app, &fakeSvc{Image: "registry/qits/" + app + ":" + vNew, DeploymentID: row.ID, Tasks: "Running",
-				Replicas: 1, UpdateState: "updating", StartedAt: h.docker.Stamp()})
-			h.e.SweepInFlight(h.ctx)
-			waitFor(t, func() bool { h.drain(); return h.deployment(row.ID).Status != "STARTING" })
-			if got := h.deployment(row.ID); got.Status != want {
-				t.Fatalf("%s: row %+v", app, got)
-			}
-		}
-	})
+// After a restart the deployer's own row is its own.
+func TestTheStartupKnowsItsOwnRow(t *testing.T) {
 	t.Run("it runs another deployment", func(t *testing.T) {
 		h := newHarness(t)
-		h.startedAs(selfApp)
-		h.docker.Self = ""
+		h.runsAs(selfSvc)
 		h.spec(vNew, "routes: /x\n")
 		live := h.seedDeployment(depSeed{app: selfApp, status: "ACTIVE", version: vOld, container: selfSvc})
 		row := h.seedDeployment(depSeed{app: selfApp, status: "STARTING", version: vNew, container: selfSvc})
 		h.seedRequest(reqSeed{app: selfApp, version: vNew, repo: "r", settled: true, depID: row.ID})
 		h.docker.Put(selfSvc, &fakeSvc{Image: "registry/qits/" + selfApp + ":" + vOld, DeploymentID: live.ID, Tasks: "Running",
-			UpdateState: "completed", StartedAt: h.docker.Stamp()})
+			UpdateState: "completed"})
 		h.e.SweepInFlight(h.ctx)
 		got := h.deployment(row.ID)
 		if got.Status != "FAILED" || h.stops() != 0 || h.deployment(live.ID).Status != "ACTIVE" {

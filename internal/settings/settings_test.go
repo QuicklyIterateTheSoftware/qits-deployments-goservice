@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -246,13 +247,36 @@ type fakePreview struct {
 	live   map[string][]string // by service name
 	err    error
 	calls  []string
+	asked  string   // the service
+	sealed []string // secret names that do not look like one
+	silent bool     // nothing is compared
 	// retired are the settings that the version of every place retires.
 	retired []string
 }
 
-func (f *fakePreview) LiveEnvironment(_ context.Context, serviceName string) []string {
+// LiveEnvironment keeps the values of what looks secret for itself, as nodes-control does.
+func (f *fakePreview) LiveEnvironment(_ context.Context, serviceName string) (env map[string]string, secrets []string) {
 	f.calls = append(f.calls, "live:"+serviceName)
-	return f.live[serviceName]
+	f.asked = serviceName
+	env = parseEnvPairs(f.live[serviceName])
+	for k := range env {
+		if domain.LooksSecret(k) || slices.Contains(f.sealed, k) {
+			secrets = append(secrets, k)
+			delete(env, k)
+		}
+	}
+	return env, secrets
+}
+
+func (f *fakePreview) ChangedSecrets(_ context.Context, app string, _ store.PdEnvironment, _ *store.PdDeployment) (map[string]bool, error) {
+	if f.silent {
+		return nil, errors.New("nodes-control does not answer")
+	}
+	next, live, changed := parseEnvPairs(f.staged[app]), parseEnvPairs(f.live[f.asked]), map[string]bool{}
+	for k, v := range live { // a setting is not staged here: its value is another one
+		changed[k] = next[k] != v
+	}
+	return changed, nil
 }
 
 func (f *fakePreview) StagedEnvironment(_ context.Context, app string, tier store.PdEnvironment, dep *store.PdDeployment) (env, retired []string, err error) {
@@ -279,6 +303,8 @@ func registerPlace(t *testing.T, pool *db.Pool, env, app string) string {
 	}
 	return envID
 }
+
+const compared = "\nThe values of secrets were compared at nodes-control, without being shown."
 
 func scriptPreviewPlace(t *testing.T, env, app string) (*Service, *fakePreview, string) {
 	t.Helper()
@@ -350,7 +376,7 @@ func TestTheDefaultPreviewIsTheDeployersOwnVariablesWithTheSettingsOverlaid(t *t
 		if extras == "include" {
 			text += "= QITS_RESOURCE_CERTIFICATE_SERIAL=0a1b\n"
 		}
-		if got.Text != text+"1 unchanged." {
+		if got.Text != text+"1 unchanged."+compared {
 			t.Fatalf("text of %q = %q", extras, got.Text)
 		}
 		raw, _ := json.Marshal(got)
@@ -555,6 +581,7 @@ func TestASettingTheVersionRetiresIsRemovedAndNotStated(t *testing.T) {
 	pool := openPool(t)
 	registerPlace(t, pool, "set-retired", "set-retired-app")
 	s := &Service{Pool: pool, Driver: &fakePreview{
+		sealed:  []string{"SEALED"},
 		live:    map[string][]string{"set-retired-set-retired-app": {"OLD=running", "SEALED=" + secretValue}},
 		retired: []string{"OLD", "SEALED", "NOT_RUNNING"},
 	}}
@@ -565,7 +592,7 @@ func TestASettingTheVersionRetiresIsRemovedAndNotStated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Text != "- OLD=running\n- SEALED=********\n0 unchanged." {
+	if got.Text != "- OLD=running\n- SEALED=********\n0 unchanged."+compared {
 		t.Fatalf("text = %q", got.Text)
 	}
 	if len(got.Removed) != 2 || !got.Removed[1].Secret || got.Removed[1].Value != nil {
@@ -650,4 +677,20 @@ func TestPutWriteFailureSurfaces(t *testing.T) {
 	})
 	_, err := (&Service{Pool: pool}).Put(ctx, "app", "dev", "K", &PutSettingRequest{Value: ptr("v")}, nil)
 	wantPlainError(t, err)
+}
+
+// A secret whose live value nobody compared is neither changed nor unchanged.
+func TestASecretThatWasNotComparedIsNotKnown(t *testing.T) {
+	s, f, _ := scriptPreviewPlace(t, "set-silent", "set-silent-app")
+	f.silent = true
+	got, err := s.Preview(context.Background(), "set-silent-app", "set-silent", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if k := keys(got.Changed, changeKey); !reflect.DeepEqual(k, []string{"OVERRIDDEN"}) || got.Unchanged != 1 {
+		t.Fatalf("changed %v, unchanged %d", k, got.Unchanged)
+	}
+	if want := "\nNot known whether they change, since nodes-control did not compare them: QITS_RESOURCE_DB_PASSWORD, SIGNING_KEY."; !strings.HasSuffix(got.Text, want) {
+		t.Fatalf("text %q", got.Text)
+	}
 }

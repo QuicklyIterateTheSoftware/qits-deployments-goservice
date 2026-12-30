@@ -33,5 +33,11 @@
   "problems": [
     "the secret example-tls-1-key is not there, and the request has no content for it"
   ],
-  "problem": null
+  "problem": null,
+  "room": {
+    "free": true,
+    "code": null,
+    "message": null,
+    "node": null
+  }
 }

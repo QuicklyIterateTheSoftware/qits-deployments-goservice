@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm/swarmtest"
 )
 
@@ -22,7 +21,7 @@ func crashed(t *testing.T, ago time.Duration) (h *harness, row store.PdDeploymen
 	h.activeSince(row.ID, active)
 	svc = &fakeSvc{
 		Image: obsImage + "1.0.1", DeploymentID: row.ID, Tasks: "Running 5 seconds ago", UpdatedAt: active.Add(-time.Second),
-		Ended: []swarmtest.Task{{Deployment: row.ID, Node: "n1", State: "failed", Err: "task: non-zero exit (2)", ExitCode: 2, At: active.Add(40 * time.Second)}},
+		Ended: []swarmtest.Task{{Node: "n1", State: "failed", Err: "task: non-zero exit (2)", ExitCode: 2, At: active.Add(40 * time.Second)}},
 	}
 	h.docker.Nodes = map[string]swarmtest.Node{"n1": {State: "ready", Availability: "active", UpdatedAt: active.Add(-time.Hour)}}
 	h.docker.Put("dev-qits-a", svc)
@@ -40,7 +39,7 @@ func (h *harness) activeSince(id string, at time.Time) {
 
 func TestACrashSoonAfterADeploymentIsReportedOnce(t *testing.T) {
 	h, row, svc, logs := crashed(t, 2*time.Minute)
-	svc.Ended = append(svc.Ended, swarmtest.Task{Deployment: row.ID, Node: "n1", State: "failed", Err: "task: non-zero exit (3)", ExitCode: 3, At: time.Now().UTC().Add(-10 * time.Second)})
+	svc.Ended = append(svc.Ended, swarmtest.Task{Node: "n1", State: "failed", Err: "task: non-zero exit (3)", ExitCode: 3, At: time.Now().UTC().Add(-10 * time.Second)})
 	said := newCrashesSaid()
 	h.e.reportCrashes(h.ctx, said)
 	h.e.reportCrashes(h.ctx, said)
@@ -70,7 +69,9 @@ func TestACrashIsReportedAfterTheDeployerWasAway(t *testing.T) {
 func TestACrashBetweenTheEndOfTheWatchAndTheRowIsReported(t *testing.T) {
 	h, row, svc, logs := crashed(t, 2*time.Minute)
 	active := *h.deployment(row.ID).FinishedAt
-	svc.UpdateState, svc.StartedAt, svc.CompletedAt = "completed", active.Add(-50*time.Second).Format(time.RFC3339Nano), active.Add(-3*time.Second)
+	since := active.Add(-3 * time.Second)
+	id := h.nodes.ID("dev-qits-a")
+	h.nodes.Set(func() { h.nodes.Services[id].Results[0].HealthySince = &since })
 	svc.Ended[0].At = active.Add(-2 * time.Second)
 	h.e.reportCrashes(h.ctx, newCrashesSaid())
 	mustContain(t, logs.String(), "level=ERROR")
@@ -83,7 +84,7 @@ func TestWhatIsNoCrashOfADeploymentIsNotReported(t *testing.T) {
 		"restarted, scaled or deployed again": func(_ *harness, s *fakeSvc, active time.Time) {
 			s.UpdatedAt = active.Add(41 * time.Second) // the manager's clock is a little ahead
 		},
-		"a task of the version before": func(_ *harness, s *fakeSvc, _ time.Time) { s.Ended[0].Deployment = "before" },
+		"a task of the version before": func(_ *harness, s *fakeSvc, _ time.Time) { s.Ended[0].Image = obsImage + "1.0.0" },
 		"a try before it was healthy":  func(_ *harness, s *fakeSvc, active time.Time) { s.Ended[0].At = active.Add(-20 * time.Second) },
 		"long after the deployment":    func(_ *harness, s *fakeSvc, active time.Time) { s.Ended[0].At = active.Add(6 * time.Minute) },
 		"the node is down": func(h *harness, _ *fakeSvc, _ time.Time) {
@@ -108,13 +109,16 @@ func TestWhatIsNoCrashOfADeploymentIsNotReported(t *testing.T) {
 	}
 }
 
-func TestACrashIsReportedLaterWhileDockerDoesNotAnswer(t *testing.T) {
+func TestACrashIsReportedLaterWhileItIsNotKnown(t *testing.T) {
 	h, _, _, logs := crashed(t, 2*time.Minute)
 	said := newCrashesSaid()
-	for _, refused := range []string{"service inspect", "service ps", "inspect --type", "node inspect"} {
-		h.docker.SetScript(func(args []string) (swarm.CmdResult, bool) {
-			return failRes("the daemon does not answer"), strings.HasPrefix(strings.Join(args, " "), refused)
-		})
+	for refused, set := range map[string]func(bool){
+		"nodes-control is away":   func(on bool) { h.nodes.Down = on },
+		"the manager is away":     func(on bool) { h.nodes.Stale = on },
+		"the agent is too old":    func(on bool) { h.nodes.OldAgent = on },
+		"what runs is not stated": func(on bool) { h.docker.Mu.Lock(); h.docker.Services["dev-qits-a"].Unknown = on; h.docker.Mu.Unlock() },
+	} {
+		h.nodes.Set(func() { set(true) })
 		logs.Reset()
 		said = newCrashesSaid()
 		for range 3 {
@@ -123,10 +127,10 @@ func TestACrashIsReportedLaterWhileDockerDoesNotAnswer(t *testing.T) {
 		if strings.Count(logs.String(), "level=WARN") != 1 || strings.Contains(logs.String(), "level=ERROR") {
 			t.Fatalf("%s: %s", refused, logs)
 		}
-		mustContain(t, logs.String(), "docker did not say whether a new version crashed")
+		mustContain(t, logs.String(), "whether a new version crashed")
 		mustContain(t, logs.String(), "application=qits-a")
+		h.nodes.Set(func() { set(false) })
 	}
-	h.docker.SetScript(nil)
 	h.e.reportCrashes(h.ctx, said)
 	mustContain(t, logs.String(), "level=ERROR")
 }
@@ -145,4 +149,31 @@ func TestACrashIsReportedWhileTheWorkerIsBusy(t *testing.T) {
 	h.e.Enqueue(func(context.Context) { close(done) })
 	<-done
 	cancel()
+}
+
+// A service that begins to crash in a loop long after its deployment, which no deployment explains: its row says so
+// after two observations, and again once it runs. Only a crash soon after a deployment is logged as that one's.
+func TestACrashLoopWithoutADeploymentIsSeenOnTheRow(t *testing.T) {
+	h, row, svc, logs := crashed(t, 48*time.Hour)
+	svc.Ended = nil
+	for i := range 5 {
+		svc.Ended = append(svc.Ended, swarmtest.Task{Node: "n1", State: "failed", Err: "task: non-zero exit (1)", ExitCode: 1, At: time.Now().UTC().Add(-time.Duration(i) * time.Second)})
+	}
+	svc.Wanted = []swarmtest.Task{{Node: "n1", State: "failed"}}
+	svc.Tasks = "Failed 1 second ago"
+	for range 2 {
+		h.e.Observer.ObserveOnce(h.ctx)
+		h.e.reportCrashes(h.ctx, newCrashesSaid())
+	}
+	if got := h.deployment(row.ID); got.Status != "GONE" || !strings.Contains(deref(got.Detail), "exited/unhealthy on 2 consecutive observations") {
+		t.Fatalf("%s %q", got.Status, deref(got.Detail))
+	}
+	if strings.Contains(logs.String(), "crashed soon after its deployment") {
+		t.Fatal("it is said of its deployment")
+	}
+	svc.Wanted, svc.Tasks = nil, "Running 1 second ago"
+	h.e.Observer.ObserveOnce(h.ctx)
+	if got := h.deployment(row.ID); got.Status != "ACTIVE" {
+		t.Fatalf("%s %q", got.Status, deref(got.Detail))
+	}
 }

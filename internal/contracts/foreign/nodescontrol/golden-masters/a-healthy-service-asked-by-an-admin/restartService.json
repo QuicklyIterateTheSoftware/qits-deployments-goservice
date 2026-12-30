@@ -62,5 +62,30 @@
       "exitCode": null,
       "outOfMemory": false
     }
-  ]
+  ],
+  "live": {
+    "labels": {
+      "qits.platform.deployments.application": "dev:example"
+    },
+    "image": "registry.example.org/example:1",
+    "replicas": 1,
+    "ports": [
+      {
+        "published": 18080,
+        "target": 8080,
+        "protocol": "tcp",
+        "mode": "host"
+      }
+    ],
+    "networks": [
+      {
+        "name": "example-net",
+        "address": "10.231.0.7"
+      }
+    ],
+    "dns": [
+      "10.231.0.5"
+    ],
+    "updatedAt": "2026-01-01T00:00:00Z"
+  }
 }

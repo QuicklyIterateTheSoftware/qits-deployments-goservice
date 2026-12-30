@@ -19,7 +19,7 @@ import (
 func newService(t *testing.T) (*Service, *fakeDriver) {
 	t.Helper()
 	d := &fakeDriver{}
-	return &Service{Pool: openPool(t), Driver: d, LegacyNetwork: "qits-net"}, d
+	return &Service{Pool: openPool(t), Driver: d}, d
 }
 
 func mustCreate(t *testing.T, s *Service, req CreateEnvironmentRequest) EnvironmentDTO {
@@ -31,7 +31,7 @@ func mustCreate(t *testing.T, s *Service, req CreateEnvironmentRequest) Environm
 	return env
 }
 
-func TestCreationFillsTheConventionsAndEnsuresTheNetwork(t *testing.T) {
+func TestCreationFillsTheConventionsAndMakesNoNetwork(t *testing.T) {
 	s, d := newService(t)
 	env := mustCreate(t, s, CreateEnvironmentRequest{Name: "env-conventions"})
 
@@ -47,8 +47,8 @@ func TestCreationFillsTheConventionsAndEnsuresTheNetwork(t *testing.T) {
 	if env.CreatedAt.Location().String() != "UTC" {
 		t.Fatalf("createdAt is UTC, got %v", env.CreatedAt.Location())
 	}
-	if want := "ensureNetwork:qits-env-env-conventions:bundle:" + env.ID; !contains(d.snapshot(), want) {
-		t.Fatalf("driver calls = %v, want %s", d.snapshot(), want)
+	if calls := d.snapshot(); len(calls) != 0 {
+		t.Fatalf("driver calls = %v", calls)
 	}
 }
 
@@ -115,15 +115,8 @@ func TestDesignationOnCreationMovesTheFlagRatherThanAddingASecondHolder(t *testi
 	}
 }
 
-func TestCreateSurvivesAFailingDriverAndBus(t *testing.T) {
-	s, d := newService(t)
-	d.failAll = errors.New("docker down")
-	env := mustCreate(t, s, CreateEnvironmentRequest{Name: "env-flaky"})
-	if env.ID == "" {
-		t.Fatal("the row is committed although the side effects failed")
-	}
-	// Nil driver and announcer are tolerated.
-	bare := &Service{Pool: s.Pool}
+func TestCreateNeedsNoDriverAndNoBus(t *testing.T) {
+	bare := &Service{Pool: openPool(t)}
 	if _, err := bare.CreateEnvironment(context.Background(), CreateEnvironmentRequest{Name: "env-bare"}); err != nil {
 		t.Fatal(err)
 	}
@@ -355,7 +348,7 @@ func TestUpdateSurvivesAFailingBus(t *testing.T) {
 	}
 }
 
-func TestTeardownRemovesContainersAndNetworkAndThenTheTier(t *testing.T) {
+func TestTeardownRemovesTheServicesAndThenTheTier(t *testing.T) {
 	s, d := newService(t)
 	ctx := context.Background()
 	env := mustCreate(t, s, CreateEnvironmentRequest{Name: "env-teardown"})
@@ -370,8 +363,8 @@ func TestTeardownRemovesContainersAndNetworkAndThenTheTier(t *testing.T) {
 	}
 	statusDuringReap := 0
 	d.duringReap = func() {
-		if rows() != 1 || len(d.removedNetworks()) != 0 {
-			t.Error("the services go before the rows and the networks")
+		if rows() != 1 {
+			t.Error("the services go before the rows")
 		}
 		if _, err := s.GetEnvironment(ctx, env.ID); err == nil {
 			statusDuringReap = http.StatusOK
@@ -387,9 +380,6 @@ func TestTeardownRemovesContainersAndNetworkAndThenTheTier(t *testing.T) {
 	if !contains(d.snapshot(), "removeEnvironmentContainers:"+env.ID) {
 		t.Fatalf("containers reaped: %v", d.snapshot())
 	}
-	if !contains(d.removedNetworks(), "qits-env-env-teardown") {
-		t.Fatalf("bundle network removed: %v", d.removedNetworks())
-	}
 	_, err := s.GetEnvironment(ctx, env.ID)
 	wantStatus(t, err, http.StatusNotFound)
 	if n := rows(); n != 0 {
@@ -404,7 +394,7 @@ func TestAnEnvironmentThatHoldsOrMayHoldTheDeployerIsNotDeleted(t *testing.T) {
 		status int
 	}{
 		{"dev-qits-deployments-goservice", nil, http.StatusConflict},
-		{"", errors.New("docker is silent"), http.StatusBadGateway},
+		{"", errors.New("nodes-control is silent"), http.StatusBadGateway},
 	} {
 		s, d := newService(t)
 		env := mustCreate(t, s, CreateEnvironmentRequest{Name: "env-own"})
@@ -420,75 +410,8 @@ func TestAnEnvironmentThatHoldsOrMayHoldTheDeployerIsNotDeleted(t *testing.T) {
 	}
 }
 
-func TestTeardownFreesThePlatformContainersBeforeRemovingTheDerivedNetworks(t *testing.T) {
-	s, d := newService(t)
-	ctx := context.Background()
-	env := mustCreate(t, s, CreateEnvironmentRequest{Name: "env-derived"})
-	d.existing = []NetworkInfo{
-		{Name: "qits-env-env-derived-app-x", EnvironmentID: env.ID, Kind: "application", AppName: ptr("app-x")},
-		{Name: "qits-env-someone-else", EnvironmentID: "other", Kind: "bundle"},
-	}
-	if err := s.DeleteEnvironment(ctx, env.ID); err != nil {
-		t.Fatal(err)
-	}
-	detach := d.indexOf("detachPlatformPlane:")
-	removeDerived := d.indexOf("removeNetwork:qits-env-env-derived-app-x")
-	reap := d.indexOf("removeEnvironmentContainers:")
-	if reap < 0 || detach < 0 || removeDerived < 0 || !(reap < detach && detach < removeDerived) {
-		t.Fatalf("order is reap, detach, remove: %v", d.snapshot())
-	}
-	if want := "detachPlatformPlane:qits-env-env-derived,qits-env-env-derived-app-x"; !contains(d.snapshot(), want) {
-		t.Fatalf("detached = %v", d.snapshot())
-	}
-	if contains(d.removedNetworks(), "qits-env-someone-else") {
-		t.Fatal("another tier's network is left alone")
-	}
-}
-
-func TestTeardownLeavesTheLegacyNetworkAloneWhenItIsTheEnvironmentsBundle(t *testing.T) {
-	s, d := newService(t)
-	env := mustCreate(t, s, CreateEnvironmentRequest{Name: "env-legacy", Network: ptr("qits-net")})
-	d.existing = []NetworkInfo{{Name: "qits-env-env-legacy-app-y", EnvironmentID: env.ID, Kind: "application"}}
-	if err := s.DeleteEnvironment(context.Background(), env.ID); err != nil {
-		t.Fatal(err)
-	}
-	if contains(d.removedNetworks(), "qits-net") {
-		t.Fatalf("the legacy network stays: %v", d.removedNetworks())
-	}
-	if want := "detachPlatformPlane:qits-env-env-legacy-app-y"; !contains(d.snapshot(), want) {
-		t.Fatalf("the plane is released only from the tier's own derived network: %v", d.snapshot())
-	}
-	if !contains(d.removedNetworks(), "qits-env-env-legacy-app-y") {
-		t.Fatalf("the derived network goes: %v", d.removedNetworks())
-	}
-}
-
-// LegacyNetworkOffTest: with no legacy network configured nothing is spared, so a tier whose
-// bundle is qits-net loses it like any other network.
-func TestAnEmptyLegacyNetworkSparesNothing(t *testing.T) {
-	s, d := newService(t)
-	s.LegacyNetwork = "  "
-	env := mustCreate(t, s, CreateEnvironmentRequest{Name: "env-legacy-off", Network: ptr("qits-net")})
-	if err := s.DeleteEnvironment(context.Background(), env.ID); err != nil {
-		t.Fatal(err)
-	}
-	if !contains(d.removedNetworks(), "qits-net") {
-		t.Fatalf("with the legacy network off the bundle goes too: %v", d.removedNetworks())
-	}
-}
-
-func TestTeardownToleratesFailingNetworksAndBus(t *testing.T) {
-	s, d := newService(t)
-	env := mustCreate(t, s, CreateEnvironmentRequest{Name: "env-teardown-flaky"})
-	d.networkErr = errors.New("cannot list")
-	d.failAll = errors.New("docker down")
-	if err := s.DeleteEnvironment(context.Background(), env.ID); err != nil {
-		t.Fatal(err)
-	}
-	if !contains(d.removedNetworks(), "qits-env-env-teardown-flaky") {
-		t.Fatalf("the bundle is still attempted without a network listing: %v", d.snapshot())
-	}
-	// No driver and no announcer at all.
+func TestTeardownNeedsNoDriver(t *testing.T) {
+	s, _ := newService(t)
 	bare := &Service{Pool: s.Pool}
 	env2 := mustCreate(t, bare, CreateEnvironmentRequest{Name: "env-teardown-bare"})
 	if err := bare.DeleteEnvironment(context.Background(), env2.ID); err != nil {

@@ -2,6 +2,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -63,11 +64,14 @@ const Publisher = "qits-deployments-goservice"
 
 // Seams for tests; the values are what the service runs with.
 var (
-	// credentialDir is where the private registry's docker config is written.
-	credentialDir = swarm.DefaultCredentialDir
 	// databaseServer is where an environment's Postgres listens; nil is its wire alias.
 	databaseServer func(envName string) (host string, port uint16)
 )
+
+// selfService is the name of the service that this process runs as.
+func selfService(environment string) string {
+	return domain.WireAlias(environment, cmp.Or(strings.TrimSpace(os.Getenv(domain.EnvApplication)), "qits-deployments-goservice"))
+}
 
 func main() { os.Exit(start(nil)) }
 
@@ -127,12 +131,6 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 	log := telemetry.Logger("qits-deployments-goservice")
 	slog.SetDefault(log)
 
-	// Write private registry Docker credentials before spawning any docker children.
-	credFile := swarm.CredentialFile{Dir: credentialDir}
-	if err := credFile.WriteFromEnv(); err != nil {
-		log.Warn("could not write docker registry credentials file", "error", err)
-	}
-
 	pool, err := db.OpenFromEnv(ctx)
 	if err != nil {
 		return err
@@ -165,23 +163,17 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 
 	// Swarm driver.
 	swarmCfg := swarm.DefaultConfig()
-	swarmCfg.Binary = cfg.ContainerRuntime
-	swarmCfg.RegistryAuth = cfg.RegistryAuth
+	swarmCfg.Self = selfService(cfg.Environment)
 	swarmCfg.PlatformDomain = cfg.Domain
 	swarmCfg.PostgresAdminPass = cfg.PostgresAdminPass
-	swarmCfg.Credentials = credFile
 	swarmCfg.Log = telemetry.Logger("swarm")
-	driver := swarm.NewDriver(swarmCfg, nil)
+	driver := swarm.NewDriver(swarmCfg)
 	// Before anything can write a service. Without this table it is not known who may, so it is needed to start.
 	serviceHomes, err := homes.Load(ctx, pool)
 	if err != nil {
 		return err
 	}
 	_, pullUser, pullPassword := idpPair(cfg)
-	newServices := homes.Docker
-	if cfg.NewServicesAtNodes {
-		newServices = homes.Nodes
-	}
 	// Of its own, so that no other client is without a token when no new one is to be had.
 	nodesTokens, err := auth.FromEnv()
 	if err != nil {
@@ -194,13 +186,16 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 			return err
 		},
 		Homes: serviceHomes, Client: nodescontrol.New(cfg.NodesURL, cfg.NodesAlias, nodesTokens), Swarm: cfg.NodesSwarm,
-		Username: pullUser, Password: nodescontrol.Secret(pullPassword), NewServices: newServices,
+		Username: pullUser, Password: nodescontrol.Secret(pullPassword),
 		// Both are needed while a copy is removed: the homes are stored in the one, and the other removes it.
 		KeepCopies: []string{resources.PrivatePostgresApp, "nodes-control"},
 	})
 
 	// Peer HTTP clients.
 	httpClient := httpx.NewClient(nil)
+	if host, err := domain.RegistryHost(cfg.Domain); err == nil {
+		driver.Registry = &swarm.Registry{BaseURL: "https://" + host, HTTP: httpClient, Username: pullUser, Password: nodescontrol.Secret(pullPassword)}
+	}
 	githostClient := &peers.GitHostClient{
 		BaseURL: cfg.GithostURL, Environment: cfg.Environment, Tokens: tokens, HTTP: httpClient, Log: log,
 	}

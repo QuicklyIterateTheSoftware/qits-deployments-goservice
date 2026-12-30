@@ -16,7 +16,8 @@
     "imagePrefixes": [
       "registry.qits.example.org/qits/"
     ],
-    "registryPrefix": "registry.qits.example.org/"
+    "registryPrefix": "registry.qits.example.org/",
+    "networks": null
   },
   "mirror": {
     "manager": "agent",

@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -61,6 +62,9 @@ const StateSwarmAway = "swarm-away"
 
 // StateEnding is the state of a service that is being removed or handed back. Its id is not taken again.
 const StateEnding = "ending"
+
+// StateGone is the state of a service that the swarm has not, or has without the label of nodes-control.
+const StateGone = "gone"
 
 // Client calls nodes-control.
 type Client struct {
@@ -161,8 +165,16 @@ func (Secret) LogValue() slog.Value { return slog.StringValue("***") }
 
 // Network is a network that a service is in.
 type Network struct {
-	Name    string   `json:"name"`
-	Aliases []string `json:"aliases,omitempty"`
+	Name    string         `json:"name"`
+	Aliases []string       `json:"aliases,omitempty"`
+	Create  *NetworkCreate `json:"create,omitempty"`
+}
+
+// NetworkCreate is how the agent makes the network when it is missing: an attachable overlay.
+type NetworkCreate struct {
+	Encrypted bool              `json:"encrypted,omitempty"`
+	Subnet    string            `json:"subnet,omitempty"`
+	Labels    map[string]string `json:"labels,omitempty"`
 }
 
 // DNS is one of the two: Resolver names the service whose address in a network is the first DNS server, and
@@ -291,14 +303,120 @@ type Version struct {
 
 // Service is a service as nodes-control shows it, the fields this service reads.
 type Service struct {
-	ID            string   `json:"id"`
-	Name          *string  `json:"name"`
-	Generation    int64    `json:"generation"`
-	Wanted        string   `json:"wanted"`
-	State         string   `json:"state"`
-	Problem       *string  `json:"problem"`
-	Result        *Result  `json:"result"`
-	VersionBefore *Version `json:"versionBefore"`
+	ID            string            `json:"id"`
+	Consumer      string            `json:"consumer"`
+	Swarm         string            `json:"swarm"`
+	Name          *string           `json:"name"`
+	Generation    int64             `json:"generation"`
+	Image         *string           `json:"image"`
+	Environment   map[string]string `json:"environment"` // of the definition; {} before the first one
+	SecretNames   []string          `json:"secretNames"`
+	Wanted        string            `json:"wanted"`
+	State         string            `json:"state"`
+	Running       *int              `json:"running"`
+	Problem       *string           `json:"problem"`
+	Result        *Result           `json:"result"`
+	VersionBefore *Version          `json:"versionBefore"`
+	Live          *Live             `json:"live"`
+	Tasks         []Task            `json:"tasks"`   // null in a list
+	Inspect       *Inspect          `json:"inspect"` // null in a list, and until the agent has sent it
+}
+
+// Live is what Swarm has of a service now (16.3), up to 5 s old. A service without it is one of which it is not
+// known, never one that has nothing.
+type Live struct {
+	Labels    map[string]string `json:"labels"` // only those that begin with qits.platform.deployments.
+	Image     string            `json:"image"`
+	Replicas  *int              `json:"replicas"` // nil for a global service
+	Ports     []LivePort        `json:"ports"`
+	Networks  []LiveNetwork     `json:"networks"`
+	DNS       []string          `json:"dns"`
+	UpdatedAt time.Time         `json:"updatedAt"`
+}
+
+// LivePort is a published port. Published is nil when Docker chose it and does not say it.
+type LivePort struct {
+	Published *int   `json:"published"`
+	Target    int    `json:"target"`
+	Protocol  string `json:"protocol"`
+	Mode      string `json:"mode"`
+}
+
+// LiveNetwork is a network that a service is in. Name is nil when it could not be read.
+type LiveNetwork struct {
+	Name    *string `json:"name"`
+	Address *string `json:"address"`
+}
+
+// Task is a task of a service: those that are wanted, and the last ones that ended by themselves.
+type Task struct {
+	ID   string `json:"id"`
+	Node *struct {
+		ID       string `json:"id"`
+		Hostname string `json:"hostname"`
+	} `json:"node"`
+	Wanted   string     `json:"wanted"`
+	State    string     `json:"state"`
+	Since    *time.Time `json:"since"`
+	Error    *string    `json:"error"`
+	Image    string     `json:"image"`
+	ExitCode *int       `json:"exitCode"`
+}
+
+// Inspect is what this service reads of `docker service inspect`.
+type Inspect struct {
+	Spec struct {
+		TaskTemplate struct {
+			ContainerSpec struct {
+				Mounts []struct {
+					Type, Source, Target string
+					ReadOnly             bool
+				}
+				Secrets []struct {
+					SecretName string
+					File       *struct{ Name string }
+				}
+				StopGracePeriod *time.Duration
+			}
+			Networks []struct{ Aliases []string }
+		}
+		UpdateConfig *struct{ Order string }
+	}
+}
+
+// Swarm is a swarm as nodes-control shows it, the fields this service reads.
+type Swarm struct {
+	ID string `json:"id"`
+	// LiveAt is when the acting manager last said what Swarm has, by the clock of nodes-control. It stands still
+	// while Swarm is silent.
+	LiveAt      *time.Time         `json:"liveAt"`
+	Nodes       []SwarmNode        `json:"nodes"`
+	UpstreamDNS []string           `json:"upstreamDns"`
+	Abilities   []string           `json:"abilities"`
+	Unmanaged   []UnmanagedService `json:"unmanaged"`
+}
+
+// AbilityLive is that the acting manager's agent says what Swarm has.
+const AbilityLive = "live"
+
+// SwarmNode is a machine of a swarm.
+type SwarmNode struct {
+	ID           string     `json:"id"`
+	Hostname     string     `json:"hostname"`
+	State        string     `json:"state"`
+	Availability string     `json:"availability"`
+	ChangedAt    *time.Time `json:"changedAt"` // nil when it is not known
+	Node         *struct {
+		ID string `json:"id"`
+	} `json:"node"` // nil without an agent
+}
+
+// UnmanagedService is one with the label of an application that nodes-control does not have.
+type UnmanagedService struct {
+	Name        string `json:"name"`
+	Application string `json:"application"`
+	Image       string `json:"image"`
+	Live        *Live  `json:"live"`
 }
 
 // Change is a field that a definition would change, never its value.
@@ -340,6 +458,44 @@ func (r Room) Why() string {
 		why += ": " + *r.Message
 	}
 	return why
+}
+
+// Swarms are all swarms, and now is the clock of nodes-control when it answered.
+func (c *Client) Swarms(ctx context.Context) (out []Swarm, now time.Time, err error) {
+	header, err := c.call(ctx, http.MethodGet, "/nodes/api/swarms", nil, nil, &out, http.StatusOK)
+	if now, dErr := http.ParseTime(header.Get("Date")); dErr == nil {
+		return out, now, err
+	}
+	return out, time.Now(), err
+}
+
+// Services are the services of a swarm that nodes-control has, without their tasks and inspect.
+func (c *Client) Services(ctx context.Context, swarm string) (out []Service, err error) {
+	if err := c.do(ctx, http.MethodGet, "/nodes/api/services", nil, nil, &out, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(out, func(s Service) bool { return s.Swarm != swarm }), nil
+}
+
+// VolumeNodes are the machines of a swarm that have a volume of this name.
+func (c *Client) VolumeNodes(ctx context.Context, swarm, name string) (out []SwarmNode, err error) {
+	return out, c.do(ctx, http.MethodGet, "/nodes/api/swarms/"+url.PathEscape(swarm)+"/volumes", url.Values{"name": {name}}, nil, &out, http.StatusOK)
+}
+
+// OrphanServices maps the id to the name in Docker of each service with the label of nodes-control that it has no
+// request for, as after it lost its database.
+func (c *Client) OrphanServices(ctx context.Context) (map[string]string, error) {
+	var rows []struct{ Kind, ID, Name string }
+	if err := c.do(ctx, http.MethodGet, "/nodes/api/orphans", nil, nil, &rows, http.StatusOK); err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	for _, r := range rows {
+		if r.Kind == "service" {
+			out[r.ID] = r.Name
+		}
+	}
+	return out, nil
 }
 
 func path(id string) string { return "/nodes/api/services/" + url.PathEscape(id) }
@@ -438,6 +594,11 @@ func (c *Client) service(ctx context.Context, method, p string, in any, ok ...in
 // do makes one call and decodes an answer in ok into out. Another answer is a *Problem; no answer, or one
 // that is not nodes-control's, is domain.NotReached.
 func (c *Client) do(ctx context.Context, method, p string, q url.Values, in, out any, ok ...int) error {
+	_, err := c.call(ctx, method, p, q, in, out, ok...)
+	return err
+}
+
+func (c *Client) call(ctx context.Context, method, p string, q url.Values, in, out any, ok ...int) (http.Header, error) {
 	if p != comparisonPath {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, callWithin)
@@ -451,13 +612,13 @@ func (c *Client) do(ctx context.Context, method, p string, q url.Values, in, out
 	if in != nil {
 		raw, err := json.Marshal(in)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		body = bytes.NewReader(raw)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, u, body)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	req.Header.Set("Accept", "application/json")
 	if in != nil {
@@ -465,12 +626,12 @@ func (c *Client) do(ctx context.Context, method, p string, q url.Values, in, out
 	}
 	res, err := c.HTTP.Do(req)
 	if err != nil {
-		return domain.NotReached(fmt.Errorf("nodes-control could not be asked: %w", err))
+		return nil, domain.NotReached(fmt.Errorf("nodes-control could not be asked: %w", err))
 	}
 	defer res.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(res.Body, 16<<20))
 	if err != nil {
-		return domain.NotReached(fmt.Errorf("nodes-control's answer could not be read: %w", err))
+		return nil, domain.NotReached(fmt.Errorf("nodes-control's answer could not be read: %w", err))
 	}
 	for _, s := range ok {
 		if res.StatusCode != s {
@@ -478,10 +639,10 @@ func (c *Client) do(ctx context.Context, method, p string, q url.Values, in, out
 		}
 		if out != nil {
 			if err := json.Unmarshal(raw, out); err != nil {
-				return domain.NotReached(fmt.Errorf("nodes-control's answer to %s %s is unreadable: %w", method, p, err))
+				return nil, domain.NotReached(fmt.Errorf("nodes-control's answer to %s %s is unreadable: %w", method, p, err))
 			}
 		}
-		return nil
+		return res.Header, nil
 	}
 	refusal := &Problem{Status: res.StatusCode}
 	var said struct {
@@ -491,5 +652,5 @@ func (c *Client) do(ctx context.Context, method, p string, q url.Values, in, out
 	if json.Unmarshal(raw, &said) == nil {
 		refusal.Code, refusal.Message = said.Code, said.Message
 	}
-	return refusal
+	return nil, refusal
 }

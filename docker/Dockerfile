@@ -1,4 +1,4 @@
-# qits-deployments-goservice: static Go binary + docker-ce-cli on UBI minimal (epic qits-4273).
+# qits-deployments-goservice: static Go binary on UBI minimal (epic qits-4273).
 ARG QITS_DOMAIN=wohlben.eu
 
 # --- build: the static binary -----------------------------------------------------------------
@@ -34,13 +34,8 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
 FROM registry.qits.${QITS_DOMAIN}/redhat/ubi9/ubi-minimal:9.6
 WORKDIR /work
 
-# curl-minimal for the health check, docker-ce-cli for Swarm/container orchestration.
-RUN curl --version >/dev/null \
- && printf '[docker-ce-stable]\nname=Docker CE Stable\nbaseurl=https://download.docker.com/linux/centos/9/$basearch/stable\nenabled=1\ngpgcheck=1\ngpgkey=https://download.docker.com/linux/centos/gpg\n' \
-      > /etc/yum.repos.d/docker-ce.repo \
- && microdnf -y --setopt=install_weak_deps=0 --nodocs install docker-ce-cli \
- && microdnf -y clean all \
- && rm -f /etc/yum.repos.d/docker-ce.repo
+# curl-minimal is for the health check.
+RUN curl --version >/dev/null
 
 COPY --from=build --chown=1001:root /out/qits-deployments-goservice /work/qits-deployments-goservice
 

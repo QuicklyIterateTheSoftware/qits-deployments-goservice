@@ -104,12 +104,19 @@ func TestThePreviewRemovesExactlyWhatTheDeploymentRemoves(t *testing.T) {
 			t.Errorf("%s is not listed as removed: %v", k, removed)
 		}
 	}
-	h.docker.ResetCalls()
+	before := h.docker.Service("dev-qits-demo").Env
 	if _, err := h.e.Redeploy(h.ctx, domain.ApplicationKeyOf(&h.env.ID, "qits-demo")); err != nil {
 		t.Fatal(err)
 	}
 	h.drain()
-	if rm := slices.Sorted(slices.Values(h.envRemovals("dev-qits-demo"))); !slices.Equal(rm, removed) {
+	var rm []string
+	for _, pair := range before {
+		k, _, _ := strings.Cut(pair, "=")
+		if !slices.ContainsFunc(h.docker.Service("dev-qits-demo").Env, func(now string) bool { return strings.HasPrefix(now, k+"=") }) {
+			rm = append(rm, k)
+		}
+	}
+	if slices.Sort(rm); !slices.Equal(rm, removed) {
 		t.Fatalf("the deployment removes %v\nthe preview lists %v", rm, removed)
 	}
 }

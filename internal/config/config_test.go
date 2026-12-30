@@ -52,7 +52,7 @@ func TestDefaultsWithoutAnEnvironment(t *testing.T) {
 		cfg.OwedSweepInterval != time.Minute || cfg.HoldSweepInterval != 5*time.Minute {
 		t.Errorf("durations: %+v", cfg)
 	}
-	if cfg.ContainerRuntime != "docker" || cfg.RegistryAuth || cfg.ImageRepository != "qits" ||
+	if cfg.ImageRepository != "qits" ||
 		cfg.PostgresAdminUser != "postgres" || cfg.PostgresAdminPass != "" {
 		t.Errorf("runtime defaults: %+v", cfg)
 	}
@@ -117,7 +117,6 @@ func TestArtifactsURLFallsBackToTheLegacyName(t *testing.T) {
 
 func TestEnvPairPrecedence(t *testing.T) {
 	clearEnv(t)
-	t.Setenv("QITS_PLATFORM_DEPLOYMENTS_CONTAINER_RUNTIME", "podman")
 	t.Setenv("QITS_PLATFORM_DEPLOYMENTS_POSTGRES_ADMIN_USERNAME", "legacy-admin")
 	t.Setenv("QITS_DEPLOYMENTS_POSTGRES_ADMIN_USERNAME", " admin ")
 	t.Setenv("QITS_PLATFORM_DEPLOYMENTS_POSTGRES_ADMIN_PASSWORD", "legacy-secret")
@@ -126,7 +125,7 @@ func TestEnvPairPrecedence(t *testing.T) {
 	t.Setenv("QITS_HTTPS_ADDR", ":9443")
 	t.Setenv("QITS_ARTIFACTS_IMAGE_REPOSITORY", "mine")
 	cfg := mustLoad(t)
-	if cfg.ContainerRuntime != "podman" || cfg.PostgresAdminUser != "admin" || cfg.PostgresAdminPass != "legacy-secret" {
+	if cfg.PostgresAdminUser != "admin" || cfg.PostgresAdminPass != "legacy-secret" {
 		t.Errorf("%+v", cfg)
 	}
 	if cfg.Environment != "prod" || cfg.Addr != ":9090" || cfg.TLSAddr != ":9443" || cfg.ImageRepository != "mine" {
@@ -142,30 +141,6 @@ func TestBooleans(t *testing.T) {
 	cfg := mustLoad(t)
 	if cfg.Ingress.TLS || !cfg.Ingress.Gate || cfg.Ingress.CORS {
 		t.Errorf("%+v", cfg.Ingress)
-	}
-
-	// boolEnvPair: primary when it parses, else the legacy name, else the default.
-	cases := []struct {
-		primary, legacy string
-		def, want       bool
-	}{
-		{"true", "false", false, true},
-		{"false", "true", true, false},
-		{"", "true", false, true},
-		{"nonsense", "true", false, true},
-		{"nonsense", "", true, true},
-		{"", "", false, false},
-	}
-	for _, c := range cases {
-		t.Setenv("QITS_DEPLOYMENTS_REGISTRY_AUTH", c.primary)
-		t.Setenv("QITS_PLATFORM_DEPLOYMENTS_REGISTRY_AUTH", c.legacy)
-		if got := boolEnvPair("QITS_DEPLOYMENTS_REGISTRY_AUTH", "QITS_PLATFORM_DEPLOYMENTS_REGISTRY_AUTH", c.def); got != c.want {
-			t.Errorf("boolEnvPair(%+v) = %v", c, got)
-		}
-	}
-	t.Setenv("QITS_DEPLOYMENTS_REGISTRY_AUTH", "true")
-	if !mustLoad(t).RegistryAuth {
-		t.Error("registry auth is on")
 	}
 }
 
@@ -262,26 +237,5 @@ func TestTheAddressOfNodesControl(t *testing.T) {
 	}
 	if got := mustLoad(t).NodesControl(); got != (domain.Called{}) {
 		t.Fatalf("%+v", got)
-	}
-}
-
-func TestTheHomeOfNewServices(t *testing.T) {
-	clearEnv(t)
-	t.Setenv("QITS_DEPLOYMENTS_NODES_URL", "")
-	t.Setenv("QITS_DOMAIN", "example.test")
-	for value, want := range map[string]bool{"": false, "docker": false, " nodes ": true} {
-		t.Setenv("QITS_DEPLOYMENTS_NEW_SERVICE_HOME", value)
-		if cfg := mustLoad(t); cfg.NewServicesAtNodes != want {
-			t.Errorf("%q: %v", value, cfg.NewServicesAtNodes)
-		}
-	}
-	t.Setenv("QITS_DEPLOYMENTS_NEW_SERVICE_HOME", "node")
-	if _, err := Load(); err == nil || !strings.Contains(err.Error(), `docker or nodes, not "node"`) {
-		t.Errorf("another value refuses to start: %v", err)
-	}
-	t.Setenv("QITS_DOMAIN", "")
-	t.Setenv("QITS_DEPLOYMENTS_NEW_SERVICE_HOME", "nodes")
-	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "no address of nodes-control") {
-		t.Errorf("without nodes-control it refuses to start: %v", err)
 	}
 }

@@ -1,11 +1,10 @@
 package deploy
 
-// What a restart leaves: rows still QUEUED or STARTING. Swarm says what became of each:
-//   - its service runs the deployment: it is waited for as the interrupted process would have, so
-//     it becomes ACTIVE only on swarm's verdict. The deployer updates itself this way every time;
-//   - swarm took it back: ROLLED_BACK;
-//   - it was never applied: it is deployed again, on the same row. Every step before the service's
-//     update can be repeated, and the update itself is one request that swarm has or has not. Not
+// What a restart leaves: rows still QUEUED or STARTING. nodes-control says what became of each:
+//   - it has a request of the deployment: it is waited for as the interrupted process would have, so
+//     it becomes ACTIVE only on that verdict. The deployer updates itself this way every time;
+//   - it has none: it is deployed again, on the same row. Every step before the service's
+//     update can be repeated, and the update itself is one request that nodes-control has or has not. Not
 //     the deployer's own update, which would stop this process again for a version that did not
 //     start, and not a row older than deployAgainWithin.
 // A row this process fails is announced: the interrupted one said nothing (handover.go).
@@ -32,7 +31,7 @@ const interruptedDetail = "[interrupted by a qits-deployments restart]"
 // stops the deployer each time does not do so for good.
 const deployAgainWithin = time.Hour
 
-// How long the startup asks docker about a service while it does not answer. Vars for the tests.
+// How long the startup asks what a service runs while that is not known. Vars for the tests.
 var (
 	answerPatience = time.Minute
 	answerPause    = 2 * time.Second
@@ -104,12 +103,12 @@ func (e *Engine) sweepInFlight(ctx context.Context) leftRows {
 			break
 		}
 		if !answered {
-			e.failInterrupted(ctx, r, interruptedBecause("docker did not say what "+container+" runs; the observation recovers this deployment if it is live"), true)
+			e.failInterrupted(ctx, r, interruptedBecause("nodes-control did not say what "+container+" runs; the observation recovers this deployment if it is live"), true)
 			continue
 		}
 		if gone {
 			if e.Driver.IsResolver(r.ApplicationName) {
-				// Stopped between removing the resolver and creating it again.
+				// Private services need it to find anything, also what a deployment of it asks.
 				detail := interruptedDetail
 				if restored := e.restoreMissingResolver(ctx, r); restored != "" {
 					detail = restored + "\n" + detail
@@ -120,28 +119,20 @@ func (e *Engine) sweepInFlight(ctx context.Context) leftRows {
 			left.again = append(left.again, r)
 			continue
 		}
-		if info.DeploymentID == "" && e.Driver.StillHandStarted(container) {
+		if info.DeploymentID == "" {
 			left.again = append(left.again, r) // also when its image is of the version: it was started without a definition
 			continue
 		}
-		// While docker does not say which service is the own one, the name this process was started
-		// under does. Only a deployer started without its name is then taken for another service: its
-		// row is waited for on the worker, and swarm.Driver.Apply does not touch it.
+		// Only a deployer started without its name is taken for another service: its row is waited for on the worker,
+		// and swarm.Driver.Apply does not touch it.
 		own, _ := e.isOwnService(ctx, container)
 		ver := deref(r.Version)
-		// The label decides. Without one the image's tag does.
-		if info.DeploymentID == r.ID || (info.DeploymentID == "" && ver != "" && imageCarriesTag(info.Image, ver)) {
+		if info.DeploymentID == r.ID {
 			a := e.rowSpec(ctx, r)
 			a.spec.ServiceName = e.Driver.LiveName(ctx, container)
 			a.spec.DeploymentID, a.spec.ImageRef = info.DeploymentID, info.Image
 			a.own = own
 			left.adopted = append(left.adopted, a)
-			continue
-		}
-		if why, ok := e.Driver.RolledBackSince(ctx, e.Driver.LiveName(ctx, container), r.CreatedAt); ok {
-			detail := failureText(why)
-			e.recordFailure(ctx, failedDeployment{row: r, tierName: e.tierNameOf(ctx, r), variant: e.variantOf(ctx, r),
-				status: "ROLLED_BACK", detail: detail, event: detail})
 			continue
 		}
 		runningTag := tagOfImage(info.Image)
@@ -159,8 +150,7 @@ func (e *Engine) sweepInFlight(ctx context.Context) leftRows {
 	return left
 }
 
-// askRunning reads what a service runs. A docker that does not answer is asked again for a while:
-// it has not said that the service is gone.
+// askRunning reads what a service runs. While that is not known it is asked again for a while: nobody has said that the service is gone.
 func (e *Engine) askRunning(ctx context.Context, service string) (info swarm.RunningImageInfo, gone, answered bool) {
 	for until := time.Now().Add(answerPatience); ; {
 		if info, ok := e.Driver.RunningImage(ctx, service); ok {
@@ -447,7 +437,9 @@ func (e *Engine) settleAdopted(ctx context.Context, a adoptedRow, conv swarm.Con
 			// Read before the row changes, as the observation does. A row that cannot be announced yet
 			// is left the way sweepInFlight leaves one whose service cannot be read: the observation
 			// recovers and announces it, also after another restart.
+			live := e.Driver.AwaitLive(tctx, service, r.ID)
 			access, ok := e.liveServiceAccess(tctx, service)
+			ok = ok && live
 			if !ok {
 				detail := interruptedDetail + "\n[" + service + " runs this deployment, but its access could not be read: the observation settles and announces it]"
 				e.log().Warn("an adopted deployment could not be announced yet; the observation does it", "application", r.ApplicationName, "service", service)
@@ -593,7 +585,7 @@ func (e *Engine) restoreMissingResolver(ctx context.Context, r store.PdDeploymen
 	}
 	if plan.err == nil && plan.declared == nil {
 		e.log().Error("the resolver has no service and could not be created again", "application", r.ApplicationName, "error", plan.unreadable)
-		return "[the resolver has NO service: the restart fell between its removal and its creation, and the configuration of its last ACTIVE deployment " +
+		return "[the resolver has NO service, and the configuration of its last ACTIVE deployment " +
 			plan.previous.ID + " (" + tagOfRow(*plan.previous) + ") could not be read: " + plan.unreadable + "]"
 	}
 	return e.rollBackResolver(ctx, a.tier, a.spec, plan, deref(r.Version))

@@ -2,12 +2,9 @@ package contracts_test
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -35,6 +32,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/splitcheck"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm/swarmtest"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/topology"
 	"qits.wohlben.eu/qits-deployments-goservice/migrations"
 	"qits.wohlben.eu/qits-integrations-golib/auth"
@@ -47,88 +45,17 @@ type staticToken string
 
 func (s staticToken) Token(context.Context) (string, error) { return string(s), nil }
 
-type mockSwarmRunner struct {
-	labelled   []domain.LabelledService
-	dnsBySvc   map[string][]string
-	wantedVIP  string
-	runningImg map[string]string
-	attached   map[string][]string
-	liveEnv    map[string][]string
-	runs       map[string]string // service -> the deployment it runs
-}
-
-func (m *mockSwarmRunner) Run(_ context.Context, _ []string, _ string, _ string, args ...string) (swarm.CmdResult, error) {
-	joined := strings.Join(args, " ")
-	switch {
-	case strings.HasPrefix(joined, "service ls -q --filter label=qits.platform.deployments.app-name="):
-		if m.wantedVIP != "" {
-			return swarm.CmdResult{Stdout: "dns-svc-id\n"}, nil
-		}
-		return swarm.CmdResult{}, nil
-	case strings.HasPrefix(joined, "service inspect --format {{.ID}} "):
-		svc := args[len(args)-1]
-		for _, s := range m.labelled {
-			if s.Service == svc {
-				return swarm.CmdResult{Stdout: svc + "\n"}, nil
-			}
-		}
-		return swarm.CmdResult{ExitCode: 1, Stderr: "Error: no such service: " + svc + "\n"}, nil
-	case strings.Contains(joined, "ContainerSpec.Env"):
-		svc := args[len(args)-1]
-		if env, ok := m.liveEnv[svc]; ok {
-			return swarm.CmdResult{Stdout: strings.Join(env, "\n") + "\n"}, nil
-		}
-		return swarm.CmdResult{}, nil
-	case strings.HasPrefix(joined, "service ls -q"):
-		var ids []string
-		for _, s := range m.labelled {
-			ids = append(ids, s.Service)
-		}
-		return swarm.CmdResult{Stdout: strings.Join(ids, "\n") + "\n"}, nil
-	case strings.HasPrefix(joined, "network inspect --format {{.Id}}"):
-		if m.wantedVIP != "" {
-			return swarm.CmdResult{Stdout: "net-priv-1\n"}, nil
-		}
-		return swarm.CmdResult{ExitCode: 1}, nil
-	case strings.Contains(joined, "VirtualIPs"):
-		if m.wantedVIP != "" {
-			return swarm.CmdResult{Stdout: "net-priv-1 " + m.wantedVIP + "/20\n"}, nil
-		}
-		return swarm.CmdResult{}, nil
-	case strings.Contains(joined, "DNSConfig"):
-		svc := args[len(args)-1]
-		ns := m.dnsBySvc[svc]
-		raw, _ := json.Marshal(map[string]any{"Nameservers": ns})
-		return swarm.CmdResult{Stdout: string(raw) + "\n"}, nil
-	case strings.Contains(joined, "{{json .Spec.Labels}}"):
-		var lines []string
-		for _, s := range m.labelled {
-			raw, _ := json.Marshal(s.Labels)
-			lines = append(lines, s.Service+"\t"+string(raw))
-		}
-		return swarm.CmdResult{Stdout: strings.Join(lines, "\n") + "\n"}, nil
-	case strings.Contains(joined, "ContainerSpec.Image"):
-		svc := args[len(args)-1]
-		if img, ok := m.runningImg[svc]; ok {
-			return swarm.CmdResult{Stdout: img + "|||" + m.runs[svc] + "\n"}, nil
-		}
-		return swarm.CmdResult{ExitCode: 1}, nil
-	case args[0] == "info":
-		return swarm.CmdResult{Stdout: "contract-swarm\n"}, nil
-	case strings.Contains(joined, "TaskTemplate.Networks"):
-		svc := args[len(args)-1]
-		return swarm.CmdResult{Stdout: strings.Join(m.attached[svc], "\n") + "\n"}, nil
-	case strings.HasPrefix(joined, "network inspect --format {{.Name}}"):
-		return swarm.CmdResult{Stdout: args[len(args)-1] + "\n"}, nil
-	default:
-		return swarm.CmdResult{}, nil
+// runs puts services that nodes-control has into the swarm.
+func (b *stateBackend) runs(services ...domain.LabelledService) {
+	for _, s := range services {
+		b.docker.Put(s.Service, &swarmtest.Service{Image: "x/contract:1", Tasks: "Running", Labels: s.Labels})
 	}
 }
 
 type stateBackend struct {
 	pool       *db.Pool
 	srv        *httptest.Server
-	runner     *mockSwarmRunner
+	docker     *swarmtest.Docker
 	driver     *swarm.Driver
 	splitCheck *splitcheck.Checker
 	githostSrv *httptest.Server
@@ -165,14 +92,9 @@ func newStateBackend(t testing.TB, validator *auth.Validator) *stateBackend {
 	}
 
 	b := &stateBackend{
-		pool: pool,
-		runner: &mockSwarmRunner{
-			dnsBySvc:   map[string][]string{},
-			runningImg: map[string]string{},
-			attached:   map[string][]string{},
-			liveEnv:    map[string][]string{},
-		},
-		blobs: map[string]string{},
+		pool:   pool,
+		docker: swarmtest.New(),
+		blobs:  map[string]string{},
 	}
 
 	b.githostSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -195,10 +117,11 @@ func newStateBackend(t testing.TB, validator *auth.Validator) *stateBackend {
 
 	swarmCfg := swarm.DefaultConfig()
 	swarmCfg.PlatformDomain = "wohlben.eu"
-	resolvFile := filepath.Join(t.TempDir(), "resolv.conf")
-	_ = os.WriteFile(resolvFile, []byte("nameserver 185.12.64.1\n"), 0o600)
-	swarmCfg.ResolvConfPath = resolvFile
-	driver := swarm.NewDriver(swarmCfg, b.runner)
+	loaded, err := homes.Load(ctx, pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	driver := b.docker.Driver(t, swarmCfg, loaded)
 	b.driver = driver
 
 	githostClient := &peers.GitHostClient{BaseURL: b.githostSrv.URL, Tokens: staticToken("tok")}
@@ -601,8 +524,8 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 			t.Fatal(err)
 		}
 		// It is running, so swarm lists its service: a retirement reads the access off its labels.
-		b.runner.labelled = []domain.LabelledService{
-			{
+		b.runs(
+			domain.LabelledService{
 				Service: "dev-contract-app",
 				Labels: map[string]string{
 					domain.LabelEnvironment: envID,
@@ -611,7 +534,7 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 					domain.LabelHosts:       "contract-app",
 				},
 			},
-		}
+		)
 		return map[string]string{
 			"applicationId": envID + ":contract-app", "applicationName": "contract-app", "environmentId": envID,
 		}, false
@@ -719,7 +642,7 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 			t.Fatal(err)
 		}
 		otelAttrs := "service.version=0123456789abcdef0123456789abcdef01234567,deployment.environment.name=dev,service.instance.id=dev-contract-app,qits.repository.id=contract-repo-id"
-		b.runner.liveEnv["dev-contract-app"] = []string{
+		b.docker.Put("dev-contract-app", &swarmtest.Service{Tasks: "Running", Env: []string{
 			"QITS_APPLICATION=contract-app",
 			"QITS_ENVIRONMENT=dev",
 			"QITS_DOMAIN=wohlben.eu",
@@ -730,7 +653,7 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 			"GREETING=hello",
 			"LOG_LEVEL=info",
 			"LEGACY_FLAG=on",
-		}
+		}})
 		_, _ = q.UpsertSetting(ctx, store.UpsertSettingParams{
 			ID: ids.New().String(), ApplicationName: "contract-app", EnvironmentName: "dev",
 			SettingKey: "GREETING", Value: "hello", Secret: false, UpdatedAt: now, UpdatedBy: str("an-operator"),
@@ -754,7 +677,7 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 			RoleName: str("qits_contract_db_app"), Password: "secret", CreatedAt: now, Server: "private",
 		})
 		b.blobs[".config/qits/deployments.yml"] = "resources: postgresql:db\n"
-		b.runner.runningImg["dev-qits-oci-postgresql-private"] = "postgres:18"
+		b.docker.Put("dev-qits-oci-postgresql-private", &swarmtest.Service{Image: "postgres:18", Tasks: "Running"})
 		return map[string]string{"application": "contract-db-app", "environmentName": "dev", "resource": "db"}, false
 
 	case "an application holding a service client":
@@ -874,8 +797,8 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 
 	case "a host another application claims":
 		envID := seedEnv("dev", true)
-		b.runner.labelled = []domain.LabelledService{
-			{
+		b.runs(
+			domain.LabelledService{
 				Service: "dev-incumbent",
 				Labels: map[string]string{
 					domain.LabelEnvironment: envID,
@@ -884,7 +807,7 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 					domain.LabelHosts:       "taken",
 				},
 			},
-		}
+		)
 		return map[string]string{"repository": "newcomer", "declaration": "host: taken\nroutes: /newcomer\n"}, false
 
 	case "a host no application claims":
@@ -892,30 +815,31 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 		return map[string]string{"repository": "newcomer", "declaration": "host: freehost\nroutes: /newcomer\n"}, false
 
 	case "a bridged service":
-		b.runner.labelled = []domain.LabelledService{
-			{Service: "dev-bridged", Labels: map[string]string{domain.LabelPlacement: "qits-private", domain.LabelExposure: string(spec.ExposurePrivate)}},
-		}
-		b.runner.attached["dev-bridged"] = []string{"qits-net", "qits-private"}
+		b.runs(
+			domain.LabelledService{Service: "dev-bridged", Labels: map[string]string{domain.LabelPlacement: "qits-private", domain.LabelExposure: string(spec.ExposurePrivate)}},
+		)
+		b.docker.Service("dev-bridged").Networks = []string{"qits-net", "qits-private"}
 		b.splitCheck.Run(ctx, now)
 		return map[string]string{}, false
 
 	case "a clean split":
-		b.runner.labelled = []domain.LabelledService{
-			{Service: "dev-clean", Labels: map[string]string{domain.LabelPlacement: "qits-private", domain.LabelExposure: string(spec.ExposurePrivate)}},
-		}
-		b.runner.attached["dev-clean"] = []string{"qits-private"}
+		b.runs(
+			domain.LabelledService{Service: "dev-clean", Labels: map[string]string{domain.LabelPlacement: "qits-private", domain.LabelExposure: string(spec.ExposurePrivate)}},
+		)
+		b.docker.Service("dev-clean").Networks = []string{"qits-private"}
 		b.splitCheck.Run(ctx, now)
 		return map[string]string{}, false
 
 	case "a private service whose resolvers drift":
 		b.driver.Cfg.ResolverApplications = []string{"qits-edge-overlay", "qits-edge-private"}
-		b.runner.wantedVIP = "10.231.0.9"
-		b.runner.labelled = []domain.LabelledService{
-			{Service: "dev-contract-drift", Labels: map[string]string{domain.LabelAppName: "contract-drift", domain.LabelExposure: string(spec.ExposurePrivate)}},
-			{Service: "dev-contract-match", Labels: map[string]string{domain.LabelAppName: "contract-match", domain.LabelExposure: string(spec.ExposurePrivate)}},
-		}
-		b.runner.dnsBySvc["dev-contract-drift"] = []string{"10.231.0.5", "185.12.64.1"}
-		b.runner.dnsBySvc["dev-contract-match"] = []string{"10.231.0.9", "185.12.64.1"}
+		b.docker.Put("dev-qits-edge-private", &swarmtest.Service{Tasks: "Running", Networks: []string{"qits-private"},
+			Addresses: map[string]string{"qits-private": "10.231.0.9"}, Labels: map[string]string{domain.LabelAppName: "qits-edge-private"}})
+		b.runs(
+			domain.LabelledService{Service: "dev-contract-drift", Labels: map[string]string{domain.LabelAppName: "contract-drift", domain.LabelExposure: string(spec.ExposurePrivate)}},
+			domain.LabelledService{Service: "dev-contract-match", Labels: map[string]string{domain.LabelAppName: "contract-match", domain.LabelExposure: string(spec.ExposurePrivate)}},
+		)
+		b.docker.Service("dev-contract-drift").DNS = []string{"10.231.0.5", "185.12.64.1"}
+		b.docker.Service("dev-contract-match").DNS = []string{"10.231.0.9", "185.12.64.1"}
 		return map[string]string{}, false
 
 	case "services at home in Docker and at nodes-control", "a service whose move to nodes-control would replace its tasks":
@@ -927,29 +851,17 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 			return domain.LabelledService{Service: "dev-" + app, Labels: map[string]string{
 				domain.LabelEnvironment: envID, domain.LabelAppName: app, domain.LabelApplication: envID + ":" + app}}
 		}
-		b.runner.labelled = []domain.LabelledService{label("contract-app"), label("contract-moved")}
-		b.runner.labelled[0].Labels[domain.LabelDeployment] = depID
-		b.runner.runningImg["dev-contract-app"] = "registry.qits.wohlben.eu/qits/contract-app:2026.1.1"
-		b.runner.runs = map[string]string{"dev-contract-app": depID}
-		// Of nodes-control only the comparison is asked: the worker, which moves the service, does not run.
-		nodes := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path != "/nodes/api/services/comparison" {
-				w.WriteHeader(http.StatusNotFound)
-				return
-			}
-			_, _ = fmt.Fprintf(w, `{"swarm":"contract-swarm","name":"dev-contract-app","service":null,"found":true,"problem":null,"problems":[],"replacesTasks":%v,`+
-				`"changes":[{"field":"labels","name":"qits.platform.deployments.spec-hash","change":"changed","replacesTasks":false},`+
-				`{"field":"environment","name":"LOG_LEVEL","change":"changed","replacesTasks":%v}]}`, blocked, blocked)
-		}))
-		t.Cleanup(nodes.Close)
-		loaded, err := homes.Load(ctx, b.pool)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := loaded.Set(ctx, homes.Home{Service: "dev-contract-moved", Application: envID + ":contract-moved", State: homes.Nodes, ID: ids.New().String(), ChangedBy: "an-operator"}); err != nil {
-			t.Fatal(err)
-		}
-		b.driver.UseNodes(&swarm.NodesHome{Homes: loaded, Client: nodescontrol.New(nodes.URL, "", staticToken("tok"))})
+		yes := true
+		b.docker.Put("dev-contract-app", &swarmtest.Service{Image: "registry.qits.wohlben.eu/qits/contract-app:2026.1.1", DeploymentID: depID, ByHand: true,
+			Tasks: "Running", Labels: label("contract-app").Labels})
+		b.runs(label("contract-moved"))
+		// The worker, which moves the service, does not run.
+		nodes := b.docker.Control
+		nodes.Set(func() {
+			nodes.Comparison = &nodescontrol.Comparison{Swarm: swarmtest.SwarmID, Name: "dev-contract-app", Found: &yes, ReplacesTasks: &blocked, Changes: []nodescontrol.Change{
+				{Field: "labels", Name: str("qits.platform.deployments.hosts"), Change: "changed"},
+				{Field: "environment", Name: str("LOG_LEVEL"), Change: "changed", ReplacesTasks: blocked}}}
+		})
 		return map[string]string{"applicationId": envID + ":contract-app", "environmentId": envID}, false
 
 	case "an egress grant table with one route":

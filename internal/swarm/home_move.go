@@ -1,9 +1,10 @@
 package swarm
 
-// The switch of a service between its two homes (qits-5343). The home is stored before nodes-control is
-// asked, with the id it is asked for, so a switch that breaks off is found again: FinishMoves ends each one,
-// at the start and with every observation. Until then neither side writes the service: this deployer waits,
-// and nodes-control only adds its label or takes it off.
+// How nodes-control takes over a service that runs without it (qits-5343), such as one that a bootstrap started by
+// hand, and how it leaves one alone again. The home is stored before nodes-control is
+// asked, with the id it is asked for, so a move that breaks off is found again: FinishMoves ends each one,
+// at the start and with every observation. Until then this deployer waits, and nodes-control only adds its label or
+// takes it off.
 
 import (
 	"context"
@@ -23,13 +24,13 @@ func (d *Driver) Compare(ctx context.Context, s ServiceSpec) (nodescontrol.Compa
 		return nodescontrol.Comparison{}, errors.New("nodes-control is not configured")
 	}
 	live := d.LiveName(ctx, s.ServiceName)
-	req, err := d.definition(ctx, s, live)
+	def, err := d.definition(ctx, s, live)
 	if err != nil {
-		return nodescontrol.Comparison{}, d.redactedError(ctx, s, err)
+		return nodescontrol.Comparison{}, d.redactedError(s, err)
 	}
-	c, err := d.Nodes.Client.Compare(ctx, req)
+	c, err := d.Nodes.Client.Compare(ctx, def.req)
 	if err != nil {
-		return c, d.redactedError(ctx, s, err)
+		return c, d.redactedError(s, err)
 	}
 	return c, nil
 }
@@ -43,7 +44,7 @@ func Blocks(c nodescontrol.Comparison) string {
 	case c.Found == nil || c.ReplacesTasks == nil:
 		return "what the move would change is not known"
 	case !*c.Found:
-		return "Docker has no service " + c.Name
+		return "the swarm has no service " + c.Name
 	case len(c.Problems) > 0:
 		return "the definition would fail: " + strings.Join(c.Problems, "; ")
 	case *c.ReplacesTasks:
@@ -63,19 +64,27 @@ func Blocks(c nodescontrol.Comparison) string {
 }
 
 // MoveToNodes has nodes-control take over the live service of s. The caller has compared. An error that is
-// ErrNotKnown leaves it to FinishMoves; after any other the home is Docker, with the problem.
+// ErrNotKnown leaves it to FinishMoves; after any other the service is not at nodes-control, and its home has the problem.
 func (d *Driver) MoveToNodes(ctx context.Context, s ServiceSpec, by string) error {
+	if _, err := d.lookPatiently(ctx); err != nil {
+		return fmt.Errorf("nothing was changed: %w", err)
+	}
 	live := d.LiveName(ctx, s.ServiceName)
 	if home, away := d.away(live); away {
-		return fmt.Errorf("%s is not at home in Docker, but %s", home.Service, home.State)
+		return fmt.Errorf("the home of %s is %s already", home.Service, home.State)
 	}
-	labels, ok := d.serviceLabels(ctx, live)
-	if !ok {
-		return fmt.Errorf("docker does not say which labels %s has; nothing was changed", live)
+	f, there, err := d.find(ctx, live)
+	switch {
+	case err != nil:
+		return fmt.Errorf("nothing was changed: %w", err)
+	case !there:
+		return fmt.Errorf("there is no service %s", live)
+	case f.svc != nil:
+		return fmt.Errorf("nodes-control has %s already, as %s", live, f.svc.ID)
+	case f.live == nil:
+		return notKnown{fmt.Errorf("it is not known which labels %s has; nothing was changed", live)}
 	}
-	if id := labels[nodescontrol.LabelID]; id != "" {
-		return fmt.Errorf("%s has the label %s=%s, so nodes-control has it already: hand it back there first", live, nodescontrol.LabelID, id)
-	}
+	labels := f.labels()
 	home := homes.Home{Service: live, Application: s.ApplicationID, State: homes.TakingOver, ID: ids.New().String(), ChangedBy: by,
 		TakeoverKey: takeoverKey(labels, s.ApplicationID)}
 	if err := d.Nodes.Homes.Set(ctx, home); err != nil {
@@ -84,8 +93,8 @@ func (d *Driver) MoveToNodes(ctx context.Context, s ServiceSpec, by string) erro
 	return d.finishTakeover(ctx, home, d.Nodes.Pace)
 }
 
-// MoveToDocker has nodes-control hand a service back.
-func (d *Driver) MoveToDocker(ctx context.Context, service, by string) error {
+// handBack has nodes-control leave a service alone, which goes on running as it is.
+func (d *Driver) handBack(ctx context.Context, service, by string) error {
 	home, away := d.away(service)
 	if !away {
 		return nil
@@ -131,7 +140,7 @@ func (d *Driver) FinishMoves(ctx context.Context) {
 		}
 		now := d.Nodes.Homes.Of(home.Service)
 		if err != nil {
-			d.log().Info("a service that moves between Docker and nodes-control", "service", home.Service, "was", home.State, "is", now.State, "error", err)
+			d.log().Info("a move that is under way at nodes-control", "service", home.Service, "was", home.State, "is", now.State, "error", err)
 		} else {
 			d.log().Info("a move that was broken off is finished", "service", home.Service, "was", home.State, "is", now.State)
 		}
@@ -142,6 +151,7 @@ func (d *Driver) FinishMoves(ctx context.Context) {
 // finishTakeover asks for the takeover, again if need be, until it has a result. The same call changes nothing
 // a second time.
 func (d *Driver) finishTakeover(ctx context.Context, home homes.Home, pace Pace) error {
+	defer d.changed()
 	swarmID, err := d.swarmID(ctx)
 	if err != nil {
 		return notKnown{err}
@@ -211,8 +221,7 @@ func (d *Driver) finishTakeover(ctx context.Context, home homes.Home, pace Pace)
 	return errors.Join(errors.New(problem), d.finishHandback(ctx, home, problem, pace))
 }
 
-// finishHandback asks nodes-control to leave the service alone, and waits until it says that it does. Only
-// then is the home Docker again.
+// finishHandback asks nodes-control to leave the service alone, and waits until it says that it does.
 func (d *Driver) finishHandback(ctx context.Context, home homes.Home, problem string, pace Pace) error {
 	home.State, home.Problem = homes.HandingBack, problem
 	if err := d.Nodes.Homes.Set(ctx, home); err != nil {
@@ -224,24 +233,17 @@ func (d *Driver) finishHandback(ctx context.Context, home homes.Home, problem st
 	if err := d.awaitUnknown(ctx, home, pace.Busy); err != nil {
 		return err
 	}
-	for until := time.Now().Add(d.Nodes.Pace.LabelsGone); ; {
-		labelled, known := d.serviceLabelled(ctx, home.Service)
-		if known && !labelled {
-			break
-		}
-		if time.Now().After(until) {
-			if !known {
-				return notKnown{fmt.Errorf("docker does not say whether %s still has the label of nodes-control", home.Service)}
-			}
-			// nodes-control has no such service, as after it lost its database, so nobody else writes this one.
-			home.Problem = strings.TrimPrefix(home.Problem+"; nodes-control does not know this service, but it still has the label "+nodescontrol.LabelID+
-				": remove it with docker service update --label-rm "+nodescontrol.LabelID+" "+home.Service, "; ")
-			break
-		}
-		if !pause(ctx, d.Nodes.Pace.Poll) {
-			return ctx.Err()
-		}
+	f, _, err := d.settled(ctx, home.Service, func(f fact, _ bool) bool { return !f.has() })
+	switch {
+	case err != nil:
+		return notKnown{fmt.Errorf("it is not known whether %s still has the label of nodes-control: %w", home.Service, err)}
+	case f.has():
+		// nodes-control has no such service, as after it lost its database, and its label is still there. A deployment
+		// requests the service again under its id.
+		home.State = homes.Nodes
+		home.Problem = strings.TrimPrefix(home.Problem+"; nodes-control did not know this service, which still has its label", "; ")
+	default:
+		home.State, home.ID = homes.Docker, ""
 	}
-	home.State, home.ID = homes.Docker, ""
 	return d.Nodes.Homes.Set(ctx, home)
 }

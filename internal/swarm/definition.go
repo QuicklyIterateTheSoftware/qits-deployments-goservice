@@ -1,8 +1,7 @@
 package swarm
 
-// A service as nodes-control is told it (qits-5343). It says what buildCreateArgv says with flags, from the
-// same helpers, so that a service means the same in both homes. A definition is complete: what an update of
-// Docker's leaves on a service unasked is gone after it, and so is stated here where it has to stay.
+// A service as nodes-control is told it (qits-5343). A definition is complete: what it does not state is gone after it,
+// and so is stated here where it has to stay.
 
 import (
 	"context"
@@ -28,54 +27,60 @@ var (
 	volatileLabels = []string{domain.LabelDeployment}
 )
 
-// definition is s as the service live, which is the name that Docker holds it under. It reads the live
-// service, and changes nothing.
-func (d *Driver) definition(ctx context.Context, s ServiceSpec, live string) (nodescontrol.Request, error) {
-	req, _, err := d.definitionOver(ctx, s, live)
-	return req, err
+// defined is a definition, and what is known of the service that it is for.
+type defined struct {
+	req    nodescontrol.Request
+	mounts map[string]mount // of the live service, nil when there is none or they are not known
+	byHand bool             // no deployment made the live service
+	// lost says that the service is there, and that only a comparison says what it has.
+	lost bool
 }
 
-// definitionOver is definition, and what the live service mounts now.
-func (d *Driver) definitionOver(ctx context.Context, s ServiceSpec, live string) (_ nodescontrol.Request, liveMounts map[string]string, _ error) {
-	var none nodescontrol.Request
+// definition is s as the service live, which is the name that Docker holds it under. It reads the live service, and
+// changes nothing. Of a service that nodes-control does not have it is not known what it mounts, nor which aliases it
+// has: a comparison says what would change.
+func (d *Driver) definition(ctx context.Context, s ServiceSpec, live string) (out defined, _ error) {
 	if err := spec.CheckPublishes(s.Publishes); err != nil {
-		return none, nil, err
+		return out, err
 	}
 	ports, err := portsOf(s)
 	if err != nil {
-		return none, nil, err
+		return out, err
 	}
-	swarmID, err := d.swarmID(ctx)
+	all, err := d.lookPatiently(ctx)
 	if err != nil {
-		return none, nil, err
+		return out, err
 	}
-	exists := d.ServiceExists(ctx, live)
-	gone := d.ServiceGone
-	if d.newAtNodes() {
-		gone = d.serviceMissing // a hand-started copy goes before the service is made
-	}
-	if !exists && !gone(ctx, live) {
-		return none, nil, fmt.Errorf("docker did not say whether the service %s is there; nothing was changed", live)
-	}
+	f, exists := all.services[live]
+	out.lost = exists && f.orphan
 	liveLabels, liveEnv := map[string]string{}, map[string]string{}
+	var in *nodescontrol.Inspect
 	var liveSecrets map[string]string
-	if exists {
-		var read, envRead bool
-		liveLabels, read = d.serviceLabels(ctx, live)
-		liveEnv, envRead = d.InspectEnv(ctx, live)
-		var mountsRead bool
-		liveMounts, mountsRead = d.inspectMounts(ctx, live)
-		liveSecrets = d.inspectSecrets(ctx, live)
-		if !read || !envRead || !mountsRead || liveSecrets == nil {
-			return none, nil, fmt.Errorf("the live service %s could not be read; it was not changed", live)
+	if exists && !f.orphan {
+		if liveLabels = f.labels(); liveLabels == nil {
+			return out, notKnown{fmt.Errorf("the labels of the live service %s are not known; it was not changed", live)}
 		}
+		out.byHand = liveLabels[domain.LabelDeployment] == ""
+	}
+	if f.svc != nil {
+		svc, err := d.inspected(ctx, live)
+		if err != nil {
+			return out, fmt.Errorf("the live service %s was not changed: %w", live, err)
+		}
+		in, liveEnv = svc.Inspect, svc.Environment
+		out.mounts, liveSecrets = mountsIn(in), secretsIn(in)
+		if !s.ResourcesComplete {
+			d.warnOfSecrets(s, svc.SecretNames)
+		}
+	} else if serial := CanonicalSerial(liveLabels[domain.LabelCertificateSerial]); serial != "" {
+		pair := certSecretsOfSerial(serial)
+		liveSecrets = map[string]string{pair.CertSecret: "qits-tls.crt", pair.KeySecret: "qits-tls.key"}
 	}
 
-	wantsDNS, wantedDNS, _ := d.dnsFor(ctx, s)
-	s.specHash = d.SpecHash(s, wantedDNS)
+	wantsDNS := s.Exposure == spec.ExposurePrivate && !isResolverApp(s.ApplicationName, s.Access.DNSResolver, d.Cfg.ResolverApplications)
 	files, hasCert := certificateFiles(s, liveSecrets)
 	req := nodescontrol.Request{
-		Consumer: nodescontrol.Consumer, Swarm: swarmID, Name: live, Deployment: s.DeploymentID,
+		Consumer: nodescontrol.Consumer, Swarm: all.swarm.ID, Name: live, Deployment: s.DeploymentID,
 		Replicas: s.Replicas, Image: s.ImageRef, RegistryLogin: d.registryLogin(s.ImageRef), Init: true,
 		Labels: map[string]string{}, ContainerLabels: map[string]string{},
 		Capabilities: s.CapAdd, SecretFiles: files,
@@ -85,7 +90,7 @@ func (d *Driver) definitionOver(ctx context.Context, s ServiceSpec, live string)
 		req.Replicas = spec.DefaultReplicas
 	}
 	if req.MemoryMb, err = memoryMb(s.Memory); err != nil {
-		return none, nil, err
+		return out, err
 	}
 	for _, kv := range s.Sysctls {
 		k, v, _ := strings.Cut(kv, "=")
@@ -99,12 +104,11 @@ func (d *Driver) definitionOver(ctx context.Context, s ServiceSpec, live string)
 		k, v, _ := strings.Cut(kv, "=")
 		req.Labels[k], req.ContainerLabels[k] = v, v
 	}
-	add, _ := serviceOnlyLabels(s)
-	for _, kv := range add {
+	for _, kv := range serviceOnlyLabels(s) {
 		k, v, _ := strings.Cut(kv, "=")
 		req.Labels[k] = v
 	}
-	// An update keeps what it has no value for (serviceOnlyLabels).
+	// Which certificate it has stays known also when s does not say it.
 	if serial := liveLabels[domain.LabelCertificateSerial]; s.Access.ServesTLS() && s.CertificateSerial == "" && serial != "" {
 		req.Labels[domain.LabelCertificateSerial] = serial
 	}
@@ -113,31 +117,25 @@ func (d *Driver) definitionOver(ctx context.Context, s ServiceSpec, live string)
 
 	if s.Exposure != spec.ExposureIsolated && s.PlacementNetwork != "" {
 		aliases := networkAliases(s)
-		if exists {
-			if aliases, err = d.keptAliases(ctx, live, s); err != nil {
-				return none, nil, err
+		if in != nil {
+			if aliases, err = keptAliases(f, in, s); err != nil {
+				return out, err
 			}
 		}
-		req.Networks = []nodescontrol.Network{{Name: s.PlacementNetwork, Aliases: aliases}}
+		req.Networks = []nodescontrol.Network{{Name: s.PlacementNetwork, Aliases: aliases, Create: d.networkOf(s)}}
 	}
 	if wantsDNS {
-		req.DNS = &nodescontrol.DNS{Resolver: &nodescontrol.Resolver{Service: d.resolverService(ctx, s), Network: d.Cfg.PrivateNetwork}}
-	} else if exists {
-		// An update leaves the servers of a service that is to have none, such as one that was private once.
-		servers, read := d.InspectDNS(ctx, live)
-		if !read {
-			return none, nil, fmt.Errorf("the DNS servers of the live service %s could not be read; it was not changed", live)
-		}
-		if len(servers) > 0 {
-			req.DNS = &nodescontrol.DNS{Servers: servers}
-		}
+		req.DNS = &nodescontrol.DNS{Resolver: &nodescontrol.Resolver{Service: d.resolverService(all, s), Network: d.Cfg.PrivateNetwork}}
+	} else if f.live != nil && len(f.live.DNS) > 0 {
+		// The servers stay of a service that is to have none, such as one that was private once.
+		req.DNS = &nodescontrol.DNS{Servers: f.live.DNS}
 	}
 	for _, p := range ports {
 		req.Ports = append(req.Ports, nodescontrol.Port{Target: p.target, Published: p.published, Protocol: strings.ToLower(p.protocol), Mode: p.mode})
 	}
-	sources, err := d.resolvePrivateVolumes(ctx, s, liveMounts)
+	sources, err := d.resolvePrivateVolumes(ctx, s, sourcesOf(out.mounts))
 	if err != nil {
-		return none, nil, err
+		return out, err
 	}
 	mounted := map[string]bool{}
 	for _, v := range s.Volumes {
@@ -170,29 +168,57 @@ func (d *Driver) definitionOver(ctx context.Context, s ServiceSpec, live string)
 		timeout += max(2*policy.grace, policy.grace+30*time.Second)
 	}
 	req.TimeoutSeconds = seconds(timeout)
-	return req, liveMounts, nil
+	out.req = req
+	return out, nil
 }
 
-// keptAliases are the aliases of s in its network when the service live runs already. An update leaves those
-// that it has, and Apply creates it again only for a declared one that is missing (missingAlias). So a
-// service from before every create wrote its own name as an alias goes on without: Swarm answers to the name
-// of a service anyway, and to add it would replace the tasks.
-func (d *Driver) keptAliases(ctx context.Context, live string, s ServiceSpec) ([]string, error) {
-	nets, read := d.AttachedNetworks(ctx, []string{live})[live]
-	if !read {
-		return nil, fmt.Errorf("the networks of the live service %s could not be read; it was not changed", live)
+// keptAliases are the aliases of s in its network when its service runs already: those that it has, unless a declared
+// one is missing. So a service from before every create wrote its own name as an alias goes on without: Swarm answers to
+// the name of a service anyway, and to add it would replace the tasks.
+func keptAliases(f fact, in *nodescontrol.Inspect, s ServiceSpec) ([]string, error) {
+	nets, known := networksOf(f.live)
+	if !known {
+		return nil, notKnown{fmt.Errorf("the networks of the live service %s are not known; it was not changed", f.name)}
 	}
 	if len(nets) != 1 || !nets[s.PlacementNetwork] {
 		return networkAliases(s), nil
 	}
-	has, read := d.liveAliases(ctx, live)
-	if !read {
-		return nil, fmt.Errorf("the network aliases of the live service %s could not be read; it was not changed", live)
-	}
-	if slices.ContainsFunc(neededAliases(s, live), func(a string) bool { return !slices.Contains(has, a) }) {
+	has := aliasesIn(in)
+	if slices.ContainsFunc(neededAliases(s, f.name), func(a string) bool { return !slices.Contains(has, a) }) {
 		return networkAliases(s), nil
 	}
 	return has, nil
+}
+
+// networkOf is how the network of s is made when it is not there.
+func (d *Driver) networkOf(s ServiceSpec) *nodescontrol.NetworkCreate {
+	if s.PlacementNetwork == d.Cfg.PrivateNetwork {
+		return &nodescontrol.NetworkCreate{Encrypted: true, Subnet: d.Cfg.PrivateNetworkSubnet, Labels: map[string]string{domain.LabelNetwork: "private"}}
+	}
+	labels := map[string]string{domain.LabelNetwork: "bundle"}
+	if s.EnvironmentID != "" {
+		labels[domain.LabelEnvironment] = s.EnvironmentID
+	}
+	return &nodescontrol.NetworkCreate{Labels: labels}
+}
+
+// warnOfSecrets says which secrets a service has that this version will lose, since nobody says their values. A restore
+// may not know every resource.
+func (d *Driver) warnOfSecrets(s ServiceSpec, live []string) {
+	known := map[string]bool{}
+	for _, kv := range d.deployerEnvVars(s, true) {
+		k, _, _ := strings.Cut(kv, "=")
+		known[k] = true
+	}
+	var lost []string
+	for _, k := range live {
+		if _, set := s.ExtraEnv[k]; !set && !known[k] && KeptByDeployer(k) {
+			lost = append(lost, k)
+		}
+	}
+	if len(lost) > 0 {
+		d.log().Warn("a service loses secrets whose values are not on record; its next deployment brings them", "service", s.ServiceName, "names", lost)
+	}
 }
 
 // definedEnv is the environment of s, and of it what is secret.
@@ -206,7 +232,7 @@ func (d *Driver) definedEnv(s ServiceSpec, hasCert bool, liveEnv map[string]stri
 	for k, v := range s.ExtraEnv {
 		all[k] = v
 	}
-	// A restore may not know every resource, and an update leaves what it does not know.
+	// A restore may not know every resource, so what else the service has stays.
 	for k, v := range liveEnv {
 		if _, stated := all[k]; stated || !KeptByDeployer(k) || slices.Contains(domain.RetiredCertificateKeys, k) ||
 			s.ResourcesComplete && domain.LeavesWithItsResource(k) {
@@ -255,31 +281,13 @@ type updatePolicy struct {
 	monitor, grace time.Duration
 }
 
-// resolverService is the name of the service that private services have as their DNS server. Without an
-// answer it is the one that this environment gives it: nodes-control then says that it is not there, and an
-// update keeps the servers that the service has.
-func (d *Driver) resolverService(ctx context.Context, s ServiceSpec) string {
-	for _, app := range d.Cfg.ResolverApplications {
-		res, err := d.docker(ctx, "service", "ls", "--filter", "label="+domain.LabelAppName+"="+app, "--format", "{{.Name}}")
-		if names := strings.Fields(res.Stdout); err == nil && res.ExitCode == 0 && len(names) == 1 {
-			return names[0]
-		}
+// resolverService is the name of the service that private services have as their DNS server. While there is none it is
+// the one that this environment gives it: nodes-control then says that it is not there.
+func (d *Driver) resolverService(all *facts, s ServiceSpec) string {
+	if f, _, _, ok := d.resolver(all); ok {
+		return f.name
 	}
 	return domain.WireAlias(s.EnvironmentName, d.Cfg.ResolverApplications[len(d.Cfg.ResolverApplications)-1])
-}
-
-// serviceLabels are the labels of a service. False when docker does not say.
-func (d *Driver) serviceLabels(ctx context.Context, service string) (map[string]string, bool) {
-	all, ok := d.LabelledServices(ctx)
-	if !ok {
-		return nil, false
-	}
-	for _, s := range all {
-		if s.Service == service {
-			return s.Labels, true
-		}
-	}
-	return nil, false
 }
 
 // registryLogin is what the node pulls an image of the platform's registry with. No other registry gets it.
