@@ -28,7 +28,7 @@ func TestParseOwnDeploymentsYmlAndJavaDeploymentsYml(t *testing.T) {
 	if len(s.Resources) != 3 || s.Resources[0].Database != "qits_deployments" || s.Resources[1].Database != "qits_deployments_go_eventstream" || s.Resources[2].Type != ResourceIdpClient {
 		t.Fatalf("unexpected resources: %+v", s.Resources)
 	}
-	if len(s.Binds) != 1 || s.Binds[0].Source != "/var/run/docker.sock" {
+	if len(s.Binds) != 0 {
 		t.Fatalf("unexpected binds: %+v", s.Binds)
 	}
 }
