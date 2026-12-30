@@ -232,7 +232,7 @@ func TestARenamedPredecessorComesBack(t *testing.T) {
 	h.failConvergence(newSvc, nil)
 	d := h.deploySuccessor(newVer, idpOnly+"update_order: stop-first\n")
 	mustContain(t, deref(d.Detail), oldApp+" was restored from its last ACTIVE deployment")
-	if len(h.creates(oldSvc)) != 1 || h.driver.HomeOf(oldSvc).State != homes.Nodes || !h.driver.ServiceExists(h.ctx, oldSvc) || h.driver.ServiceExists(h.ctx, newSvc) {
+	if len(h.creates(oldSvc)) != 1 || h.driver.HomeOf(oldSvc).State != homes.Nodes || h.docker.Service(oldSvc) == nil || h.docker.Service(newSvc) != nil {
 		t.Fatalf("it was made %d times, homes %q", len(h.creates(oldSvc)), h.rows())
 	}
 }

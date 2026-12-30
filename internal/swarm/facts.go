@@ -303,12 +303,6 @@ func (d *Driver) findLive(ctx context.Context, name string) (f fact, there bool,
 	return f, there, nil
 }
 
-// ServiceExists reports whether a service of exactly this name is there.
-func (d *Driver) ServiceExists(ctx context.Context, name string) bool {
-	_, there, err := d.find(ctx, name)
-	return err == nil && there
-}
-
 // serviceMissing reports whether it is known that there is no service of exactly this name.
 func (d *Driver) serviceMissing(ctx context.Context, name string) bool {
 	_, there, err := d.find(ctx, name)
