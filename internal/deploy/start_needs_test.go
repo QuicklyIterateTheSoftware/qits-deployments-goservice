@@ -68,13 +68,14 @@ func TestAWaitingReleaseOutlastsANeedThatIsDownAtTheStart(t *testing.T) {
 			need.down(h)
 			events := []string{h.waiting("a", "2.0.0", need.file), h.waiting("b", "2.0.1", need.file)}
 			h.e.ObserveEvery = 100 * time.Millisecond
-			h.works()
+			stop := h.works()
 			h.becomes("a", "2.0.0 QUEUED")
 			h.becomes("b", "2.0.1 QUEUED")
 			h.staysBack("a", 0)
 			need.up(h)
 			h.becomes("a", "2.0.0 ACTIVE")
 			h.becomes("b", "2.0.1 ACTIVE")
+			stop()
 			for _, ev := range events {
 				h.wantOutcome(ev, "DISCHARGED")
 			}
