@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -290,6 +291,17 @@ func nodesControlPact(t *testing.T) contracts.ConsumerPact {
 		row(appReleased, updated, "rollBackService", "", map[string]string{"deployment": "rollback-1"}, service,
 			func(ctx context.Context, c *nodescontrol.Client, p map[string]string) error {
 				_, err := c.Rollback(ctx, p["service"], "rollback-1")
+				return err
+			}),
+		// Once it is back there is no version before any more. The result and what runs say that it is (StandingOf).
+		row(appReleased, "a service whose version before was put back"+by, "getService", "", nil,
+			append(slices.Clone(service), "result.operation", "result.deployment", "result.outcome", "live.labels"),
+			func(ctx context.Context, c *nodescontrol.Client, p map[string]string) error {
+				s, _, err := c.Get(ctx, p["service"])
+				if err == nil && (s.VersionBefore != nil || s.Live == nil || s.Result == nil || s.Result.Operation != nodescontrol.OperationDeploy ||
+					s.Result.Deployment == nil || *s.Result.Deployment != "rollback-1" || s.Result.Outcome != nodescontrol.OutcomeHealthy) {
+					err = fmt.Errorf("it reads %+v", s)
+				}
 				return err
 			}),
 		row(appReleased, healthy, "rollBackService", nodescontrol.CodeNoVersionBefore, map[string]string{"deployment": "rollback-1"}, nil,

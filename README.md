@@ -185,6 +185,9 @@ what runs. This service decides what runs, sends nodes-control the complete defi
 - **Networks** are part of a definition. nodes-control creates a missing one and removes it when nobody uses it. A new
   environment has none before its first deployment.
 - **Values of secrets** come back from nobody. The settings preview says only whether they change.
+- **A resolver that failed** is put back to its last ACTIVE deployment, unless it still has that, has it again, or
+  nodes-control was asked for it already, as before a restart of this service (qits-5956). Then it is only waited for.
+  While nodes-control does not say what the resolver has, nothing is sent, and the row stays `STARTING`.
 - **A failed deployment** has up to three failed tasks in its detail, each with the last 6 KiB of its log. More say
   `qits swarm services show --service <name>` and `qits swarm containers logs`.
 

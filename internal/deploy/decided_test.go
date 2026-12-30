@@ -145,14 +145,7 @@ func TestATakeoverIsNoResultOfADeployment(t *testing.T) {
 func TestAResolverIsPutBackAlthoughItsResultIsDecided(t *testing.T) {
 	h := newHarness(t)
 	h.atNodes(resolverApp)
-	h.nodes.Set(func() {
-		h.nodes.Outcome = nodescontrol.OutcomeFailed
-		h.nodes.After = func(int) {
-			if len(h.nodes.Bodies) == 1 {
-				h.nodes.Outcome = nodescontrol.OutcomeHealthy
-			}
-		}
-	})
+	h.neverHealthy("2.0.0")
 	h.spec("1.0.0", plain)
 	h.spec("2.0.0", plain)
 	h.announce(rel{app: resolverApp, version: "2.0.0"})

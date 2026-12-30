@@ -1437,6 +1437,26 @@ func (e *Engine) executeDeploymentNow(ctx context.Context, depID, appName string
 			}
 			failWith(status, restored+failureText(conv.Detail), restored+failureText(conv.Event))
 		}
+		// restoreResolver settles the row once the resolver is put back, or that could not be done. While nodes-control
+		// does not say, the row stays STARTING, for a later try or the next process.
+		restoreResolver := func(conv swarm.ConvergeResult) {
+			later := false
+			try := func(tctx context.Context) bool {
+				restored, known := e.rollBackResolver(tctx, tier, svcSpec, restore, version)
+				if !known {
+					return stopping(tctx)
+				}
+				settle("FAILED", restored, conv)
+				if later && statement.clientID != "" {
+					e.settleStatements(tctx)
+				}
+				return true
+			}
+			if !try(ctx) {
+				later, settled = true, true // settled as far as this try goes: what both versions may publish stays
+				e.deferSettlement(depID, tier.ID, appName, try)
+			}
+		}
 		outcome, err := e.Driver.Apply(ctx, svcSpec)
 		if err != nil {
 			refused := "apply failed: " + err.Error()
@@ -1455,7 +1475,8 @@ func (e *Engine) executeDeploymentNow(ctx context.Context, depID, appName string
 				restored = e.restorePredecessor(ctx, tier, s, rename, resBindings, serviceName)
 			case e.Driver.IsResolver(appName) && e.Driver.ServiceGone(ctx, serviceName):
 				// A recreate that removed the resolver and could not create it again.
-				restored = e.rollBackResolver(ctx, tier, svcSpec, restore, version)
+				restoreResolver(conv)
+				return
 			}
 			settle("FAILED", restored, conv)
 			return
@@ -1478,11 +1499,11 @@ func (e *Engine) executeDeploymentNow(ctx context.Context, depID, appName string
 				settle("ROLLED_BACK", "", conv)
 				return
 			}
-			restored := ""
 			if e.Driver.IsResolver(appName) {
-				restored = e.rollBackResolver(ctx, tier, svcSpec, restore, version)
+				restoreResolver(conv)
+				return
 			}
-			settle("FAILED", restored, conv)
+			settle("FAILED", "", conv)
 		}
 		beside := rename == nil && e.neededFor(appName, tier, project, s) == "" && e.keepsHost(ctx, appName, tier.ID, depID, host, project)
 		var conv swarm.ConvergeResult

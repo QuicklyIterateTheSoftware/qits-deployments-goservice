@@ -111,11 +111,21 @@ func (e *Engine) sweepInFlight(ctx context.Context) leftRows {
 		if gone {
 			if e.Driver.IsResolver(r.ApplicationName) {
 				// Private services need it to find anything, also what a deployment of it asks.
-				detail := interruptedDetail
-				if restored := e.restoreMissingResolver(ctx, r); restored != "" {
-					detail = restored + "\n" + detail
+				try := func(tctx context.Context) bool {
+					restored, known := e.restoreMissingResolver(tctx, r)
+					if !known {
+						return stopping(tctx)
+					}
+					detail := interruptedDetail
+					if restored != "" {
+						detail = restored + "\n" + detail
+					}
+					e.failInterrupted(tctx, r, detail, true)
+					return true
 				}
-				e.failInterrupted(ctx, r, detail, true)
+				if !try(ctx) {
+					e.deferSettlement(r.ID, deref(r.EnvironmentID), r.ApplicationName, try)
+				}
 				continue
 			}
 			left.again = append(left.again, r)
@@ -540,7 +550,11 @@ func (e *Engine) settleAdopted(ctx context.Context, a adoptedRow, conv swarm.Con
 		case conv.Status == swarm.ConvergeRolledBack:
 			status = "ROLLED_BACK"
 		case e.Driver.IsResolver(r.ApplicationName):
-			restored = e.restoreResolverOf(tctx, a) + "\n"
+			sentence, known := e.restoreResolverOf(tctx, a)
+			if !known {
+				return stopping(tctx) // the row stays STARTING, also for the next process
+			}
+			restored = sentence + "\n"
 		}
 		detail, eventDetail := restored+failureText(conv.Detail), restored+failureText(conv.Event)
 		e.recordFailure(tctx, failedDeployment{row: r, tierName: a.tier.Name, variant: e.variantOf(tctx, r), status: status, detail: detail, event: eventDetail})
@@ -554,7 +568,7 @@ func (e *Engine) settleAdopted(ctx context.Context, a adoptedRow, conv swarm.Con
 // restoreResolverOf is rollBackResolver for a deployment an earlier process applied. The failed
 // release's definition, the stored one or else its file, says what an update must undo; the restore does
 // not depend on it, except when nothing else says how the previous version is configured.
-func (e *Engine) restoreResolverOf(ctx context.Context, a adoptedRow) string {
+func (e *Engine) restoreResolverOf(ctx context.Context, a adoptedRow) (sentence string, known bool) {
 	plan := e.planResolverRestore(ctx, a.tier, a.row.ApplicationName, a.row.ID, nil)
 	failed := a.spec
 	if a.declared == nil {
@@ -588,16 +602,16 @@ func (e *Engine) restoreResolverOf(ctx context.Context, a adoptedRow) string {
 // restoreMissingResolver creates the last ACTIVE resolver again when the deployer was stopped
 // after it had removed the service, and says what came of it. Nothing of the service is left, so
 // this needs the version's own file from the git host.
-func (e *Engine) restoreMissingResolver(ctx context.Context, r store.PdDeployment) string {
+func (e *Engine) restoreMissingResolver(ctx context.Context, r store.PdDeployment) (sentence string, known bool) {
 	a := e.rowSpec(ctx, r)
 	plan := e.planResolverRestore(ctx, a.tier, r.ApplicationName, r.ID, nil)
 	if plan.err == nil && plan.previous == nil {
-		return ""
+		return "", true
 	}
 	if plan.err == nil && plan.declared == nil {
 		e.log().Error("the resolver has no service and could not be created again", "application", r.ApplicationName, "error", plan.unreadable)
 		return "[the resolver has NO service, and the configuration of its last ACTIVE deployment " +
-			plan.previous.ID + " (" + tagOfRow(*plan.previous) + ") could not be read: " + plan.unreadable + "]"
+			plan.previous.ID + " (" + tagOfRow(*plan.previous) + ") could not be read: " + plan.unreadable + "]", true
 	}
 	return e.rollBackResolver(ctx, a.tier, a.spec, plan, deref(r.Version))
 }

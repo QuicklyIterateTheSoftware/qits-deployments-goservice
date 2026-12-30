@@ -2,6 +2,7 @@ package deploy
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"strings"
 	"testing"
@@ -94,6 +95,14 @@ func (h *harness) leftStarting(app, definition, outcome string) (live, row store
 		s.Results = append([]nodescontrol.Result{{Generation: 2, Operation: nodescontrol.OperationDeploy, Deployment: &row.ID,
 			Outcome: outcome, Problem: sp("never healthy"), FailedTasks: []nodescontrol.FailedTask{{ID: "t1", State: "failed", Log: sp("boom")}}}}, s.Results...)
 	})
+	if outcome == nodescontrol.OutcomeFailed { // then the service still has the version that failed
+		h.docker.Mu.Lock()
+		s := h.docker.Services[svc]
+		before := *s
+		before.Labels = maps.Clone(s.Labels)
+		s.DeploymentID, s.Image, s.Previous = row.ID, "registry/qits/live-image:"+vNew, &before
+		h.docker.Mu.Unlock()
+	}
 	return live, row
 }
 
