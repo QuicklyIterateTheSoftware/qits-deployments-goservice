@@ -13,6 +13,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/nodescontrol"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
+	"qits.wohlben.eu/qits-integrations-golib/ids"
 )
 
 const (
@@ -644,6 +645,149 @@ func TestAResolverThatTheFailedVersionNeverReachedIsLeftAlone(t *testing.T) {
 	h.docker.Mu.Unlock()
 	h.e.SweepInFlight(h.ctx)
 	h.wantLeftAlone(live, row, nil, live.ID+" ("+vOld+") runs on, and nothing was sent]")
+}
+
+// Every row of the rule in swarm.StandingOf: what nodes-control says after the failure, and what is sent.
+func TestWhatAFailedResolverGetsByWhatNodesControlSays(t *testing.T) {
+	const (
+		before, failed, older, later = "before", "failed", "older", "later"
+		healthy, broke, back, wait   = nodescontrol.OutcomeHealthy, nodescontrol.OutcomeFailed, nodescontrol.OutcomeRolledBack, nodescontrol.OutcomePending
+		again                        = "before~failed"
+	)
+	type result struct{ of, outcome string } // of "" is a restart
+	history := func(rs ...result) []result { return rs }
+	for name, tc := range map[string]struct {
+		results []result // since the deployment before got healthy, the oldest first
+		has     string   // the deployment that the service has, "" for no service
+		down    bool     // none of its tasks runs
+		silent  bool     // no manager of the swarm calls
+		sent    string   // the name that a definition is sent by, "" for none
+		detail  string   // "" when it is asked again
+	}{
+		"the failed one is there":                     {results: history(result{failed, broke}), has: failed, down: true, sent: before, detail: "was recreated]"},
+		"the failed one is there, with a task":        {results: history(result{failed, broke}), has: failed, sent: before, detail: "was recreated]"},
+		"the one before never left":                   {results: history(result{failed, broke}), has: before, detail: "runs on, and nothing was sent]"},
+		"Swarm put it back, and it does not run":      {results: history(result{failed, broke}), has: before, down: true, sent: before, detail: "was recreated]"},
+		"a broken one of an earlier failure":          {results: history(result{older, broke}, result{failed, broke}), has: older, down: true, sent: before, detail: "was recreated]"},
+		"an older one that runs":                      {results: history(result{older, broke}, result{failed, broke}), has: older, detail: "the service runs another version than that one]"},
+		"it runs after a restart":                     {results: history(result{failed, broke}, result{"", healthy}), has: failed, detail: "the service runs another version than that one]"},
+		"a restart failed":                            {results: history(result{failed, broke}, result{"", broke}), has: failed, down: true, sent: before, detail: "was recreated]"},
+		"a restart is under way":                      {results: history(result{failed, broke}, result{"", wait}), has: failed, down: true},
+		"nothing runs, and it has not failed":         {results: history(result{failed, broke}, result{"", healthy}), has: failed, down: true},
+		"the swarm is silent":                         {results: history(result{failed, broke}), has: failed, down: true, silent: true},
+		"there is no service":                         {results: history(result{failed, broke}), sent: before, detail: "was recreated]"},
+		"there is no service, and it never failed":    {sent: again, detail: "was recreated]"},
+		"a later one has come":                        {results: history(result{failed, broke}, result{later, healthy}), has: later, detail: "the service has another deployment by now]"},
+		"a later one is under way":                    {results: history(result{failed, broke}, result{later, wait}), has: failed, down: true, detail: "the service has another deployment by now]"},
+		"it was restored":                             {results: history(result{failed, broke}, result{before, healthy}), has: before, detail: "was put back already]"},
+		"it was restored, and failed":                 {results: history(result{failed, broke}, result{before, broke}), has: before, down: true, detail: "was put back already, though it has not converged yet: "},
+		"it was restored, and rolled back":            {results: history(result{failed, broke}, result{before, back}), has: failed, down: true, detail: "was put back already, though it has not converged yet: "},
+		"it was restored by the other name":           {results: history(result{failed, broke}, result{again, healthy}), has: before, detail: "was put back already]"},
+		"it was restored so, and failed":              {results: history(result{failed, broke}, result{again, broke}), has: before, down: true, detail: "was put back already, though it has not converged yet: "},
+		"an earlier restore failed":                   {results: history(result{older, broke}, result{before, broke}, result{failed, broke}), has: before, down: true, sent: again, detail: "was recreated]"},
+		"an earlier restore failed, and it was never": {results: history(result{older, broke}, result{before, broke}), has: before, down: true, sent: again, detail: "was recreated]"},
+		"an earlier restore came back late":           {results: history(result{older, broke}, result{before, broke}), has: before, detail: "runs on, and nothing was sent]"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			h.runsAs(selfSvc)
+			oldID := ids.New().String()
+			live, row := h.leftStarting(resolverApp, failedDefinition, broke)
+			h.spec(vOld, "routes: /dns\nimage: dns-image\nhealth_cmd: good-check\n")
+			named := map[string]string{before: live.ID, failed: row.ID, older: oldID, later: ids.New().String(), again: live.ID + "~" + row.ID, "": "a-restart"}
+			h.docker.Mu.Lock()
+			svc := h.docker.Services[resolverSvc]
+			if svc.DeploymentID, svc.TaskDep, svc.Tasks = named[tc.has], named[tc.has], "Running"; tc.down {
+				svc.Tasks = "Starting 1 second ago"
+			}
+			if tc.has == "" {
+				delete(h.docker.Services, resolverSvc)
+			}
+			h.docker.Mu.Unlock()
+			h.nodes.Set(func() {
+				s := h.nodes.Services[h.driver.HomeOf(resolverSvc).ID]
+				s.Results = s.Results[1:]
+				for i, r := range tc.results {
+					one := nodescontrol.Result{Generation: int64(i + 2), Operation: nodescontrol.OperationDeploy, Deployment: sp(named[r.of]), Outcome: r.outcome}
+					if r.of == "" {
+						one.Operation = "restart"
+					}
+					s.Results = append([]nodescontrol.Result{one}, s.Results...)
+				}
+				h.nodes.SwarmAway = tc.silent
+			})
+			a := adoptedRow{row: row, tier: h.env, spec: h.e.rowSpec(h.ctx, row).spec}
+			detail, known := h.e.restoreResolverOf(h.ctx, a)
+			if known != (tc.detail != "") {
+				t.Fatalf("known %v: %s", known, detail)
+			}
+			mustContain(t, detail, tc.detail)
+			if tc.down && strings.Contains(detail, "runs on") {
+				t.Errorf("it does not run: %s", detail)
+			}
+			sent := []string{}
+			for _, req := range h.nodes.Defined() {
+				if sent = append(sent, req.Deployment); req.Labels[domain.LabelDeployment] != live.ID || req.Health == nil || req.Health.Command != "good-check" {
+					t.Errorf("not its own definition: %+v", req)
+				}
+			}
+			if want := named[tc.sent]; tc.sent == "" && len(sent) != 0 || tc.sent != "" && !slices.Equal(sent, []string{want}) {
+				t.Errorf("sent %v, want %q (%s)", sent, tc.sent, want)
+			}
+			if tc.detail == "" {
+				return
+			}
+			// Asked again, as by the next process, it sends nothing more.
+			if _, known := h.e.restoreResolverOf(h.ctx, a); !known || len(h.nodes.Defined()) != len(sent) {
+				t.Errorf("a second restore: known %v, sent %d", known, len(h.nodes.Defined()))
+			}
+		})
+	}
+}
+
+// A restore that fails too is not repeated for the same release, also not by the next process.
+func TestARestoreThatFailsIsTriedOnceForEachFailedRelease(t *testing.T) {
+	h := newHarness(t)
+	h.runsAs(selfSvc)
+	live, row := h.leftStarting(resolverApp, failedDefinition, nodescontrol.OutcomeFailed)
+	h.spec(vOld, "routes: /dns\nimage: dns-image\n")
+	h.docker.Mu.Lock()
+	h.docker.Outcome = func(string) (string, string) { return "paused", "" }
+	h.docker.Mu.Unlock()
+	h.e.SweepInFlight(h.ctx)
+	h.nextProcess()
+	mustContain(t, deref(h.deployment(row.ID).Detail), "was recreated, though it has not converged yet: ")
+	if sent := h.nodes.Defined(); len(sent) != 1 || sent[0].Deployment != live.ID {
+		t.Fatalf("sent %d for the first one", len(sent))
+	}
+
+	const v3 = "2026.1117.100000"
+	h.spec(v3, failedDefinition)
+	h.neverHealthy(v3) // the one before is good again
+	h.ship(resolverApp, v3)
+	third := h.deployments(resolverApp)[0]
+	sent := h.nodes.Defined()
+	if len(sent) != 3 || sent[2].Deployment != live.ID+"~"+third.ID {
+		t.Fatalf("sent %d: %s", len(sent), deref(third.Detail))
+	}
+	if got := h.docker.Service(resolverSvc); third.Status != "FAILED" || got.DeploymentID != live.ID || !strings.HasPrefix(got.Tasks, "Running") {
+		t.Fatalf("%s, the resolver has %s: %s", third.Status, got.DeploymentID, deref(third.Detail))
+	}
+	mustContain(t, deref(third.Detail), "was recreated]")
+	h.wantEvents("DeploymentFailed", 2)
+
+	// nodes-control keeps the version before by that other name now, and puts it back when its file cannot be read.
+	const v4 = "2026.1118.100000"
+	h.spec(v4, failedDefinition)
+	h.neverHealthy(v4)
+	h.git.answer(vOld, specPath, 500, "down")
+	h.git.atCommit("sha-"+vOld, specPath, 500, "down")
+	h.ship(resolverApp, v4)
+	fourth := h.deployments(resolverApp)[0]
+	mustContain(t, deref(fourth.Detail), "was recreated from swarm's copy of it")
+	if got := h.docker.Service(resolverSvc).DeploymentID; got != live.ID {
+		t.Fatalf("the resolver has %s: %s", got, deref(fourth.Detail))
+	}
 }
 
 func TestAResolverWithAnotherDeploymentThanTheFailedOneIsLeftAlone(t *testing.T) {

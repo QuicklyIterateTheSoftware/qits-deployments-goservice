@@ -327,11 +327,11 @@ func (d *Driver) requested(ctx context.Context, home homes.Home, deployment stri
 	return has, err
 }
 
-// deployResult is the newest result of the definition of that deployment. Those of others are left out here too,
-// whatever nodes-control was asked for.
-func deployResult(results []nodescontrol.Result, deployment string) (nodescontrol.Result, bool) {
+// deployResult is the newest result of the definition of the deployment with one of these names. Those of others are
+// left out here too, whatever nodes-control was asked for.
+func deployResult(results []nodescontrol.Result, names ...string) (nodescontrol.Result, bool) {
 	for _, r := range results {
-		if r.Operation == nodescontrol.OperationDeploy && r.Deployment != nil && *r.Deployment == deployment {
+		if namesOne(r, names...) {
 			return r, true
 		}
 	}
@@ -350,9 +350,13 @@ func (d *Driver) awaitNodes(ctx context.Context, s ServiceSpec, home homes.Home,
 		timeout = d.Cfg.HealthTimeout
 	}
 	overdue := time.Now().Add(2*(timeout+d.RollingTime(s.Replicas)) + d.Nodes.Pace.Overdue)
+	asked, names := s.DeploymentID, []string{s.DeploymentID}
+	if s.RestoredAfter != "" { // whichever of its names it was requested by
+		asked, names = "", append(names, RestoreName(s.DeploymentID, s.RestoredAfter))
+	}
 	heard := time.Now() // of nodes-control
 	for i := 1; ; i++ {
-		results, found, err := d.Nodes.Client.Results(ctx, home.ID, s.DeploymentID)
+		results, found, err := d.Nodes.Client.Results(ctx, home.ID, asked)
 		if ctx.Err() != nil {
 			return ConvergeResult{Status: ConvergeFailed, Detail: ctx.Err().Error(), Event: ctx.Err().Error()}
 		}
@@ -366,7 +370,7 @@ func (d *Driver) awaitNodes(ctx context.Context, s ServiceSpec, home homes.Home,
 		case !found:
 			return unknown("nodes-control does not know the service " + home.Service + " any more; it is requested again")
 		default:
-			r, has := deployResult(results, s.DeploymentID)
+			r, has := deployResult(results, names...)
 			if !has {
 				why := "nodes-control has no request of this deployment"
 				return ConvergeResult{Status: ConvergeFailed, Detail: why, Event: why}

@@ -856,8 +856,8 @@ func (n *Nodes) serve(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			in.Mu.Lock()
-			if svc := in.Services[s.Name]; svc != nil && svc.Previous != nil {
-				in.Revert(svc)
+			if svc := in.Services[s.Name]; svc != nil && (svc.Previous != nil || svc.DeploymentID == *s.versionBefore().Deployment) {
+				in.Revert(svc) // which Swarm may have done by itself before
 				svc.UpdateState, svc.Tasks = "completed", "Running 1 second ago"
 			}
 			in.Mu.Unlock()
@@ -901,10 +901,42 @@ func (n *Nodes) begin(s *NodeService, operation, deployment string) *nodescontro
 	return &s.Results[0]
 }
 
+// decided reports whether a definition is not taken, as its deployment has a result: only the last healthy one is taken
+// again, over one that failed (nodes-134). The one that a rollback put back counts there too, which is not told here.
+func (s *NodeService) decided(deployment string) bool {
+	var own, newest, healthy *nodescontrol.Result // of the definitions that were requested
+	for i := range s.Results {
+		r := &s.Results[i]
+		if r.Operation != nodescontrol.OperationDeploy {
+			continue
+		}
+		if newest == nil {
+			newest = r
+		}
+		if s.returns[r.Generation] || r.Deployment == nil || r.Outcome == nodescontrol.OutcomeSuperseded {
+			continue
+		}
+		if own == nil && *r.Deployment == deployment {
+			own = r
+		}
+		if healthy == nil && r.Outcome == nodescontrol.OutcomeHealthy {
+			healthy = r
+		}
+	}
+	if own == nil || own.Outcome == nodescontrol.OutcomePending {
+		return false
+	}
+	return own != healthy || newest.Outcome != nodescontrol.OutcomeFailed
+}
+
 func (n *Nodes) put(in *Docker, raw []byte, id string, s *NodeService, busy bool, refuse func(int, string), change func(...string) bool, done func(*NodeService)) {
 	var req nodescontrol.Request
 	_ = json.Unmarshal(raw, &req)
 	if s != nil && string(raw) == s.last {
+		done(s)
+		return
+	}
+	if s != nil && s.decided(req.Deployment) {
 		done(s)
 		return
 	}
