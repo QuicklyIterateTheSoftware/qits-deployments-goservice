@@ -748,9 +748,7 @@ func (e *Engine) executeRetire(ctx context.Context, appName string, tier store.P
 	if e.Resources != nil {
 		_ = e.Resources.RetireIdpClientUnlessReferenced(ctx, appName, tier.Name)
 	}
-	if e.PublicClaims != nil {
-		_ = e.PublicClaims.ReleasePublishOwners(ctx, tier.ID, appName)
-	}
+	_ = e.releasePublishOwners(ctx, tier.ID, appName)
 	if e.Certs != nil {
 		e.Certs.Release(ctx, appName, svcName)
 	}
@@ -918,8 +916,8 @@ func (e *Engine) Decommission(ctx context.Context, applicationID string, askedPr
 				decommissionedIDs = append(decommissionedIDs, d.ID)
 			}
 		}
-		if envID != nil && e.PublicClaims != nil {
-			_ = e.PublicClaims.ReleasePublishOwners(ctx, *envID, appName)
+		if envID != nil {
+			_ = e.releasePublishOwners(ctx, *envID, appName)
 		}
 		if e.Certs != nil {
 			e.Certs.Release(ctx, appName, "")
@@ -1606,4 +1604,23 @@ func replaceLeadingStamp(existing, newStamp string) string {
 		}
 	}
 	return newStamp + "\n" + existing
+}
+
+// releasePublishOwners removes any pd_publish_owner entries held by appName in envID.
+func (e *Engine) releasePublishOwners(ctx context.Context, envID, appName string) error {
+	if e.Pool == nil {
+		return nil
+	}
+	rows, err := store.New(e.Pool).ListPublishOwnersByEnvironment(ctx, envID)
+	if err != nil {
+		return err
+	}
+	for _, r := range rows {
+		if r.ApplicationName == appName {
+			if err := store.New(e.Pool).DeletePublishOwnerByID(ctx, r.ID); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

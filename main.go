@@ -36,7 +36,6 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/names"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/nodescontrol"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicedge"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicingress"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/reads"
@@ -240,13 +239,7 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 	egressSvc := &egress.Service{
 		Pool: pool, GitHost: githostClient, Projects: projectsClient, Egress: egressClient, Log: log,
 	}
-	publicSvc := &publicclaims.Service{
-		Pool: pool, GitHost: githostClient, Driver: driver,
-		TrustAnchors: func() string { return os.Getenv(domain.EnvTrustAnchors) },
-		Log:          log,
-	}
 	endpointsSvc := &endpoints.Service{Pool: pool, GitHost: githostClient, Published: driver.PublishedPorts, Domain: cfg.Domain, Log: log}
-	endpointsSvc.OldHostCookies, publicSvc.NewHostCookies = publicSvc.CookieCount, endpointsSvc.ServedCookies
 	publicIngress := &publicingress.Service{
 		Pool: pool, Served: endpointsSvc.Served, Domain: cfg.Domain, Driver: driver,
 		TrustAnchors: func() string { return os.Getenv(domain.EnvTrustAnchors) },
@@ -270,7 +263,7 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 	engine := deploy.NewEngine(&deploy.Engine{
 		Pool: pool, Driver: driver,
 		Topology: topoSvc, Settings: settingsSvc, HostClaims: hostChecker, SplitCheck: splitChecker,
-		Resources: resProv, DBDrops: dbDropsSvc, Egress: egressSvc, PublicClaims: publicSvc, Endpoints: endpointsSvc, PublicIngress: publicIngress,
+		Resources: resProv, DBDrops: dbDropsSvc, Egress: egressSvc, Endpoints: endpointsSvc, PublicIngress: publicIngress,
 		Certs: certMgr, Announcer: announcer, GitHost: githostClient, Artifacts: artifactsClient,
 		Projects: projectsClient, Release: releaseClient, Toggles: toggleValues, DNS: &peers.DNSClient{BaseURL: cfg.DNSURL, Tokens: tokens, HTTP: httpClient}, PlatformDomain: cfg.Domain, NodesControl: cfg.NodesControl(),
 		ImageRepository: cfg.ImageRepository, PullRetryDelays: cfg.PullRetryDelays, ObserveEvery: cfg.ObserveInterval,
@@ -285,7 +278,6 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 	settingsSvc.Driver = engine
 	settingsSvc.OnEgressSecret = egressSvc.NotifySettingChanged
 	egressSvc.QueueRedeploy = engine.QueueRedeployLive
-	publicSvc.QueueRedeploy = engine.QueueRedeployLive
 	publicIngress.QueueRedeploy = engine.QueueRedeployLive
 	certMgr.QueueRedeploy = engine.QueueRedeployLive
 
@@ -337,7 +329,6 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 		SplitChecker: splitChecker,
 		Deploy:       engine,
 		Egress:       egressSvc,
-		PublicClaims: publicSvc,
 		Endpoints:    endpointsSvc,
 		Driver:       driver,
 		Names:        &names.Deployed{Pool: pool, Projects: engine.ProjectDirectory, Domain: cfg.Domain, NodesControl: cfg.NodesControl()},

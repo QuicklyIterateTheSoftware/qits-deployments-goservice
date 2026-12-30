@@ -559,24 +559,6 @@ func (h *Handlers) GetEgressGrants(ctx context.Context, call apigen.GetEgressGra
 	})
 }
 
-func (h *Handlers) GetPublicClaims(ctx context.Context, call apigen.GetPublicClaimsCall) (apigen.GetPublicClaimsAnswer, error) {
-	return patiently(ctx, h, apigen.OpGetPublicClaims, func() (apigen.GetPublicClaimsAnswer, error) {
-		res, err := h.PublicClaims.Current(ctx)
-		if err != nil {
-			return apigen.GetPublicClaimsAnswer{}, err
-		}
-		version := strconv.FormatInt(res.Version, 10)
-		if ifNoneMatchMatches(call.IfNoneMatch(), version) {
-			return apigen.GetPublicClaims304().With("ETag", `"`+version+`"`), nil
-		}
-		table, err := claimTableOf(res)
-		if err != nil {
-			return apigen.GetPublicClaimsAnswer{}, err
-		}
-		return apigen.GetPublicClaims200(table).With("ETag", `"`+version+`"`), nil
-	})
-}
-
 func (h *Handlers) ListEndpoints(ctx context.Context, _ apigen.ListEndpointsCall) (apigen.ListEndpointsAnswer, error) {
 	return patiently(ctx, h, apigen.OpListEndpoints, func() (apigen.ListEndpointsAnswer, error) {
 		res, err := h.Endpoints.List(ctx)

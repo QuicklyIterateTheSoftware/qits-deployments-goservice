@@ -45,7 +45,7 @@ func previewKeys(entries []settings.PreviewEntryDTO) []string {
 }
 
 func TestThePreviewStatesWhatTheDeploymentSubmits(t *testing.T) {
-	const serial, claims = "QITS_RESOURCE_CERTIFICATE_SERIAL", domain.EnvPublicClaimTable
+	const serial = "QITS_RESOURCE_CERTIFICATE_SERIAL"
 	for name, c := range map[string]struct {
 		spec string
 		kept []string // what only a deployment learns
@@ -53,7 +53,7 @@ func TestThePreviewStatesWhatTheDeploymentSubmits(t *testing.T) {
 		"no tls":         {"routes: /demo\n", nil},
 		"tls: own":       {"routes: /demo\ningress: direct\ntls: own\n", []string{serial}},
 		"tls: wildcard":  {"routes: /demo\ningress: direct\ntls: wildcard\n", []string{serial}},
-		"a public name":  {"ingress: direct\ntls: own\npublic_name: true\nhost: shop\n", []string{claims, serial}},
+		"a public name":  {"ingress: direct\ntls: own\npublic_name: true\nhost: shop\n", []string{serial}},
 		"every resource": {everyResource + "routes: /demo\n", nil},
 	} {
 		t.Run(name, func(t *testing.T) {

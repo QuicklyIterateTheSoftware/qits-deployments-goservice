@@ -6,7 +6,6 @@ package deploy
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -18,7 +17,6 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/homes"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/nodescontrol"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
@@ -465,13 +463,6 @@ func (e *Engine) runningAs(ctx context.Context, applicationID string,
 	if err := e.handPublicEndpoints(ctx, &svc, tier, project, tagOfRow(row)); err != nil {
 		return svc, s, app, tier, unknown(err)
 	}
-	if s.PublicName && e.PublicClaims != nil {
-		tbl, err := e.PublicClaims.Current(ctx)
-		if err != nil {
-			return svc, s, app, tier, unknown(err)
-		}
-		svc.PublicClaimTableJSON, svc.PublicClaimDigest = claimTableFor(tbl, tier.Name)
-	}
 	if e.Resources != nil {
 		recorded, err := e.Resources.RecordedBindings(ctx, app, tier.Name)
 		if err != nil {
@@ -489,12 +480,6 @@ func (e *Engine) runningAs(ctx context.Context, applicationID string,
 	svc.DeploymentID, svc.ImageRef = row.ID, info.Image
 	svc.Routing = routingOf(app, s)
 	return svc, s, app, tier, nil
-}
-
-func claimTableFor(tbl publicclaims.ClaimTableDTO, environment string) (raw, digest string) {
-	own := publicclaims.ForEnvironment(tbl, environment)
-	text, _ := json.Marshal(own)
-	return string(text), publicclaims.Digest(own)
 }
 
 // nodesKeepDetail is the detail of a deployment whose tasks nodes-control kept.

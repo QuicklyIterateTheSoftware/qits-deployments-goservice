@@ -36,7 +36,7 @@ func tlsSpec() ServiceSpec {
 func TestKeptWhenUnstatedIsTheUpdatesOwnExemption(t *testing.T) {
 	for _, k := range []string{
 		"QITS_ENVIRONMENT", "QITS_APPLICATION", "QITS_VARIANT", "QITS_DOMAIN", "QITS_TRUST_ANCHORS",
-		"QITS_PUBLIC_CLAIM_TABLE", "OTEL_RESOURCE_ATTRIBUTES", "QUARKUS_OTEL_RESOURCE_ATTRIBUTES",
+		"OTEL_RESOURCE_ATTRIBUTES", "QUARKUS_OTEL_RESOURCE_ATTRIBUTES",
 		"OTEL_SERVICE_NAME", "QUARKUS_OTEL_SERVICE_NAME", "QITS_RESOURCE_DB_URL", "QITS_RESOURCE_IDP_CLIENT_ID",
 	} {
 		if !KeptByDeployer(k) {
@@ -267,15 +267,13 @@ func TestWhatOnlySomeServicesAreHanded(t *testing.T) {
 	d := NewDriver(Config{PlatformDomain: "wohlben.eu", PostgresAdminPass: "pg-admin"})
 	has := func(s ServiceSpec, want string) bool { return slices.Contains(d.StagedEnvVars(s, true), want) }
 	plain := baseSpec()
-	postgres, variant, public, outside := baseSpec(), baseSpec(), baseSpec(), baseSpec()
+	postgres, variant, outside := baseSpec(), baseSpec(), baseSpec()
 	postgres.ApplicationName = "qits-oci-postgresql-private"
 	variant.Variant, variant.ApplicationName = "canary", "qits-gateway-canary"
-	public.Access.PublicName = true
 	outside.EnvironmentName, outside.EnvironmentID = "", ""
-	plain.PublicClaimTableJSON, public.PublicClaimTableJSON = "{}", "{}"
 	for want, s := range map[string]ServiceSpec{
 		"POSTGRES_PASSWORD=pg-admin": postgres, "QITS_VARIANT=canary": variant, "OTEL_SERVICE_NAME=qits-gateway-canary": variant,
-		"QITS_PUBLIC_CLAIM_TABLE={}": public, "QITS_TLS_CERT_FILE=/run/secrets/qits-tls.crt": tlsSpec(), "QITS_SERVED_HOSTS=gw.qits.wohlben.eu": tlsSpec(),
+		"QITS_TLS_CERT_FILE=/run/secrets/qits-tls.crt": tlsSpec(), "QITS_SERVED_HOSTS=gw.qits.wohlben.eu": tlsSpec(),
 		"QITS_RESOURCE_CERTIFICATE_SERIAL=0A:1B": tlsSpec(),
 		"OTEL_RESOURCE_ATTRIBUTES=service.version=abc1234,deployment.environment.name=platform,service.instance.id=dev-qits-gateway": outside,
 	} {

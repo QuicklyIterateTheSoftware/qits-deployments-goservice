@@ -30,7 +30,6 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/endpoints"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/hostclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/resources"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/settings"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/splitcheck"
@@ -462,8 +461,8 @@ type harness struct {
 	pg       *fakePg
 	nodes    *swarmtest.Nodes
 	newToken func(context.Context) error // nil for none
-	e           *Engine
-	env         store.PdEnvironment
+	e        *Engine
+	env      store.PdEnvironment
 }
 
 // newHarness seeds one designated tier "dev" and wires an Engine with every
@@ -516,17 +515,18 @@ func newHarness(t *testing.T) *harness {
 	}
 
 	h.e = NewEngine(&Engine{
-		Pool:           h.pool,
-		Driver:         h.driver,
-		Topology:       &topology.Service{Pool: h.pool, Driver: h.driver, Log: discardLog},
-		Settings:       &settings.Service{Pool: h.pool},
-		HostClaims:     &hostclaims.Checker{Pool: h.pool, Reader: h.driver, Log: discardLog},
-		SplitCheck:     &splitcheck.Checker{Driver: h.driver, FlatNetwork: "qits-net", PrivateNetwork: "qits-private", Log: discardLog},
-		Resources:      &resources.Provisioner{Pool: h.pool, Pg: h.pg, PlatformDomain: "wohlben.eu", AdminPassword: "admin", Log: discardLog},
-		DBDrops:        &dbdrops.Service{Pool: h.pool, Log: discardLog},
-		Egress:         &egress.Service{Pool: h.pool, GitHost: gitClient, Log: discardLog},
-		PublicClaims:   &publicclaims.Service{Pool: h.pool, GitHost: gitClient, Driver: h.driver, Log: discardLog},
-		Endpoints:      &endpoints.Service{Pool: h.pool, GitHost: gitClient, Published: func(ctx context.Context) ([]swarm.PublishedPort, []domain.UnknownService, bool) { return h.driver.PublishedPorts(ctx) }, Log: discardLog},
+		Pool:       h.pool,
+		Driver:     h.driver,
+		Topology:   &topology.Service{Pool: h.pool, Driver: h.driver, Log: discardLog},
+		Settings:   &settings.Service{Pool: h.pool},
+		HostClaims: &hostclaims.Checker{Pool: h.pool, Reader: h.driver, Log: discardLog},
+		SplitCheck: &splitcheck.Checker{Driver: h.driver, FlatNetwork: "qits-net", PrivateNetwork: "qits-private", Log: discardLog},
+		Resources:  &resources.Provisioner{Pool: h.pool, Pg: h.pg, PlatformDomain: "wohlben.eu", AdminPassword: "admin", Log: discardLog},
+		DBDrops:    &dbdrops.Service{Pool: h.pool, Log: discardLog},
+		Egress:     &egress.Service{Pool: h.pool, GitHost: gitClient, Log: discardLog},
+		Endpoints: &endpoints.Service{Pool: h.pool, GitHost: gitClient, Published: func(ctx context.Context) ([]swarm.PublishedPort, []domain.UnknownService, bool) {
+			return h.driver.PublishedPorts(ctx)
+		}, Log: discardLog},
 		Certs:          &certs.Manager{Pool: h.pool, Client: &peers.CertificatesClient{PublicCertURL: h.certSrv.URL + "/certificates/api/public-certificate", Tokens: staticTokens{}}, Driver: h.driver, PlatformDomain: "wohlben.eu", Log: discardLog},
 		Announcer:      bus.NewAnnouncer(evBus),
 		GitHost:        gitClient,

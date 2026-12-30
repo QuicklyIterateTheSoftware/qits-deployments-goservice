@@ -22,7 +22,6 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/feed"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/hostclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/names"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicedge"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicingress"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/reads"
@@ -68,7 +67,6 @@ type Handlers struct {
 	SplitChecker SplitChecker
 	Deploy       *deploy.Engine
 	Egress       *egress.Service
-	PublicClaims *publicclaims.Service
 	Endpoints    *endpoints.Service
 	Driver       *swarm.Driver
 	Names        *names.Deployed
@@ -123,7 +121,6 @@ func (h *Handlers) Register(mux RouteMux) map[string]bool {
 	apigen.RegisterPdLiveController(mux, h, gate, h.failed)
 	apigen.RegisterPdMoveController(mux, h, gate, h.failed)
 	apigen.RegisterPdPinController(mux, h, gate, h.failed)
-	apigen.RegisterPdPublicClaimController(mux, h, gate, h.failed)
 	apigen.RegisterPdPublicEdgeController(mux, h, gate, h.failed)
 	apigen.RegisterPdRepositoryController(mux, h, gate, h.failed)
 	apigen.RegisterPdResolverDriftController(mux, h, gate, h.failed)
@@ -150,8 +147,6 @@ func (h *Handlers) lacks(op apicall.Operation) bool {
 		return h.SplitChecker == nil
 	case apigen.OpGetEgressGrants:
 		return h.Egress == nil
-	case apigen.OpGetPublicClaims:
-		return h.PublicClaims == nil
 	case apigen.OpGetPublicEdge:
 		return h.PublicEdge == nil
 	case apigen.OpStreamDeployments:
@@ -232,7 +227,6 @@ var rules = map[apicall.Operation]rule{
 	apigen.OpListMoves:          {roles: RolesOpsAgent},
 
 	apigen.OpGetEgressGrants:  {roles: RolesTables},
-	apigen.OpGetPublicClaims:  {roles: RolesTables},
 	apigen.OpListEndpoints:    {roles: RolesOpsAgentSy},
 	apigen.OpGetPublicEdge:    {roles: RolesOpsAgentSy},
 	apigen.OpGetResolverDrift: {roles: RolesOpsAgent},

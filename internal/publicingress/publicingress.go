@@ -23,7 +23,6 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/endpoints"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/names"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/projects"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
 	"qits.wohlben.eu/qits-integrations-golib/db"
@@ -40,22 +39,19 @@ func Host(project, platformDomain string) string {
 // CertificateName covers every Host.
 func CertificateName(platformDomain string) string { return Host("*", platformDomain) }
 
-// OldHost is the host of qits-public, which the ingress serves as an alias of qits.public.<domain>
-// (qits-5347). qits-4989 removes it.
-func OldHost(platformDomain string) string { return Project + ".qits." + platformDomain }
-
 // CertificateNames are the names of the ingress's own certificate, which are also its served hosts.
 // CertificateName stays the first: the health check of a service with TLS asks at the first name, and
 // for a wildcard it asks on the plain port alone (swarm.buildHealthCmd).
 func CertificateNames(platformDomain string) []string {
-	return []string{CertificateName(platformDomain), OldHost(platformDomain)}
+	return []string{CertificateName(platformDomain)}
 }
 
 // How long a change of the trust anchors waits for a further one before the ingress is deployed again,
 // and at most. Each deployment is dark for seconds.
 const (
-	quietFor = time.Minute
-	waitMost = 5 * time.Minute
+	quietFor            = time.Minute
+	waitMost            = 5 * time.Minute
+	rolloutDedupeWindow = 30 * time.Minute
 )
 
 // Service has the names of the public hosts, and deploys the ingress again when the trust anchors changed.
@@ -191,7 +187,7 @@ func (s *Service) CheckRollout(ctx context.Context) {
 	}
 	anchors := ""
 	if s.TrustAnchors != nil {
-		anchors = publicclaims.TrustAnchorsDigest(strings.TrimSpace(s.TrustAnchors()))
+		anchors = domain.TrustAnchorsDigest(strings.TrimSpace(s.TrustAnchors()))
 	}
 	now := time.Now()
 	if s.now != nil {
@@ -240,7 +236,7 @@ func (s *Service) CheckRollout(ctx context.Context) {
 			s.log().Warn("the public ingress could not be deployed again; it is tried again", "application", app, "error", err)
 			continue
 		}
-		again := time.Duration(publicclaims.RolloutDedupeWindow)
+		again := rolloutDedupeWindow
 		if table && r.tries < 5 {
 			again = quietFor << r.tries
 		}

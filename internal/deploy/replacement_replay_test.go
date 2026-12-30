@@ -36,7 +36,7 @@ func (h *harness) newProcess() {
 	o := h.e
 	h.e = NewEngine(&Engine{
 		Pool: o.Pool, Driver: h.driver, Topology: o.Topology, Settings: o.Settings, HostClaims: o.HostClaims,
-		SplitCheck: o.SplitCheck, Resources: o.Resources, DBDrops: o.DBDrops, Egress: o.Egress, PublicClaims: o.PublicClaims,
+		SplitCheck: o.SplitCheck, Resources: o.Resources, DBDrops: o.DBDrops, Egress: o.Egress,
 		Certs: o.Certs, Announcer: o.Announcer, GitHost: o.GitHost, Artifacts: o.Artifacts, Projects: o.Projects,
 		Release: o.Release, PlatformDomain: o.PlatformDomain, Log: discardLog,
 	})

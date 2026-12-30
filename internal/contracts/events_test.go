@@ -23,7 +23,6 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/homes"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/hostclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/settings"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
@@ -240,7 +239,6 @@ func newDeployer(t testing.TB, file string) *deployer {
 		Topology:       &topology.Service{Pool: b.pool, Driver: driver},
 		Settings:       &settings.Service{Pool: b.pool},
 		HostClaims:     &hostclaims.Checker{Pool: b.pool, Reader: driver},
-		PublicClaims:   &publicclaims.Service{Pool: b.pool, GitHost: githost, Driver: driver},
 		GitHost:        githost,
 		Release:        &peers.ReleaseClient{BaseURL: releaseSrv.URL + "/release/api", Tokens: staticToken("tok")},
 		Announcer:      b.announcer,

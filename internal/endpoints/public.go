@@ -16,7 +16,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/apigen"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 )
@@ -35,59 +34,22 @@ func withPublished(eps []Endpoint, publishes []spec.PublishSpec) []Endpoint {
 	return eps
 }
 
-// oldHostCookies is how many cookie names public.qits.<domain> has, for each environment in which a
-// claim has cookies. An error is the reason why it is not known.
-type oldHostCookies map[string]struct {
-	n   int
-	err error
-}
-
-func (s *Service) countOldHost(ctx context.Context, claims []claim) oldHostCookies {
-	out := oldHostCookies{}
-	for _, c := range claims {
-		at := out[c.environmentID]
-		if _, known := out[c.environmentID]; known || len(c.Cookies) == 0 || s.OldHostCookies == nil {
-			continue
-		}
-		at.n, at.err = s.OldHostCookies(ctx, c.environmentID)
-		out[c.environmentID] = at
-	}
-	return out
-}
-
 // overLimit is why c cannot be public beside what is granted already, or "": a browser sends the
 // cookies of all public hosts to each of them.
-func (s *Service) overLimit(c claim, granted []claim, oldHost oldHostCookies) string {
+func (s *Service) overLimit(c claim, granted []claim) string {
 	if c.Kind != apigen.DeclaredEndpointKindHttps.String() || len(c.Cookies) == 0 {
 		return ""
 	}
-	n := oldHost[c.environmentID].n + len(c.Cookies)
+	n := len(c.Cookies)
 	for _, g := range granted {
 		if g.Kind == apigen.DeclaredEndpointKindHttps.String() && g.environmentID == c.environmentID {
 			n += len(g.Cookies)
 		}
 	}
-	if err := oldHost[c.environmentID].err; err != nil {
-		return fmt.Sprintf("%s is not public yet: the cookie names of the old public host could not be counted, and are counted again: %s", c.Target, err)
-	}
-	if n > publicclaims.MaxCookiesTotal {
-		return fmt.Sprintf("public cookies over the limit: with %s the old public host and the new ones would have %d cookie names together, at most %d", c.Target, n, publicclaims.MaxCookiesTotal)
+	if n > MaxCookiesTotal {
+		return fmt.Sprintf("public cookies over the limit: with %s the public hosts would have %d cookie names together, at most %d", c.Target, n, MaxCookiesTotal)
 	}
 	return ""
-}
-
-// ServedCookies counts the cookie names of an environment's public paths, for the limit that
-// public.yml has to keep. One that several services or paths name counts for each: the hosts and
-// paths they are for differ.
-func (s *Service) ServedCookies(ctx context.Context, environmentID string) (int, error) {
-	rows, err := store.New(s.Pool).ListEndpoints(ctx)
-	n := 0
-	for _, r := range rows {
-		if r.EnvironmentID == environmentID && shownOf(r).IsServed() {
-			n += len(r.Cookies)
-		}
-	}
-	return n, err
 }
 
 // Served are the HTTPS endpoints that may be exposed: deployed and not refused.

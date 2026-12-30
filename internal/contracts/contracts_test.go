@@ -25,7 +25,6 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/hostclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/names"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/projects"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicedge"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicingress"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/splitcheck"
@@ -39,7 +38,6 @@ func TestOpenAPI(t *testing.T) {
 		SplitChecker: &splitcheck.Checker{},
 		Deploy:       &deploy.Engine{},
 		Egress:       &egress.Service{},
-		PublicClaims: &publicclaims.Service{},
 		Endpoints:    &endpoints.Service{},
 		Driver:       &swarm.Driver{},
 		Names:        &names.Deployed{},
@@ -48,7 +46,7 @@ func TestOpenAPI(t *testing.T) {
 		Live:         &feed.Feed{},
 	}
 	contracts.CheckOpenAPI(t, contracts.OpenAPIOptions{
-		File:     docs.OpenAPIFile,
+		File: docs.OpenAPIFile,
 		Register: func(m contracts.Mux) {
 			h.Register(m)
 			// The probes, as newMux in main.go registers them.
@@ -116,12 +114,12 @@ func TestEveryCallHasAPact(t *testing.T) {
 		Excluded: map[string]string{
 			"internal/deploy.reachService":                    "asks the new copy of any application that moves for its /, by its name; every answer below 500 will do",
 			"internal/swarm.Registry.has":                     "asks the registry of qits-artifacts whether it has an image; the registry API is not in its openapi.yml",
-			"internal/peers.BreakGlass.Do":                   "EdgeBreakGlass transport wrapper invoked by GitHostClient and IdpServiceClient",
-			"internal/peers.EgressClient.HeldVersion":        "calls qits-egress-service GET /egress/api/grant-table",
-			"internal/peers.EgressClient.PutGrantTable":      "calls qits-egress-service PUT /egress/api/grant-table",
+			"internal/peers.BreakGlass.Do":                    "EdgeBreakGlass transport wrapper invoked by GitHostClient and IdpServiceClient",
+			"internal/peers.EgressClient.HeldVersion":         "calls qits-egress-service GET /egress/api/grant-table",
+			"internal/peers.EgressClient.PutGrantTable":       "calls qits-egress-service PUT /egress/api/grant-table",
 			"internal/peers.CertificatesClient.FetchWildcard": "calls qits-certificates-service GET /certificates/api/public-certificate for wildcard deploy delivery",
-			"internal/peers.CertificatesClient.PutOwn":       "calls qits-certificates-service PUT /certificates/api/own-certificates/{app}",
-			"internal/peers.CertificatesClient.DeleteOwn":    "calls qits-certificates-service DELETE /certificates/api/own-certificates/{app}",
+			"internal/peers.CertificatesClient.PutOwn":        "calls qits-certificates-service PUT /certificates/api/own-certificates/{app}",
+			"internal/peers.CertificatesClient.DeleteOwn":     "calls qits-certificates-service DELETE /certificates/api/own-certificates/{app}",
 		},
 	})
 }

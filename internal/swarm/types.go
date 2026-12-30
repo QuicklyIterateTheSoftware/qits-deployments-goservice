@@ -163,10 +163,8 @@ type ServiceSpec struct {
 	ExtraEnv          map[string]string // from settings + inherited settings
 	// WithheldEnv are the stored settings the release retires. The service is not handed them; they are
 	// known here so that they are redacted, and so that a restored version that reads them gets them.
-	WithheldEnv          map[string]string
-	SecretEnvKeys        []string // the ExtraEnv and WithheldEnv keys whose setting is flagged secret
-	PublicClaimTableJSON string
-	PublicClaimDigest    string
+	WithheldEnv   map[string]string
+	SecretEnvKeys []string // the ExtraEnv and WithheldEnv keys whose setting is flagged secret
 	// PublicEndpointHost is where the service registers its https endpoints, "" when it has none.
 	PublicEndpointHost string
 	// PublicEndpointPort is the port there. A service takes another one with its

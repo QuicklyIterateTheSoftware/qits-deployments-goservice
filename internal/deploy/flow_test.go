@@ -490,9 +490,6 @@ func TestADirectApplicationAnnouncesItsIngressAndPublicName(t *testing.T) {
 	if p["ingress"] != "direct" || p["publicName"] != true || p["browserHost"] != "shop" {
 		t.Fatalf("payload %v", p)
 	}
-	// A public-name service is handed the claim table.
-	envs := strings.Join(argsAfter(h.docker.CallsLike("service", "create")[0], "--env"), "\n")
-	mustContain(t, envs, domain.EnvPublicClaimTable+"=")
 }
 
 func TestHostNaming(t *testing.T) {
@@ -526,15 +523,6 @@ func TestHostNaming(t *testing.T) {
 		p := h.events.named("DeploymentActive")[0].Payload
 		if p["browserHost"] != "landing" || len(p["endpoints"].([]any)) != 0 {
 			t.Fatalf("payload %v", p)
-		}
-	})
-	t.Run("a service without a public name is handed no claim table", func(t *testing.T) {
-		h := newHarness(t)
-		h.spec("1.0.0", "routes: /demo\n")
-		h.announce(rel{app: "qits-demo", version: "1.0.0"})
-		envs := strings.Join(argsAfter(h.docker.CallsLike("service", "create")[0], "--env"), "\n")
-		if strings.Contains(envs, domain.EnvPublicClaimTable) {
-			t.Fatal("unexpected claim table")
 		}
 	})
 }

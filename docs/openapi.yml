@@ -2069,43 +2069,12 @@ paths:
       - SecurityScheme:
         - qits:system
         - qits:agent
-  /deployments/api/public-claims:
-    get:
-      summary: "The public claim table in force: the path prefixes each application\
-        \ may claim"
-      operationId: getPublicClaims
-      parameters:
-      - name: If-None-Match
-        in: header
-        schema:
-          type: string
-      responses:
-        "200":
-          description: "The table, versioned; the ETag is the version"
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/PublicClaimTableDto"
-        "304":
-          description: If-None-Match names the version in force
-        "401":
-          description: Not Authorized
-        "403":
-          description: Not Allowed
-      tags:
-      - Pd Public Claim Controller
-      security:
-      - SecurityScheme:
-        - qits:system
-        - qits:admin
-        - qits:agent
   /deployments/api/endpoints:
     get:
       summary: "The public endpoints that applications declare in .config/qits/endpoints.yml"
       description: "What is declared, with every port in `publishes:` of a deployments.yml, and which\
         \ application has it. A path is public once it is deployed\
-        \ and not refused, and the public ingress runs. The path\
-        \ prefixes of public.yml are not in it, see /deployments/api/public-claims. A port that the swarm\
+        \ and not refused, and the public ingress runs. A port that the swarm\
         \ reports as published is always in it, whatever is declared."
       operationId: listEndpoints
       x-qits-action:
@@ -3404,29 +3373,6 @@ components:
           type: array
           items:
             type: string
-    Claim:
-      type: object
-      required: [principal, application, environment, deployedVersion, prefix, access]
-      properties:
-        principal:
-          type: string
-        application:
-          type: [string, "null"]
-        environment:
-          type: [string, "null"]
-        deployedVersion:
-          type: [string, "null"]
-        prefix:
-          type: string
-        cookies:
-          type: array
-          items:
-            type: string
-        access:
-          type: string
-          enum: [open, key]
-          description: "open: qits-public forwards any request on the prefix. key: only one that carries\
-            \ a valid download key (qits-5197). The `access` of the claim in public.yml, open when it says none"
     CreateEnvironmentRequest:
       type: object
       required: [name]
@@ -4118,27 +4064,6 @@ components:
           format: int32
         error:
           type: [string, "null"]
-    PublicClaimTableDto:
-      type: object
-      required: [version, claims, refused, issuers]
-      properties:
-        version:
-          type: integer
-          format: int64
-        claims:
-          type: array
-          items:
-            $ref: "#/components/schemas/Claim"
-        refused:
-          type: array
-          items:
-            $ref: "#/components/schemas/Refused1"
-        issuers:
-          type: array
-          description: "The principals whose granted claims come from a public.yml with `issuer: true`,\
-            \ sorted. qits-public takes their download-key lines and nobody else's"
-          items:
-            type: string
     PurgeOutcome:
       type: string
       enum:
@@ -4189,20 +4114,6 @@ components:
         projectSlug:
           description: "The slug of the project that the grant is for. Null when it is an application's"
           type: [string, "null"]
-    Refused1:
-      type: object
-      required: [principal, application, environment, deployedVersion, reason]
-      properties:
-        principal:
-          type: string
-        application:
-          type: [string, "null"]
-        environment:
-          type: [string, "null"]
-        deployedVersion:
-          type: [string, "null"]
-        reason:
-          type: string
     RemovedArtifact:
       type: object
       required: [type, repository, name, versions]

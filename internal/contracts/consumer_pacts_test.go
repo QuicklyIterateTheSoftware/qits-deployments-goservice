@@ -192,7 +192,6 @@ func defaultClaimsFor(method, path string) *auth.Claims {
 		strings.Contains(path, "/claims/") ||
 		strings.Contains(path, "/host-claims/") ||
 		strings.Contains(path, "/repositories/") ||
-		strings.HasSuffix(path, "/public-claims") ||
 		(strings.Contains(path, "/environments") && !strings.Contains(path, "/links") && (verb == "POST" || verb == "PATCH" || verb == "DELETE")) ||
 		(strings.Contains(path, "/services/") && (verb == "PUT" || verb == "DELETE"))
 	if platform {
@@ -347,9 +346,11 @@ func (s *stateScope) Cleanup(fn func()) {
 	s.cleanups = append(s.cleanups, fn)
 }
 
-func (s *stateScope) FailNow()                          { panic(scopeFail("failed")) }
-func (s *stateScope) Fatal(args ...any)                 { panic(scopeFail(fmt.Sprint(args...))) }
-func (s *stateScope) Fatalf(format string, args ...any) { panic(scopeFail(fmt.Sprintf(format, args...))) }
+func (s *stateScope) FailNow()          { panic(scopeFail("failed")) }
+func (s *stateScope) Fatal(args ...any) { panic(scopeFail(fmt.Sprint(args...))) }
+func (s *stateScope) Fatalf(format string, args ...any) {
+	panic(scopeFail(fmt.Sprintf(format, args...)))
+}
 
 func (s *stateScope) close() {
 	s.mu.Lock()

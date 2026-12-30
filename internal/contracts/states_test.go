@@ -23,7 +23,6 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/names"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/nodescontrol"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicedge"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicingress"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/reads"
@@ -136,7 +135,6 @@ func newStateBackend(t testing.TB, validator *auth.Validator) *stateBackend {
 	hostChecker := &hostclaims.Checker{Pool: pool, Reader: driver}
 	b.splitCheck = &splitcheck.Checker{Driver: driver, FlatNetwork: "qits-net", PrivateNetwork: "qits-private"}
 	egressSvc := &egress.Service{Pool: pool, GitHost: githostClient}
-	publicSvc := &publicclaims.Service{Pool: pool, GitHost: githostClient, Driver: driver}
 
 	endpointsSvc := &endpoints.Service{Pool: pool, GitHost: githostClient}
 
@@ -146,7 +144,7 @@ func newStateBackend(t testing.TB, validator *auth.Validator) *stateBackend {
 	eng := deploy.NewEngine(&deploy.Engine{
 		Pool: pool, Driver: driver, Topology: topoSvc, Settings: settingsSvc,
 		HostClaims: hostChecker, SplitCheck: b.splitCheck,
-		Egress: egressSvc, PublicClaims: publicSvc, Endpoints: endpointsSvc, GitHost: githostClient, Artifacts: artClient,
+		Egress: egressSvc, Endpoints: endpointsSvc, GitHost: githostClient, Artifacts: artClient,
 		Release: b.owners.client(), Toggles: b.owners,
 		Announcer: b.announcer, PlatformDomain: "wohlben.eu",
 	})
@@ -164,7 +162,6 @@ func newStateBackend(t testing.TB, validator *auth.Validator) *stateBackend {
 		SplitChecker: b.splitCheck,
 		Deploy:       eng,
 		Egress:       egressSvc,
-		PublicClaims: publicSvc,
 		Endpoints:    endpointsSvc,
 		Driver:       driver,
 		Names:        &names.Deployed{Pool: pool, Projects: eng.ProjectDirectory, Domain: "wohlben.eu"},
@@ -234,7 +231,6 @@ func allStateNames() map[string]bool {
 		"an egress grant table with one route":                                       true,
 		"an egress grant table with a project route":                                 true,
 		"an empty egress grant table":                                                true,
-		"a public claim table with one claim":                                        true,
 		"an application asked for by its name":                                       true,
 		"a retired application asked for by its name":                                true,
 		"no application of that name":                                                true,
@@ -1002,15 +998,6 @@ func seedProviderState(t testing.TB, b *stateBackend, state string) (map[string]
 			return fmt.Appendf(nil, `{"startedAt":%q,"paths":[],"conflicts":[]}`, now.Format(time.RFC3339)), nil
 		})
 		b.edge.Poll(ctx)
-		return map[string]string{}, false
-
-	case "a public claim table with one claim":
-		envID := seedEnv("dev", true)
-		seedActiveApp(envID, "dev", "nodes-control", "repo-nodes", "nodes-control", "2026.1.1")
-		_ = q.UpsertPublicDeclaration(ctx, store.UpsertPublicDeclarationParams{
-			ID: "nodes-control@2026.1.1", ApplicationName: "nodes-control", Version: "2026.1.1",
-			Claims: []byte(`["/join/sh"]`), ReadAt: now,
-		})
 		return map[string]string{}, false
 	}
 

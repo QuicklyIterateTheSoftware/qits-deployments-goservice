@@ -319,28 +319,12 @@ func TestTheResolverDoors(t *testing.T) {
 	}
 }
 
-// --- egress grants and public claims ------------------------------------------------------------
+// --- egress grants -----------------------------------------------------------------------------
 
-func TestTheTableDoorsAndThePublicClaimsETag(t *testing.T) {
+func TestGetEgressGrantsDoor(t *testing.T) {
 	hh := newHarness(t, migratedPool(t), nil, true)
 	if rec := call(t, hh.mux, "GET", "/deployments/api/egress-grants", nil, nil); rec.Code != http.StatusOK {
 		t.Fatalf("egress = %d %s", rec.Code, rec.Body)
-	}
-	rec := call(t, hh.mux, "GET", "/deployments/api/public-claims", nil, nil)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("public claims = %d %s", rec.Code, rec.Body)
-	}
-	etag := rec.Header().Get("ETag")
-	if etag == "" || !strings.HasPrefix(etag, `"`) {
-		t.Fatalf("ETag = %q", etag)
-	}
-	rec = call(t, hh.mux, "GET", "/deployments/api/public-claims", nil, http.Header{"If-None-Match": []string{etag}})
-	if rec.Code != http.StatusNotModified || rec.Body.Len() != 0 {
-		t.Fatalf("a matching If-None-Match = %d %q", rec.Code, rec.Body)
-	}
-	rec = call(t, hh.mux, "GET", "/deployments/api/public-claims", nil, http.Header{"If-None-Match": []string{`"stale"`}})
-	if rec.Code != http.StatusOK {
-		t.Fatalf("a stale If-None-Match = %d", rec.Code)
 	}
 }
 

@@ -194,9 +194,6 @@ func serviceOnlyLabels(s ServiceSpec) (add []string) {
 	}
 	if s.Access.PublicName {
 		add = append(add, domain.LabelPublicName+"=true")
-		if s.PublicClaimDigest != "" {
-			add = append(add, domain.LabelPublicClaims+"="+s.PublicClaimDigest)
-		}
 		if s.TrustAnchorsDigest != "" {
 			add = append(add, domain.LabelTrustAnchors+"="+s.TrustAnchorsDigest)
 		}
@@ -236,9 +233,6 @@ func (d *Driver) deployerEnvVars(s ServiceSpec, hasCert bool) []string {
 	}
 	if s.TrustAnchorsPEM != "" {
 		out = append(out, domain.EnvTrustAnchors+"="+s.TrustAnchorsPEM)
-	}
-	if s.Access.PublicName && s.PublicClaimTableJSON != "" {
-		out = append(out, domain.EnvPublicClaimTable+"="+s.PublicClaimTableJSON)
 	}
 	if s.PublicEndpointHost != "" {
 		out = append(out, domain.EnvPublicEndpointHost+"="+s.PublicEndpointHost,

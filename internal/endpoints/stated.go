@@ -165,7 +165,7 @@ func (s *Service) Stating(ctx context.Context, d Deploying) (running, next publi
 		claims = append(claims, c)
 	}
 	sortClaims(claims)
-	whys := s.decide(claims, others, s.countOldHost(ctx, claims))
+	whys := s.decide(claims, others)
 	var states []claim
 	for i, c := range claims {
 		if c.stated(whys[i]) {

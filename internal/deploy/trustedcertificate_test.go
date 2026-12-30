@@ -138,7 +138,7 @@ func TestTheSecondNameWaitsForItsTrustedCertificate(t *testing.T) {
 	h.e.RetryRedeploys(h.ctx)
 	h.ingressIsActive()
 	h.ingressHolds("B2", "")
-	if got := h.docker.Service(ingressService).Labels[domain.LabelServedHosts]; got != "*.public.wohlben.eu,public.qits.wohlben.eu" {
+	if got := h.docker.Service(ingressService).Labels[domain.LabelServedHosts]; got != "*.public.wohlben.eu" {
 		t.Fatal(got)
 	}
 }

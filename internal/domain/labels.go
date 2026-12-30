@@ -1,11 +1,23 @@
 package domain
 
-import "strings"
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"strings"
+)
+
+// TrustAnchorsDigest hashes a PEM bundle identically to DeploymentDriver.trustAnchorsDigest.
+func TrustAnchorsDigest(pem string) string {
+	if strings.TrimSpace(pem) == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(pem))
+	return hex.EncodeToString(sum[:])
+}
 
 // Swarm service and network labels matching qits-deployments-service's DeploymentDriver byte-for-byte.
 const (
 	LabelPrefix            = "qits.platform.deployments."
-	LabelPublicClaims      = LabelPrefix + "public-claims"
 	LabelPublicIngress     = LabelPrefix + "public-ingress"
 	LabelPublicEndpoints   = LabelPrefix + "public-endpoints" // no longer written, see publicingress.CheckRollout
 	LabelTrustAnchors      = LabelPrefix + "trust-anchors"
@@ -46,7 +58,6 @@ const (
 	EnvVariant          = "QITS_VARIANT"
 	EnvDomain           = "QITS_DOMAIN"
 	EnvTrustAnchors     = "QITS_TRUST_ANCHORS"
-	EnvPublicClaimTable = "QITS_PUBLIC_CLAIM_TABLE"
 	EnvResourcePrefix   = "QITS_RESOURCE_"
 	EnvServerPassword   = "POSTGRES_PASSWORD"
 	EnvTLSCertFile      = "QITS_TLS_CERT_FILE"

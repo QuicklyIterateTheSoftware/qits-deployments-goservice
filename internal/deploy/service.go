@@ -29,7 +29,6 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/projects"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/projectslugs"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicingress"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/reads"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/resources"
@@ -148,16 +147,15 @@ type specRetry struct {
 
 // Engine is the single-worker deployment orchestrator matching DeployService.java.
 type Engine struct {
-	Pool         *db.Pool
-	Driver       *swarm.Driver
-	Topology     *topology.Service
-	Settings     *settings.Service
-	HostClaims   *hostclaims.Checker
-	SplitCheck   *splitcheck.Checker
-	Resources    *resources.Provisioner
-	DBDrops      *dbdrops.Service
-	Egress       *egress.Service
-	PublicClaims *publicclaims.Service
+	Pool       *db.Pool
+	Driver     *swarm.Driver
+	Topology   *topology.Service
+	Settings   *settings.Service
+	HostClaims *hostclaims.Checker
+	SplitCheck *splitcheck.Checker
+	Resources  *resources.Provisioner
+	DBDrops    *dbdrops.Service
+	Egress     *egress.Service
 	// PublicIngress is nil where no public ingress can run.
 	PublicIngress *publicingress.Service
 	Endpoints     *endpoints.Service
@@ -412,9 +410,6 @@ func (e *Engine) Run(ctx context.Context) {
 							e.RetryRetirements(wctx)
 							if e.Egress != nil {
 								e.Egress.Reconcile(wctx)
-							}
-							if e.PublicClaims != nil {
-								e.PublicClaims.CheckRollout(wctx)
 							}
 							if e.Endpoints != nil {
 								e.Endpoints.Reconcile(wctx)
@@ -780,9 +775,6 @@ func (e *Engine) deployMain(ctx context.Context, in ReleaseInput, waited *specRe
 	if e.Egress != nil {
 		e.Egress.Record(ctx, in.Repo, appName, in.Version, "")
 	}
-	if e.PublicClaims != nil {
-		e.PublicClaims.Record(ctx, in.Repo, appName, in.Version, "")
-	}
 	envIDs := make([]string, len(tiers))
 	for i, t := range tiers {
 		envIDs[i] = t.ID
@@ -798,12 +790,6 @@ func (e *Engine) deployMain(ctx context.Context, in ReleaseInput, waited *specRe
 			return false
 		}
 		return true
-	}
-	if e.PublicClaims != nil {
-		if refusal := e.PublicClaims.CookieRefusal(ctx, appName, in.Version, envIDs); refusal != "" {
-			e.refuseRelease(ctx, in, waited, appName, tiers, refusal, true)
-			return false
-		}
 	}
 
 	// Only now: the release is known to be of the application's own repository.
@@ -1407,13 +1393,6 @@ func (e *Engine) executeDeploymentNow(ctx context.Context, depID, appName string
 	// certificate once it is live (qits-3417).
 	replacesOwn := e.Certs != nil && s.TLS != spec.TLSOwn && e.Certs.HoldsOwn(ctx, serviceName)
 
-	// 5. Public claim table.
-	if s.PublicName && e.PublicClaims != nil {
-		if tbl, err := e.PublicClaims.Current(ctx); err == nil {
-			svcSpec.PublicClaimTableJSON, svcSpec.PublicClaimDigest = claimTableFor(tbl, tier.Name)
-		}
-	}
-
 	svcSpec.DeploymentID = depID
 	svcSpec.ImageRef = imageRef
 	svcSpec.TakesOverPredecessor = rename != nil && rename.live
@@ -1814,7 +1793,7 @@ func (e *Engine) settingsFor(ctx context.Context, appName, envName string) (env 
 // trustAnchors is this deployer's own trust anchors, which every service is handed, and their digest.
 func trustAnchors() (pem, digest string) {
 	if pem = strings.TrimSpace(os.Getenv(domain.EnvTrustAnchors)); pem != "" {
-		digest = publicclaims.TrustAnchorsDigest(pem)
+		digest = domain.TrustAnchorsDigest(pem)
 	}
 	return pem, digest
 }

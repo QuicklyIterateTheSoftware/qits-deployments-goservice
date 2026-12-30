@@ -371,7 +371,7 @@ func TestTheRetiredDatabaseSweepRunsAtBootAndOnItsTimer(t *testing.T) {
 
 func TestTheRunLoopRunsOptionalSweepersOnlyWhenWired(t *testing.T) {
 	h := newHarness(t)
-	h.e.Resources, h.e.Egress, h.e.DBDrops, h.e.PublicClaims, h.e.SplitCheck = nil, nil, nil, nil, nil
+	h.e.Resources, h.e.Egress, h.e.DBDrops, h.e.SplitCheck = nil, nil, nil, nil
 	h.e.ObserveEvery = 2 * time.Millisecond
 	vanished := h.seedDeployment(depSeed{app: "qits-c", status: "ACTIVE", version: "1", container: "dev-qits-c"})
 	ctx, cancel := context.WithCancel(h.ctx)

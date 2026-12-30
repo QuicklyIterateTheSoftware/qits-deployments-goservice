@@ -75,12 +75,14 @@ func (h *harness) handed(svc, key string) string {
 	return ""
 }
 
-// hasOldHostCookies makes n of the 31 cookie names that all public hosts may have those of the old one.
-func (h *harness) hasOldHostCookies(n int) {
-	h.e.Endpoints.OldHostCookies = func(context.Context, string) (int, error) { return n, nil }
+// setCookieLimit lowers the cookie-name budget for a test and restores it on cleanup.
+func (h *harness) setCookieLimit(n int) {
+	prev := endpoints.MaxCookiesTotal
+	endpoints.MaxCookiesTotal = n
+	h.t.Cleanup(func() { endpoints.MaxCookiesTotal = prev })
 }
 
-// closedPath is refused where the old host has 30 cookie names: it would be the 32nd.
+// closedPath is refused where the cookie limit is 1: it would be the 2nd.
 const closedPath = "  - https: /closed\n    cookies: [c1, c2]\n"
 
 func TestTheIngressIsHandedItsCertificateAndTheAnchorsAndNoTable(t *testing.T) {
@@ -95,15 +97,15 @@ func TestTheIngressIsHandedItsCertificateAndTheAnchorsAndNoTable(t *testing.T) {
 	mustContain(t, argv, "QITS_TLS_CERT_FILE=/run/secrets/qits-tls.crt")
 	mustContain(t, argv, "published=8443,target=8443,protocol=tcp,mode=host")
 	mustContain(t, argv, "--health-cmd curl -fsS http://localhost:8080/q/health/ready || exit 1 ")
-	if strings.Contains(argv, "--network") || strings.Contains(argv, domain.EnvPublicClaimTable) ||
+	if strings.Contains(argv, "--network") ||
 		strings.Contains(argv, domain.EnvPublicEndpointTable) || strings.Contains(argv, domain.LabelPublicEndpoints) {
 		t.Fatalf("%s", argv)
 	}
 	calls := h.certSrv.recorded()
-	if len(calls) != 1 || calls[0].Method != "PUT" || !strings.HasSuffix(calls[0].Path, "/own-certificates/public-ingress") || calls[0].Body != `{"names":["*.public.wohlben.eu","public.qits.wohlben.eu"]}` {
+	if len(calls) != 1 || calls[0].Method != "PUT" || !strings.HasSuffix(calls[0].Path, "/own-certificates/public-ingress") || calls[0].Body != `{"names":["*.public.wohlben.eu"]}` {
 		t.Fatalf("%+v", calls)
 	}
-	if got := h.serves(ingressApp); got != "*.public.wohlben.eu,public.qits.wohlben.eu" {
+	if got := h.serves(ingressApp); got != "*.public.wohlben.eu" {
 		t.Fatalf("%s", got)
 	}
 }
@@ -117,7 +119,7 @@ func TestTheRunningIngressIsAskedAtADeclaredHost(t *testing.T) {
 			t.Fatalf("%q %v %v", got, is, err)
 		}
 	}
-	h.hasOldHostCookies(30)
+	h.setCookieLimit(1)
 	running("", false)
 	h.runsIngress("1.0.0")
 	running("", true)
@@ -553,47 +555,42 @@ func TestOnlyThePlatformsEnvironmentHasPublicHosts(t *testing.T) {
 	}
 }
 
-func TestTheCookiesOfTheOldAndTheNewHostsAreCountedTogether(t *testing.T) {
+func TestTheCookiesOfThePublicHostsAreCountedTogether(t *testing.T) {
 	h := newIngressHarness(t)
-	h.e.Endpoints.OldHostCookies, h.e.PublicClaims.NewHostCookies = h.e.PublicClaims.CookieCount, h.e.Endpoints.ServedCookies
-	old := func(app, version, cookies string) {
-		h.git.file(version, ".config/qits/public.yml", "version: 1\nclaims:\n  - prefix: /"+app+"\n    cookies: ["+cookies+"]\n", "sha-"+version)
-		h.ships(app, version, "qits", "", "")
-	}
 	for _, app := range []string{"a", "b", "c", "d", "e", "f", "g"} { // 28 of 31
-		old(app, "1.0."+app, "w, x, y, z")
+		h.ships(app, "1.0."+app, "qits", "", "  - https: /"+app+"\n    cookies: [w, x, y, z]\n")
 	}
 	h.ships("one", "2.0.0", "proj-1", "", joinPath+"    cookies: [s1, s2]\n  - https: /k\n    cookies: [s3, s4]\n")
 	h.wantActive("one", "") // the release is not to blame
-	h.wantHas("one /join")  // 30
+	if e := h.endpoint("one", "/join"); e.State != apigen.DeclaredEndpointStateAllowed || e.Refused != nil {
+		t.Fatalf("%+v", e)
+	}
 	if e := h.endpoint("one", "/k"); e.State != apigen.DeclaredEndpointStateAllowed || !strings.Contains(deref(e.Refused), "32 cookie names together, at most 31") {
 		t.Fatalf("%+v", e)
 	}
 	// What is public keeps its place, whoever comes later and is first by name.
 	h.ships("a-first", "2.0.1", "proj-1", "", "  - https: /a\n    cookies: [s5, s6]\n  - https: /b\n")
-	h.wantHas("a-first /b, one /join")
+	if e := h.endpoint("a-first", "/a"); e.Refused == nil {
+		t.Fatalf("expected /a refused: %+v", e)
+	}
+	if e := h.endpoint("a-first", "/b"); e.Refused != nil {
+		t.Fatalf("expected /b allowed: %+v", e)
+	}
 	// Another set of cookies is counted anew: one more fits, two do not.
 	h.ships("one", "2.0.2", "proj-1", "", joinPath+"    cookies: [s1, s2, s3]\n")
-	h.wantHas("a-first /b, one /join")
+	if e := h.endpoint("one", "/join"); e.Refused != nil {
+		t.Fatalf("expected /join allowed at 31: %+v", e)
+	}
 	h.ships("one", "2.0.3", "proj-1", "", joinPath+"    cookies: [s1, s2, s3, s4]\n")
-	h.wantHas("a-first /a, a-first /b") // 30, freed by the path that did not fit
+	if e := h.endpoint("one", "/join"); e.Refused == nil {
+		t.Fatalf("expected /join refused at 32: %+v", e)
+	}
+	if e := h.endpoint("a-first", "/a"); e.Refused != nil {
+		t.Fatalf("expected a-first /a allowed after /join freed room: %+v", e)
+	}
 	h.ships("one", "2.0.4", "proj-1", "", joinPath)
-	h.wantHas("a-first /a, a-first /b, one /join")
-
-	old("i", "1.1.0", "w") // 31
-	if d := h.deployments("i"); len(d) != 1 || d[0].Status != "ACTIVE" {
-		t.Fatalf("%+v", d)
-	}
-	old("j", "1.1.1", "w") // 32
-	if d := h.deployments("j"); len(d) != 0 {
-		t.Fatalf("%+v", d)
-	}
-	if r := h.requests("j"); len(r) != 1 || !strings.Contains(deref(r[0].GateDetail), "would have 32 cookie names together, at most 31") {
-		t.Fatalf("%+v", r)
-	}
-	h.ships("k", "1.1.2", "qits", "", "") // one that adds no name
-	if d := h.deployments("k"); len(d) != 1 || d[0].Status != "ACTIVE" {
-		t.Fatalf("%+v", d)
+	if e := h.endpoint("one", "/join"); e.Refused != nil {
+		t.Fatalf("expected /join allowed with no cookies: %+v", e)
 	}
 }
 
@@ -603,7 +600,7 @@ func TestThePreviewStatesThePublicEndpoints(t *testing.T) {
 	h.ships("one", "1.0.0", "proj-1", "", joinPath)
 	h.runsIngress("1.0.1")
 	ingress := h.deployments(ingressApp)[0]
-	if staged, _, err := h.e.StagedEnvironment(h.ctx, ingressApp, h.env, &ingress); err != nil || !strings.Contains(strings.Join(staged, "\n"), domain.EnvServedHosts+"=*.public.wohlben.eu,public.qits.wohlben.eu") {
+	if staged, _, err := h.e.StagedEnvironment(h.ctx, ingressApp, h.env, &ingress); err != nil || !strings.Contains(strings.Join(staged, "\n"), domain.EnvServedHosts+"=*.public.wohlben.eu") {
 		t.Fatalf("%v %v", staged, err)
 	}
 	for app, want := range map[string]bool{"one": true, ingressApp: false} {
@@ -624,7 +621,7 @@ func TestAnEndpointWithAnotherAccessIsTheSameOne(t *testing.T) {
 		h.git.file(version, endpointsPath, file, "sha-"+version)
 		h.announce(rel{app: "nodes-control", version: version, project: "proj-1"})
 	}
-	h.hasOldHostCookies(30)
+	h.setCookieLimit(1)
 	ships("1.0.0", "version: 1\nissuer: true\nendpoints:\n  - https: /join\n    access: open\n"+
 		"  - https: /join/sh\n    access: key\n  - https: /join/nodes-agent\n    access: key\n"+closedPath)
 	h.wantActive("nodes-control", "")
@@ -635,5 +632,5 @@ func TestAnEndpointWithAnotherAccessIsTheSameOne(t *testing.T) {
 	if h.endpoint("nodes-control", "/join").ID != join || h.endpoint("nodes-control", "/closed").ID != closed {
 		t.Fatal("a changed access made another endpoint")
 	}
-	mustContain(t, deref(h.endpoint("nodes-control", "/closed").Refused), "cookie names together, at most 31")
+	mustContain(t, deref(h.endpoint("nodes-control", "/closed").Refused), "cookie names together, at most 1")
 }

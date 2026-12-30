@@ -257,7 +257,7 @@ func TestAGonePathOpensNothingOfAKeyPath(t *testing.T) {
 
 func TestAPathThatAnotherServiceHasIsStated(t *testing.T) {
 	h := newStatedHarness(t)
-	h.hasOldHostCookies(30)
+	h.setCookieLimit(1)
 	h.one("1.0.0", joinPath)
 	h.ships("two", "1.0.1", "proj-1", idpOnly, "  - https: /join/x\n  - https: /mine\n"+closedPath)
 	h.ships("three", "1.0.2", "proj-1", idpOnly, "  - https: /join\n    cookies: [c1, c2]\n") // over the limit as well

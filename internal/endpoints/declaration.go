@@ -1,6 +1,5 @@
 // Package endpoints reads the public endpoints that services declare in .config/qits/endpoints.yml
-// and keeps which application has which (qits-5002). It exposes nothing. The path prefixes of
-// public.yml, for the host public.qits.<domain>, are another table: package publicclaims.
+// and keeps which application has which (qits-5002). It exposes nothing.
 package endpoints
 
 import (
@@ -16,7 +15,6 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/apigen"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
 )
 
@@ -54,7 +52,7 @@ type Endpoint struct {
 
 // AccessOf is the access as the table writes it, open or key.
 func (e Endpoint) AccessOf() string {
-	return publicclaims.NarrowerAccess(e.Access, publicclaims.AccessOpen)
+	return NarrowerAccess(e.Access, AccessOpen)
 }
 
 // PathOf is the file, or a variant's.
@@ -106,7 +104,7 @@ func Parse(raw, source string) ([]Endpoint, error) {
 		return fail("%d endpoints, at most %d", len(*f.Endpoints), maxEndpoints)
 	}
 	out := make([]Endpoint, 0, len(*f.Endpoints))
-	var paths []publicclaims.DeclaredClaim
+	var paths []pathRule
 	ports, cookies := map[string]bool{}, map[string]bool{}
 	for i, e := range *f.Endpoints {
 		if (e.HTTPS == nil) == (e.Port == nil) {
@@ -142,11 +140,11 @@ func Parse(raw, source string) ([]Endpoint, error) {
 		ep := Endpoint{Kind: apigen.DeclaredEndpointKindHttps.String(), Target: *e.HTTPS, Issuer: f.Issuer != nil && *f.Issuer,
 			OnDemand: e.OnDemand != nil && *e.OnDemand}
 		if e.Access != nil {
-			if !publicclaims.ValidAccess(*e.Access) {
+			if !ValidAccess(*e.Access) {
 				return fail("the access of %s is open or key, not %q", *e.HTTPS, *e.Access)
 			}
-			if *e.Access == publicclaims.AccessKey {
-				ep.Access = publicclaims.AccessKey
+			if *e.Access == AccessKey {
+				ep.Access = AccessKey
 			}
 		}
 		if e.Cookies != nil {
@@ -155,16 +153,16 @@ func Parse(raw, source string) ([]Endpoint, error) {
 		for _, c := range ep.Cookies {
 			cookies[c] = true
 		}
-		paths = append(paths, publicclaims.DeclaredClaim{Prefix: ep.Target, Cookies: ep.Cookies})
+		paths = append(paths, pathRule{prefix: ep.Target, cookies: ep.Cookies})
 		out = append(out, ep)
 	}
-	// The rules of a path and of a cookie name are those of public.yml. Nested paths of one file are
-	// fine, also with another access: the ingress takes the longest one that a request lies within.
-	if problem := publicclaims.ValidateClaims(paths); problem != "" {
+	// Nested paths of one file are fine, also with another access: the ingress takes the longest one
+	// that a request lies within.
+	if problem := validatePaths(paths); problem != "" {
 		return fail("%s", problem)
 	}
-	if len(cookies) > publicclaims.MaxCookiesPerApplication {
-		return fail("%d cookie names, at most %d per application", len(cookies), publicclaims.MaxCookiesPerApplication)
+	if len(cookies) > MaxCookiesPerApplication {
+		return fail("%d cookie names, at most %d per application", len(cookies), MaxCookiesPerApplication)
 	}
 	return out, nil
 }
@@ -194,5 +192,5 @@ func (e Endpoint) overlaps(o Endpoint) bool {
 	if e.Kind == apigen.DeclaredEndpointKindPort.String() {
 		return e.Target == o.Target
 	}
-	return publicclaims.Overlaps(e.Target, o.Target)
+	return Overlaps(e.Target, o.Target)
 }

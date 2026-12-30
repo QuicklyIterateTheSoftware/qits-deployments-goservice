@@ -8,9 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/endpoints"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
 )
 
 const endpointsPath = ".config/qits/endpoints.yml"
@@ -333,65 +331,4 @@ func TestTheFileChangesNothingOfTheDeployedService(t *testing.T) {
 	if got[0] != got[1] || got[0] == "null" {
 		t.Fatalf("%s\n%s", got[0], got[1])
 	}
-}
-
-// The table of public.yml, as qits-public is handed it and as GET /public-claims answers it.
-func TestTheTableHandedToQitsPublicIsUnchanged(t *testing.T) {
-	h := newHarness(t)
-	h.certificates()
-	h.git.file("1.0.0", ".config/qits/public.yml", "version: 1\nclaims:\n  - prefix: /shop\n    cookies: [cart]\n", "sha-1.0.0")
-	h.ships("shop", "1.0.0", "qits", "", "")
-	table := func() string {
-		tbl, err := h.e.PublicClaims.Current(h.ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		raw, _ := json.Marshal(tbl)
-		return string(raw)
-	}
-	// handed is what a deployment of qits-public gives it: the table and its digest.
-	handed := func(version string) string {
-		h.spec(version, "exposure: isolated\ntls: wildcard\npublic_name: true\nhost: public\n")
-		h.announce(rel{app: "qits-public", version: version})
-		all := h.applied("dev-qits-public")
-		if len(all) == 0 {
-			t.Fatalf("%+v", deref(h.deployments("qits-public")[0].Detail))
-		}
-		var out []string
-		for _, arg := range all[len(all)-1] {
-			if strings.HasPrefix(arg, domain.EnvPublicClaimTable+"=") || strings.HasPrefix(arg, domain.LabelPublicClaims+"=") {
-				out = append(out, arg)
-			}
-		}
-		if len(out) != 2 {
-			t.Fatalf("handed %v", out)
-		}
-		return strings.Join(out, "\n")
-	}
-	beforeTable, before := table(), handed("1.0.1")
-	mustContain(t, before, `"prefix":"/shop"`)
-
-	// The same path in endpoints.yml, of this project and another, a new one, and an invalid file.
-	h.ships("other", "1.0.2", "proj-1", "", "  - https: /shop\n    cookies: [cart]\n")
-	h.ships("third", "1.0.3", "qits", "", "  - https: /shop/x\n  - https: /new\n")
-	h.ships("fourth", "1.0.4", "qits", "", "  - nothing: 1\n")
-	if got := table(); got != beforeTable {
-		t.Fatalf("the table was\n%s\nand is\n%s", beforeTable, got)
-	}
-	if got := handed("1.0.5"); got != before {
-		t.Fatalf("qits-public was handed\n%s\nand is now\n%s", before, got)
-	}
-
-	// A service with both files has the claims of its public.yml alone.
-	tbl, err := h.e.PublicClaims.Current(h.ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	h.git.file("1.0.6", ".config/qits/public.yml", "version: 1\nclaims:\n  - prefix: /shop\n    cookies: [cart]\n", "sha-1.0.6")
-	h.ships("shop", "1.0.6", "qits", "", joinPath)
-	both, err := h.e.PublicClaims.Current(h.ctx)
-	if err != nil || len(both.Claims) != 1 || publicclaims.Digest(both) != publicclaims.Digest(tbl) {
-		t.Fatalf("%+v, %v", both, err)
-	}
-	h.wantHas("other /shop, shop /join, third /new, third /shop/x")
 }

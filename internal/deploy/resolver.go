@@ -320,7 +320,6 @@ func (e *Engine) restoredSpec(ctx context.Context, tier store.PdEnvironment, fai
 		restored.ExtraEnv, restored.WithheldEnv = withholdRetired(stored, s.RetiredSettings)
 		restored.SecretEnvKeys = failed.SecretEnvKeys
 		restored.TrustAnchorsPEM, restored.TrustAnchorsDigest = failed.TrustAnchorsPEM, failed.TrustAnchorsDigest
-		restored.PublicClaimTableJSON, restored.PublicClaimDigest = failed.PublicClaimTableJSON, failed.PublicClaimDigest
 		restored.Resources = failed.Resources
 		if e.Certs != nil && s.TLS != spec.TLSNone {
 			restored.Access.ServedHosts = e.Certs.ServedHosts(plan.project, tier.Name, deref(previous.BrowserHost))

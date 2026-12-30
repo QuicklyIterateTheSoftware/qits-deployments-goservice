@@ -18,7 +18,6 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/projects"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/publicclaims"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
@@ -43,8 +42,6 @@ type Service struct {
 	// Published is what the running services publish, and the services of which that is not known in full. False
 	// when it is not known which services there are.
 	Published func(ctx context.Context) ([]swarm.PublishedPort, []domain.UnknownService, bool)
-	// OldHostCookies counts the cookie names of public.qits.<domain> in an environment.
-	OldHostCookies func(ctx context.Context, environmentID string) (int, error)
 	// Live are the paths that are live at the public ingress (publicedge.Service.Live). False while it
 	// cannot be asked.
 	Live func() ([]LivePath, bool)
@@ -341,7 +338,6 @@ func (s *Service) reconcile(ctx context.Context) (*Statements, error) {
 		}
 	}
 
-	oldHost := s.countOldHost(ctx, claims)
 	var out *Statements
 	err = domain.InTx(ctx, s.Pool, func(tx pgx.Tx) error {
 		q := store.New(tx)
@@ -387,7 +383,7 @@ func (s *Service) reconcile(ctx context.Context) (*Statements, error) {
 			c.has = slices.ContainsFunc(had, c.covers)
 		}
 		sortClaims(claims)
-		whys := s.decide(claims, nil, oldHost)
+		whys := s.decide(claims, nil)
 		var writes []store.UpsertEndpointParams
 		wanted := map[string]bool{}
 		for i, c := range claims {
@@ -443,7 +439,7 @@ func sortClaims(claims []claim) {
 
 // decide is why each of claims cannot be beside granted and those before it, "" when it can. It marks
 // the paths that are contested.
-func (s *Service) decide(claims, granted []claim, oldHost oldHostCookies) []string {
+func (s *Service) decide(claims, granted []claim) []string {
 	granted = slices.Clone(granted)
 	whys, taken := make([]string, len(claims)), make([]bool, len(claims))
 	for i, c := range claims {
@@ -456,7 +452,7 @@ func (s *Service) decide(claims, granted []claim, oldHost oldHostCookies) []stri
 			why = s.overGrant(c, granted)
 		}
 		if why == "" && !c.same { // what is public already keeps its place
-			why = s.overLimit(c, granted, oldHost)
+			why = s.overLimit(c, granted)
 		}
 		if why == "" {
 			granted = append(granted, c)
@@ -468,7 +464,7 @@ func (s *Service) decide(claims, granted []claim, oldHost oldHostCookies) []stri
 	for i := range claims {
 		c := &claims[i]
 		c.contested = taken[i] && c.Kind == apigen.DeclaredEndpointKindHttps.String() &&
-			s.overGrant(*c, granted) == "" && s.overLimit(*c, granted, oldHost) == ""
+			s.overGrant(*c, granted) == "" && s.overLimit(*c, granted) == ""
 		if c.contested {
 			granted = append(granted, *c)
 		}
@@ -574,7 +570,7 @@ func decode(raw []byte) ([]Endpoint, error) {
 
 // accessOfRow is the access of a stored row as an Endpoint has it, "" for open.
 func accessOfRow(a string) string {
-	if a == publicclaims.AccessKey {
+	if a == AccessKey {
 		return a
 	}
 	return ""

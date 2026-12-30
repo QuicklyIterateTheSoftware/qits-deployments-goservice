@@ -1076,29 +1076,6 @@
       ]
     },
     {
-      "name": "a public claim table with one claim",
-      "slug": "a-public-claim-table-with-one-claim",
-      "params": {},
-      "dependsOn": [],
-      "operations": [
-        {
-          "operationId": "getPublicClaims",
-          "method": "GET",
-          "path": "/deployments/api/public-claims",
-          "status": 200,
-          "file": "a-public-claim-table-with-one-claim/getPublicClaims.json",
-          "frozen": {
-            "ids": [],
-            "instants": [],
-            "strings": [
-              "$.claims[*].environment"
-            ],
-            "listFilteredTo": null
-          }
-        }
-      ]
-    },
-    {
       "name": "a public ingress with a path that is down",
       "slug": "a-public-ingress-with-a-path-that-is-down",
       "params": {},

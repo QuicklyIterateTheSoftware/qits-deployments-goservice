@@ -750,61 +750,6 @@ type Bridged struct {
 	Networks []string `json:"networks"`
 }
 
-// ClaimAccess: open: qits-public forwards any request on the prefix. key: only one that
-// carries a valid download key (qits-5197). The `access` of the claim in public.yml, open
-// when it says none
-type ClaimAccess struct{ isClaimAccess string }
-
-// The values of ClaimAccess. There are no others: the zero ClaimAccess is no value, and is not written.
-var (
-	ClaimAccessOpen = ClaimAccess{"open"}
-	ClaimAccessKey  = ClaimAccess{"key"}
-)
-
-// ParseClaimAccess is the ClaimAccess that s names, or an *apicall.EnumError.
-func ParseClaimAccess(s string) (ClaimAccess, error) {
-	switch s {
-	case "open":
-		return ClaimAccessOpen, nil
-	case "key":
-		return ClaimAccessKey, nil
-	}
-	return ClaimAccess{}, &apicall.EnumError{Enum: "ClaimAccess", Value: s}
-}
-
-// String is the value as the document writes it, "" for the zero ClaimAccess.
-func (e ClaimAccess) String() string { return e.isClaimAccess }
-
-// IsZero reports whether e is no value.
-func (e ClaimAccess) IsZero() bool { return e == ClaimAccess{} }
-
-// MarshalText refuses the zero ClaimAccess.
-func (e ClaimAccess) MarshalText() ([]byte, error) {
-	if e.IsZero() {
-		return nil, &apicall.EnumError{Enum: "ClaimAccess"}
-	}
-	return []byte(e.isClaimAccess), nil
-}
-
-// UnmarshalText refuses a value the document lacks.
-func (e *ClaimAccess) UnmarshalText(text []byte) (err error) {
-	*e, err = ParseClaimAccess(string(text))
-	return err
-}
-
-// Claim is the document's schema.
-type Claim struct {
-	Principal       string   `json:"principal"`
-	Application     *string  `json:"application"`
-	Environment     *string  `json:"environment"`
-	DeployedVersion *string  `json:"deployedVersion"`
-	Prefix          string   `json:"prefix"`
-	Cookies         []string `json:"cookies,omitempty"`
-	// open: qits-public forwards any request on the prefix. key: only one that carries a valid
-	// download key (qits-5197). The `access` of the claim in public.yml, open when it says none
-	Access ClaimAccess `json:"access"`
-}
-
 // CreateEnvironmentRequest is the document's schema.
 type CreateEnvironmentRequest struct {
 	Name         string            `json:"name"`
@@ -1363,16 +1308,6 @@ type PrivateApp struct {
 	Error       *string `json:"error"`
 }
 
-// PublicClaimTableDto is the document's schema.
-type PublicClaimTableDto struct {
-	Version int64      `json:"version"`
-	Claims  []Claim    `json:"claims"`
-	Refused []Refused1 `json:"refused"`
-	// The principals whose granted claims come from a public.yml with `issuer: true`, sorted.
-	// qits-public takes their download-key lines and nobody else's
-	Issuers []string `json:"issuers"`
-}
-
 // PurgeOutcome is the document's schema.
 type PurgeOutcome struct{ isPurgeOutcome string }
 
@@ -1440,15 +1375,6 @@ type Refused struct {
 	Reason          string  `json:"reason"`
 	// The slug of the project that the grant is for. Null when it is an application's
 	ProjectSlug *string `json:"projectSlug"`
-}
-
-// Refused1 is the document's schema.
-type Refused1 struct {
-	Principal       string  `json:"principal"`
-	Application     *string `json:"application"`
-	Environment     *string `json:"environment"`
-	DeployedVersion *string `json:"deployedVersion"`
-	Reason          string  `json:"reason"`
 }
 
 // RemovedArtifact is the document's schema.
@@ -3434,44 +3360,6 @@ func ListPins401() ListPinsAnswer { return ListPinsAnswer{apicall.Empty(401)} }
 // ListPins403 answers 403. Not Allowed
 func ListPins403() ListPinsAnswer { return ListPinsAnswer{apicall.Empty(403)} }
 
-// OpGetPublicClaims is the operation getPublicClaims.
-var OpGetPublicClaims = apicall.Operation{ID: "getPublicClaims", Pattern: "GET /deployments/api/public-claims"}
-
-// GetPublicClaimsCall is a call of getPublicClaims.
-type GetPublicClaimsCall struct{ isGetPublicClaimsCall apicall.Call }
-
-// IfNoneMatch is the header parameter If-None-Match.
-func (c GetPublicClaimsCall) IfNoneMatch() string {
-	return c.isGetPublicClaimsCall.Text("header", "If-None-Match")
-}
-
-// HasIfNoneMatch reports whether the call has the parameter If-None-Match, be it empty.
-func (c GetPublicClaimsCall) HasIfNoneMatch() bool {
-	return c.isGetPublicClaimsCall.Given("header", "If-None-Match")
-}
-
-// GetPublicClaimsAnswer is an answer of getPublicClaims. Only the functions below make one.
-type GetPublicClaimsAnswer struct{ isGetPublicClaimsAnswer apicall.Answer }
-
-// With is a with the header name set to value.
-func (a GetPublicClaimsAnswer) With(name, value string) GetPublicClaimsAnswer {
-	return GetPublicClaimsAnswer{a.isGetPublicClaimsAnswer.With(name, value)}
-}
-
-// GetPublicClaims200 answers 200. The table, versioned; the ETag is the version
-func GetPublicClaims200(body PublicClaimTableDto) GetPublicClaimsAnswer {
-	return GetPublicClaimsAnswer{apicall.JSON(200, body)}
-}
-
-// GetPublicClaims304 answers 304. If-None-Match names the version in force
-func GetPublicClaims304() GetPublicClaimsAnswer { return GetPublicClaimsAnswer{apicall.Empty(304)} }
-
-// GetPublicClaims401 answers 401. Not Authorized
-func GetPublicClaims401() GetPublicClaimsAnswer { return GetPublicClaimsAnswer{apicall.Empty(401)} }
-
-// GetPublicClaims403 answers 403. Not Allowed
-func GetPublicClaims403() GetPublicClaimsAnswer { return GetPublicClaimsAnswer{apicall.Empty(403)} }
-
 // OpListEndpoints is the operation listEndpoints.
 var OpListEndpoints = apicall.Operation{ID: "listEndpoints", Pattern: "GET /deployments/api/endpoints"}
 
@@ -4503,22 +4391,6 @@ func RegisterPdPinController(mux apicall.Mux, h PdPinControllerEndpoints, gate a
 	mux.Handle(OpListPins.Pattern, gate(OpListPins, apicall.Handler(fail, func(ctx context.Context, c apicall.Call) (apicall.Answer, error) {
 		a, err := h.ListPins(ctx, ListPinsCall{c})
 		return a.isListPinsAnswer, err
-	}, options...)))
-}
-
-// PdPublicClaimControllerEndpoints are the operations of the tag Pd Public Claim Controller.
-type PdPublicClaimControllerEndpoints interface {
-	// GetPublicClaims answers GET /deployments/api/public-claims.
-	// The public claim table in force: the path prefixes each application may claim
-	GetPublicClaims(ctx context.Context, call GetPublicClaimsCall) (GetPublicClaimsAnswer, error)
-}
-
-// RegisterPdPublicClaimController registers them on mux, each behind gate. fail is the body of a 500.
-// options, one at most, say how calls are read and answers written.
-func RegisterPdPublicClaimController(mux apicall.Mux, h PdPublicClaimControllerEndpoints, gate apicall.Gate, fail apicall.Failure, options ...apicall.Options) {
-	mux.Handle(OpGetPublicClaims.Pattern, gate(OpGetPublicClaims, apicall.Handler(fail, func(ctx context.Context, c apicall.Call) (apicall.Answer, error) {
-		a, err := h.GetPublicClaims(ctx, GetPublicClaimsCall{c})
-		return a.isGetPublicClaimsAnswer, err
 	}, options...)))
 }
 

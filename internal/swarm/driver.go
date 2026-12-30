@@ -371,7 +371,6 @@ func KeptByDeployer(key string) bool {
 		domain.EnvVariant,
 		domain.EnvDomain,
 		domain.EnvTrustAnchors,
-		domain.EnvPublicClaimTable,
 		"OTEL_RESOURCE_ATTRIBUTES",
 		"QUARKUS_OTEL_RESOURCE_ATTRIBUTES",
 		"OTEL_SERVICE_NAME",

@@ -67,7 +67,6 @@ func routes() []route {
 		{"POST", "/deployments/api/applications/env:app/retire", "", RolesOps, false},
 		{"POST", "/deployments/api/applications/env:app/decommission", "", RolesOps, false},
 		{"GET", "/deployments/api/egress-grants", "", RolesTables, false},
-		{"GET", "/deployments/api/public-claims", "", RolesTables, false},
 		{"GET", "/deployments/api/endpoints", "", RolesOpsAgentSy, false},
 		{"GET", "/deployments/api/public-edge", "", RolesOpsAgentSy, false},
 		{"GET", "/deployments/api/resolver-drift", "", RolesOpsAgent, false},
@@ -131,7 +130,6 @@ func TestOptionalDoorsAreOnlyRegisteredWithTheirDependency(t *testing.T) {
 		"DELETE /deployments/api/deployment-requests/{id}/auto-resolve",
 		"GET /deployments/api/claims/toggles",
 		"GET /deployments/api/egress-grants",
-		"GET /deployments/api/public-claims",
 		"GET /deployments/api/endpoints",
 		"GET /deployments/api/public-edge",
 		"GET /deployments/api/resolver-drift",
@@ -311,7 +309,7 @@ func TestAnAgentReadsAndCannotWrite(t *testing.T) {
 		"/deployments/api/applications", "/deployments/api/environments",
 		"/deployments/api/services", "/deployments/api/pins", "/deployments/api/claims/idp-clients",
 		"/deployments/api/claims/databases", "/deployments/api/claims/toggles", "/deployments/api/resolver-drift", "/deployments/api/service-homes", "/deployments/api/moves", "/deployments/api/repositories/agt-repo/active",
-		"/deployments/api/settings", "/deployments/api/egress-grants", "/deployments/api/public-claims", "/deployments/api/endpoints", "/deployments/api/public-edge", "/deployments/api/split-check",
+		"/deployments/api/settings", "/deployments/api/egress-grants", "/deployments/api/endpoints", "/deployments/api/public-edge", "/deployments/api/split-check",
 	}
 	for _, p := range reads {
 		if got := call(t, hh.mux, "GET", p, nil, agent); got.Code != http.StatusOK {

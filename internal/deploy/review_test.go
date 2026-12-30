@@ -116,7 +116,7 @@ func TestTheListSaysWhichPathsAreStillLive(t *testing.T) {
 			t.Fatalf("%s, want %s", got, want)
 		}
 	}
-	h.hasOldHostCookies(30)
+	h.setCookieLimit(1)
 	h.ships("one", "1.0.0", "proj-1", "", joinPath+"  - https: /more\n"+closedPath)
 	wants("one /closed unknown, one /join unknown, one /more unknown") // no ingress
 	h.runsIngress("1.0.1")
@@ -145,13 +145,13 @@ func TestTheListSaysWhichPathsAreStillLive(t *testing.T) {
 // L3: a parent path serves what is below it.
 func TestTheListSaysWhenAParentServesThePath(t *testing.T) {
 	h := newHarness(t)
-	h.hasOldHostCookies(31)
+	h.setCookieLimit(0)
 	h.ships("one", "1.0.0", "proj-1", "", "  - https: /a\n  - https: /a/b\n    cookies: [state]\n")
 	h.wantHas("one /a")
 	mustContain(t, deref(h.endpoint("one", "/a/b").Note), "/a is public and serves /a/b too")
 	mustContain(t, deref(h.endpoint("one", "/a").Note), "it serves /a/b too, which is refused")
 	// Once there is room, there is nothing to say.
-	h.hasOldHostCookies(0)
+	h.setCookieLimit(31)
 	h.e.Endpoints.Reconcile(h.ctx)
 	h.wantHas("one /a, one /a/b")
 	for _, target := range []string{"/a", "/a/b"} {

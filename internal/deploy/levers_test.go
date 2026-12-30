@@ -1110,7 +1110,7 @@ func TestRetireRefusals(t *testing.T) {
 func TestRetireWithoutOptionalCollaboratorsStillRetiresTheRows(t *testing.T) {
 	h := newHarness(t)
 	active := h.seedDeployment(depSeed{app: "qits-x", status: "SCALED_TO_ZERO", version: "1", container: "dev-qits-x"})
-	h.e.Driver, h.e.Topology, h.e.Resources, h.e.PublicClaims, h.e.Certs, h.e.Announcer = nil, nil, nil, nil, nil, nil
+	h.e.Driver, h.e.Topology, h.e.Resources, h.e.Certs, h.e.Announcer = nil, nil, nil, nil, nil
 	if _, err := h.e.Retire(h.ctx, h.appID("qits-x"), nil, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -1310,7 +1310,7 @@ func TestANeverDeployedNameWithRepositoriesIsPurgedAndAFailedPurgeIsRecordedAndR
 
 func TestADecommissionWithoutAnArtifactsClientRecordsAnEmptyPurge(t *testing.T) {
 	h := newHarness(t)
-	h.e.Artifacts, h.e.Certs, h.e.PublicClaims = nil, nil, nil
+	h.e.Artifacts, h.e.Certs = nil, nil
 	h.seedDeployment(depSeed{app: "qits-x", status: "GONE", version: "1"})
 	res, err := h.e.Decommission(h.ctx, h.appID("qits-x"), sp("qits"), nil, "a")
 	if err != nil || len(res.RemovedArtifacts) != 0 || res.RemovedArtifacts == nil {

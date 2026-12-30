@@ -156,9 +156,6 @@ func (e *Engine) deployVariants(ctx context.Context, in ReleaseInput, mainApp st
 		if e.Egress != nil {
 			e.Egress.Record(ctx, in.Repo, v.app, in.Version, v.name)
 		}
-		if e.PublicClaims != nil {
-			e.PublicClaims.Record(ctx, in.Repo, v.app, in.Version, v.name)
-		}
 		e.recordEndpoints(ctx, in.Repo, v.app, in.Version, v.commitSha, v.name, v.spec)
 		for _, tier := range left {
 			if !e.deployInTier(ctx, in, v.app, tier, v.spec, v.commitSha, v.name) {
