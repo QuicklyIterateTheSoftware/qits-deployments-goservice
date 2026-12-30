@@ -166,6 +166,11 @@ what runs. This service decides what runs, sends nodes-control the complete defi
   nodes-control does not answer, or the manager of the swarm has said nothing for a minute, nothing is concluded,
   changed or removed. It is asked again, and a WARN says it when that lasts.
   A failure is remembered for 3 s, and all who ask at the same moment share one question.
+- **Several swarms** (qits-5935). `pd_service_home` has the swarm of each service; empty is the platform's own, which
+  this service finds out itself. When another one says nothing for a minute, only the services at home there are
+  unknown: their deployments wait, they are never taken for removed, and a WARN names the swarm once. All others are
+  deployed as ever. What needs every service of the platform waits too: a rename of an environment, and the retirement
+  of one that may have a service there.
 - **When it says nothing of one service,** the homes list, a retirement, the DNS check and the open ports go on. That
   service is named, and never taken for removed: what may concern it waits, such as its own retirement.
 - **The image** is asked for at the registry before anything is changed. When the registry does not answer, the
@@ -185,6 +190,7 @@ qits deployments homes compare --application qits-stt-goservice --environment de
 qits deployments homes move --application qits-stt-goservice --environment dev --to nodes
 ```
 
+- `NODE` is the node in whose swarm a service runs.
 - The home `nodes` is the only one. `docker` in the list says that nodes-control does not have the service, and a move
   there is refused. `pd_service_home` keeps the id of each service at nodes-control.
 - A move first asks nodes-control what it would change. It does not begin when a task would be

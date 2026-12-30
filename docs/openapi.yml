@@ -2291,6 +2291,7 @@ paths:
           - applicationName
           - environmentName
           - home
+          - node
           - nodesId
           - problem
       responses:
@@ -2866,12 +2867,13 @@ components:
       description: "Who updates a service: nodes, nodes-control. docker says that nodes-control does not have it, and then nobody updates it. The others are moves that have not ended."
     ServiceHome:
       type: object
-      required: [service, applicationName, environmentName, home, nodesId, problem, changedAt, changedBy]
+      required: [service, applicationName, environmentName, home, node, nodesId, problem, changedAt, changedBy]
       properties:
         service: { type: string, description: "The service's name in the swarm" }
         applicationName: { type: string }
         environmentName: { type: [string, "null"] }
         home: { $ref: "#/components/schemas/HomeState" }
+        node: { type: [string, "null"], description: "The node in whose swarm it runs, as `qits nodes list` names it. Of a swarm with several nodes all their hostnames. Null while that is not known" }
         nodesId: { type: [string, "null"], description: "Its id at nodes-control" }
         problem: { type: [string, "null"], description: "What became of the last move, when it did not go as planned" }
         changedAt: { type: [string, "null"], format: date-time, description: "Null for a service that nodes-control never had" }

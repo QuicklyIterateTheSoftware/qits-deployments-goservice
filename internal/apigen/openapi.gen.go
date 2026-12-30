@@ -68,6 +68,9 @@ type ServiceHome struct {
 	ApplicationName string    `json:"applicationName"`
 	EnvironmentName *string   `json:"environmentName"`
 	Home            HomeState `json:"home"`
+	// The node in whose swarm it runs, as `qits nodes list` names it. Of a swarm with several
+	// nodes all their hostnames. Null while that is not known
+	Node *string `json:"node"`
 	// Its id at nodes-control
 	NodesID *string `json:"nodesId"`
 	// What became of the last move, when it did not go as planned

@@ -3,6 +3,7 @@
   "applicationName": "contract-app",
   "environmentName": "dev",
   "home": "docker",
+  "node": "n1",
   "nodesId": null,
   "problem": null,
   "changedAt": null,

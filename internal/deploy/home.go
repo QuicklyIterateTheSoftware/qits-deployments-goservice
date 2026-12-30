@@ -64,8 +64,9 @@ func (e *Engine) Homes(ctx context.Context) ([]apigen.ServiceHome, error) {
 		return nil, err
 	}
 	out := make([]apigen.ServiceHome, 0, len(byName))
+	nodeOf := e.Driver.NodesOf(ctx)
 	for _, home := range byName {
-		out = append(out, homeDTO(home, envs))
+		out = append(out, homeDTO(home, envs, nodeOf))
 	}
 	slices.SortFunc(out, func(a, b apigen.ServiceHome) int { return strings.Compare(a.Service, b.Service) })
 	return out, nil
@@ -80,12 +81,12 @@ func unclear(unknown []domain.UnknownService, envID, app, recorded string) error
 	return domain.BadGateway("nodes-control did not say what " + domain.UnknownNames(unknown) + " has, which may be the service of " + app + "; try again")
 }
 
-func homeDTO(home homes.Home, envs []store.PdEnvironment) apigen.ServiceHome {
+func homeDTO(home homes.Home, envs []store.PdEnvironment, nodeOf func(string) string) apigen.ServiceHome {
 	envID, app, _ := strings.Cut(home.Application, ":")
 	state, _ := apigen.ParseHomeState(string(home.State)) // the table takes no other
 	dto := apigen.ServiceHome{
 		Service: home.Service, ApplicationName: app, EnvironmentName: nil, Home: state, ChangedAt: nil,
-		NodesID: strPtrOrNil(home.ID), Problem: strPtrOrNil(home.Problem), ChangedBy: strPtrOrNil(home.ChangedBy),
+		Node: strPtrOrNil(nodeOf(home.Service)), NodesID: strPtrOrNil(home.ID), Problem: strPtrOrNil(home.Problem), ChangedBy: strPtrOrNil(home.ChangedBy),
 	}
 	if !home.ChangedAt.IsZero() {
 		dto.ChangedAt = &home.ChangedAt
@@ -165,7 +166,7 @@ func (e *Engine) MoveHome(ctx context.Context, applicationID string, to homes.St
 			}
 		}
 		home.Application = applicationID
-		return homeDTO(home, envs), nil
+		return homeDTO(home, envs, e.Driver.NodesOf(ctx)), nil
 	}
 	s, app, tier, err := e.runningSpec(ctx, applicationID)
 	if err != nil {
@@ -174,7 +175,7 @@ func (e *Engine) MoveHome(ctx context.Context, applicationID string, to homes.St
 	switch home := e.Driver.HomeOf(s.ServiceName); home.State {
 	case homes.Docker:
 	case homes.TakingOver:
-		return homeDTO(home, envs), nil
+		return homeDTO(home, envs, e.Driver.NodesOf(ctx)), nil
 	case homes.Nodes:
 		// Somebody may have taken the label of nodes-control off. A person decides that it comes back, and says so here.
 		has, known := e.Driver.AtNodes(ctx, s.ServiceName)
@@ -182,7 +183,7 @@ func (e *Engine) MoveHome(ctx context.Context, applicationID string, to homes.St
 			return apigen.ServiceHome{}, domain.BadGateway("nodes-control did not say which labels " + s.ServiceName + " has; try again")
 		}
 		if has {
-			return homeDTO(home, envs), nil
+			return homeDTO(home, envs, e.Driver.NodesOf(ctx)), nil
 		}
 		if _, err := e.Driver.Retakable(ctx, home); errors.Is(err, swarm.ErrNotKnown) {
 			return apigen.ServiceHome{}, domain.BadGateway("nothing was changed: " + err.Error())
@@ -204,7 +205,7 @@ func (e *Engine) MoveHome(ctx context.Context, applicationID string, to homes.St
 	}
 	home := e.Driver.HomeOf(s.ServiceName)
 	home.Application = s.ApplicationID
-	return homeDTO(home, envs), nil
+	return homeDTO(home, envs, e.Driver.NodesOf(ctx)), nil
 }
 
 // HandStarted says whether a service of the application runs that was started by hand and that MoveHome would take
