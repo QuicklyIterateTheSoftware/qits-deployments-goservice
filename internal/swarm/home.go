@@ -32,6 +32,7 @@ type Pace struct {
 	Removal    time.Duration
 	LabelsGone time.Duration // for the swarm to show what nodes-control has confirmed
 	Fresh      time.Duration // that what runs is not asked again (look)
+	Failed     time.Duration // the same after there was no answer
 	Asked      time.Duration // for a comparison on the worker
 	Compared   time.Duration // for one beside it
 	Unanswered time.Duration // without any comparison, until a deployment gives up
@@ -39,7 +40,7 @@ type Pace struct {
 
 var usualPace = Pace{
 	Poll: 2 * time.Second, Patience: 15 * time.Second, Busy: 2 * time.Minute, Away: time.Minute,
-	Overdue: time.Minute, Removal: 3 * time.Minute, LabelsGone: 30 * time.Second, Fresh: time.Second,
+	Overdue: time.Minute, Removal: 3 * time.Minute, LabelsGone: 30 * time.Second, Fresh: time.Second, Failed: 3 * time.Second,
 	Asked: 5 * time.Second, Compared: 25 * time.Second, Unanswered: 15 * time.Minute,
 }
 
@@ -64,13 +65,12 @@ type NodesHome struct {
 	mu   sync.Mutex
 	seen string // the swarm that was found
 
-	changes     atomic.Int64 // how often this process has asked for a change
-	lookMu      sync.Mutex
-	looked      *facts
-	lookedAt    time.Time
-	lookedAfter int64     // changes
-	blindSince  time.Time // when look began to fail
-	blindTold   bool
+	changes    atomic.Int64 // how often this process has asked for a change
+	lookMu     sync.Mutex   // never held during a call
+	looked     *lookup      // the last one that has ended
+	looking    *lookup      // the last one that was begun, nil once it has ended
+	blindSince time.Time    // when look began to fail
+	blindTold  bool
 
 	// quiet is true from when nodes-control used up a patience until it answers again. Meanwhile nothing has
 	// patience with it, so that a silence holds the deploy worker once and not once for each service.

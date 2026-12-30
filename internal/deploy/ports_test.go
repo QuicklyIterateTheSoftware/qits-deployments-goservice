@@ -143,3 +143,17 @@ func TestTheDeployersOwnPortsFollowItsRelease(t *testing.T) {
 	h.announce(rel{app: "qits-deployments-goservice", version: "1.0.1"})
 	h.wantPorts(h.docker.Self)
 }
+
+func TestOnlyThePortsOfTheServiceThatIsNotKnownAreNot(t *testing.T) {
+	h := opensPort(t)
+	h.docker.Put("dev-dark", &fakeSvc{Tasks: "Running", Unknown: true, Labels: map[string]string{domain.LabelApplication: h.env.ID + ":dark"}})
+	if list := h.listed(); list.OpenPortsKnown || len(list.Endpoints) != 1 || list.Endpoints[0].Open == nil || !*list.Endpoints[0].Open {
+		t.Fatalf("%+v", list)
+	}
+	h.docker.Mu.Lock()
+	h.docker.Services["dev-one"].Unknown = true
+	h.docker.Mu.Unlock()
+	if list := h.listed(); list.OpenPortsKnown || len(list.Endpoints) != 1 || list.Endpoints[0].Open != nil {
+		t.Fatalf("%+v", list)
+	}
+}

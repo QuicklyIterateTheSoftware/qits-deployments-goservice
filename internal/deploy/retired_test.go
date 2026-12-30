@@ -426,3 +426,28 @@ func TestWhatWasDeployedLastSaysWhetherAPlaceIsRetired(t *testing.T) {
 		t.Fatal("a table that cannot be read says nothing")
 	}
 }
+
+// Only the application whose service is not known waits, and nothing of it is taken for removed.
+func TestAnotherServiceThatIsNotKnownHoldsUpNothing(t *testing.T) {
+	h := newHarness(t)
+	h.seedDeployment(depSeed{app: "a", status: "ACTIVE", version: "1", container: "dev-a"})
+	dark := h.seedDeployment(depSeed{app: "dark", status: "ACTIVE", version: "1", container: "dev-dark"})
+	h.docker.Put("dev-a", &fakeSvc{Tasks: "Running", Labels: map[string]string{domain.LabelEnvironment: h.env.ID, domain.LabelAppName: "a"}})
+	h.docker.Put("dev-dark", &fakeSvc{Tasks: "Running", Unknown: true, Labels: map[string]string{domain.LabelApplication: h.env.ID + ":dark"}})
+	h.docker.Put("dev-byhand", &fakeSvc{Tasks: "Running", Unknown: true, ByHand: true, Labels: map[string]string{domain.LabelApplication: h.env.ID + ":byhand"}})
+
+	list, err := h.e.Homes(h.ctx)
+	if err != nil || len(list) != 3 || list[1].Service != "dev-byhand" || list[1].ApplicationName != "byhand" || list[2].Service != "dev-dark" {
+		t.Fatalf("%+v, %v", list, err)
+	}
+	if _, err := h.e.Retire(h.ctx, h.appID("dark"), nil, ""); statusOf(t, err) != 502 {
+		t.Fatalf("%v", err)
+	}
+	if _, err := h.e.Retire(h.ctx, h.appID("a"), nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	h.drain()
+	if h.docker.Service("dev-a") != nil || h.docker.Service("dev-dark") == nil || h.deployment(dark.ID).Status != "ACTIVE" {
+		t.Fatal("the wrong one was retired")
+	}
+}

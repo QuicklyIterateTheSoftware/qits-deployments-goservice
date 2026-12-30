@@ -144,7 +144,7 @@ func TestWhatIsNotKnownConcludesAndChangesNothing(t *testing.T) {
 			for what, known := range map[string]func() bool{
 				"what runs":            func() bool { _, ok := d.LabelledServices(ctx); return ok },
 				"what is unmanaged":    func() bool { _, ok := d.NotAtNodes(ctx); return ok },
-				"the ports":            func() bool { _, ok := d.PublishedPorts(ctx); return ok },
+				"the ports":            func() bool { _, _, ok := d.PublishedPorts(ctx); return ok },
 				"the image":            func() bool { _, ok := d.RunningImage(ctx, "dev-a"); return ok },
 				"the replicas":         func() bool { _, ok := d.DesiredReplicas(ctx, "dev-a"); return ok },
 				"the crashes":          func() bool { _, ok := d.Crashes(ctx, "dev-a", "dep-1", time.Now(), time.Now()); return ok },
@@ -444,5 +444,47 @@ func TestNothingInTheServiceUsesDocker(t *testing.T) {
 				t.Errorf("%s has %s", path, no)
 			}
 		}
+	}
+}
+
+// One service that nothing is known of is named, and hides none of the others.
+func TestOneUnknownServiceIsNamedAndNotLeftOut(t *testing.T) {
+	d, f, _ := newDriver(t)
+	ctx := context.Background()
+	a, dark := live("a"), live("dark")
+	a.Ports, dark.Unknown = []string{"9000:9000/tcp/host"}, true
+	f.Put("dev-a", a)
+	f.Put("dev-dark", dark)
+	want := []domain.UnknownService{{Service: "dev-dark", Application: "env:dark"}}
+
+	known, unknown, ok := d.KnownServices(ctx)
+	if !ok || len(known) != 1 || known[0].Service != "dev-a" || !slices.Equal(unknown, want) {
+		t.Errorf("services %+v, %+v, %v", known, unknown, ok)
+	}
+	if _, ok := d.LabelledServices(ctx); ok {
+		t.Error("the list is said to be whole")
+	}
+	ports, unknown, ok := d.PublishedPorts(ctx)
+	if !ok || len(ports) != 1 || ports[0].Port != "9000/tcp" || !slices.Equal(unknown, want) {
+		t.Errorf("ports %+v, %+v, %v", ports, unknown, ok)
+	}
+	drift, ok := d.ResolverDrift(ctx)
+	if !ok || len(drift.Services) != 2 || drift.Services[1].Service != "dev-dark" || drift.Services[1].Verdict != "unreadable" {
+		t.Errorf("drift %+v, %v", drift, ok)
+	}
+	if d.ServiceGone(ctx, "dev-dark") {
+		t.Error("it is taken for gone")
+	}
+}
+
+func TestAnUnknownResolverIsNotReplacedByTheNextOne(t *testing.T) {
+	d, f, _ := newDriver(t)
+	d.Cfg.ResolverApplications = []string{"dns", "edge"}
+	dns, edge := live("dns"), live("edge")
+	dns.Unknown, edge.Networks, edge.Addresses = true, []string{"qits-private"}, map[string]string{"qits-private": "10.231.0.7"}
+	f.Put("dev-dns", dns)
+	f.Put("dev-edge", edge)
+	if vip, app, ok := d.ResolverVIP(context.Background()); ok {
+		t.Fatalf("%s of %s", vip, app)
 	}
 }

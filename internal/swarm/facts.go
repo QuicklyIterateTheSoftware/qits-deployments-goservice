@@ -40,6 +40,8 @@ type fact struct {
 	// its database. Nothing else is known of it.
 	orphan bool
 	live   *nodescontrol.Live // nil while it is not known
+	// application is what nodes-control says of one that it does not have: <environment id>:<name>.
+	application string
 }
 
 // has reports whether nodes-control writes the service.
@@ -71,40 +73,76 @@ func notThere(s nodescontrol.Service) bool {
 	return s.Generation <= 1 && s.Result != nil && s.Result.Operation == nodescontrol.OperationDeploy && s.Result.Outcome == nodescontrol.OutcomeFailed
 }
 
+// lookup is one question for what runs.
+type lookup struct {
+	after int64         // how many changes this process had asked for when it began
+	done  chan struct{} // closed when it has ended, and the rest is set
+	at    time.Time
+	facts *facts
+	err   error
+}
+
 // look asks nodes-control once what runs. An answer is used again for Pace.Fresh, which is less than it may be old
-// anyway, unless this process has asked for a change since.
+// anyway, unless this process has asked for a change since. That there was none is remembered for Pace.Failed, so that
+// who asks for many services does not wait for each. Who asks at the same moment shares one question, which goes on
+// when one of them leaves.
 func (d *Driver) look(ctx context.Context) (*facts, error) {
 	n := d.Nodes
 	if !d.HasNodes() {
 		return nil, notKnown{errors.New("nodes-control is not configured, so it is not known what runs")}
 	}
 	n.lookMu.Lock()
-	defer n.lookMu.Unlock()
-	if n.looked != nil && time.Since(n.lookedAt) < n.Pace.Fresh && n.lookedAfter == n.changes.Load() {
-		return n.looked, nil
-	}
 	changes := n.changes.Load()
-	f, err := d.lookNow(ctx)
+	l := n.looked
 	switch {
-	case err != nil && ctx.Err() == nil:
-		if n.blindSince.IsZero() {
-			n.blindSince = time.Now()
-		}
-		if !n.blindTold && time.Since(n.blindSince) > n.Pace.Away {
-			n.blindTold = true
-			d.log().Warn("it is not known what runs, so nothing is concluded, changed or removed until it is; it is asked again", "since", n.blindSince.UTC(), "error", err)
-		}
-	case err == nil:
+	case l != nil && l.err != nil && time.Since(l.at) < n.Pace.Failed:
+	case l != nil && l.err == nil && l.after == changes && time.Since(l.at) < n.Pace.Fresh:
+	case n.looking != nil && n.looking.after == changes:
+		l = n.looking
+	default:
+		l = &lookup{after: changes, done: make(chan struct{})}
+		n.looking = l
+		go d.lookUp(context.WithoutCancel(ctx), l)
+	}
+	n.lookMu.Unlock()
+	select {
+	case <-l.done:
+		return l.facts, l.err
+	case <-ctx.Done():
+		return nil, notKnown{ctx.Err()}
+	}
+}
+
+// lookUp gets the answer of l. Each of its calls has a time limit of its own.
+func (d *Driver) lookUp(ctx context.Context, l *lookup) {
+	n := d.Nodes
+	f, err := d.lookNow(ctx)
+	n.lookMu.Lock()
+	defer n.lookMu.Unlock()
+	defer close(l.done)
+	if l.at = time.Now(); err != nil {
+		l.err = notKnown{fmt.Errorf("it is not known what runs: %w", err)}
+	} else {
+		l.facts = f
+	}
+	if n.looking != l {
+		return // a change was asked for since, and a later question is under way or has its answer
+	}
+	n.looked, n.looking = l, nil
+	if err == nil {
 		if n.blindTold {
 			d.log().Info("it is known again what runs", "after", time.Since(n.blindSince).Round(time.Second).String())
 		}
 		n.blindSince, n.blindTold = time.Time{}, false
+		return
 	}
-	if err != nil {
-		return nil, notKnown{fmt.Errorf("it is not known what runs: %w", err)}
+	if n.blindSince.IsZero() {
+		n.blindSince = time.Now()
 	}
-	n.looked, n.lookedAt, n.lookedAfter = f, time.Now(), changes
-	return f, nil
+	if !n.blindTold && time.Since(n.blindSince) > n.Pace.Away {
+		n.blindTold = true
+		d.log().Warn("it is not known what runs, so nothing is concluded, changed or removed until it is; it is asked again", "since", n.blindSince.UTC(), "error", err)
+	}
 }
 
 // lookPatiently is look for the deploy worker, which waits a little for nodes-control rather than to begin again.
@@ -140,7 +178,7 @@ func (d *Driver) lookNow(ctx context.Context) (*facts, error) {
 	}
 	f := &facts{swarm: swarm, services: map[string]fact{}}
 	for _, u := range swarm.Unmanaged {
-		f.services[u.Name] = fact{name: u.Name, live: u.Live}
+		f.services[u.Name] = fact{name: u.Name, live: u.Live, application: u.Application}
 	}
 	ids := map[string]bool{}
 	for i := range services {
@@ -324,26 +362,48 @@ func (d *Driver) LiveName(ctx context.Context, name string) string {
 }
 
 // LabelledServices are all services with their labels, by name. False while they are not known in full: one that is
-// left out looks removed, and its certificate unused.
+// left out looks removed, and its certificate unused. KnownServices is for who can do without one.
 func (d *Driver) LabelledServices(ctx context.Context) ([]domain.LabelledService, bool) {
+	known, unknown, ok := d.KnownServices(ctx)
+	if !ok {
+		return nil, false
+	}
+	if len(unknown) > 0 {
+		d.log().Warn("what a service has is not known, so nothing is concluded from the list of services", "service", domain.UnknownNames(unknown))
+		return nil, false
+	}
+	return known, true
+}
+
+// KnownServices are the services with their labels, by name, and those that are there and of which that is not known.
+// None of the latter may be taken for removed. False while it is not known which services there are.
+func (d *Driver) KnownServices(ctx context.Context) (known []domain.LabelledService, unknown []domain.UnknownService, ok bool) {
 	all, err := d.look(ctx)
 	if err != nil {
 		d.log().Debug("the services are not known", "error", err)
-		return nil, false
+		return nil, nil, false
 	}
-	out := make([]domain.LabelledService, 0, len(all.services))
+	known = make([]domain.LabelledService, 0, len(all.services))
 	for name, f := range all.services {
-		if f.svc != nil && f.svc.Consumer != nodescontrol.Consumer || f.leaves() {
-			continue
+		switch {
+		case f.svc != nil && f.svc.Consumer != nodescontrol.Consumer || f.leaves():
+		case f.live == nil:
+			unknown = append(unknown, d.unknown(f))
+		default:
+			known = append(known, domain.LabelledService{Service: name, Labels: f.labels()})
 		}
-		if f.live == nil {
-			d.log().Warn("what a service has is not known, so nothing is concluded from the list of services", "service", name, "orphan", f.orphan)
-			return nil, false
-		}
-		out = append(out, domain.LabelledService{Service: name, Labels: f.labels()})
 	}
-	slices.SortFunc(out, func(a, b domain.LabelledService) int { return strings.Compare(a.Service, b.Service) })
-	return out, true
+	slices.SortFunc(known, func(a, b domain.LabelledService) int { return strings.Compare(a.Service, b.Service) })
+	sortUnknown(unknown)
+	return known, unknown, true
+}
+
+func (d *Driver) unknown(f fact) domain.UnknownService {
+	return domain.UnknownService{Service: f.name, Application: cmp.Or(d.Nodes.Homes.Of(f.name).Application, f.application)}
+}
+
+func sortUnknown(unknown []domain.UnknownService) {
+	slices.SortFunc(unknown, func(a, b domain.UnknownService) int { return strings.Compare(a.Service, b.Service) })
 }
 
 // serviceLabels are the labels of a service. False while they are not known.
@@ -599,23 +659,26 @@ type PublishedPort struct {
 	Port                                string // <published>/<protocol>, as spec.PublishSpec.PortKey
 }
 
-// PublishedPorts are the published ports of every service. False while they are not known in full.
-func (d *Driver) PublishedPorts(ctx context.Context) ([]PublishedPort, bool) {
+// PublishedPorts are the published ports of the services, and the services of which not every port is known. False while
+// it is not known which services there are.
+func (d *Driver) PublishedPorts(ctx context.Context) (out []PublishedPort, unknown []domain.UnknownService, ok bool) {
 	all, err := d.look(ctx)
 	if err != nil {
-		return nil, false
+		return nil, nil, false
 	}
-	var out []PublishedPort
 	for name, f := range all.services {
 		if f.leaves() {
 			continue
 		}
+		if f.live == nil || slices.ContainsFunc(f.live.Ports, func(p nodescontrol.LivePort) bool { return p.Published == nil }) {
+			unknown = append(unknown, d.unknown(f))
+		}
 		if f.live == nil {
-			return nil, false
+			continue
 		}
 		for _, p := range f.live.Ports {
 			if p.Published == nil {
-				return nil, false
+				continue
 			}
 			out = append(out, PublishedPort{
 				Service: name, EnvironmentID: strings.TrimSpace(f.labels()[domain.LabelEnvironment]), Application: strings.TrimSpace(f.labels()[domain.LabelAppName]),
@@ -624,7 +687,8 @@ func (d *Driver) PublishedPorts(ctx context.Context) ([]PublishedPort, bool) {
 		}
 	}
 	slices.SortFunc(out, func(a, b PublishedPort) int { return strings.Compare(a.Service+a.Port, b.Service+b.Port) })
-	return out, true
+	sortUnknown(unknown)
+	return out, unknown, true
 }
 
 // AttachedNetworks implements splitcheck.Driver: the networks of each service, without Swarm's own ingress. A service is
@@ -673,6 +737,9 @@ func (d *Driver) resolver(all *facts) (f fact, address, app string, ok bool) {
 	for _, app := range d.Cfg.ResolverApplications {
 		var found []fact
 		for _, f := range all.services {
+			if _, name, _ := strings.Cut(d.unknown(f).Application, ":"); f.live == nil && !f.leaves() && name == app {
+				return fact{}, "", "", false // it may be this one
+			}
 			if f.labels()[domain.LabelAppName] == app {
 				found = append(found, f)
 			}

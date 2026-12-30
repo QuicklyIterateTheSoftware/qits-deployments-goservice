@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/apigen"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 )
 
@@ -91,7 +92,7 @@ func (s *Service) addOpenPorts(ctx context.Context, out *List) error {
 	if s.Published == nil {
 		return nil
 	}
-	published, ok := s.Published(ctx)
+	published, unknown, ok := s.Published(ctx)
 	if !ok {
 		s.log().Warn("nodes-control did not say which ports are published, so the endpoints are listed without it")
 		return nil
@@ -100,7 +101,9 @@ func (s *Service) addOpenPorts(ctx context.Context, out *List) error {
 	if err != nil {
 		return err
 	}
-	out.OpenPortsKnown = true
+	if out.OpenPortsKnown = len(unknown) == 0; !out.OpenPortsKnown {
+		s.log().Warn("nodes-control did not say which ports a service publishes, so the endpoints are listed without them", "service", domain.UnknownNames(unknown))
+	}
 	open := make([]bool, len(out.Endpoints))
 	for i := range out.Endpoints {
 		if out.Endpoints[i].Kind == apigen.DeclaredEndpointKindPort.String() {
@@ -123,6 +126,17 @@ func (s *Service) addOpenPorts(ctx context.Context, out *List) error {
 			ID: undeclaredID + p.Service + ":" + p.Port, EnvironmentName: environment, ApplicationName: cmp.Or(p.Application, p.Service),
 			Kind: apigen.DeclaredEndpointKindPort.String(), Target: p.Port, Cookies: []string{}, Open: &yes, State: apigen.DeclaredEndpointStateUndeclared, Refused: &why,
 		})
+	}
+	for i, e := range out.Endpoints {
+		if e.Open == nil || *e.Open {
+			continue
+		}
+		at := slices.IndexFunc(environments, func(v store.PdEnvironment) bool { return v.Name == e.EnvironmentName })
+		if slices.ContainsFunc(unknown, func(u domain.UnknownService) bool {
+			return at < 0 || u.MayBeOf(environments[at].ID, e.ApplicationName, domain.WireAlias(e.EnvironmentName, e.ApplicationName))
+		}) {
+			out.Endpoints[i].Open = nil
+		}
 	}
 	return nil
 }

@@ -621,14 +621,21 @@ func serviceOf(rows []store.PdDeployment, envName, appName string) string {
 }
 
 // liveServicesOf are the services that run a place now, the recorded one first: that one, or its
-// seed twin, and every other that its labels give to the place. False when they are not known.
+// seed twin, and every other that its labels give to the place. False when they are not known, or what one
+// has that may be of the place.
 func (e *Engine) liveServicesOf(ctx context.Context, envID, appName, recorded string) ([]domain.LabelledService, bool) {
 	if e.Driver == nil {
 		return nil, true
 	}
-	all, ok := e.Driver.LabelledServices(ctx)
+	all, unknown, ok := e.Driver.KnownServices(ctx)
 	if !ok {
 		return nil, false
+	}
+	for _, u := range unknown {
+		if u.MayBeOf(envID, appName, recorded) {
+			e.log().Warn("nodes-control did not say what a service has, which may be the application's", "service", u.Service, "application", appName)
+			return nil, false
+		}
 	}
 	var named, labelled []domain.LabelledService
 	for _, s := range all {

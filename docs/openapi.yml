@@ -2940,7 +2940,7 @@ components:
             $ref: "#/components/schemas/RefusedEndpointFile"
         openPortsKnown:
           type: boolean
-          description: "False when it is not known which ports are published. A port that no endpoint declares may be missing then"
+          description: "False when it is not known of every service which ports it publishes. A port that no endpoint declares may be missing then"
     DeclaredEndpoint:
       type: object
       required: [id, environmentName, projectSlug, applicationName, kind, target, cookies, containerPort,

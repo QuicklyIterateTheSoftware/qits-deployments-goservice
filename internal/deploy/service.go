@@ -1858,8 +1858,8 @@ func (e *Engine) liveServiceAccess(ctx context.Context, containerName string) (l
 	if e.Driver == nil || strings.TrimSpace(containerName) == "" {
 		return access, true
 	}
-	services, ok := e.Driver.LabelledServices(ctx)
-	if !ok {
+	services, unknown, ok := e.Driver.KnownServices(ctx)
+	if !ok || slices.ContainsFunc(unknown, func(u domain.UnknownService) bool { return u.Service == containerName }) {
 		return access, false
 	}
 	for _, ls := range services {
@@ -1907,7 +1907,7 @@ func (e *Engine) RecordMissingAccess(ctx context.Context) {
 	if len(rows) == 0 || e.Driver == nil {
 		return
 	}
-	services, ok := e.Driver.LabelledServices(ctx)
+	services, _, ok := e.Driver.KnownServices(ctx) // of the others a later pass has the access
 	if !ok {
 		return
 	}
