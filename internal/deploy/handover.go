@@ -47,12 +47,15 @@ type failedDeployment struct {
 	tierName    string
 	variant     string
 	status      string
-	detail      string // the row's: everything known
-	event       string // the event's: without the log tails
-	interrupted bool   // the owed-release sweep may deploy its release again
+	detail      string                 // the row's: everything known
+	event       string                 // the event's: without the log tails
+	interrupted bool                   // the owed-release sweep may deploy its release again
+	decided     bool                   // nodes-control has said that this version failed, or there is no request of it
+	cert        *swarm.ResourceBinding // the certificate that this try got, for what it may have to put back
 }
 
-// recordFailure settles a row as failed and announces it. A process that is being stopped does
+// recordFailure settles a row as failed and announces it. Every deployment that fails comes by here, so one that has
+// stopped the predecessor of a rename for itself brings that back first (failSwap). A process that is being stopped does
 // neither: it cannot tell a failure from its own end.
 func (e *Engine) recordFailure(ctx context.Context, f failedDeployment) {
 	if stopping(ctx) {
@@ -61,46 +64,51 @@ func (e *Engine) recordFailure(ctx context.Context, f failedDeployment) {
 		return
 	}
 	fin := settlingTime()
-	verdict := newVerdict(f.row.ID, f.row.CausationID, fin, domain.DeploymentFailedEvent{
-		ApplicationName: f.row.ApplicationName, CommitSha: f.row.CommitSha, DeploymentID: &f.row.ID, Detail: &f.event,
-		EnvironmentID: f.row.EnvironmentID, EnvironmentName: strPtrOrNil(f.tierName), FinishedAt: fin, RunID: f.row.RunID,
-		Status: f.status, Variant: strPtrOrNil(f.variant), Version: deref(f.row.Version),
-	})
 	try := func(tctx context.Context) bool {
-		if stopping(tctx) {
-			return true
-		}
-		wctx, done := outlivingStop(tctx)
-		err := domain.InTx(wctx, e.Pool, func(tx pgx.Tx) error {
-			tq := store.New(tx)
-			cur, err := tq.GetDeploymentByID(wctx, f.row.ID)
-			if errors.Is(err, pgx.ErrNoRows) {
-				return nil
-			}
-			if err != nil {
-				return err
-			}
-			if cur.Status != "QUEUED" && cur.Status != "STARTING" {
-				return nil // perhaps by an earlier try whose answer was lost (qits-5682)
-			}
-			if err := tq.UpdateDeploymentStatus(wctx, store.UpdateDeploymentStatusParams{
-				ID: f.row.ID, Status: f.status, Detail: &f.detail, FinishedAt: &fin, Interrupted: f.interrupted,
-			}); err != nil {
-				return err
-			}
-			return verdict.record(wctx, tq)
-		})
-		done()
-		if err != nil {
-			e.log().Error("could not record a failed deployment", "application", f.row.ApplicationName, "deployment", f.row.ID, "error", err)
-			return stopping(tctx)
-		}
-		e.settleVerdicts(tctx)
-		return true
+		return stopping(tctx) || e.failSwap(tctx, f, fin) || stopping(tctx)
 	}
 	if !try(ctx) {
 		e.deferSettlement(f.row.ID, deref(f.row.EnvironmentID), f.row.ApplicationName, try)
 	}
+}
+
+// settleFailure is the end of recordFailure. False when it could not be stored.
+func (e *Engine) settleFailure(ctx context.Context, f failedDeployment, fin time.Time) bool {
+	wctx, done := outlivingStop(ctx)
+	defer done()
+	err := domain.InTx(wctx, e.Pool, func(tx pgx.Tx) error {
+		tq := store.New(tx)
+		cur, err := tq.GetDeploymentByID(wctx, f.row.ID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if err == nil && inFlight(cur) { // else perhaps by an earlier try whose answer was lost (qits-5682)
+			if err := e.failRow(wctx, tq, f, fin); err != nil {
+				return err
+			}
+		}
+		return tq.DropRenameSwap(wctx, f.row.ID)
+	})
+	if err != nil {
+		e.log().Error("could not record a failed deployment", "application", f.row.ApplicationName, "deployment", f.row.ID, "error", err)
+		return false
+	}
+	e.settleVerdicts(ctx)
+	return true
+}
+
+// failRow writes that a deployment failed, and what is to be announced of it.
+func (e *Engine) failRow(ctx context.Context, q *store.Queries, f failedDeployment, fin time.Time) error {
+	if err := q.UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
+		ID: f.row.ID, Status: f.status, Detail: &f.detail, FinishedAt: &fin, Interrupted: f.interrupted,
+	}); err != nil {
+		return err
+	}
+	return newVerdict(f.row.ID, f.row.CausationID, fin, domain.DeploymentFailedEvent{
+		ApplicationName: f.row.ApplicationName, CommitSha: f.row.CommitSha, DeploymentID: &f.row.ID, Detail: &f.event,
+		EnvironmentID: f.row.EnvironmentID, EnvironmentName: strPtrOrNil(f.tierName), FinishedAt: fin, RunID: f.row.RunID,
+		Status: f.status, Variant: strPtrOrNil(f.variant), Version: deref(f.row.Version),
+	}).record(ctx, q)
 }
 
 // awaitReplacement holds the worker after the deployer's own update was handed to swarm: swarm is

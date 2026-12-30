@@ -137,7 +137,8 @@ func (e *Engine) TellOfNodesWaits(ctx context.Context) {
 			default:
 				// While it is being tried, it may be under way. The deployer's own is not tried again, only asked for.
 				own, _ := e.ownWaits.Load().(string)
-				waiting = row.Status == "QUEUED" && strings.HasPrefix(deref(row.Detail), waitingForNodes) || own == row.ID
+				waiting = row.Status == "QUEUED" && strings.HasPrefix(deref(row.Detail), waitingForNodes) || own == row.ID ||
+					row.Status == "STARTING" && e.atWorkOn(row.ID) // a rename that is being undone
 			}
 			what = "The deployment of " + w.Service + " waits for nodes-control, " + tagOfRow(row)
 			todo = nodesTodo

@@ -291,13 +291,16 @@ func TestAPredecessorIsRestoredOnceItsDefinitionCanBeMade(t *testing.T) {
 			}
 			h.spec("2.0.0", "application: c\nrenamed_from: b\nupdate_order: stop-first\n"+plain)
 			h.announce(rel{app: "c", version: "2.0.0"})
-			h.isNow("c", "2.0.0 FAILED")
+			h.isNow("c", "2.0.0 STARTING") // it is settled once b is known to be back
 			h.goOn()
+			h.isNow("c", "2.0.0 STARTING")
 			if other.Service("dev-b") != nil {
 				t.Fatal("the test silences nothing")
 			}
 			silence(h, other, false)
 			h.goOn()
+			h.isNow("c", "2.0.0 FAILED")
+			mustContain(t, deref(h.deployments("c")[0].Detail), "serves under its own name again")
 			if home := h.homeOf("b"); home.State != homes.Nodes || home.Swarm != "swarm-2" || other.Service("dev-b") == nil || h.docker.Service("dev-b") != nil {
 				t.Fatalf("%+v, there %v", home, other.Service("dev-b") != nil)
 			}
@@ -324,7 +327,7 @@ func TestARetiredServiceIsNotPutBack(t *testing.T) {
 	}
 	h.spec("2.0.0", "application: c\nrenamed_from: b\nupdate_order: stop-first\n"+plain)
 	h.announce(rel{app: "c", version: "2.0.0"})
-	h.isNow("c", "2.0.0 FAILED")
+	h.isNow("c", "2.0.0 STARTING")
 	other.Silent(time.Time{})
 	if other.Service("dev-b") != nil || !h.driver.WillRequest("dev-b") {
 		t.Fatal("b runs, or is not to be put back")
@@ -338,4 +341,6 @@ func TestARetiredServiceIsNotPutBack(t *testing.T) {
 	if other.Service("dev-b") != nil || h.docker.Service("dev-b") != nil || h.homeOf("b").State == homes.Nodes {
 		t.Fatalf("b runs again: %+v", h.homeOf("b"))
 	}
+	h.isNow("c", "2.0.0 FAILED")
+	mustContain(t, deref(h.deployments("c")[0].Detail), "b was retired meanwhile, so it was not restored")
 }

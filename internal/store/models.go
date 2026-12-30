@@ -289,6 +289,24 @@ type PdPublishOwner struct {
 	RecordedAt      time.Time
 }
 
+type PdRenameSwap struct {
+	EnvironmentID         string
+	Predecessor           string
+	DeploymentID          string
+	PredecessorDeployment string
+	PredecessorService    string
+	PredecessorSwarm      string
+	PredecessorNodesID    string
+	Successor             string
+	SuccessorService      string
+	SuccessorWasThere     bool
+	OpenedAt              time.Time
+	FailedStatus          *string
+	FailedDetail          string
+	FailedEvent           string
+	FailedInterrupted     bool
+}
+
 type PdResource struct {
 	ID                string
 	ApplicationName   string

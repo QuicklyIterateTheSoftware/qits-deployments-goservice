@@ -19,7 +19,6 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
 )
 
 // selfRenameRefusal is the row detail of a deployer whose spec declares renamed_from (Java
@@ -76,16 +75,15 @@ type renameCutover struct {
 	row store.PdDeployment
 	// service is the name the runtime holds the predecessor under.
 	service string
-	// project is the successor's: a rename stays in its repository, so in its project.
-	project domain.Project
+	// swap is the open one that this deployment goes on with (swap.go): the predecessor may be stopped already.
+	swap *store.PdRenameSwap
 	// firstDeploy: the successor has never been live in this tier, so it takes the settings.
 	firstDeploy bool
 }
 
-func (r *renameCutover) version() string { return deref(r.row.Version) }
-
-// renameOf reads the predecessor's deployed row in this tier, once, before anything moves.
-func (e *Engine) renameOf(ctx context.Context, depID, appName string, tier store.PdEnvironment, predecessor string) (*renameCutover, error) {
+// renameOf reads the predecessor's deployed row in this tier, once, before anything moves. swap is the one that the
+// deployment goes on with, nil for none: it says what the predecessor was, also when its row is GONE by now.
+func (e *Engine) renameOf(ctx context.Context, depID, appName string, tier store.PdEnvironment, predecessor string, swap *store.PdRenameSwap) (*renameCutover, error) {
 	q := store.New(e.Pool)
 	rows, err := q.ListDeploymentsForPlaceDesc(ctx, store.ListDeploymentsForPlaceDescParams{
 		ApplicationName: predecessor, EnvironmentID: &tier.ID,
@@ -97,6 +95,14 @@ func (e *Engine) renameOf(ctx context.Context, depID, appName string, tier store
 		return nil, nil
 	}
 	pred, deployed := predecessorRow(rows)
+	service := serviceOf(rows, tier.Name, predecessor)
+	if swap != nil {
+		// Unless it was retired, or deployed once more, meanwhile.
+		if i := slices.IndexFunc(rows, func(d store.PdDeployment) bool { return d.ID == swap.PredecessorDeployment }); i >= 0 &&
+			rows[i].Status != "DECOMMISSIONED" && !(deployed && isLater(pred, rows[i])) {
+			pred, deployed, service = rows[i], true, swap.PredecessorService
+		}
+	}
 	if !deployed {
 		return nil, nil
 	}
@@ -122,9 +128,10 @@ func (e *Engine) renameOf(ctx context.Context, depID, appName string, tier store
 	}
 	return &renameCutover{
 		predecessor: predecessor,
-		live:        pred.Status == "ACTIVE",
+		live:        pred.Status == "ACTIVE" || swap != nil && pred.ID == swap.PredecessorDeployment,
 		row:         pred,
-		service:     serviceOf(rows, tier.Name, predecessor),
+		service:     service,
+		swap:        swap,
 		firstDeploy: first,
 	}, nil
 }
@@ -201,115 +208,6 @@ func (e *Engine) stopPredecessor(ctx context.Context, appName, serviceName strin
 	e.log().Info(fmt.Sprintf("Rename cutover %s -> %s in %s: stopping %s first (%s), then creating the successor",
 		r.predecessor, appName, tier.Name, r.service, why))
 	return e.Driver.RemoveService(ctx, r.service)
-}
-
-// restorePredecessor puts back a predecessor that a stop-old swap stopped for a successor that
-// did not go live. It is created again from its last ACTIVE row: that row's image, under its own name and address, on the claims as they now stand
-// (a transferred database keeps its role and password). What the row cannot say is taken from
-// the successor's spec, which is the same repository one release later. A successor this
-// deployment created is removed first: it holds the ports and the old address. It returns the
-// sentence that precedes the failure's own detail on the successor's row.
-func (e *Engine) restorePredecessor(ctx context.Context, tier store.PdEnvironment, s spec.Spec, r *renameCutover, successorBindings []swarm.ResourceBinding, successorService string) string {
-	pred := r.predecessor
-	rowDesc := r.row.ID + " (" + r.version() + ")"
-	if r.firstDeploy {
-		if err := e.Driver.RemoveService(ctx, successorService); err != nil {
-			e.log().Warn("could not remove the failed successor", "service", successorService, "error", err)
-		}
-	}
-	restored := e.predecessorSpec(ctx, tier, s, r, successorBindings)
-	if _, err := e.Driver.Apply(ctx, restored); errors.Is(err, swarm.ErrNotKnown) {
-		e.log().Error(fmt.Sprintf("Rename cutover %s -> %s failed, and it is not known whether %s serves again", pred, s.Application, pred), "error", err)
-		return "the successor did not go live after its predecessor " + pred + " was stopped for it, and " + pred +
-			" is requested again from its last ACTIVE deployment " + rowDesc + ", but nodes-control has not said that it has it: " + err.Error()
-	} else if err != nil {
-		e.log().Error(fmt.Sprintf("Rename cutover %s -> %s failed and %s could NOT be restored: %v", pred, s.Application, pred, err))
-		return "the successor did not go live after its predecessor " + pred + " was stopped for it, and restoring " + pred +
-			" from its last ACTIVE deployment " + rowDesc + " was refused — " + pred + " is NOT serving: " + err.Error()
-	}
-	e.log().Warn(fmt.Sprintf("Rename cutover %s failed; %s is restored from %s", pred, pred, rowDesc))
-	return "the successor did not go live after its predecessor " + pred + " was stopped for it, so " + pred +
-		" was restored from its last ACTIVE deployment " + rowDesc + " and serves under its own name again; the rename is not cut over"
-}
-
-// predecessorSpec is the predecessor's service as its last ACTIVE row ran it.
-func (e *Engine) predecessorSpec(ctx context.Context, tier store.PdEnvironment, s spec.Spec, r *renameCutover, successorBindings []swarm.ResourceBinding) swarm.ServiceSpec {
-	pred := r.predecessor
-	var bindings []swarm.ResourceBinding
-	seen := map[string]bool{}
-	if e.Resources != nil {
-		own, err := e.Resources.RecordedBindings(ctx, pred, tier.Name)
-		if err != nil {
-			e.log().Warn("could not read the predecessor's own claims for its restore", "application", pred, "error", err)
-		}
-		for _, b := range own {
-			seen[b.Name] = true
-			bindings = append(bindings, b)
-		}
-	}
-	// A database whose claim moved to the successor: the same role and the same password.
-	for _, b := range successorBindings {
-		if !seen[b.Name] {
-			seen[b.Name] = true
-			bindings = append(bindings, b)
-		}
-	}
-	// Every stored setting: s, the successor's file, does not say what the predecessor reads.
-	extraEnv := map[string]string{}
-	var secretKeys []string
-	if rows, err := store.New(e.Pool).ListSettings(ctx, store.ListSettingsParams{Column1: pred, Column2: tier.Name}); err == nil {
-		for _, sr := range rows {
-			extraEnv[sr.SettingKey] = sr.Value
-			if sr.Secret {
-				secretKeys = append(secretKeys, sr.SettingKey)
-			}
-		}
-	}
-	access := swarm.AccessShape{
-		Ingress:           s.Ingress,
-		TLS:               s.TLS,
-		PublicName:        s.PublicName,
-		DNSResolver:       s.DNSResolver,
-		CertificateReload: s.CertificateReload,
-	}
-	if e.Certs != nil && s.TLS != spec.TLSNone {
-		access.ServedHosts = e.Certs.ServedHosts(r.project, tier.Name, deref(r.row.BrowserHost))
-	}
-	imageRef := fmt.Sprintf("registry.qits.%s/%s/%s:%s", e.PlatformDomain, e.ImageRepository, pred, r.version())
-	return swarm.ServiceSpec{
-		PutsBack:             true,
-		ServiceName:          r.service,
-		EnvironmentID:        tier.ID,
-		EnvironmentName:      tier.Name,
-		ApplicationID:        domain.ApplicationKeyOf(&tier.ID, pred),
-		ApplicationName:      pred,
-		DeploymentID:         r.row.ID,
-		RepositoryID:         e.repositoryOf(ctx, r.row.ID),
-		CommitSha:            deref(r.row.CommitSha),
-		ImageRef:             imageRef,
-		AvailableOnEnv:       s.AvailableOnEnv,
-		Exposure:             s.Exposure,
-		PlacementNetwork:     placementOf(s.Exposure),
-		Aliases:              []string{r.service},
-		HealthPath:           resolveHealthPath(pred, s),
-		HealthCmd:            s.HealthCmd,
-		UpdateOrder:          s.UpdateOrder,
-		PublishMode:          s.PublishMode,
-		Replicas:             s.Replicas,
-		StopGracePeriod:      s.StopGracePeriod,
-		Memory:               s.Memory,
-		CapAdd:               s.CapAdd,
-		Sysctls:              s.Sysctls,
-		Volumes:              s.Volumes,
-		PrivateVolumeSources: swarm.PredecessorVolumeSources(pred, s.Volumes),
-		Binds:                s.Binds,
-		Publishes:            s.Publishes,
-		Routing:              routingOfRow(r.row),
-		Access:               access,
-		Resources:            bindings,
-		ExtraEnv:             extraEnv,
-		SecretEnvKeys:        secretKeys,
-	}
 }
 
 // retirement is one renamed predecessor to retire in one tier.

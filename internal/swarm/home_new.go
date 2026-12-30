@@ -54,8 +54,8 @@ func (d *Driver) homeFor(ctx context.Context, s ServiceSpec) (home homes.Home, f
 		return home, false, nil
 	}
 	if in, removed := d.Nodes.ranIn.Load(s.ServiceName); removed && s.PutsBack && d.Nodes.Homes.Of(s.ServiceName).Swarm == "" {
-		// It was removed for a successor that failed, and its home was forgotten: it comes back where it ran. In memory
-		// only, so a process that starts in between puts it into the platform's own swarm.
+		// It was removed for a successor that failed, and its home was forgotten: it comes back where it ran. A process
+		// that started in between is told by RanIn.
 		if err := d.Nodes.Homes.Set(ctx, homes.Home{Service: s.ServiceName, Application: s.ApplicationID, State: homes.Docker, ChangedBy: deployer, Swarm: in.(string)}); err != nil {
 			return home, false, err
 		}
@@ -453,8 +453,9 @@ func (d *Driver) putNodes(ctx context.Context, s ServiceSpec, home homes.Home, f
 	send := func() error {
 		err := d.ask(ctx, pace, func() error {
 			// Also before each further try: the one whose answer was lost may have arrived, and be decided. What is
-			// put back has the result of its own time, and is meant to be requested once more.
-			if !s.PutsBack {
+			// put back over its successor has the result of its own time, and is meant to be requested once more.
+			// A service that was removed for a successor of another name comes back under a new id, which has none.
+			if !s.PutsBack || s.RestoredAfter == "" {
 				if has, err := d.requested(ctx, home, s.DeploymentID); err != nil || has {
 					return err
 				}

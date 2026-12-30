@@ -238,6 +238,11 @@ qits deployments homes move --application qits-stt-goservice --environment dev -
   nodes-control lost its database: the next deployment tells nodes-control its definition again.
 - A rename makes a service with the new name, and the old one is removed. When both cannot run at once, the new one is
   made only after nodes-control has confirmed that the old one is gone.
+- Such a rename is on record (`pd_rename_swap`, qits-5967) from before the old service is stopped until the deployment is
+  settled: which deployment to put back, its id at nodes-control, and, once the new one has failed, the reason. After a
+  restart the record says how to go on. Without a failure, the new service is waited for or made; with one, it is never
+  made again, and the old one is put back once. Its new id says whether that was done already. While nodes-control does
+  not say what runs, nothing is sent, and the deployment stays `STARTING` or `QUEUED`.
 
 ### A service moves to another node
 

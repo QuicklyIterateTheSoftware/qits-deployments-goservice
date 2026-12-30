@@ -4,6 +4,7 @@ package homes
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -60,6 +61,15 @@ type Homes struct {
 	mu sync.RWMutex
 	of map[string]Home
 }
+
+// ErrNotStored marks an error of the tables: it is not known whether a home was stored.
+var ErrNotStored = errors.New("the home of a service may not be stored")
+
+type notStored struct{ cause error }
+
+func (n notStored) Error() string        { return n.cause.Error() }
+func (n notStored) Unwrap() error        { return n.cause }
+func (n notStored) Is(target error) bool { return target == ErrNotStored }
 
 // Load reads the table. The service does not start without it.
 func Load(ctx context.Context, pool *db.Pool) (*Homes, error) {
@@ -155,18 +165,22 @@ func (h *Homes) Set(ctx context.Context, home Home) error {
 	case had && before.State != Docker:
 		h.of[home.Service] = before
 	}
-	return err
+	if err != nil {
+		return notStored{err}
+	}
+	return nil
 }
 
 // Forget drops the row of a service that is gone.
 func (h *Homes) Forget(ctx context.Context, service string) error {
 	err := domain.InTx(ctx, h.pool, func(tx pgx.Tx) error { return store.New(tx).DeleteServiceHome(ctx, service) })
-	if err == nil {
-		h.mu.Lock()
-		delete(h.of, service)
-		h.mu.Unlock()
+	if err != nil {
+		return notStored{err}
 	}
-	return err
+	h.mu.Lock()
+	delete(h.of, service)
+	h.mu.Unlock()
+	return nil
 }
 
 func orNil(s string) *string {

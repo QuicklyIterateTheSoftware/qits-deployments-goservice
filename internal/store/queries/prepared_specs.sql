@@ -8,9 +8,11 @@ ON CONFLICT (deployment_id) DO UPDATE
 SELECT * FROM pd_prepared_spec WHERE deployment_id = $1;
 
 -- name: DropPreparedSpecs :exec
--- Those of the deployments that are over. What is live keeps its own: it tells whether there was a file.
+-- Those of the deployments that are over. What is live keeps its own: it tells whether there was a file. So does the one
+-- in charge of a rename, from which the predecessor is put back.
 DELETE FROM pd_prepared_spec p
-WHERE NOT EXISTS (SELECT 1 FROM pd_deployment d WHERE d.id = p.deployment_id AND d.status IN ('QUEUED', 'STARTING', 'ACTIVE'));
+WHERE NOT EXISTS (SELECT 1 FROM pd_deployment d WHERE d.id = p.deployment_id AND d.status IN ('QUEUED', 'STARTING', 'ACTIVE'))
+  AND NOT EXISTS (SELECT 1 FROM pd_rename_swap s WHERE s.deployment_id = p.deployment_id);
 
 -- name: LastDeployedOfRepository :one
 -- What was deployed last of an application, or of the repository under another name. A variant has a file of its own.

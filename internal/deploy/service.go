@@ -1102,9 +1102,11 @@ func (e *Engine) executeDeploymentNow(ctx context.Context, depID, appName string
 	// It ends with what is to say of the declared endpoints, which fails nothing itself: a port that
 	// another service has is why swarm cannot start the task.
 	endpointsReport := ""
+	decided := false                       // nodes-control has said that this version failed
+	var certificate *swarm.ResourceBinding // the one that this try got
 	failWith := func(status, detail, eventDetail string) {
 		detail, eventDetail = joinLines(detail, endpointsReport), joinLines(eventDetail, endpointsReport)
-		e.recordFailure(ctx, failedDeployment{row: row, tierName: tier.Name, variant: variant, status: status, detail: detail, event: eventDetail})
+		e.recordFailure(ctx, failedDeployment{row: row, tierName: tier.Name, variant: variant, status: status, detail: detail, event: eventDetail, decided: decided, cert: certificate})
 	}
 	fail := func(status, detail string) { failWith(status, detail, detail) }
 
@@ -1162,8 +1164,27 @@ func (e *Engine) executeDeploymentNow(ctx context.Context, depID, appName string
 	predecessor := renamedPredecessorOf(appName, s)
 	var rename *renameCutover
 	if predecessor != "" {
-		var err error
-		if rename, err = e.renameOf(ctx, depID, appName, tier, predecessor); err != nil {
+		swap, superseded, busy, err := e.swapAhead(ctx, row, tier.ID, predecessor)
+		if err != nil {
+			if !e.waitForTables(ctx, row, tier, err) {
+				fail("FAILED", "[whether a rename of "+predecessor+" is under way could not be read: "+err.Error()+"]")
+			}
+			return
+		}
+		if superseded != nil {
+			e.supersede(ctx, row, "[superseded: the later deployment "+superseded.ID+" ("+tagOfRow(*superseded)+") goes on with the rename of "+predecessor+"]")
+			return
+		}
+		if busy != "" {
+			if !e.waitHowever(ctx, row, tier, true, waitingFor+"another rename: "+busy+"]") {
+				fail("FAILED", "["+busy+"]")
+			}
+			return
+		}
+		if rename, err = e.renameOf(ctx, depID, appName, tier, predecessor, swap); err != nil {
+			if swap != nil && e.waitForTables(ctx, row, tier, err) {
+				return
+			}
 			fail("FAILED", "[could not read the predecessor "+predecessor+": "+err.Error()+"]")
 			return
 		}
@@ -1178,6 +1199,9 @@ func (e *Engine) executeDeploymentNow(ctx context.Context, depID, appName string
 			{predecessorService, deployerRenamedRefusal(appName, predecessor)},
 		} {
 			own, err := e.isOwnService(ctx, side.service)
+			if err != nil && swapping(rename) && e.waitForNodes(ctx, row, tier, err.Error()) {
+				return
+			}
 			if err != nil {
 				fail("FAILED", "["+side.service+" may be this deployer's own service, which a rename would remove, so nothing was changed: "+err.Error()+"]")
 				return
@@ -1189,9 +1213,6 @@ func (e *Engine) executeDeploymentNow(ctx context.Context, depID, appName string
 		}
 	}
 
-	if rename != nil {
-		rename.project = project
-	}
 	deploying := endpoints.Deploying{EnvironmentID: tier.ID, Application: appName, Version: version, Project: project.Slug, Publishes: s.Publishes}
 	if rename != nil {
 		deploying.Predecessor = predecessor
@@ -1232,6 +1253,9 @@ func (e *Engine) executeDeploymentNow(ctx context.Context, depID, appName string
 		})
 		if err != nil {
 			e.log().Warn("could not resolve the volumes of a renamed application", "application", appName, "error", err)
+			if swapping(rename) && e.waitForNodes(ctx, row, tier, err.Error()) {
+				return
+			}
 			fail("FAILED", "["+err.Error()+"]")
 			return
 		}
@@ -1245,6 +1269,9 @@ func (e *Engine) executeDeploymentNow(ctx context.Context, depID, appName string
 			RetiredMounts:        s.RetiredMounts,
 			PrivateVolumeSources: volumeSources,
 		}, rename.service); err != nil {
+			if swapping(rename) && errors.Is(err, swarm.ErrNotKnown) && e.waitForNodes(ctx, row, tier, err.Error()) {
+				return
+			}
 			fail("FAILED", "["+err.Error()+"]")
 			return
 		}
@@ -1360,7 +1387,7 @@ func (e *Engine) executeDeploymentNow(ctx context.Context, depID, appName string
 			return
 		}
 		if certBind != nil {
-			resBindings = append(resBindings, *certBind)
+			resBindings, certificate = append(resBindings, *certBind), certBind
 			svcSpec.CertificateTemporary = s.PublicIngress && certBind.Temporary
 		}
 		svcSpec.CertificateSerial = serial
@@ -1420,15 +1447,25 @@ func (e *Engine) executeDeploymentNow(ctx context.Context, depID, appName string
 		}) == nil
 		// A live predecessor the successor cannot start beside is stopped first: the successor is
 		// stop-first, publishes a host port, or mounts the predecessor's private volume.
-		stopOld := rename != nil && rename.live &&
-			(s.UpdateOrder == spec.UpdateOrderStopFirst || len(pinnedVolumes) > 0 || len(s.Publishes) > 0)
+		// So is one that was stopped before.
+		stopOld := rename != nil && rename.live && rename.service != serviceName &&
+			(rename.swap != nil || s.UpdateOrder == spec.UpdateOrderStopFirst || len(pinnedVolumes) > 0 || len(s.Publishes) > 0)
 		if stopOld {
+			unsaid, unstored := e.openSwap(ctx, row, tier, rename, serviceName)
+			if unsaid != nil && e.waitForNodes(ctx, row, tier, unsaid.Error()) || unstored != nil && e.waitForTables(ctx, row, tier, unstored) {
+				settled = true
+				return
+			}
+			if err := errors.Join(unsaid, unstored); err != nil {
+				fail("FAILED", "[the predecessor "+rename.service+" was not stopped, since the rename could not be recorded: "+err.Error()+"]")
+				return
+			}
 			if err := e.stopPredecessor(ctx, appName, serviceName, tier, s, rename, pinnedVolumes); err != nil {
 				if stopping(ctx) {
 					fail("FAILED", err.Error()) // leaves the row to the next process
 					return
 				}
-				if errors.Is(err, swarm.ErrNotKnown) && e.waitForNodes(ctx, row, tier, err.Error()) {
+				if swarm.Undecided(err) && e.waitForNodes(ctx, row, tier, err.Error()) {
 					settled = true
 					return
 				}
@@ -1477,20 +1514,16 @@ func (e *Engine) executeDeploymentNow(ctx context.Context, depID, appName string
 				settle("FAILED", "", conv) // leaves the row to the next process
 				return
 			}
-			if errors.Is(err, swarm.ErrNotKnown) && e.waitForNodes(ctx, row, tier, err.Error()) {
+			if (errors.Is(err, swarm.ErrNotKnown) || stopOld && swarm.Undecided(err)) && e.waitForNodes(ctx, row, tier, err.Error()) {
 				settled = true // as far as this try goes: what both versions may publish stays
 				return
 			}
-			restored := ""
-			switch {
-			case stopOld:
-				restored = e.restorePredecessor(ctx, tier, s, rename, resBindings, serviceName)
-			case e.Driver.IsResolver(appName) && e.Driver.ServiceGone(ctx, serviceName):
+			if !stopOld && e.Driver.IsResolver(appName) && e.Driver.ServiceGone(ctx, serviceName) {
 				// A recreate that removed the resolver and could not create it again.
 				restoreResolver(conv)
 				return
 			}
-			settle("FAILED", restored, conv)
+			settle("FAILED", "", conv)
 			return
 		}
 		failed = func(conv swarm.ConvergeResult) {
@@ -1502,9 +1535,9 @@ func (e *Engine) executeDeploymentNow(ctx context.Context, depID, appName string
 				settled = true
 				return
 			}
+			decided = conv.Status != swarm.ConvergeUnknown
 			if stopOld {
-				// The predecessor was stopped for this successor, so nothing serves the place.
-				settle("FAILED", e.restorePredecessor(ctx, tier, s, rename, resBindings, serviceName), conv)
+				settle("FAILED", "", conv) // which puts the predecessor back
 				return
 			}
 			if conv.Status == swarm.ConvergeRolledBack {
@@ -1543,16 +1576,7 @@ func (e *Engine) executeDeploymentNow(ctx context.Context, depID, appName string
 		fin := settlingTime()
 		var verdicts []pendingVerdict
 		if s.RenamedFrom != "" {
-			verdicts = append(verdicts, newVerdict(depID, row.CausationID, fin, domain.DeploymentActiveEvent{
-				ApplicationName: s.RenamedFrom,
-				DeploymentID:    depID,
-				Endpoints:       []domain.DeploymentEndpointEvent{},
-				EnvironmentID:   &tier.ID,
-				EnvironmentName: &tier.Name,
-				Exposure:        string(s.Exposure),
-				FinishedAt:      fin,
-				Navigation:      []domain.NavigationEntryEvent{},
-			}))
+			verdicts = append(verdicts, newVerdict(depID, row.CausationID, fin, replacedEvent(depID, s.RenamedFrom, tier, string(s.Exposure), fin)))
 		}
 		live := newVerdict(depID, row.CausationID, fin, activeEvent(depID, appName, tier, s, version, commitSha, variant, serviceName, row.RunID, fin))
 		live.cleanup = &cleanup{
@@ -1579,6 +1603,9 @@ func (e *Engine) executeDeploymentNow(ctx context.Context, depID, appName string
 				}
 				if cur.Status != "STARTING" {
 					return nil // perhaps by an earlier try whose answer was lost (qits-5682)
+				}
+				if err := tq.DropRenameSwap(wctx, depID); err != nil {
+					return err
 				}
 				// The verdict on a newer deployment that is under way comes first.
 				if again {
@@ -1664,6 +1691,20 @@ func (e *Engine) executeDeploymentNow(ctx context.Context, depID, appName string
 		}
 	}
 	return true
+}
+
+// replacedEvent says that the name before a rename has no endpoints any more.
+func replacedEvent(depID, renamedFrom string, tier store.PdEnvironment, exposure string, fin time.Time) domain.DeploymentActiveEvent {
+	return domain.DeploymentActiveEvent{
+		ApplicationName: renamedFrom,
+		DeploymentID:    depID,
+		Endpoints:       []domain.DeploymentEndpointEvent{},
+		EnvironmentID:   &tier.ID,
+		EnvironmentName: &tier.Name,
+		Exposure:        exposure,
+		FinishedAt:      fin,
+		Navigation:      []domain.NavigationEntryEvent{},
+	}
 }
 
 // routingOf is what the labels of a service say of the way to it.

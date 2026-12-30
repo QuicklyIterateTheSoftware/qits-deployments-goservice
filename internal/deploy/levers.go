@@ -1373,13 +1373,13 @@ func (e *Engine) supersedeIfInFlight(ctx context.Context, depID, detail string, 
 		tq := store.New(tx)
 		cur, err := tq.GetDeploymentByID(wctx, depID)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
+			return tq.DropRenameSwap(wctx, depID)
 		}
 		if err != nil {
 			return err
 		}
-		if cur.Status != "QUEUED" && cur.Status != "STARTING" {
-			return nil
+		if err := tq.DropRenameSwap(wctx, depID); err != nil || !inFlight(cur) {
+			return err
 		}
 		return tq.UpdateDeploymentStatus(wctx, store.UpdateDeploymentStatusParams{
 			ID: depID, Status: "SUPERSEDED", Detail: &detail, FinishedAt: &at,
@@ -1401,6 +1401,7 @@ func (e *Engine) trySupersede(ctx context.Context, depID, detail string) bool {
 // start what a person stopped.
 func (e *Engine) RetryRedeploys(ctx context.Context) {
 	e.flushSettlements(ctx)
+	e.sweepSwaps(ctx)
 	e.settleVerdicts(ctx)
 
 	e.retryMu.Lock()
@@ -1527,6 +1528,13 @@ func (e *Engine) RetryRedeploys(ctx context.Context) {
 		}
 		if replaced.Status != "ACTIVE" {
 			detail := "[not redeployed: deployment " + replaced.ID + ", which it was to replace, is " + replaced.Status + " by now; nothing was changed]"
+			if swap, err := e.swapOf(ctx, job.depID); err != nil {
+				continue
+			} else if swap != nil { // nothing serves, so it does not just end
+				e.dropHeldRedeploy(job.depID)
+				e.refuseRedeploy(ctx, job.depID, job.appName, job.tier, job.version, deref(job.reqRow.Variant), job.causationID, detail)
+				continue
+			}
 			if e.trySupersede(ctx, job.depID, detail) {
 				e.dropHeldRedeploy(job.depID)
 			}

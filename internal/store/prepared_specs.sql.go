@@ -13,9 +13,11 @@ import (
 const dropPreparedSpecs = `-- name: DropPreparedSpecs :exec
 DELETE FROM pd_prepared_spec p
 WHERE NOT EXISTS (SELECT 1 FROM pd_deployment d WHERE d.id = p.deployment_id AND d.status IN ('QUEUED', 'STARTING', 'ACTIVE'))
+  AND NOT EXISTS (SELECT 1 FROM pd_rename_swap s WHERE s.deployment_id = p.deployment_id)
 `
 
-// Those of the deployments that are over. What is live keeps its own: it tells whether there was a file.
+// Those of the deployments that are over. What is live keeps its own: it tells whether there was a file. So does the one
+// in charge of a rename, from which the predecessor is put back.
 func (q *Queries) DropPreparedSpecs(ctx context.Context) error {
 	_, err := q.db.Exec(ctx, dropPreparedSpecs)
 	return err

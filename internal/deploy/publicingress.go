@@ -188,3 +188,8 @@ func (e *Engine) waitHowever(ctx context.Context, row store.PdDeployment, tier s
 	e.holdRedeploy(job)
 	return true
 }
+
+// waitForTables is waitHowever for a deployment that must not go on, since the tables did not answer.
+func (e *Engine) waitForTables(ctx context.Context, row store.PdDeployment, tier store.PdEnvironment, why error) bool {
+	return e.waitHowever(ctx, row, tier, true, waitingFor+"the tables of this service, which did not answer; it is tried again: "+firstLineOf(why.Error())+"]")
+}

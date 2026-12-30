@@ -75,6 +75,7 @@ type Nodes struct {
 	Replaces   []string           // what the comparisons named that goes
 	Slow       time.Duration      // how long a comparison takes
 	Compared   int                // how often one was asked for
+	Stuck      bool               // the removals do not end, until End says so
 	NoScale    bool               // there is no room for a scale
 	Full       bool               // nor for a definition
 	Keys       []string           // the applications that takeovers asked for
@@ -871,6 +872,9 @@ func (n *Nodes) serve(w http.ResponseWriter, r *http.Request) {
 	case sub == "handback":
 		n.label(in, s.Name, "")
 		delete(n.Services, id)
+		answer(http.StatusAccepted, nil)
+	case r.Method == http.MethodDelete && n.Stuck:
+		s.Ending = true
 		answer(http.StatusAccepted, nil)
 	case r.Method == http.MethodDelete && in.silent():
 		s.Ending, s.givenUp = true, true // it is ending at once, and the manager hears of it later
