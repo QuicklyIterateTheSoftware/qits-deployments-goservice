@@ -12,6 +12,7 @@ import (
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/nodescontrol"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 	"qits.wohlben.eu/qits-integrations-golib/ids"
 )
@@ -378,6 +379,10 @@ func TestARestoreWhoseOwnConfigurationCannotBeReadSaysWhatItUsed(t *testing.T) {
 			h.spec(vOld, "routes: /dns\n"+tc.exposure)
 			h.spec(vNew, "routes: /dns\n"+tc.exposure)
 			h.ship(resolverApp, vOld)
+			previous := h.deployments(resolverApp)[0]
+			if _, err := h.pool.Exec(h.ctx, "DELETE FROM pd_prepared_spec WHERE deployment_id = $1", previous.ID); err != nil {
+				t.Fatal(err)
+			}
 			h.neverHealthy(vNew)
 			h.git.answer(vOld, specPath, 500, "down")
 			h.ship(resolverApp, vNew)
@@ -824,4 +829,284 @@ func TestARefusalIsStoredWithoutTheSecretsItRepeats(t *testing.T) {
 	if strings.Contains(detail, password) || strings.Contains(h.events.named("DeploymentFailed")[0].Payload["detail"].(string), password) {
 		t.Fatal("the password was kept")
 	}
+}
+
+// Every row of the planResolverRestore state & fallback table (qits-5964).
+func TestPlanResolverRestoreReadsStoredSpecBeforeGitHost(t *testing.T) {
+	const (
+		oldSpec = "routes: /dns\nmemory: 256m\nhealth_path: /dns/q/health/live\nreplicas: 2\n"
+		newSpec = "routes: /dns\nmemory: 6m\nhealth_cmd: \"false\"\n"
+		tlsSpec = "routes: /dns\nexposure: private\ningress: direct\ntls: wildcard\ncertificate_reload: memory\n"
+	)
+
+	t.Run("present and valid, git host down, different memory limit from failed release", func(t *testing.T) {
+		h := newHarness(t)
+		h.spec(vOld, oldSpec)
+		h.spec(vNew, newSpec)
+		h.ship(resolverApp, vOld)
+		previous := h.deployments(resolverApp)[0]
+		hitsBefore := h.git.hitCount(vOld, specPath)
+		h.git.answer(vOld, specPath, 500, "down")
+		h.docker.ResetCalls()
+		h.neverHealthy(vNew)
+		h.ship(resolverApp, vNew)
+
+		if got := h.git.hitCount(vOld, specPath); got != hitsBefore {
+			t.Fatalf("git host was called %d extra times for %s", got-hitsBefore, vOld)
+		}
+		rows := h.deployments(resolverApp)
+		if rows[0].Status != "FAILED" || rows[1].ID != previous.ID || rows[1].Status != "ACTIVE" {
+			t.Fatalf("rows %+v", rows)
+		}
+		mustContain(t, deref(rows[0].Detail), previous.ID+" ("+vOld+") was recreated]")
+		applied := h.applied(resolverSvc)
+		if len(applied) != 2 {
+			t.Fatalf("applied %v", applied)
+		}
+		restored := applied[1]
+		mustContain(t, argAfter(restored, "--health-cmd"), "/dns/q/health/live")
+		if got := argAfter(restored, "--limit-memory"); got != "256m" {
+			t.Fatalf("restored memory limit %q, want 256m (268435456)", got)
+		}
+		if got := argAfter(restored, "--replicas"); got != "2" {
+			t.Fatalf("restored replicas %q, want 2", got)
+		}
+	})
+
+	t.Run("present and valid, TLS projectOfRow fails", func(t *testing.T) {
+		h := newHarness(t)
+		h.certSrv.handle(jsonReply(200, map[string]any{"serial": "0A:0B", "chain": "chain", "key": "certificate-key"}))
+		h.spec(vOld, tlsSpec)
+		h.spec(vNew, tlsSpec)
+		h.ship(resolverApp, vOld)
+		previous := h.deployments(resolverApp)[0]
+		hitsBefore := h.git.hitCount(vOld, specPath)
+		h.git.answer(vOld, specPath, 500, "down")
+		h.projects.handle(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) })
+		if _, err := h.pool.Exec(h.ctx, "UPDATE pd_deployment_request SET project_id = 'unknown-project' WHERE deployment_id = $1", previous.ID); err != nil {
+			t.Fatal(err)
+		}
+
+		plan := h.e.planResolverRestore(h.ctx, h.env, resolverApp, "other-dep", nil)
+		if plan.declared != nil || plan.unreadable == "" {
+			t.Fatalf("expected unreadable plan with nil declared, got %+v", plan)
+		}
+		if got := h.git.hitCount(vOld, specPath); got != hitsBefore {
+			t.Fatalf("git host was called %d extra times for %s", got-hitsBefore, vOld)
+		}
+
+		h.neverHealthy(vNew)
+		h.ship(resolverApp, vNew)
+		if got := h.git.hitCount(vOld, specPath); got != hitsBefore {
+			t.Fatalf("git host was called %d extra times for %s during fallback", got-hitsBefore, vOld)
+		}
+		rows := h.deployments(resolverApp)
+		if rows[0].Status != "FAILED" || rows[1].Status != "ACTIVE" {
+			t.Fatalf("rows %+v", rows)
+		}
+		mustContain(t, deref(rows[0].Detail), "was recreated from swarm's copy of it")
+	})
+
+	for name, certFails := range map[string]bool{
+		"present and valid, TLS differs from current, cert fetch succeeds": false,
+		"present and valid, TLS differs from current, cert fetch fails":    true,
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			certCalls := 0
+			h.certSrv.handle(func(w http.ResponseWriter, r *http.Request) {
+				certCalls++
+				if certFails && certCalls > 1 {
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				jsonReply(200, map[string]any{"serial": "0A:0B", "chain": "chain", "key": "certificate-key"})(w, r)
+			})
+			h.spec(vOld, tlsSpec)
+			h.ship(resolverApp, vOld)
+			hitsBefore := h.git.hitCount(vOld, specPath)
+			h.git.answer(vOld, specPath, 500, "down")
+
+			current := spec.Spec{TLS: spec.TLSNone}
+			plan := h.e.planResolverRestore(h.ctx, h.env, resolverApp, "other-dep", &current)
+			if got := h.git.hitCount(vOld, specPath); got != hitsBefore {
+				t.Fatalf("git host was called %d extra times for %s", got-hitsBefore, vOld)
+			}
+			if plan.declared == nil || plan.declared.TLS != spec.TLSWildcard {
+				t.Fatalf("expected stored TLS spec, got %+v", plan)
+			}
+			if certCalls != 2 {
+				t.Fatalf("expected cert fetch during planResolverRestore, got %d total calls", certCalls)
+			}
+			if certFails && plan.cert != nil {
+				t.Fatalf("expected nil cert when fetch fails, got %+v", plan.cert)
+			}
+			if !certFails && plan.cert == nil {
+				t.Fatal("expected fetched cert when TLS differs from current")
+			}
+		})
+	}
+
+	t.Run("absent stored spec, git host valid", func(t *testing.T) {
+		h := newHarness(t)
+		h.spec(vOld, oldSpec)
+		h.spec(vNew, newSpec)
+		h.ship(resolverApp, vOld)
+		previous := h.deployments(resolverApp)[0]
+		if _, err := h.pool.Exec(h.ctx, "DELETE FROM pd_prepared_spec WHERE deployment_id = $1", previous.ID); err != nil {
+			t.Fatal(err)
+		}
+		hitsBefore := h.git.hitCount(vOld, specPath)
+		h.docker.ResetCalls()
+		h.neverHealthy(vNew)
+		h.ship(resolverApp, vNew)
+
+		if got := h.git.hitCount(vOld, specPath); got != hitsBefore+1 {
+			t.Fatalf("expected 1 git host call for %s, got %d", vOld, got-hitsBefore)
+		}
+		rows := h.deployments(resolverApp)
+		if rows[0].Status != "FAILED" || rows[1].Status != "ACTIVE" {
+			t.Fatalf("rows %+v", rows)
+		}
+		mustContain(t, deref(rows[0].Detail), previous.ID+" ("+vOld+") was recreated]")
+		applied := h.applied(resolverSvc)
+		if len(applied) != 2 || argAfter(applied[1], "--limit-memory") != "256m" {
+			t.Fatalf("restored %v", applied)
+		}
+	})
+
+	t.Run("absent stored spec, git host unreachable", func(t *testing.T) {
+		h := newHarness(t)
+		h.spec(vOld, oldSpec)
+		h.spec(vNew, newSpec)
+		h.ship(resolverApp, vOld)
+		previous := h.deployments(resolverApp)[0]
+		if _, err := h.pool.Exec(h.ctx, "DELETE FROM pd_prepared_spec WHERE deployment_id = $1", previous.ID); err != nil {
+			t.Fatal(err)
+		}
+		hitsBefore := h.git.hitCount(vOld, specPath)
+		h.git.answer(vOld, specPath, 500, "down")
+		h.neverHealthy(vNew)
+		h.ship(resolverApp, vNew)
+
+		if got := h.git.hitCount(vOld, specPath); got != hitsBefore+1 {
+			t.Fatalf("expected 1 git host call for %s, got %d", vOld, got-hitsBefore)
+		}
+		rows := h.deployments(resolverApp)
+		if rows[0].Status != "FAILED" || rows[1].Status != "ACTIVE" {
+			t.Fatalf("rows %+v", rows)
+		}
+		mustContain(t, deref(rows[0].Detail), "was recreated from swarm's copy of it")
+	})
+
+	for name, tc := range map[string]struct {
+		corruptDB bool // true: simulate DB error by renaming pd_prepared_spec; false: corrupt JSON
+		gitDown   bool
+	}{
+		"corrupt JSON, git host valid":       {corruptDB: false, gitDown: false},
+		"corrupt JSON, git host unreachable": {corruptDB: false, gitDown: true},
+		"DB error, git host valid":           {corruptDB: true, gitDown: false},
+		"DB error, git host unreachable":     {corruptDB: true, gitDown: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			h.spec(vOld, oldSpec)
+			h.spec(vNew, newSpec)
+			h.ship(resolverApp, vOld)
+			previous := h.deployments(resolverApp)[0]
+			if tc.corruptDB {
+				if _, err := h.pool.Exec(h.ctx, "ALTER TABLE pd_prepared_spec RENAME TO pd_prepared_spec_broken"); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					_, _ = h.pool.Exec(h.ctx, "ALTER TABLE pd_prepared_spec_broken RENAME TO pd_prepared_spec")
+				})
+			} else {
+				if _, err := h.pool.Exec(h.ctx, `UPDATE pd_prepared_spec SET spec = '"corrupt"'::jsonb WHERE deployment_id = $1`, previous.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			hitsBefore := h.git.hitCount(vOld, specPath)
+			if tc.gitDown {
+				h.git.answer(vOld, specPath, 500, "down")
+			}
+
+			// Call planResolverRestore directly when the table is renamed (so shipping vNew does not fail trying to INSERT into pd_prepared_spec).
+			if tc.corruptDB {
+				plan := h.e.planResolverRestore(h.ctx, h.env, resolverApp, "other-dep", nil)
+				if got := h.git.hitCount(vOld, specPath); got != hitsBefore+1 {
+					t.Fatalf("expected 1 git host call for %s, got %d", vOld, got-hitsBefore)
+				}
+				if tc.gitDown {
+					if plan.declared != nil || plan.unreadable == "" {
+						t.Fatalf("expected unreadable plan when DB and git host fail, got %+v", plan)
+					}
+				} else {
+					if plan.declared == nil || plan.declared.Memory != "256m" {
+						t.Fatalf("expected fallback to git host spec, got %+v", plan)
+					}
+				}
+				return
+			}
+
+			h.docker.ResetCalls()
+			h.neverHealthy(vNew)
+			h.ship(resolverApp, vNew)
+			if got := h.git.hitCount(vOld, specPath); got != hitsBefore+1 {
+				t.Fatalf("expected 1 git host call for %s, got %d", vOld, got-hitsBefore)
+			}
+			rows := h.deployments(resolverApp)
+			if rows[0].Status != "FAILED" || rows[1].Status != "ACTIVE" {
+				t.Fatalf("rows %+v", rows)
+			}
+			if tc.gitDown {
+				mustContain(t, deref(rows[0].Detail), "was recreated from swarm's copy of it")
+			} else {
+				mustContain(t, deref(rows[0].Detail), previous.ID+" ("+vOld+") was recreated]")
+				applied := h.applied(resolverSvc)
+				if len(applied) != 2 || argAfter(applied[1], "--limit-memory") != "256m" {
+					t.Fatalf("restored %v", applied)
+				}
+			}
+		})
+	}
+}
+
+func TestRestoreMissingResolverReadsStoredSpecWhenGitHostIsDown(t *testing.T) {
+	h := newHarness(t)
+	h.runsAs(selfSvc)
+	h.spec(vOld, "routes: /dns\nmemory: 256m\nhealth_path: /dns/q/health/live\nreplicas: 2\n")
+	h.ship(resolverApp, vOld)
+	previous := h.deployments(resolverApp)[0]
+
+	row := h.seedDeployment(depSeed{app: resolverApp, status: "STARTING", version: vNew, container: resolverSvc})
+	h.docker.Mu.Lock()
+	delete(h.docker.Services, resolverSvc)
+	h.docker.Mu.Unlock()
+	h.nodes.Set(func() {
+		delete(h.nodes.Services, h.driver.HomeOf(resolverSvc).ID)
+	})
+
+	hitsBefore := h.git.hitCount(vOld, specPath)
+	h.git.answer(vOld, specPath, 500, "down")
+	h.docker.ResetCalls()
+	h.e.SweepInFlight(h.ctx)
+
+	if got := h.git.hitCount(vOld, specPath); got != hitsBefore {
+		t.Fatalf("git host was called %d extra times for %s", got-hitsBefore, vOld)
+	}
+	got := h.deployment(row.ID)
+	if got.Status != "FAILED" {
+		t.Fatalf("%s: %s", got.Status, deref(got.Detail))
+	}
+	mustContain(t, deref(got.Detail), previous.ID+" ("+vOld+") was recreated]")
+	svc := h.docker.Service(resolverSvc)
+	if svc == nil || svc.DeploymentID != previous.ID || !strings.HasSuffix(svc.Image, ":"+vOld) {
+		t.Fatalf("restored service %+v", svc)
+	}
+	applied := h.applied(resolverSvc)
+	if len(applied) != 1 || argAfter(applied[0], "--limit-memory") != "256m" {
+		t.Fatalf("applied %v", applied)
+	}
+	mustContain(t, argAfter(applied[0], "--health-cmd"), "/dns/q/health/live")
 }

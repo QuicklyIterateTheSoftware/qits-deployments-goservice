@@ -152,15 +152,22 @@ func TestAnInterruptedDeploymentSwarmRollsBackMeanwhileEndsRolledBack(t *testing
 
 func TestAnInterruptedResolverThatNeverGoesHealthyIsPutBack(t *testing.T) {
 	for name, tc := range map[string]struct {
-		gitDown bool
-		want    string
+		gitDown  bool
+		noStored bool
+		want     string
 	}{
-		"from its own release": {false, "was recreated]"},
-		"without the git host": {true, "was recreated from swarm's copy of it"},
+		"from its own release":            {false, false, "was recreated]"},
+		"without the git host":            {true, false, "was recreated]"},
+		"without stored spec or git host": {true, true, "was recreated from swarm's copy of it"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t)
 			previous, row := h.interrupted(resolverApp, "routes: /dns\nhealth_path: /dns/live\n", "paused")
+			if tc.noStored {
+				if _, err := h.pool.Exec(h.ctx, "DELETE FROM pd_prepared_spec WHERE deployment_id = $1", previous.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if tc.gitDown {
 				h.git.Close()
 			}
