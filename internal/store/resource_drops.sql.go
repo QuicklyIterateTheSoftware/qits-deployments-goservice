@@ -16,10 +16,10 @@ SET reason = 'dropping'
 FROM pd_resource r
 WHERE x.resource_id = $1 AND x.reason <> 'held' AND x.drop_after <= $2::timestamptz
   AND r.id = x.resource_id
-  AND (SELECT d.status
+  AND (x.reason = 'dropping' OR (SELECT d.status
        FROM pd_deployment d JOIN pd_environment e ON e.id = d.environment_id
        WHERE d.application_name = r.application_name AND e.name = r.environment_name
-       ORDER BY d.seq DESC LIMIT 1) = 'DECOMMISSIONED'
+       ORDER BY d.seq DESC LIMIT 1) = 'DECOMMISSIONED')
   AND NOT EXISTS (
       SELECT 1
       FROM pd_deployment d JOIN pd_environment e ON e.id = d.environment_id
@@ -488,7 +488,7 @@ WITH gone AS (
         WHERE r.id = x.resource_id
           AND d.status IN ('ACTIVE', 'SCALED_TO_ZERO')
           AND d.created_at > x.marked_at))
-    OR (x.reason <> 'held' AND x.resource_id IN (
+    OR (x.reason NOT IN ('held', 'dropping') AND x.resource_id IN (
         SELECT r.id
         FROM pd_resource r
         WHERE NOT (
@@ -520,6 +520,7 @@ type UnmarkLiveResourceDropsRow struct {
 
 // A hold ends only once a deployment made after it is live. A release that waits, is skipped or
 // fails does not end it: the next sweep would give the database a date that nobody asked for.
+// A drop already underway ('dropping') is left for the sweep to finish.
 func (q *Queries) UnmarkLiveResourceDrops(ctx context.Context) ([]UnmarkLiveResourceDropsRow, error) {
 	rows, err := q.db.Query(ctx, unmarkLiveResourceDrops)
 	if err != nil {

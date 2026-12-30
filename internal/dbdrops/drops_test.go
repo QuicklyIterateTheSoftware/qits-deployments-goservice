@@ -1037,6 +1037,45 @@ func TestADatabaseThatPostgresCallsInvalidIsDropped(t *testing.T) {
 	}
 }
 
+// qits-5872: a row already in 'dropping' (e.g. after a crash left the database half-dropped) is not
+// unmarked by a newer non-live deployment row such as FAILED, so the next sweep finishes dropping it.
+func TestADroppingRowIsNotDiscardedByAFailedDeployment(t *testing.T) {
+	d := newDropFixture(t)
+	ctx := context.Background()
+	server, proxy := d.ownServer("qits_half_drop")
+	d.retire("gone")
+	id := d.claim("gone", d.env, "db", "qits_half_drop")
+	d.due(id)
+
+	// Sweep 1: lose the connection on DROP DATABASE so the row stays in 'dropping',
+	// and mark the database invalid as Postgres does after a mid-drop crash.
+	proxy.On(func(st string) pgservertest.What {
+		if strings.HasPrefix(st, "DROP DATABASE") {
+			return pgservertest.Lose
+		}
+		return pgservertest.Pass
+	})
+	d.svc.SweepRetiredDatabases(ctx)
+	proxy.On(nil)
+	server.Exec("postgres", "UPDATE pg_database SET datconnlimit = -2 WHERE datname = 'qits_half_drop'")
+
+	if r, ok := d.dropDate(id); !ok || r.Reason != DropReasonDropping {
+		t.Fatalf("expected dropping after sweep 1: %+v %v", r, ok)
+	}
+
+	// A newer FAILED deployment row arrives before the next sweep.
+	d.deployment("gone", "FAILED", s("3"))
+
+	// Sweep 2: UnmarkLiveResourceDrops must leave 'dropping' alone and the sweep must finish the drop.
+	d.svc.SweepRetiredDatabases(ctx)
+	if db, role := has(server, "qits_half_drop"); db || role || d.rowExists(id) {
+		t.Fatalf("expected sweep 2 to finish dropping half-dropped database: db=%v role=%v row=%v", db, role, d.rowExists(id))
+	}
+	if _, ok := d.dropDate(id); ok {
+		t.Fatal("expected drop date to be cleared once dropped")
+	}
+}
+
 func TestAFaultOfTheServerLeavesTheDropOpen(t *testing.T) {
 	for code, open := range map[string]bool{"XX000": true, "58030": true, "53100": true, "55006": false, "42501": false, "2BP01": false, "": false} {
 		if got := mayHaveDropped(fmt.Errorf("x: %w", &resources.PgRefusal{Code: code})); got != open {

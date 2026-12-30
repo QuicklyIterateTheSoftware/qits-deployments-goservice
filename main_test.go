@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"log/slog"
 	"math/big"
@@ -20,6 +21,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -28,6 +30,7 @@ import (
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/config"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/pgservertest"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/resources"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
 	"qits.wohlben.eu/qits-integrations-golib/auth"
 	"qits.wohlben.eu/qits-integrations-golib/health"
@@ -431,6 +434,27 @@ func TestAVersionThatCannotSignInAsTheAdminDoesNotStart(t *testing.T) {
 				t.Fatalf("%d tables, %v", tables, err)
 			}
 		})
+	}
+}
+
+// qits-5872: signInAsAdmin retries while the database server is unreachable and succeeds when it returns within patience.
+func TestSignInAsAdminWaitsForAReturningServer(t *testing.T) {
+	const password = "the-admin-password"
+	server := pgservertest.New(t, password)
+	proxy := pgservertest.NewProxy(t, fmt.Sprintf("127.0.0.1:%d", server.Port))
+	var attempts atomic.Int32
+	proxy.On(func(string) pgservertest.What {
+		if attempts.Add(1) <= 2 {
+			return pgservertest.Lose
+		}
+		return pgservertest.Pass
+	})
+	pg := &resources.PgServer{Password: password, Address: proxy.Address}
+	if err := signInAsAdmin(context.Background(), pg, "dev", 10*time.Second); err != nil {
+		t.Fatalf("signInAsAdmin did not wait for the returning server: %v", err)
+	}
+	if got := attempts.Load(); got != 3 {
+		t.Fatalf("attempts = %d, want 3", got)
 	}
 }
 
