@@ -279,6 +279,15 @@ func (d *Driver) replacementRequested(s ServiceSpec) {
 	}
 }
 
+// WillRequest reports whether the service is to be requested later, without a deployment, as finishReplacements does.
+func (d *Driver) WillRequest(service string) bool {
+	if d.Nodes == nil {
+		return false
+	}
+	_, prepared := d.Nodes.replacing.Load(service)
+	return prepared
+}
+
 // ReplacesCopy reports whether a deployment of service would have nodes-control remove a hand-started copy.
 func (d *Driver) ReplacesCopy(ctx context.Context, service string) bool {
 	return d.Nodes != nil && !d.noCopy(ctx, service)

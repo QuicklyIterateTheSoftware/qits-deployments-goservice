@@ -355,6 +355,8 @@ func nodesControlPact(t *testing.T) contracts.ConsumerPact {
 		end(another, healthy, "removeService", true),
 		end(another, unknown, "removeService", false),
 		ending(another, "a service that was removed"+by),
+		// The new node is silent: the removal is taken all the same.
+		end(another, "a healthy service in a swarm that is away"+by, "removeService", true),
 		end(retire, healthy, "removeService", true),
 		end(retire, unknown, "removeService", false),
 	)

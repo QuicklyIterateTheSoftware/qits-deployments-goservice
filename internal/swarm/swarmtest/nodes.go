@@ -33,7 +33,9 @@ type NodeService struct {
 	defined           bool
 	Results           []nodescontrol.Result // the newest first
 	Ending            bool                  // it is removed, and no manager has confirmed that
+	givenUp           bool                  // as Ending, by a removal while the swarm was silent
 	returns           map[int64]bool        // the generations that a rollback made
+	requested         int                   // the number of its newest request among all
 }
 
 // Nodes is nodes-control: it keeps requests by id as its contract says, and changes the services of the swarm.
@@ -43,7 +45,8 @@ type Nodes struct {
 	others []*Docker                    // the swarms beside it
 	placed func(name, id, swarm string) // stores the home of a service that a test puts there
 
-	mu sync.Mutex
+	mu    sync.Mutex
+	begun int // the requests of all services
 
 	// Set touches these while a deployer may run.
 	Services map[string]*NodeService // by id
@@ -274,6 +277,64 @@ func (n *Nodes) End(id string, gone bool) {
 		in.Mu.Unlock()
 		delete(n.Services, id)
 	}
+}
+
+func (f *Docker) silent() bool {
+	f.Mu.Lock()
+	defer f.Mu.Unlock()
+	return !f.SaidAt.IsZero()
+}
+
+// catchUp is a manager that has heard of the removals.
+func (n *Nodes) catchUp(in *Docker) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for id, s := range n.Services {
+		if s.givenUp && n.of(s) == in {
+			in.Mu.Lock()
+			delete(in.Services, s.Name)
+			in.Mu.Unlock()
+			delete(n.Services, id)
+		}
+	}
+}
+
+// LeadsTo is the address that qits-dns has for a service, "" for none, by the rules of its internal/resolve/nodes.go: no
+// copy that ends; one whose name waits only when there is no other; then one that runs; then the newest request. What a
+// silent swarm said last counts.
+func (n *Nodes) LeadsTo(name string) string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	type candidate struct {
+		waits, runs bool
+		requested   int
+		address     string
+	}
+	var best *candidate
+	for id, s := range n.Services {
+		if s.Name != name || s.Ending {
+			continue
+		}
+		d := n.of(s)
+		d.Mu.Lock()
+		shown, svc := n.show(id, s, false), d.Services[name]
+		c := candidate{runs: shown["state"] == "running", requested: s.requested}
+		if live, _ := shown["live"].(map[string]any); live != nil && svc != nil && len(svc.Networks) > 0 {
+			c.waits = svc.Labels[domain.LabelNameWaits] == "true"
+			c.address = cmp.Or(svc.Addresses[svc.Networks[0]], "10.0.0.9")
+		}
+		d.Mu.Unlock()
+		switch {
+		case c.address == "":
+		case best == nil, best.waits && !c.waits, best.waits == c.waits && !best.runs && c.runs,
+			best.waits == c.waits && best.runs == c.runs && c.requested > best.requested:
+			best = &c
+		}
+	}
+	if best == nil {
+		return ""
+	}
+	return best.address
 }
 
 // Finish ends the pending generation of a service.
@@ -811,6 +872,9 @@ func (n *Nodes) serve(w http.ResponseWriter, r *http.Request) {
 		n.label(in, s.Name, "")
 		delete(n.Services, id)
 		answer(http.StatusAccepted, nil)
+	case r.Method == http.MethodDelete && in.silent():
+		s.Ending, s.givenUp = true, true // it is ending at once, and the manager hears of it later
+		answer(http.StatusAccepted, nil)
 	case r.Method == http.MethodDelete:
 		if !change("service", "rm", s.Name) {
 			return
@@ -832,6 +896,8 @@ func (n *Nodes) begin(s *NodeService, operation, deployment string) *nodescontro
 		res.FailedTasks, res.Problem, res.Reason = n.Failed, ptr("the health check said no"), ptr("unhealthy")
 	}
 	s.Results = append([]nodescontrol.Result{res}, s.Results...)
+	n.begun++
+	s.requested = n.begun
 	return &s.Results[0]
 }
 
@@ -1103,6 +1169,14 @@ func (n *Nodes) compare(w http.ResponseWriter, r *http.Request, raw []byte, refu
 			} else if had != string(req.Secrets[k]) {
 				c.Changes = append(c.Changes, nodescontrol.Change{Field: "secrets", Name: ptr(k), Change: "changed"})
 			}
+		}
+		if len(live) > 0 { // a test that puts a service there may leave out its environment
+			replaces := len(c.Changes) > 0
+			for k, v := range req.Environment {
+				had, there := live[k]
+				replaces = replaces || (!there || had != v) && !slices.Contains(req.Volatile.Environment, k)
+			}
+			c.ReplacesTasks = &replaces
 		}
 	}
 	for id, s := range n.Services {

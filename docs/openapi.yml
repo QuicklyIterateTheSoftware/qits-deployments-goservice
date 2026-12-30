@@ -2379,8 +2379,8 @@ paths:
         command: deployments moves
         summary: "List the last 100 moves of services between nodes, the newest first, each with its step, since when, and what became of it."
         notes:
-        - "A step without a result is under way. waiting says since when nodes-control or qits-dns has not answered: the move asks again by itself. Before the name went over it gives up after 10 minutes and goes back."
-        - "result is moved or failed. After failed the old copy serves as before, and reason says why."
+        - "A step without a result is under way. waiting says since when nodes-control or qits-dns has not answered: the move asks again by itself. Before the name went over it gives up after 10 minutes and goes back. After that it goes back when the new node alone has been silent for 10 minutes and the old copy runs."
+        - "result is moved or failed. After failed the old copy serves as before, and reason says why, also when a silent node still has to remove the new copy."
         examples:
         - "qits deployments moves"
         - "qits deployments moves -o json"

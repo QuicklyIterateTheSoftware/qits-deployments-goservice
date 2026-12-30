@@ -246,7 +246,7 @@ against it. `GET /deployments/api/moves` has the last 100 moves. The design is o
 | Step | What happens | On to the next |
 | --- | --- | --- |
 | `checking` | every check once more, where no deployment runs | nothing speaks against it |
-| `starting` | the new copy starts; its name waits (label `…name-waits`) | nodes-control says healthy |
+| `starting` | the settings are compared once more, then the new copy starts; its name waits (label `…name-waits`) | nodes-control says healthy |
 | `testing` | this service asks it by its name, with TLS, at its new address | an answer below 500, within a minute |
 | `switching` | the label goes, so qits-dns leads to the new copy | every view has the new address, within 3 minutes |
 | `draining` | both run, since the old address may still be cached | 75 s, then the new copy and the name once more |
@@ -258,10 +258,15 @@ against it. `GET /deployments/api/moves` has the last 100 moves. The design is o
   back: move it to the first node again.
 - **Without an answer** of nodes-control or qits-dns a move waits (`waiting` has since when). Before `switching` it gives up
   after 10 minutes. Later it waits as long as it takes, and one WARN says so.
+- **A new node that falls asleep** after `testing` has 10 minutes too, enough for a restart with an update. Then the move
+  goes to `removing`, if the old copy is known to run; else it waits. The node cannot be told that the name waits again,
+  but nodes-control takes the removal of its copy at once and keeps it. From then on that copy is `ending`, so qits-dns
+  does not lead to it any more, and the node removes it when it is back. The move ends once the name leads to the old copy.
+  A node that is back in time goes on, and `draining` begins anew.
 - **A restart** goes on with the step in `pd_move`. Every request has its own word there, since nodes-control decides
   each word once.
 - **Meanwhile** a deployment of this service waits as `QUEUED`, and its other actions are refused. All other services are
-  deployed as always. One service moves at a time.
+  deployed as always. One service moves at a time. New settings end the move: they would go live with it.
 - **These stay where they are:** what has data, a path or a port of its machine, what may run only once
   (`update_order: stop-first`), what serves no TLS by a name, and what the platform needs to repair itself.
 - A service that is renamed later starts in the platform's own swarm again.

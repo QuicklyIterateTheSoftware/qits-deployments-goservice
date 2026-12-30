@@ -74,6 +74,21 @@ func (e Estate) ShareOf(s nodescontrol.Swarm) (nodescontrol.Share, error) {
 // Silent is why it is not known what runs in a swarm, nil when it is.
 func (e Estate) Silent(s nodescontrol.Swarm) error { return says(s, e.Now) }
 
+// SwarmSilence is why it is not known what runs in a swarm now, nil when it is. err is that nodes-control itself did not
+// answer, which says nothing about the swarm.
+func (d *Driver) SwarmSilence(ctx context.Context, id string) (silent, err error) {
+	swarms, now, err := d.Nodes.Client.Swarms(ctx)
+	if err != nil {
+		return nil, err
+	}
+	e := Estate{Swarms: swarms, Now: now}
+	s, known := e.Swarm(id)
+	if !known {
+		return fmt.Errorf("nodes-control does not know the swarm %s now", id), nil
+	}
+	return e.Silent(s), nil
+}
+
 // NodesIn are the machines of a swarm.
 func (e Estate) NodesIn(s nodescontrol.Swarm) []nodescontrol.Node {
 	return slices.DeleteFunc(slices.Clone(e.Nodes), func(n nodescontrol.Node) bool { return !hasNode(s, n.ID) })

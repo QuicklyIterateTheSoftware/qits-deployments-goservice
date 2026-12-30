@@ -245,9 +245,8 @@ func cannotTake(estate swarm.Estate, p movePlan, there, from nodescontrol.Swarm,
 	return "", nil
 }
 
-// compareMove asks nodes-control and qits-dns: whether what runs is what its deployment made, and whether the node has
-// room. It sets the address of the old copy.
-func (e *Engine) compareMove(ctx context.Context, p *movePlan, svc swarm.ServiceSpec) error {
+// settingsAreLive refuses a service whose settings are not those that its deployment gave to what runs.
+func (e *Engine) settingsAreLive(ctx context.Context, svc swarm.ServiceSpec, app, fromNode string) error {
 	now, err := e.Driver.Compare(ctx, svc)
 	switch {
 	case err != nil:
@@ -255,9 +254,18 @@ func (e *Engine) compareMove(ctx context.Context, p *movePlan, svc swarm.Service
 	case now.Problem != nil && *now.Problem != "" || now.Found == nil || now.ReplacesTasks == nil:
 		return notSaid(errors.New("nodes-control did not compare the settings with what runs"))
 	case !*now.Found:
-		return notSaid(fmt.Errorf("%s has no service %s", p.fromNode, p.from.Service))
+		return notSaid(fmt.Errorf("%s has no service %s", fromNode, svc.ServiceName))
 	case *now.ReplacesTasks:
-		return domain.Conflictf("The settings of %s changed since its last deployment: redeploy it first.", p.app)
+		return domain.Conflictf("The settings of %s changed since its last deployment: redeploy it first.", app)
+	}
+	return nil
+}
+
+// compareMove asks nodes-control and qits-dns: whether what runs is what its deployment made, and whether the node has
+// room. It sets the address of the old copy.
+func (e *Engine) compareMove(ctx context.Context, p *movePlan, svc swarm.ServiceSpec) error {
+	if err := e.settingsAreLive(ctx, svc, p.app, p.fromNode); err != nil {
+		return err
 	}
 	old, err := e.Driver.Copy(ctx, p.from)
 	switch {

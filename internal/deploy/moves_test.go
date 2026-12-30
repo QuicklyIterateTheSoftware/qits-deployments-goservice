@@ -16,8 +16,10 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/nodescontrol"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm/swarmtest"
+	"qits.wohlben.eu/qits-integrations-golib/ids"
 )
 
 const (
@@ -73,7 +75,7 @@ func (m *moving) connect() {
 // patient gives each step so much time that no slow machine uses it up.
 func (m *moving) patient() {
 	const long = 20 * time.Second
-	m.e.MoveTimes = MoveTimes{Every: time.Millisecond, Silent: long, Tell: 5 * time.Millisecond, Testing: long, Switching: long, Draining: 10 * time.Millisecond, Removing: long}
+	m.e.MoveTimes = MoveTimes{Every: time.Millisecond, Silent: long, Gap: long, Tell: 5 * time.Millisecond, Testing: long, Switching: long, Draining: 10 * time.Millisecond, Removing: long}
 }
 
 // hasty is for a step that is to run out of time.
@@ -89,8 +91,7 @@ func (m *moving) restart() {
 	m.connect()
 }
 
-// answer is qits-dns: a copy whose name waits answers only when no other has an address (qits-5938). Of two whose name
-// does not wait it is the one that was not there first.
+// answer is qits-dns.
 func (m *moving) answer(w http.ResponseWriter, _ *http.Request) {
 	if m.down {
 		http.Error(w, "not read yet", http.StatusServiceUnavailable)
@@ -108,31 +109,7 @@ func (m *moving) answer(w http.ResponseWriter, _ *http.Request) {
 		"source": "source", "answers": map[string]string{"zone": answer, "tunnel": answer, "overlay": answer}}})
 }
 
-func (m *moving) leads() string {
-	waiting := ""
-	both := []*fakeDocker{m.other, m.docker}
-	if m.homeOf("b").Swarm != "" && m.last().Result == nil && m.last().OwnSwarm == m.last().ToSwarm {
-		slices.Reverse(both) // it moves back
-	}
-	for _, in := range both {
-		svc := in.Service("dev-b")
-		if svc == nil || svc.ByHand {
-			continue
-		}
-		address := swarmtest.Elsewhere
-		if in == m.docker {
-			address = ownAddress
-		}
-		in.Mu.Lock()
-		waits := svc.Labels[domain.LabelNameWaits] == "true"
-		in.Mu.Unlock()
-		if !waits {
-			return address
-		}
-		waiting = address
-	}
-	return waiting
-}
+func (m *moving) leads() string { return m.nodes.LeadsTo("dev-b") }
 
 func (m *moving) id() string { return domain.ApplicationKeyOf(&m.env.ID, "b") }
 
@@ -174,6 +151,11 @@ func (m *moving) until(step string) store.PdMove {
 
 func (m *moving) isMoved() {
 	m.t.Helper()
+	m.isMovedAt("1.0.0")
+}
+
+func (m *moving) isMovedAt(version string) {
+	m.t.Helper()
 	if end := m.until(stepDone); deref(end.Result) != resultMoved || end.Reason != "" {
 		m.t.Fatalf("%s: %s", deref(end.Result), end.Reason)
 	}
@@ -184,7 +166,7 @@ func (m *moving) isMoved() {
 	if m.other.Service("dev-b").Labels[domain.LabelNameWaits] != "" {
 		m.t.Error("its name still waits")
 	}
-	m.isNow("b", "1.0.0 ACTIVE")
+	m.isNow("b", version+" ACTIVE")
 }
 
 // isUntouched is that the old copy runs as before, with the same task and at the same address.
@@ -580,4 +562,191 @@ func TestSettingsThatChangeDuringAMoveEndIt(t *testing.T) {
 	m.until(stepSwitchingBack)
 	m.nodes.Set(func() { m.nodes.Comparison = nil })
 	m.failsWith("the new copy was tested and is not to be changed")
+}
+
+// asleep has the new node say nothing any more, or answer again.
+func (m *moving) asleep(on bool) {
+	since := time.Time{}
+	if on {
+		since = time.Now().Add(-10 * time.Minute)
+	}
+	m.other.Silent(since)
+}
+
+func (m *moving) lookFor(d time.Duration) {
+	for end := time.Now().Add(d); time.Now().Before(end); {
+		m.look()
+	}
+}
+
+// The new node falls asleep after the label of its copy is gone, and nobody can tell it that the name waits again.
+func TestAMoveGoesBackWhenTheNewNodeFallsAsleep(t *testing.T) {
+	for _, step := range []string{stepSwitching, stepDraining, stepSwitchingBack} {
+		for _, wakes := range []string{"soon", "before the old copy is known", "later"} {
+			t.Run(step+", back "+wakes, func(t *testing.T) {
+				m := newMoving(t)
+				m.begin()
+				m.until(stepSwitching)
+				if step != stepDraining {
+					for m.leads() != swarmtest.Elsewhere { // the label goes, and qits-dns is late
+						m.stuck = "A " + ownAddress
+						m.look()
+					}
+				}
+				if step == stepSwitchingBack {
+					m.hasty()
+				}
+				if m.until(step); m.leads() != swarmtest.Elsewhere {
+					t.Fatalf("the name leads to %s", m.leads())
+				}
+				m.patient()
+				m.stuck = ""
+				m.asleep(true)
+				m.spec("2.0.0", movable)
+				m.announce(rel{app: "b", version: "2.0.0"})
+				m.lookFor(30 * time.Millisecond)
+				if now := m.last(); now.Step != step || now.SilentSince == nil {
+					t.Fatalf("a short silence ended the step: %s, %s", now.Step, now.Reason)
+				}
+				if wakes == "soon" {
+					m.asleep(false)
+					end := m.until(stepDone)
+					if want := map[bool]string{true: resultFailed, false: resultMoved}[step == stepSwitchingBack]; deref(end.Result) != want {
+						t.Fatalf("%s: %s", deref(end.Result), end.Reason)
+					}
+					return
+				}
+
+				m.e.MoveTimes.Silent = 20 * time.Millisecond
+				if wakes != "later" {
+					m.docker.Silent(time.Now().Add(-10 * time.Minute))
+					m.lookFor(100 * time.Millisecond)
+					if now := m.last(); now.Step != step {
+						t.Fatalf("it went to %s, and nobody knows whether the old copy runs", now.Step)
+					}
+					m.docker.Silent(time.Time{})
+				}
+				end := m.until(stepDone)
+				if deref(end.Result) != resultFailed {
+					t.Fatalf("%+v", end)
+				}
+				mustContain(t, end.Reason, step+": workstation has not answered for ")
+				mustContain(t, end.Reason, "; nodes-control removes the new copy as soon as workstation answers")
+				m.isUntouched()
+				if m.leads() != ownAddress {
+					t.Fatalf("the name leads to %s", m.leads())
+				}
+
+				// The service is free again, with the new node still away.
+				m.goOn()
+				m.isNow("b", "2.0.0 ACTIVE")
+				if _, err := m.e.Restart(m.ctx, m.id(), "x"); err != nil {
+					t.Error(err)
+				}
+				m.drain()
+				if _, err := m.e.Rollback(m.ctx, m.id(), &RollbackRequest{Version: "1.0.0", Reason: "x"}, "x"); err != nil {
+					t.Error(err)
+				}
+				m.drain()
+				m.goOn()
+				m.isNow("b", "1.0.0 ACTIVE")
+				if m.docker.Service("dev-b") == nil || m.homeOf("b").ID != m.oldID {
+					t.Fatalf("%+v", m.homeOf("b"))
+				}
+
+				// The node is there again, and its copy still runs for a moment.
+				m.other.Mu.Lock()
+				m.other.SaidAt = time.Time{}
+				m.other.Mu.Unlock()
+				if m.other.Service("dev-b") == nil || m.leads() != ownAddress {
+					t.Fatalf("the name leads to %s", m.leads())
+				}
+				m.asleep(false)
+				if m.other.Service("dev-b") != nil || m.leads() != ownAddress {
+					t.Fatalf("the new copy is there, the name leads to %s", m.leads())
+				}
+				m.begin()
+				m.isMovedAt("1.0.0")
+			})
+		}
+	}
+}
+
+// Only what nodes-control says of the node counts, not its own silence, and a new process begins to count again.
+func TestTheSilenceOfNodesControlIsNotThatOfTheNode(t *testing.T) {
+	m := newMoving(t)
+	m.begin()
+	m.until(stepDraining)
+	m.asleep(true)
+	m.look()
+	m.e.MoveTimes.Silent, m.e.MoveTimes.Gap = 150*time.Millisecond, 50*time.Millisecond
+	m.nodes.Set(func() { m.nodes.Down = true })
+	m.lookFor(300 * time.Millisecond)
+	m.nodes.Set(func() { m.nodes.Down = false })
+	if m.look(); m.last().Step != stepDraining {
+		t.Fatalf("%s: %s", m.last().Step, m.last().Reason)
+	}
+	m.restart()
+	if m.look(); m.last().Step != stepDraining {
+		t.Fatalf("%s: %s", m.last().Step, m.last().Reason)
+	}
+	m.asleep(false)
+	m.isMoved()
+}
+
+// While the new node was silent the name led to the old copy, and callers may still have that address.
+func TestADrainBeginsAnewAfterASilenceOfTheNewNode(t *testing.T) {
+	m := newMoving(t)
+	m.begin()
+	m.until(stepDraining)
+	m.asleep(true)
+	m.lookFor(30 * time.Millisecond)
+	m.e.MoveTimes.Draining = time.Hour
+	m.asleep(false)
+	m.lookFor(30 * time.Millisecond)
+	now := m.last()
+	if now.Step != stepDraining || now.Deadline == nil || time.Until(*now.Deadline) < 50*time.Minute {
+		t.Fatalf("%s, until %v", now.Step, now.Deadline)
+	}
+	m.isUntouched()
+}
+
+// A setting that comes after the check does not go live with the move.
+func TestASettingBetweenTheCheckAndTheStartEndsAMove(t *testing.T) {
+	m := newMoving(t)
+	m.begin()
+	m.until(stepStarting)
+	if _, err := m.q.UpsertSetting(m.ctx, store.UpsertSettingParams{ID: ids.New().String(), ApplicationName: "b", EnvironmentName: "dev", SettingKey: "K", Value: "new", UpdatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	end := m.until(stepDone)
+	if deref(end.Result) != resultFailed || len(m.other.CallsLike("service", "create")) > 0 {
+		t.Fatalf("%s, %v", deref(end.Result), m.other.CallsLike("service"))
+	}
+	mustContain(t, end.Reason, "starting: The settings of b changed since its last deployment")
+	m.isUntouched()
+}
+
+// A row whose version has no request waits for the move too, and is refused after it as ever.
+func TestADeploymentWithoutARequestWaitsForAMove(t *testing.T) {
+	m := newMoving(t)
+	m.begin()
+	m.until(stepSwitching)
+	m.stuck = "A " + ownAddress
+	row := m.seedDeployment(depSeed{app: "b", version: "3.0.0", status: "QUEUED"})
+	s := spec.Defaults()
+	if !m.e.executeDeployment(m.ctx, row.ID, "b", m.env, "", "", s, "3.0.0", "", "") {
+		t.Fatal("it did not begin")
+	}
+	m.goOn()
+	m.isNow("b", "3.0.0 QUEUED")
+	mustContain(t, deref(m.deployments("b")[0].Detail), "[waiting for the move of b to workstation to end")
+	m.isUntouched()
+	m.stuck = ""
+	if end := m.until(stepDone); deref(end.Result) != resultMoved {
+		t.Fatal(end.Reason)
+	}
+	m.goOn()
+	m.isNow("b", "3.0.0 FAILED")
+	mustContain(t, deref(m.deployments("b")[0].Detail), "no release request is on record")
 }

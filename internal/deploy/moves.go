@@ -4,7 +4,8 @@ package deploy
 // once the new one was tested. Each step is stored before it begins, and may be repeated: a restart goes on with it.
 //
 // The old copy is not touched before the step ending. Whatever goes wrong until then takes the new one away again.
-// Who does not answer has said nothing: the step stays and asks again. Before the name went over that has an end.
+// Who does not answer has said nothing: the step stays and asks again. Before the name went over that has an end, and
+// after it when only the new node is silent and the old copy runs (newNodeAway).
 //
 // The checks and the begin run on the deploy worker, so that no deployment is under way. The other steps mostly wait, so
 // they run beside it. Meanwhile the deployments of this application wait (waitsForMove), and people are refused.
@@ -53,8 +54,12 @@ const (
 
 // MoveTimes are how long the steps of a move may take.
 type MoveTimes struct {
-	Every     time.Duration // between two looks
-	Silent    time.Duration // until a move ends that has not switched the name, while nobody answers
+	Every time.Duration // between two looks
+	// Silent is until a move ends that has not switched the name, while nobody answers, and one that has, while the new
+	// node does not. A restart of the node with an update is over by then. The name leads to the old copy a minute after
+	// the node went silent, so nobody misses the service meanwhile: only its next release waits.
+	Silent    time.Duration
+	Gap       time.Duration // for so long nodes-control may say nothing of the new node, and its silence goes on
 	Tell      time.Duration // until it is said that a move waits for an answer
 	Testing   time.Duration // for a copy that is healthy to answer
 	Switching time.Duration // for qits-dns to lead to the other copy
@@ -62,7 +67,7 @@ type MoveTimes struct {
 	Removing  time.Duration // for nodes-control to end a copy whose removal it has taken; it goes on trying after it
 }
 
-var usualMoveTimes = MoveTimes{Every: 2 * time.Second, Silent: 10 * time.Minute, Tell: time.Minute, Testing: time.Minute,
+var usualMoveTimes = MoveTimes{Every: 2 * time.Second, Silent: 10 * time.Minute, Gap: time.Minute, Tell: time.Minute, Testing: time.Minute,
 	Switching: 3 * time.Minute, Draining: 75 * time.Second, Removing: 10 * time.Minute}
 
 func (e *Engine) moveTimes() MoveTimes {
@@ -77,6 +82,11 @@ type movesState struct {
 	mu     sync.Mutex // held during a turn
 	seen   string     // the move and the step that this process has worked on
 	queued string     // the move whose begin is on its way to the worker
+
+	// The silence of the new node, as nodes-control said it: since when, and when last. In memory only, so that a new
+	// process, which has not asked meanwhile, gives the node the whole time again.
+	awaySince, awaySeen time.Time
+	drainAnew           bool // the node was silent: the name led to the old copy again
 }
 
 // openMove is the move that is under way, nil for none.
@@ -107,12 +117,12 @@ func (e *Engine) refuseWhileMoving(ctx context.Context, environmentID *string, a
 func (e *Engine) waitsForMove(ctx context.Context, row store.PdDeployment, tier store.PdEnvironment, app, predecessor string) bool {
 	m, err := e.openMove(ctx)
 	if err != nil {
-		return e.waitHowever(ctx, row, tier, waitingFor+"the tables, which did not say whether "+app+" is being moved; it is tried again]")
+		return e.waitHowever(ctx, row, tier, true, waitingFor+"the tables, which did not say whether "+app+" is being moved; it is tried again]")
 	}
 	if m == nil || m.EnvironmentID != tier.ID || m.ApplicationName != app && m.ApplicationName != predecessor {
 		return false
 	}
-	return e.waitHowever(ctx, row, tier, waitingFor+"the move of "+m.ApplicationName+" to "+m.ToNode+" to end; it goes on by itself]")
+	return e.waitHowever(ctx, row, tier, true, waitingFor+"the move of "+m.ApplicationName+" to "+m.ToNode+" to end; it goes on by itself]")
 }
 
 // turn is what one look at a move came to: nothing yet when it is zero.
@@ -122,6 +132,7 @@ type turn struct {
 	result  string // for stepDone
 	address string // of the new copy, once it is known
 	silent  error  // nobody answered
+	anew    bool   // the step has its whole time again
 }
 
 func silentOr(err error, otherwise turn) turn {
@@ -183,7 +194,7 @@ func (e *Engine) StepMove(ctx context.Context) bool {
 	}
 	if key := m.ID + "/" + m.Step; e.moves.seen != key {
 		// Nobody waited while this process was not there. A drain goes on without anybody.
-		e.moves.seen = key
+		e.moves.seen, e.moves.drainAnew = key, m.SilentSince != nil
 		if m.Deadline != nil && m.Step != stepDraining && m.Step != stepDrainingBack {
 			if again := time.Now().Add(e.stepTime(m.Step)); again.After(*m.Deadline) {
 				m.Deadline = &again
@@ -191,27 +202,11 @@ func (e *Engine) StepMove(ctx context.Context) bool {
 		}
 	}
 	var next turn
-	switch m.Step {
-	case stepStarting:
-		next = e.moveStarting(ctx, m)
-	case stepTesting:
-		next = e.moveTesting(ctx, m)
-	case stepSwitching:
-		next = e.moveSwitching(ctx, m)
-	case stepDraining:
-		next = e.moveDraining(ctx, m)
-	case stepEnding:
-		next = e.moveEnding(ctx, m)
-	case stepSwitchingBack:
-		next = e.moveSwitchingBack(ctx, m)
-	case stepDrainingBack:
-		if !overdue(m, time.Now()) {
-			return true
-		}
-		next = turn{to: stepRemoving}
-	case stepRemoving:
-		next = e.moveRemoving(ctx, m)
-	default:
+	if away := e.newNodeAway(ctx, m); away != nil {
+		next = *away
+	} else if taken, known := e.takeStep(ctx, m); known {
+		next = taken
+	} else {
 		e.log().Error("a move has a step that this deployer does not know", "move", m.ID, "step", m.Step)
 		return true
 	}
@@ -220,6 +215,73 @@ func (e *Engine) StepMove(ctx context.Context) bool {
 	}
 	e.takeTurn(ctx, *m, next)
 	return true
+}
+
+func (e *Engine) takeStep(ctx context.Context, m *store.PdMove) (next turn, known bool) {
+	switch m.Step {
+	case stepStarting:
+		return e.moveStarting(ctx, m), true
+	case stepTesting:
+		return e.moveTesting(ctx, m), true
+	case stepSwitching:
+		return e.moveSwitching(ctx, m), true
+	case stepDraining:
+		return e.moveDraining(ctx, m), true
+	case stepEnding:
+		return e.moveEnding(ctx, m), true
+	case stepSwitchingBack:
+		return e.moveSwitchingBack(ctx, m), true
+	case stepDrainingBack:
+		if overdue(m, time.Now()) {
+			next.to = stepRemoving
+		}
+		return next, true
+	case stepRemoving:
+		return e.moveRemoving(ctx, m), true
+	}
+	return next, false
+}
+
+// newNodeAway is the turn of a step that needs the new node, while that one is silent; nil when the step can be taken.
+//
+// Such a node cannot be told that the name waits again. But nodes-control takes the removal of its copy at once and
+// keeps it: from then on the copy is ending, qits-dns never answers with it again, and the node removes it when it is
+// back. So after a while the move goes to stepRemoving, if it is known that the old copy runs. A drain is not needed:
+// nobody was led to the silent node any more.
+func (e *Engine) newNodeAway(ctx context.Context, m *store.PdMove) *turn {
+	if !slices.Contains([]string{stepSwitching, stepDraining, stepSwitchingBack}, m.Step) {
+		return nil
+	}
+	st, now := &e.moves, time.Now()
+	silent, err := e.Driver.SwarmSilence(ctx, m.ToSwarm)
+	switch {
+	case err != nil:
+		return &turn{silent: err}
+	case silent == nil:
+		st.awaySince = time.Time{}
+		was := st.drainAnew
+		if st.drainAnew = false; was && m.Step == stepDraining {
+			return &turn{anew: true} // who asked meanwhile may have the old address
+		}
+		return nil
+	}
+	if st.awaySince.IsZero() || now.Sub(st.awaySeen) > e.moveTimes().Gap {
+		st.awaySince = now
+	}
+	st.awaySeen, st.drainAnew = now, true
+	wait := &turn{silent: fmt.Errorf("%s: %w", m.ToNode, silent)}
+	since := now.Sub(st.awaySince)
+	if since <= e.moveTimes().Silent {
+		return wait
+	}
+	if dark, err := e.Driver.SwarmSilence(ctx, m.FromSwarm); err != nil || dark != nil {
+		return wait
+	}
+	if old, err := e.Driver.Copy(ctx, oldCopy(m)); err != nil || !old.Running {
+		return wait
+	}
+	st.awaySince = time.Time{}
+	return &turn{to: stepRemoving, reason: fmt.Sprintf("%s: %s has not answered for %s, and the old copy runs", m.Step, m.ToNode, since.Round(time.Second))}
 }
 
 // beginMove checks everything once more on the worker, where no deployment is under way, and has the new copy started.
@@ -303,6 +365,10 @@ func (e *Engine) takeTurn(ctx context.Context, m store.PdMove, next turn) {
 			log.Info("a move goes on", "step", m.Step)
 		}
 		m.SilentSince, m.Told = nil, false
+	}
+	if next.anew {
+		again := now.Add(e.stepTime(m.Step))
+		m.Deadline = &again
 	}
 	if next.address != "" {
 		m.ToAddress = next.address
@@ -401,6 +467,10 @@ func (e *Engine) moveStarting(ctx context.Context, m *store.PdMove) turn {
 	}
 	svc, declared, err := e.runs(ctx, m)
 	if err != nil {
+		return unlessRefused(err, fail(err.Error()))
+	}
+	// What was checked is what starts: somebody may have changed the settings since.
+	if err := e.settingsAreLive(ctx, svc, m.ApplicationName, m.FromNode); err != nil {
 		return unlessRefused(err, fail(err.Error()))
 	}
 	if err := e.withCertificate(ctx, &svc, declared); err != nil {
@@ -583,7 +653,19 @@ func (e *Engine) moveEnding(ctx context.Context, m *store.PdMove) turn {
 }
 
 func (e *Engine) moveRemoving(ctx context.Context, m *store.PdMove) turn {
-	return e.endCopy(ctx, m, newCopy(m), turn{to: stepDone, result: resultFailed}, "the new copy on "+m.ToNode)
+	failed := turn{to: stepDone, result: resultFailed}
+	if next := e.endCopy(ctx, m, newCopy(m), failed, "the new copy on "+m.ToNode); next.to != "" || next.silent != nil {
+		return next
+	}
+	// nodes-control has taken it. A silent node does it later, and nobody has to wait for that once the name is back.
+	if silent, err := e.Driver.SwarmSilence(ctx, m.ToSwarm); err != nil || silent == nil {
+		return turn{}
+	}
+	if leads, _, err := e.leadsTo(ctx, m, m.FromAddress); err != nil || !leads {
+		return turn{}
+	}
+	failed.reason = "nodes-control removes the new copy as soon as " + m.ToNode + " answers"
+	return failed
 }
 
 // endCopy has a copy removed. Once nodes-control has taken that, it goes on trying by itself.

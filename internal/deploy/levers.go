@@ -692,6 +692,13 @@ func (e *Engine) executeRetire(ctx context.Context, appName string, tier store.P
 			return
 		}
 	}
+	if e.Driver != nil && e.Driver.WillRequest(svcName) {
+		// It does not run, as it was removed for a successor that failed, and it was still to be put back.
+		if err := e.Driver.RemoveService(ctx, svcName); err != nil {
+			e.log().Warn("a service is still to be put back, so its application was not retired; retire it again", "application", appName, "environment", tier.Name, "service", svcName, "error", err)
+			return
+		}
+	}
 	now := time.Now().UTC()
 	q := store.New(e.Pool)
 	stamp := fmt.Sprintf("[decommissioned by %s at %s: this application is retired — nothing deploys under this name any more, and the rows below are what it did while it existed]", actor, now.Format(time.RFC3339))
@@ -1438,6 +1445,9 @@ func (e *Engine) RetryRedeploys(ctx context.Context) {
 			if job.reqRow.ID == "" {
 				req, err := e.requestOfRow(ctx, cur)
 				if errors.Is(err, pgx.ErrNoRows) {
+					if m, err := e.openMove(ctx); err != nil || m != nil && m.EnvironmentID == job.tier.ID {
+						continue // it may wait for that one (waitsForMove)
+					}
 					e.dropHeldRedeploy(job.depID)
 					e.refuseRedeploy(ctx, job.depID, job.appName, job.tier, job.version, "", job.causationID,
 						"[not redeployed: no release request is on record for "+job.appName+"@"+job.version+"; nothing was changed]")

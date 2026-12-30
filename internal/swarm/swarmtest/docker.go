@@ -121,11 +121,15 @@ func (f *Docker) Elsewhere(id, node string) *Docker {
 	return other
 }
 
-// Silent has the manager of the swarm say nothing since that time; the zero time ends it.
+// Silent has the manager of the swarm say nothing since that time. The zero time ends it: then the manager removes what
+// was given up meanwhile.
 func (f *Docker) Silent(since time.Time) {
 	f.Mu.Lock()
-	defer f.Mu.Unlock()
 	f.SaidAt = since
+	f.Mu.Unlock()
+	if since.IsZero() && f.Control != nil {
+		f.Control.catchUp(f)
+	}
 }
 
 // Fail is a command that was refused with msg.

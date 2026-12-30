@@ -132,7 +132,7 @@ func (e *Engine) waitLater(ctx context.Context, row store.PdDeployment, tier sto
 	if time.Since(e.waitsSince(row)) > RedeployRetryDeadline {
 		return false
 	}
-	return e.waitHowever(ctx, row, tier, detail)
+	return e.waitHowever(ctx, row, tier, false, detail)
 }
 
 func (e *Engine) waitsSince(row store.PdDeployment) time.Time {
@@ -142,14 +142,15 @@ func (e *Engine) waitsSince(row store.PdDeployment) time.Time {
 	return row.CreatedAt
 }
 
-// waitHowever is waitLater without an end.
-func (e *Engine) waitHowever(ctx context.Context, row store.PdDeployment, tier store.PdEnvironment, detail string) bool {
+// waitHowever is waitLater without an end. unrequested is that a row waits too when its version has no request; whoever
+// goes on with it refuses it then.
+func (e *Engine) waitHowever(ctx context.Context, row store.PdDeployment, tier store.PdEnvironment, unrequested bool, detail string) bool {
 	since := e.waitsSince(row)
 	if stopping(ctx) {
 		return false
 	}
 	req, err := e.requestOfRow(ctx, row)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, pgx.ErrNoRows) && !unrequested {
 		return false
 	}
 	reqMissing := err != nil

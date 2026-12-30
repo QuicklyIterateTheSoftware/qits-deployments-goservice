@@ -308,3 +308,34 @@ func TestAPredecessorIsRestoredOnceItsDefinitionCanBeMade(t *testing.T) {
 		})
 	}
 }
+
+// b was removed for c, which failed, and could not be put back as its node was silent. Once b is retired it stays away.
+func TestARetiredServiceIsNotPutBack(t *testing.T) {
+	h := newHarness(t)
+	other := h.docker.Elsewhere("swarm-2", "workstation")
+	h.atNodes("a")
+	other.Put("dev-b", h.running100("b"))
+	h.docker.Outcome = func(image string) (string, string) {
+		if strings.HasSuffix(image, "/c:2.0.0") {
+			other.Silent(time.Now().Add(-10 * time.Minute))
+			return "rollback_completed", "never healthy"
+		}
+		return "completed", ""
+	}
+	h.spec("2.0.0", "application: c\nrenamed_from: b\nupdate_order: stop-first\n"+plain)
+	h.announce(rel{app: "c", version: "2.0.0"})
+	h.isNow("c", "2.0.0 FAILED")
+	other.Silent(time.Time{})
+	if other.Service("dev-b") != nil || !h.driver.WillRequest("dev-b") {
+		t.Fatal("b runs, or is not to be put back")
+	}
+	if _, err := h.e.Retire(h.ctx, h.appID("b"), nil, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	h.drain()
+	h.isNow("b", "1.0.0 DECOMMISSIONED")
+	h.goOn()
+	if other.Service("dev-b") != nil || h.docker.Service("dev-b") != nil || h.homeOf("b").State == homes.Nodes {
+		t.Fatalf("b runs again: %+v", h.homeOf("b"))
+	}
+}
