@@ -133,14 +133,10 @@ func PlanResolverMove(live, wanted []string) ResolverMovePlan {
 
 // ResolverDrift evaluates DNS drift across all private non-resolver labelled services.
 func (d *Driver) ResolverDrift(ctx context.Context) (none ResolverDriftDTO, _ bool) {
-	services, ok := d.LabelledServices(ctx)
+	services, unknown, ok := d.KnownServices(ctx)
 	if !ok {
 		return none, false
 	}
-	slices.SortFunc(services, func(a, b domain.LabelledService) int {
-		return strings.Compare(a.Service, b.Service)
-	})
-
 	wanted, upstreamMissing := d.WantedDNS(ctx)
 	var why *string
 	if len(wanted) == 0 {
@@ -199,6 +195,13 @@ func (d *Driver) ResolverDrift(ctx context.Context) (none ResolverDriftDTO, _ bo
 			Verdict:     verdict,
 		})
 	}
+	for _, u := range unknown {
+		_, app, _ := strings.Cut(u.Application, ":")
+		if !slices.Contains(d.Cfg.ResolverApplications, app) {
+			items = append(items, ResolverServiceItem{Service: u.Service, Application: app, Live: []string{}, Verdict: "unreadable"})
+		}
+	}
+	slices.SortFunc(items, func(a, b ResolverServiceItem) int { return strings.Compare(a.Service, b.Service) })
 	return ResolverDriftDTO{
 		CheckedAt:            time.Now().UTC().Truncate(time.Second).Format(time.RFC3339),
 		ResolverApplications: slices.Clone(d.Cfg.ResolverApplications),

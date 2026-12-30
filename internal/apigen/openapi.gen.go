@@ -167,8 +167,8 @@ type HomeRefused struct {
 type EndpointList struct {
 	Endpoints    []DeclaredEndpoint    `json:"endpoints"`
 	RefusedFiles []RefusedEndpointFile `json:"refusedFiles"`
-	// False when it is not known which ports are published. A port that no endpoint declares may
-	// be missing then
+	// False when it is not known of every service which ports it publishes. A port that no
+	// endpoint declares may be missing then
 	OpenPortsKnown bool `json:"openPortsKnown"`
 }
 

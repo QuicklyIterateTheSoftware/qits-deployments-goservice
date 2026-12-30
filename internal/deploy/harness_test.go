@@ -526,7 +526,7 @@ func newHarness(t *testing.T) *harness {
 		DBDrops:        &dbdrops.Service{Pool: h.pool, Log: discardLog},
 		Egress:         &egress.Service{Pool: h.pool, GitHost: gitClient, Log: discardLog},
 		PublicClaims:   &publicclaims.Service{Pool: h.pool, GitHost: gitClient, Driver: h.driver, Log: discardLog},
-		Endpoints:      &endpoints.Service{Pool: h.pool, GitHost: gitClient, Published: func(ctx context.Context) ([]swarm.PublishedPort, bool) { return h.driver.PublishedPorts(ctx) }, Log: discardLog},
+		Endpoints:      &endpoints.Service{Pool: h.pool, GitHost: gitClient, Published: func(ctx context.Context) ([]swarm.PublishedPort, []domain.UnknownService, bool) { return h.driver.PublishedPorts(ctx) }, Log: discardLog},
 		Certs:          &certs.Manager{Pool: h.pool, Client: &peers.CertificatesClient{PublicCertURL: h.certSrv.URL + "/certificates/api/public-certificate", Tokens: staticTokens{}}, Driver: h.driver, PlatformDomain: "wohlben.eu", Log: discardLog},
 		Announcer:      bus.NewAnnouncer(evBus),
 		GitHost:        gitClient,

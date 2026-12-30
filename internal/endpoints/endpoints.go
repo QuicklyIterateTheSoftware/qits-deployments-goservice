@@ -40,8 +40,9 @@ type Service struct {
 	Pool     *db.Pool
 	GitHost  *peers.GitHostClient
 	Projects *projects.Directory
-	// Published is what the running services publish. False when that is not known.
-	Published func(ctx context.Context) ([]swarm.PublishedPort, bool)
+	// Published is what the running services publish, and the services of which that is not known in full. False
+	// when it is not known which services there are.
+	Published func(ctx context.Context) ([]swarm.PublishedPort, []domain.UnknownService, bool)
 	// OldHostCookies counts the cookie names of public.qits.<domain> in an environment.
 	OldHostCookies func(ctx context.Context, environmentID string) (int, error)
 	// Live are the paths that are live at the public ingress (publicedge.Service.Live). False while it
@@ -265,10 +266,13 @@ func (s *Service) publishers(ctx context.Context, d Deploying, eps []Endpoint) m
 	if s.Published == nil || !slices.ContainsFunc(eps, func(e Endpoint) bool { return e.Kind == apigen.DeclaredEndpointKindPort.String() }) {
 		return nil
 	}
-	published, ok := s.Published(ctx)
+	published, unknown, ok := s.Published(ctx)
 	if !ok {
 		s.log().Warn("nodes-control did not say which ports are published, so a clash with one is not reported", "application", d.Application)
 		return nil
+	}
+	if len(unknown) > 0 {
+		s.log().Warn("nodes-control did not say which ports a service publishes, so a clash with one of those is not reported", "application", d.Application, "service", domain.UnknownNames(unknown))
 	}
 	out, own := map[string]string{}, map[string]bool{}
 	for _, p := range published {

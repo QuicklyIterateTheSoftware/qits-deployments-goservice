@@ -1,5 +1,7 @@
 package domain
 
+import "strings"
+
 // Swarm service and network labels matching qits-deployments-service's DeploymentDriver byte-for-byte.
 const (
 	LabelPrefix            = "qits.platform.deployments."
@@ -72,6 +74,27 @@ var IdpRegistrarKeys = []string{
 type LabelledService struct {
 	Service string
 	Labels  map[string]string
+}
+
+// UnknownService is a service that is there, and of which it is not known now what it has.
+type UnknownService struct {
+	Service     string
+	Application string // <environment id>:<name>, "" when that is not known either
+}
+
+// MayBeOf reports whether the service may be the one of a place, which is recorded under the name recorded.
+func (u UnknownService) MayBeOf(envID, appName, recorded string) bool {
+	env, app, known := strings.Cut(u.Application, ":")
+	return !known || env == envID && (app == appName || u.Service == recorded || u.Service == "qits_"+recorded)
+}
+
+// UnknownNames are the names of the services.
+func UnknownNames(unknown []UnknownService) string {
+	names := make([]string, len(unknown))
+	for i, u := range unknown {
+		names[i] = u.Service
+	}
+	return strings.Join(names, ", ")
 }
 
 // Label returns the value of key, or "" if absent.

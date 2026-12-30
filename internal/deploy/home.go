@@ -37,11 +37,18 @@ func (e *Engine) Homes(ctx context.Context) ([]apigen.ServiceHome, error) {
 	if e.Driver == nil {
 		return []apigen.ServiceHome{}, nil
 	}
-	live, ok := e.Driver.LabelledServices(ctx)
+	live, unknown, ok := e.Driver.KnownServices(ctx)
 	if !ok {
 		return nil, domain.BadGateway("nodes-control did not say which services there are; try again")
 	}
 	byName := map[string]homes.Home{}
+	for _, u := range unknown {
+		if u.Application == "" {
+			e.log().Warn("nodes-control did not say what a service has, nor whose it is, so the homes are listed without it", "service", u.Service)
+			continue
+		}
+		byName[u.Service] = homes.Home{Service: u.Service, Application: u.Application, State: homes.Docker}
+	}
 	for _, s := range live {
 		if app := s.Label(domain.LabelApplication); app != "" {
 			byName[s.Service] = homes.Home{Service: s.Service, Application: app, State: homes.Docker}
@@ -62,6 +69,15 @@ func (e *Engine) Homes(ctx context.Context) ([]apigen.ServiceHome, error) {
 	}
 	slices.SortFunc(out, func(a, b apigen.ServiceHome) int { return strings.Compare(a.Service, b.Service) })
 	return out, nil
+}
+
+// unclear is an error while it is not known what a service has that may be the one of a place.
+func unclear(unknown []domain.UnknownService, envID, app, recorded string) error {
+	unknown = slices.DeleteFunc(slices.Clone(unknown), func(u domain.UnknownService) bool { return !u.MayBeOf(envID, app, recorded) })
+	if len(unknown) == 0 {
+		return nil
+	}
+	return domain.BadGateway("nodes-control did not say what " + domain.UnknownNames(unknown) + " has, which may be the service of " + app + "; try again")
 }
 
 func homeDTO(home homes.Home, envs []store.PdEnvironment) apigen.ServiceHome {
@@ -217,7 +233,13 @@ func (e *Engine) handStarted(ctx context.Context, applicationID string) (s swarm
 	if err != nil {
 		return s, false, err
 	}
-	live, ok := e.Driver.LabelledServices(ctx)
+	live, unknown, ok := e.Driver.KnownServices(ctx)
+	name := domain.WireAlias(tier.Name, app)
+	if ok {
+		if err := unclear(unknown, *envID, app, name); err != nil {
+			return s, false, err
+		}
+	}
 	if !ok {
 		deps, err := q.ListDeploymentsForPlaceDesc(ctx, store.ListDeploymentsForPlaceDescParams{ApplicationName: app, EnvironmentID: envID})
 		if err == nil && len(deps) == 0 {
@@ -225,7 +247,6 @@ func (e *Engine) handStarted(ctx context.Context, applicationID string) (s swarm
 		}
 		return s, false, err
 	}
-	name := domain.WireAlias(tier.Name, app)
 	i := slices.IndexFunc(live, func(l domain.LabelledService) bool { return l.Service == name })
 	if i < 0 {
 		i = slices.IndexFunc(live, func(l domain.LabelledService) bool { return l.Service == "qits_"+name })
@@ -404,7 +425,10 @@ func (e *Engine) runningSpec(ctx context.Context, applicationID string) (svc swa
 	if err != nil {
 		return svc, app, tier, unknown(err)
 	}
-	live, ok := e.Driver.LabelledServices(ctx)
+	live, dark, ok := e.Driver.KnownServices(ctx)
+	if err := unclear(dark, tier.ID, app, service); err != nil {
+		return svc, app, tier, err
+	}
 	info, read := e.Driver.RunningImage(ctx, service)
 	i := slices.IndexFunc(live, func(l domain.LabelledService) bool { return l.Service == service })
 	if !ok || !read || i < 0 {
