@@ -144,11 +144,20 @@ func (p *PgServer) ensureDatabase(ctx context.Context, envName, dbName, roleName
 		return s.exec(ctx, "closing the database to other roles", "REVOKE ALL ON DATABASE "+database+" FROM public")
 	}
 	if err := lookAgain(func() (looked bool, err error) {
-		owner, err := s.names(ctx, "looking for the database", "SELECT pg_get_userbyid(datdba)::text FROM pg_database WHERE datname = $1", dbName)
+		db, err := s.database(ctx, dbName)
 		if err != nil {
 			return false, err
 		}
-		if len(owner) == 0 {
+		if db != nil && db.connLimit == -2 {
+			// Postgres marks a database datconnlimit = -2 while dropping it; a crash mid-drop leaves it invalid.
+			p.log().Warn("a half-dropped database was found and will be dropped before recreating it",
+				"environment", envName, "database", dbName)
+			if err := s.exec(ctx, "finishing the drop of an invalid database", "DROP DATABASE IF EXISTS "+database); err != nil {
+				return true, err
+			}
+			db = nil
+		}
+		if db == nil {
 			if err := s.exec(ctx, "creating the database", "CREATE DATABASE "+database+" OWNER "+role); err != nil {
 				return false, err
 			}
@@ -157,11 +166,11 @@ func (p *PgServer) ensureDatabase(ctx context.Context, envName, dbName, roleName
 		if err := s.exec(ctx, "giving the database to its role", "ALTER DATABASE "+database+" OWNER TO "+role); err != nil {
 			return true, err
 		}
-		if owner[0] != roleName {
+		if db.owner != roleName {
 			p.log().Warn("a database had another owner and was taken over",
-				"environment", envName, "database", dbName, "role", roleName, "previousOwner", owner[0])
+				"environment", envName, "database", dbName, "role", roleName, "previousOwner", db.owner)
 		}
-		if stored {
+		if stored && db.hasACL {
 			return true, nil
 		}
 		// An earlier try may have ended right after CREATE DATABASE. Then every role may still connect.
@@ -303,6 +312,33 @@ func (s *pgSession) exec(ctx context.Context, what, sql string) error {
 		return s.failed(what, err)
 	}
 	return nil
+}
+
+// pgDatabase is what pg_database says about one database.
+type pgDatabase struct {
+	owner     string
+	hasACL    bool
+	connLimit int32
+}
+
+// database reads the owner, whether explicit rights are set, and connection limit of dbName.
+func (s *pgSession) database(ctx context.Context, dbName string) (*pgDatabase, error) {
+	rows, err := s.conn.Query(ctx,
+		"SELECT pg_get_userbyid(datdba)::text, datacl IS NOT NULL, datconnlimit FROM pg_database WHERE datname = $1", dbName)
+	if err == nil {
+		var out []pgDatabase
+		out, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (pgDatabase, error) {
+			var d pgDatabase
+			return d, row.Scan(&d.owner, &d.hasACL, &d.connLimit)
+		})
+		if err == nil {
+			if len(out) == 0 {
+				return nil, nil
+			}
+			return &out[0], nil
+		}
+	}
+	return nil, s.failed("looking for the database", err)
 }
 
 // names reads one column of text.

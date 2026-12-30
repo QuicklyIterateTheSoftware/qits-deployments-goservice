@@ -235,47 +235,88 @@ func TestARoleCannotConnectToTheDatabaseOfAnother(t *testing.T) {
 	}
 }
 
-// However a try ends, the next one makes a database that works and that no other role reaches. No password
-// is stored after a try that failed, so the next one has a new password.
+// However a try ends, the next one makes a database that works and that no other role reaches.
+// Both fresh (no stored password) and returning (stored password) tries must leave the database closed to public.
 func TestATryAfterOneThatWasInterruptedAnywhere(t *testing.T) {
 	f := newPgFixture(t)
 	ctx := context.Background()
 	f.server.Exec("postgres", "CREATE ROLE stranger LOGIN PASSWORD 'stranger-password'")
 	steps := 0
-	for _, what := range []pgservertest.What{pgservertest.Lose, pgservertest.PassLose} {
-		for i := 0; ; i++ {
-			name := fmt.Sprintf("qits_x%d_%d", what, i)
-			n, at := 0, ""
-			f.proxy.On(func(st string) pgservertest.What {
-				if n++; n == i+1 {
-					at = st
-					return what
+	for _, stored := range []bool{false, true} {
+		for _, what := range []pgservertest.What{pgservertest.Lose, pgservertest.PassLose} {
+			for i := 0; ; i++ {
+				var storedPW *string
+				wantPW := "second-password"
+				firstPW := "first-password"
+				prefix := "qits_x"
+				if stored {
+					pw := "stored-password"
+					storedPW, firstPW, wantPW, prefix = &pw, pw, pw, "qits_s"
 				}
-				return pgservertest.Pass
-			})
-			_, err := f.EnsureDatabase(ctx, "dev", name, name, "first-password", nil)
-			f.proxy.On(nil)
-			if at == "" {
-				if err != nil {
-					t.Fatal(err)
+				name := fmt.Sprintf("%s%d_%d", prefix, what, i)
+				n, at := 0, ""
+				f.proxy.On(func(st string) pgservertest.What {
+					if n++; n == i+1 {
+						at = st
+						return what
+					}
+					return pgservertest.Pass
+				})
+				_, err := f.EnsureDatabase(ctx, "dev", name, name, firstPW, storedPW)
+				f.proxy.On(nil)
+				if at == "" {
+					if err != nil {
+						t.Fatal(err)
+					}
+					steps = i
+					break
 				}
-				steps = i
-				break
-			}
-			if !domain.IsNotReached(err) {
-				t.Fatalf("interrupted at %q: %v", at, err)
-			}
-			if _, err := f.EnsureDatabase(ctx, "dev", name, name, "second-password", nil); err != nil {
-				t.Fatalf("the try after %q: %v", at, err)
-			}
-			f.logsIn(t, name, "second-password", name)
-			if _, err := f.server.Open("stranger", "stranger-password", name); sqlState(err) != "42501" {
-				t.Fatalf("interrupted at %q, every role may connect: %v", at, err)
+				if !domain.IsNotReached(err) {
+					t.Fatalf("stored=%v interrupted at %q: %v", stored, at, err)
+				}
+				if _, err := f.EnsureDatabase(ctx, "dev", name, name, wantPW, storedPW); err != nil {
+					t.Fatalf("stored=%v the try after %q: %v", stored, at, err)
+				}
+				f.logsIn(t, name, wantPW, name)
+				if _, err := f.server.Open("stranger", "stranger-password", name); sqlState(err) != "42501" {
+					t.Fatalf("stored=%v interrupted at %q, every role may connect: %v", stored, at, err)
+				}
 			}
 		}
 	}
 	if steps < 7 {
 		t.Fatalf("only %d statements", steps)
+	}
+}
+
+// qits-5872: a crash mid-DROP DATABASE leaves the database invalid (datconnlimit = -2); EnsureDatabase
+// finishes dropping it and recreates it cleanly, closed to public.
+func TestAHalfDroppedDatabaseIsDroppedAndRecreated(t *testing.T) {
+	f := newPgFixture(t)
+	ctx := context.Background()
+	f.server.Exec("postgres", "CREATE ROLE stranger LOGIN PASSWORD 'stranger-password'")
+	for _, stored := range []bool{false, true} {
+		name := "qits_half_fresh"
+		var storedPW *string
+		pw := "app-password"
+		if stored {
+			name = "qits_half_stored"
+			storedPW = &pw
+		}
+		f.logs.Reset()
+		f.server.Exec("postgres", "CREATE ROLE "+name+" LOGIN PASSWORD '"+pw+"'", "CREATE DATABASE "+name+" OWNER "+name)
+		f.server.Exec("postgres", "UPDATE pg_database SET datconnlimit = -2 WHERE datname = '"+name+"'")
+		got, err := f.EnsureDatabase(ctx, "dev", name, name, pw, storedPW)
+		if err != nil || got != pw {
+			t.Fatalf("stored=%v: %q %v", stored, got, err)
+		}
+		if !strings.Contains(f.logs.String(), "half-dropped database") {
+			t.Fatalf("stored=%v: expected warning in logs, got %s", stored, f.logs.String())
+		}
+		f.logsIn(t, name, pw, name)
+		if _, err := f.server.Open("stranger", "stranger-password", name); sqlState(err) != "42501" {
+			t.Fatalf("stored=%v: every role may connect: %v", stored, err)
+		}
 	}
 }
 
@@ -447,6 +488,21 @@ func TestAServerThatCannotBeReachedIsNoRefusal(t *testing.T) {
 		t.Errorf("it took %s", took)
 	}
 	f.proxy.On(nil)
+
+	// qits-5872: PgServer.connect sets server-side statement_timeout; a slow query is cancelled by Postgres
+	// with SQLSTATE 57014 and surfaced as domain.NotReached.
+	stmtTimeout := *f.PgServer
+	stmtTimeout.Timeout = 200 * time.Millisecond
+	sess, err := stmtTimeout.connect(ctx, "dev", MaintenanceDB)
+	if err != nil {
+		t.Fatalf("connect for statement_timeout: %v", err)
+	}
+	defer sess.close()
+	err = sess.exec(ctx, "sleeping", "SELECT pg_sleep(5)")
+	var refusal *PgRefusal
+	if !domain.IsNotReached(err) || !errors.As(err, &refusal) || refusal.Code != "57014" {
+		t.Errorf("statement_timeout: want NotReached with SQLSTATE 57014, got %v", err)
+	}
 
 	var held []*pgx.Conn
 	for range pgservertest.MaxConnections + 1 {
