@@ -23,5 +23,5 @@ memory: 256m
 resources: postgresql:db:qits_deployments, postgresql:eventstream:qits_deployments_go_eventstream, idp:client
 
 # Deployer also hard-refuses self-rollback via isDeployer.
-rollback_floor: 2026.1229.20932
-rollback_floor_reason: a deployer before 2026.1229.20932 writes a service that has moved to nodes-control with Docker (qits-5343); never below 2026.1229.10422 either (qits-5777). This deployer cannot roll itself back; release a fixed version instead
+rollback_floor: 2026.1230.30002
+rollback_floor_reason: a deployer before 2026.1230.30002 looks for a service only in the platform's own swarm, so it would deploy one that was moved to another node a second time beside it (qits-5939); never below 2026.1229.20932 (qits-5343) or 2026.1229.10422 (qits-5777) either. This deployer cannot roll itself back; release a fixed version instead

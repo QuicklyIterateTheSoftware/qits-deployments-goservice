@@ -234,6 +234,35 @@ qits deployments homes move --application qits-stt-goservice --environment dev -
 - A rename makes a service with the new name, and the old one is removed. When both cannot run at once, the new one is
   made only after nodes-control has confirmed that the old one is gone.
 
+### A service moves to another node
+
+`POST /deployments/api/applications/{id}/move` with `{"node": "workstation"}` moves a service to the swarm of another
+node, without a break (qits-5939). With `"check": true` it only says whether that could be done, or the first reason
+against it. `GET /deployments/api/moves` has the last 100 moves. The design is on the epic qits-5145, page *Moving a service*.
+
+| Step | What happens | On to the next |
+| --- | --- | --- |
+| `checking` | every check once more, where no deployment runs | nothing speaks against it |
+| `starting` | the new copy starts; its name waits (label `…name-waits`) | nodes-control says healthy |
+| `testing` | this service asks it by its name, with TLS, at its new address | an answer below 500, within a minute |
+| `switching` | the label goes, so qits-dns leads to the new copy | every view has the new address, within 3 minutes |
+| `draining` | both run, since the old address may still be cached | 75 s, then the new copy and the name once more |
+| `ending` | the new home is stored, then the old copy ends | the old copy is gone |
+| `done` | `result` is `moved` or `failed`, with the `reason` | |
+
+- **The way back.** The old copy runs untouched until `ending`. When a step fails after the name went over, the name goes
+  back first (`switching-back`, `draining-back`), then the new copy is removed (`removing`). After `ending` there is no way
+  back: move it to the first node again.
+- **Without an answer** of nodes-control or qits-dns a move waits (`waiting` has since when). Before `switching` it gives up
+  after 10 minutes. Later it waits as long as it takes, and one WARN says so.
+- **A restart** goes on with the step in `pd_move`. Every request has its own word there, since nodes-control decides
+  each word once.
+- **Meanwhile** a deployment of this service waits as `QUEUED`, and its other actions are refused. All other services are
+  deployed as always. One service moves at a time.
+- **These stay where they are:** what has data, a path or a port of its machine, what may run only once
+  (`update_order: stop-first`), what serves no TLS by a name, and what the platform needs to repair itself.
+- A service that is renamed later starts in the platform's own swarm again.
+
 ### On a new platform
 
 The bootstrap starts some services by hand, as `qits_<environment>-<application>`, then nodes-control and an agent, and
@@ -337,6 +366,7 @@ command above.
 | --- | --- |
 | `QITS_DEPLOYMENTS_NODES_URL` | `https://nodes.<QITS_DOMAIN>`, dialled at `<environment>-nodes-control:443` first |
 | `QITS_DEPLOYMENTS_NODES_SWARM` | the only swarm that nodes-control has; of several the one with services of this deployer |
+| `QITS_DEPLOYMENTS_DNS_URL` | `https://dns.qits.<QITS_DOMAIN>/dns/api`, asked during a move which address a name has |
 | `QITS_ENVIRONMENT`, `QITS_APPLICATION` | this service does not know which one is its own, and deploys nothing; the application is `qits-deployments-goservice` |
 
 ## The definition of a deployment
