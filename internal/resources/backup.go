@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
+	"qits.wohlben.eu/qits-integrations-golib/ids"
 )
 
 const (
@@ -24,7 +25,7 @@ const (
 )
 
 var (
-	backupGrantIDPattern = regexp.MustCompile(`^[a-f0-9]{8,32}$`)
+	backupGrantIDPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 	pgIdentPattern       = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]{0,62}$`)
 )
 
@@ -74,10 +75,15 @@ type BackupAccessProvider interface {
 	SweepExpiredBackupRoles(ctx context.Context, envName string) (int, error)
 }
 
-// ValidateBackupGrantID checks that grantID is safe to map to qits_backup_<grantId>.
+// BackupRoleName maps a validated UUID grantID to its ephemeral Postgres role name.
+func BackupRoleName(grantID string) string {
+	return BackupRolePrefix + strings.ReplaceAll(strings.ToLower(grantID), "-", "")
+}
+
+// ValidateBackupGrantID checks that grantID is a UUID safe to map to qits_backup_<hex>.
 func ValidateBackupGrantID(grantID string) error {
 	if !backupGrantIDPattern.MatchString(grantID) {
-		return domain.BadRequest("invalid backup grantId: must be 8 to 32 lowercase hex characters")
+		return domain.BadRequest("invalid backup grantId: must be a UUID")
 	}
 	return nil
 }
@@ -139,15 +145,12 @@ func (p *PgServer) CreateBackupAccess(ctx context.Context, envName string, dbs [
 		normalized = append(normalized, BackupDatabaseRequest{Database: dbName, ExcludedTables: tables})
 	}
 
-	grantID, err := randomHex(8)
-	if err != nil {
-		return BackupAccessGrant{}, err
-	}
+	grantID := ids.New().String()
 	password, err := randomHex(32)
 	if err != nil {
 		return BackupAccessGrant{}, err
 	}
-	roleName := BackupRolePrefix + grantID
+	roleName := BackupRoleName(grantID)
 	expiresAt := time.Now().UTC().Add(ttl).Truncate(time.Second)
 
 	ctx, cancel := context.WithTimeout(ctx, p.timeout())
@@ -253,7 +256,7 @@ func (p *PgServer) RevokeBackupAccess(ctx context.Context, envName, grantID stri
 		return err
 	}
 	defer s.close()
-	return s.dropBackupRole(ctx, BackupRolePrefix+grantID)
+	return s.dropBackupRole(ctx, BackupRoleName(grantID))
 }
 
 // SweepExpiredBackupRoles drops every qits_backup_* role whose VALID UNTIL has passed.

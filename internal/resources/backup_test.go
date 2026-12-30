@@ -50,6 +50,15 @@ func TestBackupAccessLifecycleAndReadOnly(t *testing.T) {
 	if !strings.HasPrefix(grant.RoleName, BackupRolePrefix) || grant.Password == "" || grant.GrantID == "" {
 		t.Fatalf("unexpected grant identity: %+v", grant)
 	}
+	if err := ValidateBackupGrantID(grant.GrantID); err != nil {
+		t.Fatalf("generated grantId %q failed validation: %v", grant.GrantID, err)
+	}
+	if grant.RoleName != BackupRoleName(grant.GrantID) {
+		t.Fatalf("expected roleName %q, got %q", BackupRoleName(grant.GrantID), grant.RoleName)
+	}
+	if err := ValidateBackupGrantID("0123456789abcdef"); err == nil {
+		t.Fatal("expected non-UUID grantId to be rejected")
+	}
 	if len(grant.Databases) != 1 || grant.Databases[0].SizeBytes <= 0 {
 		t.Fatalf("expected positive database size, got %+v", grant.Databases)
 	}
