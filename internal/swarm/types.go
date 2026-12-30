@@ -146,6 +146,10 @@ type ServiceSpec struct {
 	// PutsBack is set for a version that is requested again as it was, since its successor failed. Its deployment
 	// has a result at nodes-control already.
 	PutsBack bool
+	// RestoredAfter is the failed deployment that this one is restored after, "" for none. When nodes-control does not
+	// take it by its own name, it is requested by RestoreName. OwnNameUsedUp is that this is known before.
+	RestoredAfter string
+	OwnNameUsedUp bool
 	// PrivateVolumeSources maps a private volume's target to the volume the deployment already
 	// resolved for it (ResolvePrivateVolumes); a target missing here is resolved by Apply.
 	PrivateVolumeSources map[string]string

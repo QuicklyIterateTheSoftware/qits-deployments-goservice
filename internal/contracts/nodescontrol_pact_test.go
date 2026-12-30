@@ -248,6 +248,8 @@ func nodesControlPact(t *testing.T) contracts.ConsumerPact {
 				return err
 			})
 	}
+	decided := nodesRequest("laptop", "dev-example")
+	decided.Deployment = "deployment-1"
 	return gm.Pact(t, pactConsumer, nil,
 		put(appReleased, "a service that nobody requested"+by, ""),
 		put(appReleased, healthy, ""),
@@ -295,11 +297,20 @@ func nodesControlPact(t *testing.T) contracts.ConsumerPact {
 			}),
 		// Once it is back there is no version before any more. The result and what runs say that it is (StandingOf).
 		row(appReleased, "a service whose version before was put back"+by, "getService", "", nil,
-			append(slices.Clone(service), "result.operation", "result.deployment", "result.outcome", "live.labels"),
+			append(slices.Clone(service), "result.operation", "result.deployment", "result.outcome", "live.labels", "live.image", "tasks[].wanted", "tasks[].state", "tasks[].image"),
 			func(ctx context.Context, c *nodescontrol.Client, p map[string]string) error {
 				s, _, err := c.Get(ctx, p["service"])
-				if err == nil && (s.VersionBefore != nil || s.Live == nil || s.Result == nil || s.Result.Operation != nodescontrol.OperationDeploy ||
+				if err == nil && (s.VersionBefore != nil || len(s.Tasks) != 1 || s.Tasks[0].Wanted != "running" || s.Tasks[0].State != "running" || s.Live == nil || s.Result == nil || s.Result.Operation != nodescontrol.OperationDeploy ||
 					s.Result.Deployment == nil || *s.Result.Deployment != "rollback-1" || s.Result.Outcome != nodescontrol.OutcomeHealthy) {
+					err = fmt.Errorf("it reads %+v", s)
+				}
+				return err
+			}),
+		// A deployment that has a result is not taken again. The answer has the result of another one then (putNodes).
+		row(appReleased, updated, "putService", "", decided, append(slices.Clone(service), "result.operation", "result.deployment", "result.outcome"),
+			func(ctx context.Context, c *nodescontrol.Client, p map[string]string) error {
+				s, err := c.Put(ctx, p["service"], decided)
+				if err == nil && (s.Result == nil || s.Result.Deployment == nil || *s.Result.Deployment != "deployment-2") {
 					err = fmt.Errorf("it reads %+v", s)
 				}
 				return err

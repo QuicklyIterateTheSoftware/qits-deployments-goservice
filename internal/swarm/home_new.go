@@ -420,7 +420,8 @@ func (d *Driver) renew(ctx context.Context, home *homes.Home) error {
 // has the label of nodes-control is told again with its id, as after nodes-control lost its database.
 func (d *Driver) putNodes(ctx context.Context, s ServiceSpec, home homes.Home, fresh bool, req nodescontrol.Request, pace Pace) error {
 	defer d.changed()
-	put := func() error {
+	var answer nodescontrol.Service
+	send := func() error {
 		err := d.ask(ctx, pace, func() error {
 			// Also before each further try: the one whose answer was lost may have arrived, and be decided. What is
 			// put back has the result of its own time, and is meant to be requested once more.
@@ -429,7 +430,8 @@ func (d *Driver) putNodes(ctx context.Context, s ServiceSpec, home homes.Home, f
 					return err
 				}
 			}
-			_, err := d.Nodes.Client.Put(ctx, home.ID, req)
+			var err error
+			answer, err = d.Nodes.Client.Put(ctx, home.ID, req)
 			return err
 		})
 		if _, gone := d.Nodes.replacing.Load(s.ServiceName); gone && nodescontrol.Is(err, nodescontrol.CodeNoSpace) {
@@ -437,6 +439,24 @@ func (d *Driver) putNodes(ctx context.Context, s ServiceSpec, home homes.Home, f
 			return notKnown{err}
 		}
 		return err
+	}
+	put := func() error {
+		if s.OwnNameUsedUp {
+			req.Deployment = RestoreName(s.DeploymentID, s.RestoredAfter)
+		}
+		if err := send(); err != nil || s.RestoredAfter == "" || answer.Result == nil || namesOne(*answer.Result, req.Deployment) {
+			return err
+		}
+		// It answers 200 and takes nothing when the name has a result: only the last healthy one comes back by its own
+		// (nodes-134), and not after a restore that failed.
+		switch now, err := standing(answer, s.DeploymentID, s.RestoredAfter); {
+		case err != nil:
+			return err
+		case now != StandingFailed:
+			return notKnown{fmt.Errorf("%s has changed meanwhile", home.Service)}
+		}
+		req.Deployment = RestoreName(s.DeploymentID, s.RestoredAfter)
+		return send()
 	}
 	otherwise := fmt.Errorf("%s runs without the label %s, so nodes-control does not write it, and it was not changed: if that is not meant, take it over again (`qits deployments homes move --to nodes`), and then deploy", home.Service, nodescontrol.LabelID)
 	if !fresh {

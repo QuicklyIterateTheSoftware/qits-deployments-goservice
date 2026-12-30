@@ -173,10 +173,10 @@ func imageOfVariant(variant, main spec.Spec, mainApp string) string {
 }
 
 // rollBackResolver puts the place's last ACTIVE deployment back over the failed one's service and
-// waits for it. When the service has that deployment already, or is on the way to it, as when this process was started
-// in the middle of a restore, it only waits: nothing is sent over a resolver that is back. It returns the sentence the
-// failed row's detail starts with. known is false while nodes-control does not say what the service has or what became
-// of a request: nothing more is sent then, and it is to be called again.
+// waits for it. Driver.StandingOf has the rule: a resolver that runs or is on its way is left alone, as when this process
+// was started in the middle of a restore, and one that has failed is restored once. It returns the sentence the failed
+// row's detail starts with. known is false while nodes-control does not say what the service has or what became of a
+// request: nothing more is sent then, and it is to be called again.
 func (e *Engine) rollBackResolver(ctx context.Context, tier store.PdEnvironment, failed swarm.ServiceSpec, plan resolverRestore, version string) (sentence string, known bool) {
 	app := failed.ApplicationName
 	unknown := func(err error) (string, bool) {
@@ -205,7 +205,8 @@ func (e *Engine) rollBackResolver(ctx context.Context, tier store.PdEnvironment,
 		return "[the resolver failed its health check, and it was not rolled back to " + rowDesc + ": what it runs could not be read: " + err.Error() + "]", true
 	}
 	reverted := false
-	if standing == swarm.StandingFailed && plan.declared == nil {
+	lost := standing == swarm.StandingFailed || standing == swarm.StandingUsedUp
+	if lost && plan.declared == nil {
 		if reverted, err = e.Driver.RevertTo(ctx, failed.ServiceName, previous.ID); err != nil {
 			return unknown(err)
 		}
@@ -213,9 +214,13 @@ func (e *Engine) rollBackResolver(ctx context.Context, tier store.PdEnvironment,
 
 	var conv swarm.ConvergeResult
 	did, how := "was recreated", ""
-	if standing == swarm.StandingOther {
-		e.log().Error(app + " " + version + " failed its health check, and it was not rolled back to " + rowDesc + ": the service has another deployment by now")
-		return "[the resolver failed its health check, and it was not rolled back to " + rowDesc + ": the service has another deployment by now]", true
+	if standing == swarm.StandingLater || standing == swarm.StandingRuns {
+		why := "the service has another deployment by now"
+		if standing == swarm.StandingRuns {
+			why = "the service runs another version than that one"
+		}
+		e.log().Error(app + " " + version + " failed its health check, and it was not rolled back to " + rowDesc + ": " + why)
+		return "[the resolver failed its health check, and it was not rolled back to " + rowDesc + ": " + why + "]", true
 	} else if standing == swarm.StandingBefore {
 		did = "runs on, and nothing was sent"
 		replicas, _ := e.Driver.DesiredReplicas(ctx, failed.ServiceName)
@@ -229,7 +234,7 @@ func (e *Engine) rollBackResolver(ctx context.Context, tier store.PdEnvironment,
 			did = "was put back already"
 		}
 		conv = e.Driver.ResumeConverged(ctx, swarm.ServiceSpec{
-			ServiceName: failed.ServiceName, ApplicationName: app, DeploymentID: previous.ID,
+			ServiceName: failed.ServiceName, ApplicationName: app, DeploymentID: previous.ID, RestoredAfter: failed.DeploymentID,
 			Resources: failed.Resources, ExtraEnv: failed.ExtraEnv, WithheldEnv: failed.WithheldEnv, SecretEnvKeys: failed.SecretEnvKeys,
 		}, e.resumeTimeout(ctx, failed.ServiceName))
 	} else if plan.declared == nil && plan.failedUnreadable != "" {
@@ -241,6 +246,7 @@ func (e *Engine) rollBackResolver(ctx context.Context, tier store.PdEnvironment,
 			"; nor that of the failed release: " + plan.failedUnreadable + "]", true
 	} else {
 		restored := e.restoredSpec(ctx, tier, failed, plan)
+		restored.RestoredAfter, restored.OwnNameUsedUp = failed.DeploymentID, standing == swarm.StandingUsedUp
 		if plan.declared == nil {
 			how = " with the failed release's configuration, since its own could not be read (" + plan.unreadable + ")"
 		}

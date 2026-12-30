@@ -100,23 +100,55 @@ func (d *Driver) log() *slog.Logger {
 	return slog.Default()
 }
 
-// Standing is what a service has of the deployment that a failed one replaced.
+// Standing is what a service has after a deployment of it has failed, and so what a restore of the deployment before has
+// to do.
 type Standing int
 
 const (
-	// StandingFailed is that the service has the failed deployment, or that there is no service.
+	// StandingFailed is that what is there has failed and does not run, or that there is no service: the deployment
+	// before is restored.
 	StandingFailed Standing = iota
-	// StandingReturns is that nodes-control was asked for the deployment before: ResumeConverged waits for it.
+	// StandingUsedUp is StandingFailed when the last result is one of the deployment before, such as of a restore after
+	// an earlier failure. nodes-control does not take it again by its own name, so it is restored by RestoreName.
+	StandingUsedUp
+	// StandingReturns is that nodes-control was asked for the deployment before since the failure, whatever became of
+	// it: ResumeConverged has the result.
 	StandingReturns
-	// StandingBefore is that the service still has the deployment before, or has it again, and nobody asked for that.
+	// StandingBefore is that the service runs the deployment before, and nobody asked for that.
 	StandingBefore
-	// StandingOther is that the service has neither.
-	StandingOther
+	// StandingRuns is that it runs the failed deployment after all, or an older one than that.
+	StandingRuns
+	// StandingLater is that a later deployment has come.
+	StandingLater
 )
 
-// StandingOf tells whether a service has the deployment before again, or is on the way to it. nodes-control offers no
-// version before once that one is back, so that does not tell a service that was put back from one that cannot be.
-// An error is that it is not known.
+// RestoreName is what nodes-control is told as the name of a deployment that is restored after failed, when it does not
+// take that by its own. It is the same at each try, so nodes-control restores it once for each failure.
+func RestoreName(before, failed string) string { return before + "~" + failed }
+
+// StandingOf tells what a restore has to do. An error is that it is not known: then nothing is sent, and it is to be
+// asked again. The rule, by what nodes-control says:
+//
+//	last result (of)                        the service has       it runs   standing
+//	no answer, or not what runs             -                     -         not known
+//	pending, of the deployment before       -                     -         StandingReturns
+//	pending, of a later deployment          -                     -         StandingLater
+//	pending, of anything else               -                     -         not known
+//	failed, of this restore                 -                     -         StandingReturns
+//	failed, of an earlier restore           -                     -         as below, StandingUsedUp for StandingFailed
+//	any that is decided                     no service            -         StandingFailed, or StandingUsedUp when it
+//	                                                                        is of the deployment before
+//	healthy, of the deployment before       -                     -         StandingReturns
+//	any that is decided                     a later one           -         StandingLater
+//	any that is decided                     the one before        yes       StandingBefore
+//	failed                                  the failed one        -         StandingFailed
+//	any that is decided                     the failed, an older  yes       StandingRuns
+//	failed                                  any but a later one   no        StandingFailed
+//	healthy or rolled back                  any but a later one   no        not known
+//
+// Failed is also rolled back for a restore. It runs when one of its own tasks does. The label alone does not
+// tell that: Swarm may have put the version before back, and that need not run either. Nor does the version before that
+// nodes-control offers, as there is none once that one is back.
 func (d *Driver) StandingOf(ctx context.Context, name, before, failed string) (Standing, error) {
 	home, away := d.away(name)
 	if !away {
@@ -130,27 +162,77 @@ func (d *Driver) StandingOf(ctx context.Context, name, before, failed string) (S
 	if err := d.ask(ctx, d.Nodes.Pace, func() (err error) { svc, found, err = d.Nodes.Client.Get(ctx, home.ID); return err }); err != nil || !found {
 		return StandingFailed, err
 	}
-	asked := nodescontrol.Result{}
-	if r := svc.Result; r != nil && r.Operation == nodescontrol.OperationDeploy && r.Deployment != nil && *r.Deployment == before {
-		asked = *r
-	}
-	switch {
-	case asked.Outcome == nodescontrol.OutcomePending: // also while the swarm does not have the service yet
+	if r := svc.Result; r != nil && namesOne(*r, before) && r.Outcome != nodescontrol.OutcomePending && r.Outcome != nodescontrol.OutcomeHealthy {
+		// By its own name it was restored after this failure or after an earlier one: the order of the two tells.
+		var last nodescontrol.Result
+		requested := false
+		if err := d.ask(ctx, d.Nodes.Pace, func() error {
+			results, _, err := d.Nodes.Client.Results(ctx, home.ID, failed)
+			last, requested = deployResult(results, failed)
+			return err
+		}); err != nil {
+			return StandingFailed, err
+		}
+		if !requested || last.Generation > r.Generation {
+			now, err := standing(svc, before, failed)
+			if now == StandingFailed && err == nil {
+				now = StandingUsedUp
+			}
+			return now, err
+		}
 		return StandingReturns, nil
+	}
+	return standing(svc, before, failed)
+}
+
+// standing is StandingOf without the question which failure a restore by the own name was for: it takes an earlier one.
+func standing(svc nodescontrol.Service, before, failed string) (Standing, error) {
+	unknown := func(why string) (Standing, error) {
+		return StandingFailed, notKnown{fmt.Errorf("nodes-control does not say what %s runs: %s", svc.ID, why)}
+	}
+	r := svc.Result
+	if r == nil {
+		return unknown("it has no result")
+	}
+	restores, decided := namesOne(*r, before, RestoreName(before, failed)), r.Outcome != nodescontrol.OutcomePending
+	switch {
+	case restores && (!decided || namesOne(*r, RestoreName(before, failed))): // also while the swarm does not have the service yet
+		return StandingReturns, nil
+	case !decided && r.Operation == nodescontrol.OperationDeploy && r.Deployment != nil && *r.Deployment > failed: // both begin with the time
+		return StandingLater, nil
+	case !decided:
+		return unknown("something is under way")
+	case notThere(svc) && restores:
+		return StandingUsedUp, nil
 	case notThere(svc):
 		return StandingFailed, nil
-	case asked.Outcome == nodescontrol.OutcomeHealthy:
+	case restores && r.Outcome == nodescontrol.OutcomeHealthy:
 		return StandingReturns, nil
 	case svc.State == nodescontrol.StateSwarmAway || svc.Live == nil:
-		return StandingFailed, notKnown{fmt.Errorf("nodes-control does not say what %s runs", home.Service)}
+		return unknown("its swarm is silent")
 	}
-	switch svc.Live.Labels[domain.LabelDeployment] {
-	case before:
+	has, broke := svc.Live.Labels[domain.LabelDeployment], r.Outcome == nodescontrol.OutcomeFailed
+	runs := slices.ContainsFunc(svc.Tasks, func(t nodescontrol.Task) bool {
+		return t.Wanted == "running" && t.State == "running" && sameImage(t.Image, svc.Live.Image)
+	})
+	switch {
+	case has == before && runs:
 		return StandingBefore, nil
-	case failed:
+	case has != before && has > failed:
+		return StandingLater, nil
+	case has == failed && broke:
+		return StandingFailed, nil
+	case runs:
+		return StandingRuns, nil
+	case broke:
 		return StandingFailed, nil
 	}
-	return StandingOther, nil
+	return unknown("none of its tasks runs, and it has not failed")
+}
+
+// namesOne reports whether a result is that of a definition with one of these names.
+func namesOne(r nodescontrol.Result, names ...string) bool {
+	return r.Operation == nodescontrol.OperationDeploy && r.Deployment != nil && slices.Contains(names, *r.Deployment)
 }
 
 // RevertTo has nodes-control put back the version that a service had before its present one, when that is deployment
@@ -171,7 +253,9 @@ func (d *Driver) RevertTo(ctx context.Context, name, id string) (bool, error) {
 	if err := d.ask(ctx, d.Nodes.Pace, func() (err error) { svc, _, err = d.Nodes.Client.Get(ctx, home.ID); return err }); err != nil {
 		return false, unknown(err)
 	}
-	if v := svc.VersionBefore; v == nil || v.Deployment == nil || *v.Deployment != id {
+	if v := svc.VersionBefore; v == nil || v.Deployment == nil {
+		return false, nil
+	} else if own, _, _ := strings.Cut(*v.Deployment, "~"); own != id { // it may have been restored by a RestoreName
 		return false, nil
 	}
 	err := d.leverNodes(ctx, home, "roll back", id, func(deployment string) error {
