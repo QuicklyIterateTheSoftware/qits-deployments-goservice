@@ -43,11 +43,18 @@
             "capabilities": [
               "NET_ADMIN"
             ],
+            "component": "example",
             "consumer": "qits-deployments",
             "containerLabels": {
               "qits.platform.deployments.deployment": "deployment-2"
             },
             "deployment": "deployment-2",
+            "directories": [
+              {
+                "name": "data",
+                "path": "/data"
+              }
+            ],
             "dns": {
               "resolver": {
                 "network": "example-net",
@@ -87,6 +94,7 @@
                 "target": 8080
               }
             ],
+            "project": "qits",
             "registryLogin": {
               "password": "not-a-real-password",
               "username": "puller"
@@ -123,13 +131,7 @@
               "environment": [
                 "OTEL_RESOURCE_ATTRIBUTES"
               ]
-            },
-            "volumes": [
-              {
-                "name": "example-data",
-                "path": "/data"
-              }
-            ]
+            }
           },
           "contentType": "application/json",
           "encoded": false
@@ -3338,11 +3340,18 @@
             "capabilities": [
               "NET_ADMIN"
             ],
+            "component": "example",
             "consumer": "qits-deployments",
             "containerLabels": {
               "qits.platform.deployments.deployment": "deployment-2"
             },
             "deployment": "deployment-2",
+            "directories": [
+              {
+                "name": "data",
+                "path": "/data"
+              }
+            ],
             "dns": {
               "resolver": {
                 "network": "example-net",
@@ -3382,6 +3391,7 @@
                 "target": 8080
               }
             ],
+            "project": "qits",
             "registryLogin": {
               "password": "not-a-real-password",
               "username": "puller"
@@ -3418,13 +3428,7 @@
               "environment": [
                 "OTEL_RESOURCE_ATTRIBUTES"
               ]
-            },
-            "volumes": [
-              {
-                "name": "example-data",
-                "path": "/data"
-              }
-            ]
+            }
           },
           "contentType": "application/json",
           "encoded": false
@@ -3602,11 +3606,18 @@
             "capabilities": [
               "NET_ADMIN"
             ],
+            "component": "example",
             "consumer": "qits-deployments",
             "containerLabels": {
               "qits.platform.deployments.deployment": "deployment-2"
             },
             "deployment": "deployment-2",
+            "directories": [
+              {
+                "name": "data",
+                "path": "/data"
+              }
+            ],
             "dns": {
               "resolver": {
                 "network": "example-net",
@@ -3646,6 +3657,7 @@
                 "target": 8080
               }
             ],
+            "project": "qits",
             "registryLogin": {
               "password": "not-a-real-password",
               "username": "puller"
@@ -3682,13 +3694,7 @@
               "environment": [
                 "OTEL_RESOURCE_ATTRIBUTES"
               ]
-            },
-            "volumes": [
-              {
-                "name": "example-data",
-                "path": "/data"
-              }
-            ]
+            }
           },
           "contentType": "application/json",
           "encoded": false
@@ -3866,11 +3872,18 @@
             "capabilities": [
               "NET_ADMIN"
             ],
+            "component": "example",
             "consumer": "qits-deployments",
             "containerLabels": {
               "qits.platform.deployments.deployment": "deployment-2"
             },
             "deployment": "deployment-2",
+            "directories": [
+              {
+                "name": "data",
+                "path": "/data"
+              }
+            ],
             "dns": {
               "resolver": {
                 "network": "example-net",
@@ -3910,6 +3923,7 @@
                 "target": 8080
               }
             ],
+            "project": "qits",
             "registryLogin": {
               "password": "not-a-real-password",
               "username": "puller"
@@ -3946,13 +3960,7 @@
               "environment": [
                 "OTEL_RESOURCE_ATTRIBUTES"
               ]
-            },
-            "volumes": [
-              {
-                "name": "example-data",
-                "path": "/data"
-              }
-            ]
+            }
           },
           "contentType": "application/json",
           "encoded": false
@@ -4083,11 +4091,18 @@
             "capabilities": [
               "NET_ADMIN"
             ],
+            "component": "example",
             "consumer": "qits-deployments",
             "containerLabels": {
               "qits.platform.deployments.deployment": "deployment-2"
             },
             "deployment": "deployment-2",
+            "directories": [
+              {
+                "name": "data",
+                "path": "/data"
+              }
+            ],
             "dns": {
               "resolver": {
                 "network": "example-net",
@@ -4127,6 +4142,7 @@
                 "target": 8080
               }
             ],
+            "project": "qits",
             "registryLogin": {
               "password": "not-a-real-password",
               "username": "puller"
@@ -4163,13 +4179,7 @@
               "environment": [
                 "OTEL_RESOURCE_ATTRIBUTES"
               ]
-            },
-            "volumes": [
-              {
-                "name": "example-data",
-                "path": "/data"
-              }
-            ]
+            }
           },
           "contentType": "application/json",
           "encoded": false
@@ -4320,11 +4330,18 @@
             "capabilities": [
               "NET_ADMIN"
             ],
+            "component": "example",
             "consumer": "qits-deployments",
             "containerLabels": {
               "qits.platform.deployments.deployment": "deployment-2"
             },
             "deployment": "deployment-2",
+            "directories": [
+              {
+                "name": "data",
+                "path": "/data"
+              }
+            ],
             "dns": {
               "servers": [
                 "10.231.0.1",
@@ -4364,6 +4381,7 @@
                 "target": 8080
               }
             ],
+            "project": "qits",
             "registryLogin": {
               "password": "not-a-real-password",
               "username": "puller"
@@ -4400,13 +4418,7 @@
               "environment": [
                 "OTEL_RESOURCE_ATTRIBUTES"
               ]
-            },
-            "volumes": [
-              {
-                "name": "example-data",
-                "path": "/data"
-              }
-            ]
+            }
           },
           "contentType": "application/json",
           "encoded": false
@@ -4556,11 +4568,18 @@
             "capabilities": [
               "NET_ADMIN"
             ],
+            "component": "example",
             "consumer": "qits-deployments",
             "containerLabels": {
               "qits.platform.deployments.deployment": "deployment-2"
             },
             "deployment": "deployment-2",
+            "directories": [
+              {
+                "name": "data",
+                "path": "/data"
+              }
+            ],
             "dns": {
               "resolver": {
                 "network": "example-net",
@@ -4600,6 +4619,7 @@
                 "target": 8080
               }
             ],
+            "project": "qits",
             "registryLogin": {
               "password": "not-a-real-password",
               "username": "puller"
@@ -4636,13 +4656,7 @@
               "environment": [
                 "OTEL_RESOURCE_ATTRIBUTES"
               ]
-            },
-            "volumes": [
-              {
-                "name": "example-data",
-                "path": "/data"
-              }
-            ]
+            }
           },
           "contentType": "application/json",
           "encoded": false
@@ -4772,11 +4786,18 @@
             "capabilities": [
               "NET_ADMIN"
             ],
+            "component": "example",
             "consumer": "qits-deployments",
             "containerLabels": {
               "qits.platform.deployments.deployment": "deployment-2"
             },
             "deployment": "deployment-1",
+            "directories": [
+              {
+                "name": "data",
+                "path": "/data"
+              }
+            ],
             "dns": {
               "resolver": {
                 "network": "example-net",
@@ -4816,6 +4837,7 @@
                 "target": 8080
               }
             ],
+            "project": "qits",
             "registryLogin": {
               "password": "not-a-real-password",
               "username": "puller"
@@ -4852,13 +4874,7 @@
               "environment": [
                 "OTEL_RESOURCE_ATTRIBUTES"
               ]
-            },
-            "volumes": [
-              {
-                "name": "example-data",
-                "path": "/data"
-              }
-            ]
+            }
           },
           "contentType": "application/json",
           "encoded": false
@@ -5065,11 +5081,18 @@
             "capabilities": [
               "NET_ADMIN"
             ],
+            "component": "example",
             "consumer": "qits-deployments",
             "containerLabels": {
               "qits.platform.deployments.deployment": "deployment-2"
             },
             "deployment": "deployment-2",
+            "directories": [
+              {
+                "name": "data",
+                "path": "/data"
+              }
+            ],
             "dns": {
               "resolver": {
                 "network": "example-net",
@@ -5109,6 +5132,7 @@
                 "target": 8080
               }
             ],
+            "project": "qits",
             "registryLogin": {
               "password": "not-a-real-password",
               "username": "puller"
@@ -5145,13 +5169,7 @@
               "environment": [
                 "OTEL_RESOURCE_ATTRIBUTES"
               ]
-            },
-            "volumes": [
-              {
-                "name": "example-data",
-                "path": "/data"
-              }
-            ]
+            }
           },
           "contentType": "application/json",
           "encoded": false
@@ -5569,11 +5587,18 @@
             "capabilities": [
               "NET_ADMIN"
             ],
+            "component": "example",
             "consumer": "qits-deployments",
             "containerLabels": {
               "qits.platform.deployments.deployment": "deployment-2"
             },
             "deployment": "deployment-2",
+            "directories": [
+              {
+                "name": "data",
+                "path": "/data"
+              }
+            ],
             "dns": {
               "resolver": {
                 "network": "example-net",
@@ -5613,6 +5638,7 @@
                 "target": 8080
               }
             ],
+            "project": "qits",
             "registryLogin": {
               "password": "not-a-real-password",
               "username": "puller"
@@ -5649,13 +5675,7 @@
               "environment": [
                 "OTEL_RESOURCE_ATTRIBUTES"
               ]
-            },
-            "volumes": [
-              {
-                "name": "example-data",
-                "path": "/data"
-              }
-            ]
+            }
           },
           "contentType": "application/json",
           "encoded": false
@@ -5940,11 +5960,18 @@
             "capabilities": [
               "NET_ADMIN"
             ],
+            "component": "example",
             "consumer": "qits-deployments",
             "containerLabels": {
               "qits.platform.deployments.deployment": "deployment-2"
             },
             "deployment": "deployment-2",
+            "directories": [
+              {
+                "name": "data",
+                "path": "/data"
+              }
+            ],
             "dns": {
               "resolver": {
                 "network": "example-net",
@@ -5984,6 +6011,7 @@
                 "target": 8080
               }
             ],
+            "project": "qits",
             "registryLogin": {
               "password": "not-a-real-password",
               "username": "puller"
@@ -6020,13 +6048,7 @@
               "environment": [
                 "OTEL_RESOURCE_ATTRIBUTES"
               ]
-            },
-            "volumes": [
-              {
-                "name": "example-data",
-                "path": "/data"
-              }
-            ]
+            }
           },
           "contentType": "application/json",
           "encoded": false
@@ -8264,11 +8286,18 @@
             "capabilities": [
               "NET_ADMIN"
             ],
+            "component": "example",
             "consumer": "qits-deployments",
             "containerLabels": {
               "qits.platform.deployments.deployment": "deployment-2"
             },
             "deployment": "deployment-2",
+            "directories": [
+              {
+                "name": "data",
+                "path": "/data"
+              }
+            ],
             "dns": {
               "servers": [
                 "10.231.0.1",
@@ -8308,6 +8337,7 @@
                 "target": 8080
               }
             ],
+            "project": "qits",
             "registryLogin": {
               "password": "not-a-real-password",
               "username": "puller"
@@ -8344,13 +8374,7 @@
               "environment": [
                 "OTEL_RESOURCE_ATTRIBUTES"
               ]
-            },
-            "volumes": [
-              {
-                "name": "example-data",
-                "path": "/data"
-              }
-            ]
+            }
           },
           "contentType": "application/json",
           "encoded": false
@@ -8766,11 +8790,18 @@
             "capabilities": [
               "NET_ADMIN"
             ],
+            "component": "example",
             "consumer": "qits-deployments",
             "containerLabels": {
               "qits.platform.deployments.deployment": "deployment-2"
             },
             "deployment": "deployment-2",
+            "directories": [
+              {
+                "name": "data",
+                "path": "/data"
+              }
+            ],
             "dns": {
               "resolver": {
                 "network": "example-net",
@@ -8810,6 +8841,7 @@
                 "target": 8080
               }
             ],
+            "project": "qits",
             "registryLogin": {
               "password": "not-a-real-password",
               "username": "puller"
@@ -8846,13 +8878,7 @@
               "environment": [
                 "OTEL_RESOURCE_ATTRIBUTES"
               ]
-            },
-            "volumes": [
-              {
-                "name": "example-data",
-                "path": "/data"
-              }
-            ]
+            }
           },
           "contentType": "application/json",
           "encoded": false
@@ -9838,11 +9864,18 @@
             "capabilities": [
               "NET_ADMIN"
             ],
+            "component": "example",
             "consumer": "qits-deployments",
             "containerLabels": {
               "qits.platform.deployments.deployment": "deployment-2"
             },
             "deployment": "deployment-2",
+            "directories": [
+              {
+                "name": "data",
+                "path": "/data"
+              }
+            ],
             "dns": {
               "resolver": {
                 "network": "example-net",
@@ -9882,6 +9915,7 @@
                 "target": 8080
               }
             ],
+            "project": "qits",
             "registryLogin": {
               "password": "not-a-real-password",
               "username": "puller"
@@ -9918,13 +9952,7 @@
               "environment": [
                 "OTEL_RESOURCE_ATTRIBUTES"
               ]
-            },
-            "volumes": [
-              {
-                "name": "example-data",
-                "path": "/data"
-              }
-            ]
+            }
           },
           "contentType": "application/json",
           "encoded": false
