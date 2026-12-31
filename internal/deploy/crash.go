@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 )
 
@@ -57,6 +58,10 @@ func (e *Engine) reportCrashes(ctx context.Context, said crashesSaid) {
 	}
 	for _, r := range rows {
 		if said.crashed[r.ID] {
+			continue
+		}
+		// public-ingress runs solely on a standalone public-endpoint machine, never as a Swarm service (qits-6061).
+		if r.ApplicationName == spec.PublicIngressApplication {
 			continue
 		}
 		crashes, answered := e.Driver.Crashes(ctx, deref(r.ContainerName), r.ID, r.CreatedAt, *r.FinishedAt)

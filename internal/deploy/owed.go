@@ -725,7 +725,7 @@ func (e *Engine) unsettledDeployment(ctx context.Context, in ReleaseInput, tiers
 	}
 	for _, r := range in.state.recorded {
 		i := slices.IndexFunc(tiers, func(t store.PdEnvironment) bool { return t.ID == deref(r.EnvironmentID) })
-		if !r.Interrupted || i < 0 {
+		if !r.Interrupted || i < 0 || r.ApplicationName == spec.PublicIngressApplication {
 			continue
 		}
 		service := e.Driver.LiveName(ctx, domain.WireAlias(tiers[i].Name, r.ApplicationName))

@@ -102,6 +102,12 @@ func (e *Engine) sweepRow(ctx context.Context, r store.PdDeployment, left *leftR
 		e.failInterrupted(ctx, r, interruptedDetail, true)
 		return
 	}
+	// public-ingress runs solely on a standalone public-endpoint machine, never as a Swarm service (qits-6061):
+	// an interrupted deployment is never adopted from Swarm and is simply run again idempotently.
+	if r.ApplicationName == spec.PublicIngressApplication {
+		left.again = append(left.again, r)
+		return
+	}
 	// A deployment that may have stopped the predecessor of a rename: before any service is looked at.
 	switch swap, err := e.swapOf(ctx, r.ID); {
 	case err != nil:

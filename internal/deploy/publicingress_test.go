@@ -19,6 +19,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/bus"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/endpoints"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/homes"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/nodescontrol"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicingress"
@@ -602,5 +603,54 @@ func TestMigrationV0034RemovesStalePublicIngressServiceHome(t *testing.T) {
 	}
 	if !foundKeep {
 		t.Fatal("V0034 deleted unrelated service home row")
+	}
+}
+
+func TestPublicIngressHomesRefusedWithConflict(t *testing.T) {
+	h := newIngressHarness(t)
+	h.runsIngress("1.0.0")
+
+	if _, err := h.e.CompareHome(h.ctx, h.appID(ingressApp)); statusOf(t, err) != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict for CompareHome on public-ingress, got %v", err)
+	}
+	if _, err := h.e.MoveHome(h.ctx, h.appID(ingressApp), homes.Nodes, "admin"); statusOf(t, err) != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict for MoveHome on public-ingress, got %v", err)
+	}
+}
+
+func TestPublicIngressInterruptedStartingDeploymentReRunsWithoutSwarmPolling(t *testing.T) {
+	h := newIngressHarness(t)
+	h.spec("2.0.0", ingressFile)
+	row := h.seedDeployment(depSeed{
+		app:       ingressApp,
+		status:    "STARTING",
+		version:   "2.0.0",
+		container: ingressService,
+	})
+	h.seedRequest(reqSeed{
+		app:      ingressApp,
+		version:  "2.0.0",
+		repo:     "repo-pi",
+		repoName: "public-ingress-goservice",
+		project:  "public-id",
+		depID:    row.ID,
+		settled:  true,
+	})
+
+	// No Swarm dev-public-ingress exists; SweepInFlight must not block on Swarm askRunning
+	// and must re-run public-ingress idempotently to ACTIVE on the public-endpoint host.
+	h.e.SweepInFlight(h.ctx)
+	got := h.deployment(row.ID)
+	if got.Status != "ACTIVE" {
+		t.Fatalf("expected interrupted public-ingress deployment to settle ACTIVE, got %s %q", got.Status, deref(got.Detail))
+	}
+	h.ep.mu.Lock()
+	pushed := h.ep.binaryPushed
+	h.ep.mu.Unlock()
+	if pushed != "2.0.0" {
+		t.Fatalf("expected binary 2.0.0 pushed after SweepInFlight, got %q", pushed)
+	}
+	if h.docker.Service(ingressService) != nil {
+		t.Fatal("public-ingress must never create a Swarm service during SweepInFlight")
 	}
 }

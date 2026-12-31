@@ -124,6 +124,9 @@ func comparisonDTO(app string, tier store.PdEnvironment, c nodescontrol.Comparis
 // CompareHome says what nodes-control would change on an application's service if it had it now. Nothing is
 // changed anywhere.
 func (e *Engine) CompareHome(ctx context.Context, applicationID string) (apigen.HomeComparison, error) {
+	if _, app, err := parseApplicationID(applicationID, false); err == nil && app == spec.PublicIngressApplication {
+		return apigen.HomeComparison{}, domain.Conflict(fmt.Sprintf("%s runs on a standalone public-endpoint, not as a Swarm service, so it has no Swarm home", app))
+	}
 	s, app, tier, err := e.runningSpec(ctx, applicationID)
 	if err != nil {
 		return apigen.HomeComparison{}, err
@@ -160,6 +163,9 @@ func (e *Engine) MoveHome(ctx context.Context, applicationID string, to homes.St
 	envID, app, err := parseApplicationID(applicationID, false)
 	if err != nil {
 		return apigen.ServiceHome{}, err
+	}
+	if app == spec.PublicIngressApplication {
+		return apigen.ServiceHome{}, domain.Conflict(fmt.Sprintf("%s runs on a standalone public-endpoint, not as a Swarm service, so it has no Swarm home to move", app))
 	}
 	if err := e.refuseWhileMoving(ctx, envID, app); err != nil {
 		return apigen.ServiceHome{}, err

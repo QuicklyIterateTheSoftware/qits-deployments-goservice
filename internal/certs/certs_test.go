@@ -919,3 +919,36 @@ func TestCertBinding(t *testing.T) {
 		t.Fatalf("binding %+v", b)
 	}
 }
+
+func TestPublicIngressCertificateEventsDoNotPollSwarmRollout(t *testing.T) {
+	r := newRollout(t)
+	// Give the Swarm driver a runner that fails if listed, plus a Swarm service labelled public-ingress:
+	// neither must be touched because public-ingress runs solely on standalone public-endpoints (qits-6061).
+	r.m.Driver = driverWith(t, &fakeRunner{failLs: true})
+	var notified int
+	r.m.OnPublicIngressCertIssued = func(context.Context) { notified++ }
+
+	r.m.OnIssued(context.Background(), CertificateIssuedPayload{
+		Kind: "public", Serial: "bb", Set: spec.PublicIngressApplication, Temporary: false,
+	})
+	if notified != 1 {
+		t.Fatalf("expected OnPublicIngressCertIssued called once on issued, got %d", notified)
+	}
+	// Temporary cert must not trigger public-endpoint sync or Swarm rollout.
+	r.m.OnIssued(context.Background(), CertificateIssuedPayload{
+		Kind: "public", Serial: "cc", Set: spec.PublicIngressApplication, Temporary: true,
+	})
+	if notified != 1 {
+		t.Fatalf("expected temporary cert not to call OnPublicIngressCertIssued, got %d", notified)
+	}
+	r.m.OnExpiring(context.Background(), CertificateExpiringPayload{
+		Kind: "public", Serial: "aa", CurrentSerial: "bb", Set: spec.PublicIngressApplication,
+	})
+	if notified != 2 {
+		t.Fatalf("expected OnPublicIngressCertIssued called on expiring, got %d", notified)
+	}
+	assertRedeployed(t, r)
+	if len(r.m.unplaced) != 0 || len(r.m.owed) != 0 {
+		t.Fatalf("expected no Swarm rollout queued for public-ingress, got unplaced=%d owed=%d", len(r.m.unplaced), len(r.m.owed))
+	}
+}

@@ -177,3 +177,32 @@ func TestACrashLoopWithoutADeploymentIsSeenOnTheRow(t *testing.T) {
 		t.Fatalf("%s %q", got.Status, deref(got.Detail))
 	}
 }
+
+func TestPublicIngressIsNeverWatchedForSwarmCrashes(t *testing.T) {
+	h := newHarness(t)
+	active := time.Now().UTC().Add(-2 * time.Minute)
+	row := h.seedDeployment(depSeed{
+		app:       "public-ingress",
+		status:    "ACTIVE",
+		version:   "2026.1231.113449",
+		container: "dev-public-ingress",
+		created:   active.Add(-time.Minute),
+	})
+	h.activeSince(row.ID, active)
+	logs := &bytes.Buffer{}
+	h.e.Log = slog.New(slog.NewTextHandler(logs, nil))
+
+	// Even with no Swarm dev-public-ingress service and nodes-control down, crash watch
+	// must skip public-ingress completely and log zero WARNs or ERRORs.
+	h.nodes.Set(func() { h.nodes.Down = true })
+	h.e.reportCrashes(h.ctx, newCrashesSaid())
+	h.nodes.Set(func() { h.nodes.Down = false })
+	h.e.reportCrashes(h.ctx, newCrashesSaid())
+
+	if logs.Len() > 0 {
+		t.Fatalf("expected no logs watching public-ingress for Swarm crashes, got: %s", logs)
+	}
+	if calls := h.nodes.Called(); len(calls) > 0 {
+		t.Fatalf("expected no nodes-control calls for public-ingress crash watch, got: %v", calls)
+	}
+}

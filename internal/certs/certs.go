@@ -264,8 +264,11 @@ func (m *Manager) OnIssued(ctx context.Context, ev CertificateIssuedPayload) {
 	if set == "" {
 		set = "wildcard"
 	}
-	if set == spec.PublicIngressApplication && !ev.Temporary && m.OnPublicIngressCertIssued != nil {
-		m.OnPublicIngressCertIssued(ctx)
+	if set == spec.PublicIngressApplication {
+		if !ev.Temporary && m.OnPublicIngressCertIssued != nil {
+			m.OnPublicIngressCertIssued(ctx)
+		}
+		return
 	}
 	// The names of the certificate this one replaces.
 	previous := slices.DeleteFunc(slices.Clone(ev.Names), func(n string) bool { return slices.Contains(ev.AddedNames, n) })
@@ -321,8 +324,11 @@ func (m *Manager) OnExpiring(ctx context.Context, ev CertificateExpiringPayload)
 	if set == "" {
 		set = "wildcard"
 	}
-	if set == spec.PublicIngressApplication && m.OnPublicIngressCertIssued != nil {
-		m.OnPublicIngressCertIssued(ctx)
+	if set == spec.PublicIngressApplication {
+		if m.OnPublicIngressCertIssued != nil {
+			m.OnPublicIngressCertIssued(ctx)
+		}
+		return
 	}
 	m.rolloutTargets(ctx, set, ev.CurrentSerial, func(t rolloutTarget) string {
 		if !sameSerial(ev.Serial, t.serial) {
