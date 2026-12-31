@@ -451,4 +451,27 @@ func TestDeployPublicIngressOnActivePublicEndpointPushesSignedBinary(t *testing.
 	if pushed != "2.0.0" {
 		t.Fatalf("expected PUT /mgmt/binary for 2.0.0 on public-endpoint, got %q", pushed)
 	}
+
+	// Observer must NOT demote public-ingress to GONE while it is hosted on a public-endpoint
+	// (no Swarm service exists), and must recover a GONE row back to ACTIVE.
+	obs := &Observer{Engine: h.e}
+	for range strikesToDemote + 1 {
+		obs.ObserveOnce(h.ctx)
+	}
+	h.isNow("public-ingress", "2.0.0 ACTIVE")
+
+	// Simulate an earlier GONE demotion and confirm Observer recovers it to ACTIVE.
+	depRow, err := h.e.lastActive(h.ctx, ingressApp, h.env.ID, "")
+	if err != nil || depRow == nil {
+		t.Fatalf("lastActive: %v %v", depRow, err)
+	}
+	goneDetail := "[gone by observation]"
+	nowGone := time.Now().UTC()
+	if err := store.New(h.pool).UpdateDeploymentStatus(h.ctx, store.UpdateDeploymentStatusParams{
+		ID: depRow.ID, Status: "GONE", Detail: &goneDetail, FinishedAt: &nowGone,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	obs.ObserveOnce(h.ctx)
+	h.isNow("public-ingress", "2.0.0 ACTIVE")
 }

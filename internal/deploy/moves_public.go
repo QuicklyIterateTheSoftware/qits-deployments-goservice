@@ -276,7 +276,15 @@ func (e *Engine) publicMoveStarting(ctx context.Context, m *store.PdMove) turn {
 	case v.Asked:
 		return turn{}
 	}
-	svc, declared, err := e.runs(ctx, m)
+	var (
+		svc      swarm.ServiceSpec
+		declared spec.Spec
+	)
+	if m.FromKind == nodescontrol.NodeKindPublicEndpoint {
+		svc, declared, err = e.publicIngressSpecForReturn(ctx, m)
+	} else {
+		svc, declared, err = e.runs(ctx, m)
+	}
 	if err != nil {
 		return unlessRefused(err, fail(err.Error()))
 	}
@@ -291,6 +299,38 @@ func (e *Engine) publicMoveStarting(ctx context.Context, m *store.PdMove) turn {
 		return silentOr(err, fail(err.Error()))
 	}
 	return turn{}
+}
+
+// publicIngressSpecForReturn builds the Swarm ServiceSpec for moving public-ingress back from a
+// standalone public-endpoint (where no Swarm service currently exists) onto a mesh Swarm node.
+func (e *Engine) publicIngressSpecForReturn(ctx context.Context, m *store.PdMove) (swarm.ServiceSpec, spec.Spec, error) {
+	appID := domain.ApplicationKeyOf(&m.EnvironmentID, m.ApplicationName)
+	tier, row, _, err := e.activeOf(ctx, appID, m.ApplicationName, m.EnvironmentID, "move", "a move", false)
+	if err != nil {
+		return swarm.ServiceSpec{}, spec.Spec{}, err
+	}
+	s, req, commit, err := e.declaredBy(ctx, row)
+	if err != nil {
+		return swarm.ServiceSpec{}, spec.Spec{}, domain.Conflict("what " + m.ApplicationName + "@" + tagOfRow(row) + " runs with is unknown, so it is not moved: " + err.Error())
+	}
+	project, err := e.projectOf(ctx, deref(req.ProjectID), m.ApplicationName, tier.ID)
+	if err != nil {
+		return swarm.ServiceSpec{}, spec.Spec{}, domain.Conflict("what " + m.ApplicationName + "@" + tagOfRow(row) + " runs with is unknown, so it is not moved: " + err.Error())
+	}
+	registryHost, err := domain.RegistryHost(e.PlatformDomain)
+	if err != nil {
+		return swarm.ServiceSpec{}, spec.Spec{}, err
+	}
+	imgName := s.Image
+	if imgName == "" {
+		imgName = m.ApplicationName
+	}
+	svc := e.specToDeploy(ctx, m.ApplicationName, tier, project, s, deref(req.Variant), commit, deref(req.RepoID))
+	svc.ServiceName = domain.WireAlias(tier.Name, m.ApplicationName)
+	svc.DeploymentID = row.ID
+	svc.ImageRef = fmt.Sprintf("%s/%s/%s:%s", registryHost, e.ImageRepository, imgName, tagOfRow(row))
+	svc.Routing = routingOf(m.ApplicationName, s)
+	return svc, s, nil
 }
 
 func (e *Engine) publicMoveTesting(ctx context.Context, m *store.PdMove) turn {

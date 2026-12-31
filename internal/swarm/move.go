@@ -200,13 +200,15 @@ func (d *Driver) DefineCopy(ctx context.Context, s ServiceSpec, from, to Copy, n
 		}
 		return svc, err
 	}
-	running, err := inspect(from)
-	if err != nil {
-		return req, err
-	}
-	environment := running.Environment
-	if environment == nil {
-		environment = map[string]string{}
+	environment := map[string]string{}
+	if from.ID != "" {
+		running, err := inspect(from)
+		if err != nil {
+			return req, err
+		}
+		if running.Environment != nil {
+			environment = running.Environment
+		}
 	}
 	def, err := d.definitionIn(ctx, s, to.Service, target{all: all, where: where, elsewhere: there.ID != own.ID, environment: environment,
 		inspected: func() (nodescontrol.Service, error) { return inspect(to) }})
