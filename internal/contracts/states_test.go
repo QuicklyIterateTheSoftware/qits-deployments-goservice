@@ -77,6 +77,9 @@ func (*fakeBackupPg) CreateBackupAccess(_ context.Context, envName string, dbs [
 		Databases:       outDBs,
 	}, nil
 }
+func (*fakeBackupPg) CreateRestoreAccess(ctx context.Context, envName string, dbs []resources.BackupDatabaseRequest, ttl time.Duration) (resources.BackupAccessGrant, error) {
+	return (&fakeBackupPg{}).CreateBackupAccess(ctx, envName, dbs, ttl)
+}
 func (*fakeBackupPg) RevokeBackupAccess(_ context.Context, _, grantID string) error {
 	return resources.ValidateBackupGrantID(grantID)
 }

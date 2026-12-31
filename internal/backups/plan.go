@@ -329,7 +329,22 @@ func (s *Service) CreateDatabaseAccess(ctx context.Context, req apigen.BackupDat
 			ExcludedTables: tables,
 		})
 	}
-	grant, err := s.Pg.CreateBackupAccess(ctx, envName, dbs, ttl)
+	mode := "backup"
+	if req.Mode != nil && strings.TrimSpace(*req.Mode) != "" {
+		mode = strings.TrimSpace(*req.Mode)
+	}
+	var (
+		grant resources.BackupAccessGrant
+		err   error
+	)
+	switch mode {
+	case "backup":
+		grant, err = s.Pg.CreateBackupAccess(ctx, envName, dbs, ttl)
+	case "restore":
+		grant, err = s.Pg.CreateRestoreAccess(ctx, envName, dbs, ttl)
+	default:
+		return apigen.BackupDatabaseAccessGrant{}, domain.BadRequest(`mode must be "backup" or "restore"`)
+	}
 	if err != nil {
 		return apigen.BackupDatabaseAccessGrant{}, err
 	}

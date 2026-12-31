@@ -16,6 +16,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/backups"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/projects"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/resources"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
 	"qits.wohlben.eu/qits-deployments-goservice/migrations"
 	"qits.wohlben.eu/qits-integrations-golib/db"
@@ -219,5 +220,59 @@ func TestPlanResolvesMultiProjectDefaultsExclusionsAndDiff(t *testing.T) {
 	}
 	if rel.Databases[1].ResourceName != "eventstream" || len(rel.Databases[1].ExcludedTables) != 0 {
 		t.Fatalf("expected no excluded tables on eventstream db, got %+v", rel.Databases[1])
+	}
+}
+
+type stubAccessPg struct {
+	backupCalls  int
+	restoreCalls int
+}
+
+func (*stubAccessPg) Configured() bool { return true }
+func (s *stubAccessPg) CreateBackupAccess(_ context.Context, envName string, dbs []resources.BackupDatabaseRequest, _ time.Duration) (resources.BackupAccessGrant, error) {
+	s.backupCalls++
+	return resources.BackupAccessGrant{GrantID: "00000000-0000-4000-8000-000000000001", EnvironmentName: envName, RoleName: "qits_backup_ro", Password: "pw"}, nil
+}
+func (s *stubAccessPg) CreateRestoreAccess(_ context.Context, envName string, dbs []resources.BackupDatabaseRequest, _ time.Duration) (resources.BackupAccessGrant, error) {
+	s.restoreCalls++
+	return resources.BackupAccessGrant{GrantID: "00000000-0000-4000-8000-000000000002", EnvironmentName: envName, RoleName: "qits_backup_rw", Password: "pw"}, nil
+}
+func (*stubAccessPg) RevokeBackupAccess(context.Context, string, string) error     { return nil }
+func (*stubAccessPg) SweepExpiredBackupRoles(context.Context, string) (int, error) { return 0, nil }
+
+func TestCreateDatabaseAccessModeDispatch(t *testing.T) {
+	pg := &stubAccessPg{}
+	svc := &backups.Service{Pg: pg, Environment: "platform"}
+	ctx := context.Background()
+
+	// Default (nil mode) -> backup.
+	if _, err := svc.CreateDatabaseAccess(ctx, apigen.BackupDatabaseAccessRequest{
+		Databases: []apigen.BackupDatabaseAccessItem{{Database: "qits_alpha"}},
+	}); err != nil {
+		t.Fatalf("default mode failed: %v", err)
+	}
+	if pg.backupCalls != 1 || pg.restoreCalls != 0 {
+		t.Fatalf("default mode calls: backup=%d restore=%d", pg.backupCalls, pg.restoreCalls)
+	}
+
+	// Explicit mode="restore" -> restore.
+	restoreMode := "restore"
+	if _, err := svc.CreateDatabaseAccess(ctx, apigen.BackupDatabaseAccessRequest{
+		Mode:      &restoreMode,
+		Databases: []apigen.BackupDatabaseAccessItem{{Database: "qits_alpha"}},
+	}); err != nil {
+		t.Fatalf("restore mode failed: %v", err)
+	}
+	if pg.backupCalls != 1 || pg.restoreCalls != 1 {
+		t.Fatalf("restore mode calls: backup=%d restore=%d", pg.backupCalls, pg.restoreCalls)
+	}
+
+	// Invalid mode -> error.
+	badMode := "superuser"
+	if _, err := svc.CreateDatabaseAccess(ctx, apigen.BackupDatabaseAccessRequest{
+		Mode:      &badMode,
+		Databases: []apigen.BackupDatabaseAccessItem{{Database: "qits_alpha"}},
+	}); err == nil {
+		t.Fatal("expected invalid mode to fail")
 	}
 }

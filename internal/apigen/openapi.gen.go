@@ -1714,9 +1714,12 @@ type BackupDatabaseAccessItem struct {
 
 // BackupDatabaseAccessRequest is the document's schema.
 type BackupDatabaseAccessRequest struct {
-	EnvironmentName *string                    `json:"environmentName"`
-	Databases       []BackupDatabaseAccessItem `json:"databases"`
-	TTLSeconds      *int32                     `json:"ttlSeconds"`
+	EnvironmentName *string `json:"environmentName"`
+	// Access mode: 'backup' (default, read-only) or 'restore' (terminates connections, resets
+	// schemas, grants write access to the requested databases).
+	Mode       *string                    `json:"mode"`
+	Databases  []BackupDatabaseAccessItem `json:"databases"`
+	TTLSeconds *int32                     `json:"ttlSeconds"`
 }
 
 // BackupTableSize is the document's schema.
@@ -4908,7 +4911,8 @@ type PdBackupControllerEndpoints interface {
 	// projects
 	GetBackupPlan(ctx context.Context, call GetBackupPlanCall) (GetBackupPlanAnswer, error)
 	// CreateBackupDatabaseAccess answers POST /deployments/api/backups/database-access.
-	// Issue a short-lived read-only Postgres role for backups and measure database/table sizes
+	// Issue a short-lived Postgres role for backups (read-only) or restores (write + schema
+	// reset)
 	CreateBackupDatabaseAccess(ctx context.Context, call CreateBackupDatabaseAccessCall) (CreateBackupDatabaseAccessAnswer, error)
 	// DeleteBackupDatabaseAccess answers DELETE /deployments/api/backups/database-access/{grantId}.
 	// Revoke and drop a short-lived backup Postgres role

@@ -900,6 +900,7 @@ paths:
         - qits:admin-agent
         - qits:desk-admin
         - qits:desk
+        - qits:system
   /deployments/api/applications/{applicationId}/start:
     post:
       summary: "Start an application on its current database claims — its newest ACTIVE\
@@ -1597,6 +1598,7 @@ paths:
         - qits:desk-admin
         - qits:desk
         - qits:agent
+        - qits:system
   /deployments/api/egress-grants:
     get:
       summary: "The egress grant table in force: the routes each ACTIVE deployment's\
@@ -2935,7 +2937,7 @@ paths:
         - qits:system
   /deployments/api/backups/database-access:
     post:
-      summary: "Issue a short-lived read-only Postgres role for backups and measure database/table sizes"
+      summary: "Issue a short-lived Postgres role for backups (read-only) or restores (write + schema reset)"
       operationId: createBackupDatabaseAccess
       requestBody:
         required: true
@@ -4663,6 +4665,9 @@ components:
       properties:
         environmentName:
           type: [string, "null"]
+        mode:
+          type: [string, "null"]
+          description: "Access mode: 'backup' (default, read-only) or 'restore' (terminates connections, resets schemas, grants write access to the requested databases)."
         databases:
           type: array
           items:

@@ -67,10 +67,11 @@ type BackupAccessGrant struct {
 	Databases       []BackupDatabaseSize
 }
 
-// BackupAccessProvider issues, revokes, and sweeps ephemeral read-only Postgres backup roles.
+// BackupAccessProvider issues, revokes, and sweeps ephemeral Postgres backup and restore roles.
 type BackupAccessProvider interface {
 	Configured() bool
 	CreateBackupAccess(ctx context.Context, envName string, dbs []BackupDatabaseRequest, ttl time.Duration) (BackupAccessGrant, error)
+	CreateRestoreAccess(ctx context.Context, envName string, dbs []BackupDatabaseRequest, ttl time.Duration) (BackupAccessGrant, error)
 	RevokeBackupAccess(ctx context.Context, envName, grantID string) error
 	SweepExpiredBackupRoles(ctx context.Context, envName string) (int, error)
 }
@@ -237,6 +238,220 @@ func (p *PgServer) CreateBackupAccess(ctx context.Context, envName string, dbs [
 		ExpiresAt:       expiresAt,
 		Databases:       results,
 	}, nil
+}
+
+// CreateRestoreAccess prepares one or more component databases for a plain-SQL restore:
+// it verifies every requested database exists and is owned by a non-superuser role, mints an
+// ephemeral qits_backup_<grantID> role with per-database `SET role TO <dbOwner>` (so restored
+// objects are owned by the component's app role and the ephemeral role owns nothing), terminates
+// active non-self connections to each requested database, and resets all non-system schemas
+// (recreating `public` owned by the database owner).
+func (p *PgServer) CreateRestoreAccess(ctx context.Context, envName string, dbs []BackupDatabaseRequest, ttl time.Duration) (BackupAccessGrant, error) {
+	if !p.Configured() {
+		return BackupAccessGrant{}, &domain.HTTPError{Status: 503, Message: "postgres admin credentials are not configured"}
+	}
+	if len(dbs) == 0 {
+		return BackupAccessGrant{}, domain.BadRequest("at least one database is required")
+	}
+	if ttl == 0 {
+		ttl = DefaultBackupAccessTTL
+	}
+	if ttl < MinBackupAccessTTL || ttl > MaxBackupAccessTTL {
+		return BackupAccessGrant{}, domain.BadRequest(fmt.Sprintf("ttlSeconds must be between %d and %d", int(MinBackupAccessTTL.Seconds()), int(MaxBackupAccessTTL.Seconds())))
+	}
+
+	dbNames := make([]string, 0, len(dbs))
+	seen := map[string]bool{}
+	for _, req := range dbs {
+		dbName, err := domain.RequireDatabaseName(req.Database)
+		if err != nil {
+			return BackupAccessGrant{}, domain.BadRequest(err.Error())
+		}
+		if isSystemDatabase(dbName) {
+			return BackupAccessGrant{}, domain.BadRequest("refusing restore access to system database: " + dbName)
+		}
+		if seen[dbName] {
+			continue
+		}
+		seen[dbName] = true
+		dbNames = append(dbNames, dbName)
+	}
+
+	grantID := ids.New().String()
+	password, err := randomHex(32)
+	if err != nil {
+		return BackupAccessGrant{}, err
+	}
+	roleName := BackupRoleName(grantID)
+	expiresAt := time.Now().UTC().Add(ttl).Truncate(time.Second)
+
+	ctx, cancel := context.WithTimeout(ctx, p.timeout())
+	defer cancel()
+
+	s, err := p.connect(ctx, envName, MaintenanceDB, password)
+	if err != nil {
+		return BackupAccessGrant{}, err
+	}
+	defer s.close()
+
+	infoByDB, err := s.databaseOwnersAndSizes(ctx, dbNames)
+	if err != nil {
+		return BackupAccessGrant{}, err
+	}
+	for _, name := range dbNames {
+		info, ok := infoByDB[name]
+		if !ok {
+			return BackupAccessGrant{}, domain.NotFound("database not found on server: " + name)
+		}
+		if info.ownerIsSuperuser {
+			return BackupAccessGrant{}, domain.BadRequest("refusing restore access to superuser-owned database: " + name)
+		}
+	}
+
+	verifier, err := scramVerifier(password)
+	if err != nil {
+		return BackupAccessGrant{}, err
+	}
+	s.secrets = append(s.secrets, verifier)
+
+	roleIdent := pgx.Identifier{roleName}.Sanitize()
+	createSQL := fmt.Sprintf(
+		"CREATE ROLE %s LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD '%s' VALID UNTIL '%s'",
+		roleIdent, verifier, expiresAt.Format(time.RFC3339),
+	)
+	if err := s.exec(ctx, "creating restore role", createSQL); err != nil {
+		return BackupAccessGrant{}, err
+	}
+	cleanup := func() {
+		_ = p.RevokeBackupAccess(ctx, envName, grantID)
+	}
+
+	for _, name := range dbNames {
+		info := infoByDB[name]
+		dbIdent := pgx.Identifier{name}.Sanitize()
+		ownerIdent := pgx.Identifier{info.owner}.Sanitize()
+		if err := s.exec(ctx, "granting CONNECT on "+name, "GRANT CONNECT ON DATABASE "+dbIdent+" TO "+roleIdent); err != nil {
+			_ = s.dropBackupRole(ctx, roleName)
+			return BackupAccessGrant{}, err
+		}
+		if err := s.exec(ctx, "granting owner role "+info.owner, "GRANT "+ownerIdent+" TO "+roleIdent); err != nil {
+			_ = s.dropBackupRole(ctx, roleName)
+			return BackupAccessGrant{}, err
+		}
+		if err := s.exec(ctx, "setting default role for "+name, "ALTER ROLE "+roleIdent+" IN DATABASE "+dbIdent+" SET role TO "+ownerIdent); err != nil {
+			_ = s.dropBackupRole(ctx, roleName)
+			return BackupAccessGrant{}, err
+		}
+	}
+
+	// Terminate active non-self sessions on each target database and reset its schemas cleanly.
+	for _, name := range dbNames {
+		if _, err := s.conn.Exec(ctx,
+			"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()",
+			name,
+		); err != nil {
+			_ = s.dropBackupRole(ctx, roleName)
+			return BackupAccessGrant{}, s.failed("terminating active sessions on "+name, err)
+		}
+	}
+	s.close()
+
+	results := make([]BackupDatabaseSize, 0, len(dbNames))
+	for _, name := range dbNames {
+		info := infoByDB[name]
+		if err := p.resetDatabaseSchemas(ctx, envName, name, info.owner); err != nil {
+			cleanup()
+			return BackupAccessGrant{}, err
+		}
+		results = append(results, BackupDatabaseSize{
+			Database:       name,
+			SizeBytes:      info.sizeBytes,
+			ExcludedTables: []BackupTableSize{},
+		})
+	}
+
+	host, port := ServerHost(envName), uint16(PostgresPort)
+	if p.Address != nil {
+		host, port = p.Address(envName)
+	}
+	return BackupAccessGrant{
+		GrantID:         grantID,
+		EnvironmentName: envName,
+		Host:            host,
+		Port:            int(port),
+		RoleName:        roleName,
+		Password:        password,
+		ExpiresAt:       expiresAt,
+		Databases:       results,
+	}, nil
+}
+
+func isSystemDatabase(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "postgres", "template0", "template1":
+		return true
+	default:
+		return false
+	}
+}
+
+type dbOwnerSize struct {
+	owner            string
+	ownerIsSuperuser bool
+	sizeBytes        int64
+}
+
+func (s *pgSession) databaseOwnersAndSizes(ctx context.Context, dbNames []string) (map[string]dbOwnerSize, error) {
+	quoted := make([]string, len(dbNames))
+	for i, name := range dbNames {
+		quoted[i] = "'" + strings.ReplaceAll(name, "'", "''") + "'"
+	}
+	query := "SELECT d.datname::text, pg_database_size(d.oid), r.rolname::text, r.rolsuper " +
+		"FROM pg_database d JOIN pg_roles r ON r.oid = d.datdba " +
+		"WHERE d.datname IN (" + strings.Join(quoted, ",") + ")"
+	rows, err := s.conn.Query(ctx, query)
+	if err != nil {
+		return nil, s.failed("reading database owners and sizes", err)
+	}
+	defer rows.Close()
+	out := make(map[string]dbOwnerSize, len(dbNames))
+	for rows.Next() {
+		var name string
+		var info dbOwnerSize
+		if err := rows.Scan(&name, &info.sizeBytes, &info.owner, &info.ownerIsSuperuser); err != nil {
+			return nil, s.failed("scanning database owners and sizes", err)
+		}
+		out[name] = info
+	}
+	if err := rows.Err(); err != nil {
+		return nil, s.failed("iterating database owners and sizes", err)
+	}
+	return out, nil
+}
+
+func (p *PgServer) resetDatabaseSchemas(ctx context.Context, envName, dbName, ownerRole string) error {
+	in, err := p.connect(ctx, envName, dbName)
+	if err != nil {
+		return err
+	}
+	defer in.close()
+
+	schemas, err := in.names(ctx, "listing schemas in "+dbName,
+		"SELECT nspname::text FROM pg_namespace WHERE nspname NOT LIKE 'pg_%' AND nspname <> 'information_schema' ORDER BY 1")
+	if err != nil {
+		return err
+	}
+	for _, sch := range schemas {
+		schIdent := pgx.Identifier{sch}.Sanitize()
+		if err := in.exec(ctx, "dropping schema "+sch+" in "+dbName, "DROP SCHEMA IF EXISTS "+schIdent+" CASCADE"); err != nil {
+			return err
+		}
+	}
+	ownerIdent := pgx.Identifier{ownerRole}.Sanitize()
+	if err := in.exec(ctx, "recreating schema public in "+dbName, "CREATE SCHEMA public AUTHORIZATION "+ownerIdent); err != nil {
+		return err
+	}
+	return in.exec(ctx, "granting pg_toast usage in "+dbName, "GRANT USAGE ON SCHEMA pg_toast TO "+ownerIdent)
 }
 
 // RevokeBackupAccess terminates sessions of qits_backup_<grantID>, revokes its grants, and drops the role.

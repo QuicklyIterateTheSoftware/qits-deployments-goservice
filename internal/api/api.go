@@ -197,7 +197,7 @@ var rules = map[apicall.Operation]rule{
 	apigen.OpPreviewSettings: {roles: RolesSettingsRd},
 
 	apigen.OpListApplications:               {roles: RolesOpsAgent},
-	apigen.OpListDeployments:                {roles: RolesOpsAgent},
+	apigen.OpListDeployments:                {roles: RolesOpsAgentSy},
 	apigen.OpListDecommissions:              {roles: RolesOpsAgent},
 	apigen.OpListDatabaseClaims:             {roles: RolesClaims},
 	apigen.OpListIdpClientClaims:            {roles: RolesClaims},
@@ -217,7 +217,7 @@ var rules = map[apicall.Operation]rule{
 	apigen.OpSetAutoResolve:           {roles: RolesOpsAgent},
 	apigen.OpRemoveAutoResolve:        {roles: RolesOpsAgent},
 
-	apigen.OpScaleApplication:        {roles: RolesOps},
+	apigen.OpScaleApplication:        {roles: RolesOpsSy},
 	apigen.OpRestartApplication:      {roles: RolesOps},
 	apigen.OpStartApplication:        {roles: RolesOps},
 	apigen.OpRedeployApplication:     {roles: RolesOps},
