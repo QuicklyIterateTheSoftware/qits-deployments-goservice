@@ -26,6 +26,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/endpoints"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/homes"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/hostclaims"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/nodescontrol"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/projects"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/projectslugs"
@@ -1163,6 +1164,24 @@ func (e *Engine) executeDeploymentNow(ctx context.Context, depID, appName string
 		return
 	}
 
+	// When public-ingress is actively hosted on a standalone public-endpoint machine (qits-5995),
+	// deployments, redeploys and rollbacks push the signed binary, certificate and trust anchors
+	// over port 8443 instead of creating a Swarm service on a mesh node.
+	var activePublicEndpoint *nodescontrol.Node
+	if s.PublicIngress && e.PublicIngress != nil {
+		node, ok, err := e.PublicIngress.ActivePublicEndpoint(ctx)
+		if err != nil {
+			if e.waitForNeed(ctx, row, tier, err) {
+				return
+			}
+			fail("FAILED", "[could not check active public-endpoint: "+err.Error()+"; nothing was changed]")
+			return
+		}
+		if ok {
+			activePublicEndpoint = &node
+		}
+	}
+
 	// The rename cutover (qits-4310): everything that can refuse a rename is asked first, while
 	// nothing has been transferred, provisioned, pulled or stopped.
 	predecessor := renamedPredecessorOf(appName, s)
@@ -1335,7 +1354,7 @@ func (e *Engine) executeDeploymentNow(ctx context.Context, depID, appName string
 		imgName = appName
 	}
 	imageRef := fmt.Sprintf("%s/%s/%s:%s", registryHost, e.ImageRepository, imgName, version)
-	if e.Driver != nil {
+	if e.Driver != nil && activePublicEndpoint == nil {
 		pr := e.pullWithRetries(ctx, serviceName, imageRef, !waits(row))
 		switch pr.Status {
 		case swarm.PullImageMissing:
@@ -1399,7 +1418,7 @@ func (e *Engine) executeDeploymentNow(ctx context.Context, depID, appName string
 		fail("FAILED", "[what the service may publish could not be read: "+err.Error()+"; nothing was changed]")
 		return
 	}
-	if e.Certs != nil && s.TLS != spec.TLSNone {
+	if e.Certs != nil && s.TLS != spec.TLSNone && activePublicEndpoint == nil {
 		var certBind *swarm.ResourceBinding
 		var serial string
 		if swapping(rename) {
@@ -1441,7 +1460,18 @@ func (e *Engine) executeDeploymentNow(ctx context.Context, depID, appName string
 	containerNameRecorded := false
 	var watching *watch
 	var failed func(swarm.ConvergeResult)
-	if e.Driver != nil {
+	if activePublicEndpoint != nil {
+		if _, _, err := e.PublicIngress.SyncPublicEndpoint(ctx, *activePublicEndpoint, version); err != nil {
+			if e.waitForNeed(ctx, row, tier, err) {
+				return
+			}
+			fail("FAILED", "[public-endpoint "+activePublicEndpoint.Name+" update failed: "+err.Error()+"]")
+			return
+		}
+		containerNameRecorded = q.UpdateDeploymentContainerName(ctx, store.UpdateDeploymentContainerNameParams{
+			ID: depID, ContainerName: &serviceName,
+		}) == nil
+	} else if e.Driver != nil {
 		// Again: another service may have got a port meanwhile.
 		if _, blocked := e.declareEndpoints(ctx, deploying); blocked != "" {
 			fail("FAILED", "[not deployed: "+blocked+"; no service was changed]")
