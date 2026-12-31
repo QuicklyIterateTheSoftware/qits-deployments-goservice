@@ -44,34 +44,19 @@ func (s *Service) ActivePublicEndpoint(ctx context.Context) (nodescontrol.Node, 
 	return nodescontrol.Node{}, false, nil
 }
 
-// nodeIPv4s resolves the public IPv4 address(es) of the active public ingress node from nodes-control.
-// Returns (nil, nil) when nodes-control is not configured or no public IPv4 is recorded yet.
+// nodeIPv4s resolves the public IPv4 address(es) of the active public-endpoint node from nodes-control.
+// Returns (nil, nil) when nodes-control is not configured, nodeName is empty, or no public IPv4 is recorded yet.
 func (s *Service) nodeIPv4s(ctx context.Context, nodeName string) ([]string, error) {
-	if s.Driver == nil || !s.Driver.HasNodes() {
+	if s.Driver == nil || !s.Driver.HasNodes() || nodeName == "" {
 		return nil, nil
 	}
 	nodes, _, err := s.Driver.NodesClient().Nodes(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if nodeName != "" {
-		for _, n := range nodes {
-			if strings.EqualFold(n.Name, nodeName) || strings.EqualFold(n.Target, nodeName) || n.ID == nodeName {
-				return n.IPv4Addresses(), nil
-			}
-		}
-		return nil, nil
-	}
-	// Platform host (nodeName == ""): locate the node running in the platform's own swarm.
-	estate, err := s.Driver.Estate(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if own, ok := estate.Swarm(estate.Own); ok {
-		for _, n := range estate.NodesIn(own) {
-			if addrs := n.IPv4Addresses(); len(addrs) > 0 {
-				return addrs, nil
-			}
+	for _, n := range nodes {
+		if n.IsPublicEndpoint() && (strings.EqualFold(n.Name, nodeName) || strings.EqualFold(n.Target, nodeName) || n.ID == nodeName) {
+			return n.IPv4Addresses(), nil
 		}
 	}
 	return nil, nil

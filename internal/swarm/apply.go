@@ -189,15 +189,6 @@ func serviceOnlyLabels(s ServiceSpec) (add []string) {
 			add = append(add, domain.LabelTrustAnchors+"="+s.TrustAnchorsDigest)
 		}
 	}
-	if s.Access.PublicIngress {
-		add = append(add, domain.LabelPublicIngress+"=true")
-		if s.CertificateTemporary {
-			add = append(add, domain.LabelCertificateTemporary+"=true")
-		}
-		if s.TrustAnchorsDigest != "" {
-			add = append(add, domain.LabelTrustAnchors+"="+s.TrustAnchorsDigest)
-		}
-	}
 	if s.Access.TakesHostFrom != "" {
 		add = append(add, domain.LabelTakesHostFrom+"="+s.Access.TakesHostFrom)
 	}

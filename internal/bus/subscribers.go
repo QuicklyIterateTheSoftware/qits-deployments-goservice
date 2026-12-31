@@ -71,6 +71,16 @@ type CriteriaReceiver interface {
 	ToggleChanged(ctx context.Context, slug string) error
 }
 
+// IsPublicIngressDaemon reports whether a SoftwareRelease payload is a standalone
+// public-ingress daemon binary (e.g. "public-ingress-linux-amd64" or "public-ingress-linux-arm64").
+func IsPublicIngressDaemon(p SoftwareReleasePayload) bool {
+	if !strings.EqualFold(strings.TrimSpace(p.PackageType), "daemon") {
+		return false
+	}
+	arch, ok := strings.CutPrefix(strings.TrimSpace(p.PackageName), "public-ingress-linux-")
+	return ok && arch != "" && !strings.HasSuffix(arch, ".sig")
+}
+
 // Subscribers constructs the 5 durable eventstream listeners.
 func Subscribers(
 	pool *db.Pool,
@@ -90,7 +100,10 @@ func Subscribers(
 			ReplayFromEpoch: false,
 			Selects: func(f eventstream.Frame) bool {
 				var p SoftwareReleasePayload
-				return json.Unmarshal([]byte(f.Payload), &p) == nil && strings.EqualFold(strings.TrimSpace(p.PackageType), "docker")
+				if json.Unmarshal([]byte(f.Payload), &p) != nil {
+					return false
+				}
+				return strings.EqualFold(strings.TrimSpace(p.PackageType), "docker") || IsPublicIngressDaemon(p)
 			},
 			Handle: func(ctx context.Context, _ pgx.Tx, f eventstream.Frame) error {
 				if releases == nil {

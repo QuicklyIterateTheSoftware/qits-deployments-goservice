@@ -31,7 +31,6 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/projects"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/projectslugs"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicingress"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/publicmgmt"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/reads"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/resources"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/settings"
@@ -199,8 +198,6 @@ type Engine struct {
 	Reach func(ctx context.Context, name, path, address string) error
 	// PublicReach verifies TLS on port 443/8443 of a public-ingress candidate (tests override).
 	PublicReach func(ctx context.Context, host, address string, port int) error
-	// AskPublicStatus queries a Swarm public-ingress's status at ip:8443 over ALPN public-ingress/1.
-	AskPublicStatus func(ctx context.Context, address, serverName string) (publicmgmt.RegisterStatus, error)
 	// MoveTimes are how long the steps of a move may take; those of usualMoveTimes when zero.
 	MoveTimes MoveTimes
 	// OwnUpdateMaxDefer bounds how long an own-service update waits behind queued work before
@@ -1164,11 +1161,15 @@ func (e *Engine) executeDeploymentNow(ctx context.Context, depID, appName string
 		return
 	}
 
-	// When public-ingress is actively hosted on a standalone public-endpoint machine (qits-5995),
+	// public-ingress runs solely on a standalone public-endpoint machine (qits-6061);
 	// deployments, redeploys and rollbacks push the signed binary, certificate and trust anchors
 	// over port 8443 instead of creating a Swarm service on a mesh node.
 	var activePublicEndpoint *nodescontrol.Node
-	if s.PublicIngress && e.PublicIngress != nil {
+	if s.PublicIngress {
+		if e.PublicIngress == nil {
+			fail("FAILED", "[this deployer is not configured to manage public-ingress; nothing was changed]")
+			return
+		}
 		node, ok, err := e.PublicIngress.ActivePublicEndpoint(ctx)
 		if err != nil {
 			if e.waitForNeed(ctx, row, tier, err) {
@@ -1177,9 +1178,11 @@ func (e *Engine) executeDeploymentNow(ctx context.Context, depID, appName string
 			fail("FAILED", "[could not check active public-endpoint: "+err.Error()+"; nothing was changed]")
 			return
 		}
-		if ok {
-			activePublicEndpoint = &node
+		if !ok {
+			fail("FAILED", "[public-ingress requires an active public-endpoint host; Swarm deployment is retired (qits-6061); nothing was changed]")
+			return
 		}
+		activePublicEndpoint = &node
 	}
 
 	// The rename cutover (qits-4310): everything that can refuse a rename is asked first, while
@@ -1426,10 +1429,7 @@ func (e *Engine) executeDeploymentNow(ctx context.Context, depID, appName string
 		} else {
 			certBind, serial, err = e.Certs.ForDeploy(ctx, appName, serviceName, s.TLS, svcSpec.Access.ServedHosts)
 		}
-		if err == nil && s.PublicIngress {
-			err = e.Certs.KeepTrusted(ctx, tier.ID, appName, serviceName, certBind)
-		}
-		if err != nil && (s.PublicIngress && e.waitForCertificate(ctx, row, tier, err) || e.waitForNeed(ctx, row, tier, err)) {
+		if err != nil && e.waitForNeed(ctx, row, tier, err) {
 			return
 		}
 		if err != nil {
@@ -1438,13 +1438,13 @@ func (e *Engine) executeDeploymentNow(ctx context.Context, depID, appName string
 		}
 		if certBind != nil {
 			resBindings, certificate = append(resBindings, *certBind), certBind
-			svcSpec.CertificateTemporary = s.PublicIngress && certBind.Temporary
 		}
 		svcSpec.CertificateSerial = serial
 	}
 	// Read before the update rewrites the label: a deployment that leaves tls: own drops its own
-	// certificate once it is live (qits-3417).
-	replacesOwn := e.Certs != nil && s.TLS != spec.TLSOwn && e.Certs.HoldsOwn(ctx, serviceName)
+	// certificate once it is live (qits-3417). public-ingress keeps its own certificate on its
+	// public-endpoint host even when deployments.yml omits tls: own.
+	replacesOwn := e.Certs != nil && !s.PublicIngress && s.TLS != spec.TLSOwn && e.Certs.HoldsOwn(ctx, serviceName)
 
 	svcSpec.DeploymentID = depID
 	svcSpec.ImageRef = imageRef
@@ -1462,7 +1462,7 @@ func (e *Engine) executeDeploymentNow(ctx context.Context, depID, appName string
 	var failed func(swarm.ConvergeResult)
 	if activePublicEndpoint != nil {
 		if _, _, err := e.PublicIngress.SyncPublicEndpoint(ctx, *activePublicEndpoint, version); err != nil {
-			if e.waitForNeed(ctx, row, tier, err) {
+			if e.waitForCertificate(ctx, row, tier, err) || e.waitForNeed(ctx, row, tier, err) {
 				return
 			}
 			fail("FAILED", "[public-endpoint "+activePublicEndpoint.Name+" update failed: "+err.Error()+"]")
@@ -1634,7 +1634,7 @@ func (e *Engine) executeDeploymentNow(ctx context.Context, depID, appName string
 		}
 		live := newVerdict(depID, row.CausationID, fin, activeEvent(depID, appName, tier, s, version, commitSha, variant, serviceName, row.RunID, fin))
 		live.cleanup = &cleanup{
-			LeavesOwnCert: s.TLS != spec.TLSOwn, ReplacesOwnCert: replacesOwn, RetireIdpClient: !declaresIdpClient(resolved),
+			LeavesOwnCert: !s.PublicIngress && s.TLS != spec.TLSOwn, ReplacesOwnCert: replacesOwn, RetireIdpClient: !declaresIdpClient(resolved),
 			Predecessor: predecessor, Renamed: rename != nil, Endpoints: true, RetiredSettings: append([]string{}, s.RetiredSettings...),
 		}
 		verdicts = append(verdicts, live)
@@ -1788,7 +1788,7 @@ func (e *Engine) specToDeploy(ctx context.Context, appName string, tier store.Pd
 	if hasPrivateVolumes(s.Volumes) && project.Slug != "" {
 		svcSpec.Component = e.resolveComponent(ctx, project.Slug, repoID, "")
 	}
-	if e.Certs != nil && s.TLS != spec.TLSNone {
+	if e.Certs != nil && (s.TLS != spec.TLSNone || s.PublicIngress) {
 		svcSpec.Access.ServedHosts = e.Certs.ServedHosts(project, tier.Name, browserHostOf(appName, s))
 		if s.PublicIngress {
 			svcSpec.Access.ServedHosts = publicingress.CertificateNames(e.PlatformDomain)

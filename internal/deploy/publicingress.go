@@ -70,7 +70,7 @@ func (e *Engine) handPublicEndpoints(ctx context.Context, svc *swarm.ServiceSpec
 	}
 	if has {
 		svc.PublicEndpointHost = publicingress.Host(project.Slug, e.PlatformDomain)
-		svc.PublicEndpointPort = e.publicEndpointPort(ctx, tier)
+		svc.PublicEndpointPort = e.publicEndpointPort()
 		if e.PlatformDomain != "" {
 			svc.PublicSessionHost = publicingress.SessionHost(e.PlatformDomain)
 		}
@@ -78,26 +78,10 @@ func (e *Engine) handPublicEndpoints(ctx context.Context, svc *swarm.ServiceSpec
 	return nil
 }
 
-// publicEndpointPort is the port of the public hosts that a service is handed: 443 while the deployed
-// release of the ingress publishes it, else 8443 (qits-5347). So it follows a rollback of the ingress.
-// 8443 is open in both cases, so it is also the answer when the release cannot be read: no deployment
-// fails for that.
-func (e *Engine) publicEndpointPort(ctx context.Context, tier store.PdEnvironment) int {
-	ingress, err := e.lastActive(ctx, spec.PublicIngressApplication, tier.ID, "")
-	if err == nil && ingress == nil {
-		return spec.PublicIngressPort
-	}
-	has := false
-	if err == nil {
-		has, err = e.Endpoints.Publishes(ctx, ingress.ApplicationName, tagOfRow(*ingress), spec.PublicHTTPSPort)
-	}
-	if err != nil {
-		e.log().Warn("whether the public ingress publishes 443 is not known; the service is handed 8443, which is always open", "error", err)
-	}
-	if has {
-		return spec.PublicHTTPSPort
-	}
-	return spec.PublicIngressPort
+// publicEndpointPort is the port of the public hosts that a service is handed: 443, which
+// public-ingress always serves on its standalone public-endpoint host (qits-6061).
+func (e *Engine) publicEndpointPort() int {
+	return spec.PublicHTTPSPort
 }
 
 // settleEndpoints brings the endpoints up to date with what is deployed, and what the services state
@@ -110,9 +94,8 @@ func (e *Engine) settleEndpoints(ctx context.Context) {
 }
 
 // waitForCertificate leaves the ingress's deployment QUEUED when qits-certificates may give it its
-// certificate soon: it learns of a new project a little later than the ingress is released, it may not
-// be able to answer now, or it has only a temporary one while a trusted one runs (certs.KeepTrusted).
-// False once the refusal is final.
+// certificate soon: it learns of a new project a little later than the ingress is released, or it
+// may not be able to answer now. False once the refusal is final.
 func (e *Engine) waitForCertificate(ctx context.Context, row store.PdDeployment, tier store.PdEnvironment, why error) bool {
 	return certs.MayComeLater(why) && e.waitLater(ctx, row, tier, waitingFor+"the certificate of the public ingress; it is asked for again: "+why.Error()+"]")
 }

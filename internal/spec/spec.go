@@ -80,11 +80,11 @@ var (
 	rollbackFloorPattern = regexp.MustCompile(`^[0-9]{1,18}(?:\.[0-9]{1,18})+$`)
 
 	allowedSharedVolumes = map[string]bool{
-		"qits_shared_dot_claude":       true,
-		"qits_shared_m2":               true,
-		"qits_shared_pnpm":             true,
-		"qits-edge-letsencrypt":        true,
-		"qits-edge-private-wireguard":  true,
+		"qits_shared_dot_claude":      true,
+		"qits_shared_m2":              true,
+		"qits_shared_pnpm":            true,
+		"qits-edge-letsencrypt":       true,
+		"qits-edge-private-wireguard": true,
 	}
 	ownedSharedVolumes = map[string]string{
 		"qits-edge-letsencrypt":       "qits-edge",
@@ -97,9 +97,9 @@ var (
 		"NET_ADMIN": true,
 	}
 	allowedSysctls = map[string]bool{
-		"net.ipv4.ip_forward=0":             true,
-		"net.ipv4.conf.all.forwarding=0":    true,
-		"net.ipv6.conf.all.forwarding=0":    true,
+		"net.ipv4.ip_forward=0":          true,
+		"net.ipv4.conf.all.forwarding=0": true,
+		"net.ipv6.conf.all.forwarding=0": true,
 	}
 	allowedNavSlots = map[string]bool{
 		"services.details":  true,
@@ -177,55 +177,55 @@ type NavigationEntry struct {
 
 // Spec holds every parsed field of a `.config/qits/deployments[.variant].yml`.
 type Spec struct {
-	Declared                bool
-	Application             string
-	RenamedFrom             string
-	DeployBranches          []string
-	AvailableOnEnv          bool
-	HealthPath              string
-	HealthCmd               string
-	Resources               []ResourceSpec
-	Volumes                 []VolumeSpec
-	Binds                   []BindSpec
-	Publishes               []PublishSpec
-	Aliases                 []string
-	UpdateOrder             UpdateOrder
-	PublishMode             PublishMode
-	PublishModeExplicit     bool
-	Exposure                Exposure
-	CapAdd                  []string
-	Sysctls                 []string
-	Image                   string
-	Variants                []string
-	StopGracePeriod         time.Duration
-	Replicas                int
-	Memory                  string
+	Declared            bool
+	Application         string
+	RenamedFrom         string
+	DeployBranches      []string
+	AvailableOnEnv      bool
+	HealthPath          string
+	HealthCmd           string
+	Resources           []ResourceSpec
+	Volumes             []VolumeSpec
+	Binds               []BindSpec
+	Publishes           []PublishSpec
+	Aliases             []string
+	UpdateOrder         UpdateOrder
+	PublishMode         PublishMode
+	PublishModeExplicit bool
+	Exposure            Exposure
+	CapAdd              []string
+	Sysctls             []string
+	Image               string
+	Variants            []string
+	StopGracePeriod     time.Duration
+	Replicas            int
+	Memory              string
 	// ImageDefaults is parsed and checked, so a file that still declares it stays readable, and is
 	// never applied: image_defaults is retired (qits-4310).
-	ImageDefaults           map[string]string
-	ImageDefaultOrder       []string
-	InheritSettings         []string
+	ImageDefaults     map[string]string
+	ImageDefaultOrder []string
+	InheritSettings   []string
 	// RetiredSettings are the settings this release no longer reads. It is not handed their stored
 	// values, which the deployer deletes once no version that may be put back reads them (qits-5378).
-	RetiredSettings         []string
+	RetiredSettings []string
 	// RetiredMounts are the paths whose volume or bind an update may take from the running service,
 	// or replace with another. Without it such an update is refused.
-	RetiredMounts           []string
-	Routes                  []string
-	UpstreamPort            int
-	Host                    string
-	BrowserHostDeclared     bool
-	Navigation              []NavigationEntry
-	ApiDocs                 string
-	Ingress                 Ingress
-	TLS                     TLSMode
-	PublicName              bool
-	PublicIngress           bool
-	DNSResolver             bool
-	CertificateReload       CertificateReload
-	TakesHostFrom           string
-	RollbackFloor           string
-	RollbackFloorReason     string
+	RetiredMounts       []string
+	Routes              []string
+	UpstreamPort        int
+	Host                string
+	BrowserHostDeclared bool
+	Navigation          []NavigationEntry
+	ApiDocs             string
+	Ingress             Ingress
+	TLS                 TLSMode
+	PublicName          bool
+	PublicIngress       bool
+	DNSResolver         bool
+	CertificateReload   CertificateReload
+	TakesHostFrom       string
+	RollbackFloor       string
+	RollbackFloorReason string
 }
 
 // Defaults returns the undeclared default spec.
@@ -833,7 +833,10 @@ func parseInternal(raw, source string, variantFile bool) (Spec, error) {
 		}
 	}
 	if s.PublicIngress {
-		if err := checkPublicIngressShape(s, variantFile, source); err != nil {
+		if !seenKeys["exposure"] {
+			s.Exposure = ExposureIsolated
+		}
+		if err := checkPublicIngressShape(s, variantFile, seenKeys["exposure"], source); err != nil {
 			return Spec{}, err
 		}
 	}
@@ -903,26 +906,33 @@ const (
 // and goes on reporting the other as published.
 var publicIngressPorts = []string{"8443:8443/tcp", "443:8444/tcp 8443:8443/tcp"}
 
-// checkPublicIngressShape refuses a public ingress that would share a network or a key with the
-// platform, or be somewhere else than services are told.
-func checkPublicIngressShape(s Spec, variantFile bool, source string) error {
-	var published []string
-	for _, p := range s.Publishes {
-		published = append(published, fmt.Sprintf("%s:%d/%s", p.Published, p.Target, p.Protocol))
-	}
-	slices.Sort(published)
+// checkPublicIngressShape accepts a minimal daemon-only public_ingress: true deployments.yml
+// as well as older tagged Swarm-era deployments.yml files (for rollbacks), while refusing any
+// platform-shared network, wildcard certificate, routing, storage, or variant configuration.
+func checkPublicIngressShape(s Spec, variantFile, exposureExplicit bool, source string) error {
 	switch {
 	case variantFile:
 		return fmt.Errorf("%s: public_ingress is not valid in a variant file", source)
-	case s.Exposure != ExposureIsolated:
+	case exposureExplicit && s.Exposure != ExposureIsolated:
 		return fmt.Errorf("%s: public_ingress requires exposure: isolated", source)
-	case s.TLS != TLSOwn || s.CertificateReload == CertReloadMemory:
-		return fmt.Errorf("%s: public_ingress requires tls: own, without certificate_reload: memory: it never gets the shared certificate, and it cannot fetch one", source)
+	case s.TLS == TLSWildcard || s.CertificateReload == CertReloadMemory:
+		return fmt.Errorf("%s: public_ingress forbids tls: wildcard and certificate_reload: memory: it never gets the shared certificate, and it cannot fetch one", source)
 	case s.PublicName || s.Host != "" || s.RenamedFrom != "":
 		return fmt.Errorf("%s: public_ingress forbids public_name, host and renamed_from", source)
-	case !slices.Contains(publicIngressPorts, strings.Join(published, " ")) || s.PublishMode != PublishModeHost:
-		return fmt.Errorf("%s: public_ingress requires publish_mode: host and publishes: 8443:8443, or 443:8444, 8443:8443. "+
-			"443:8443 beside 8443:8443 would leave one of them closed: docker binds one host port per container port in host mode", source)
+	case len(s.Routes) > 0 || len(s.Resources) > 0 || len(s.Volumes) > 0 || len(s.Binds) > 0 ||
+		len(s.Aliases) > 0 || s.Ingress != IngressUnset || s.DNSResolver || len(s.Variants) > 0:
+		return fmt.Errorf("%s: public_ingress forbids routes, resources, volumes, binds, aliases, ingress, dns_resolver and variants", source)
+	}
+	if len(s.Publishes) > 0 || s.PublishModeExplicit {
+		var published []string
+		for _, p := range s.Publishes {
+			published = append(published, fmt.Sprintf("%s:%d/%s", p.Published, p.Target, p.Protocol))
+		}
+		slices.Sort(published)
+		if !slices.Contains(publicIngressPorts, strings.Join(published, " ")) || s.PublishMode != PublishModeHost {
+			return fmt.Errorf("%s: public_ingress requires publish_mode: host and publishes: 8443:8443, or 443:8444, 8443:8443. "+
+				"443:8443 beside 8443:8443 would leave one of them closed: docker binds one host port per container port in host mode", source)
+		}
 	}
 	return nil
 }

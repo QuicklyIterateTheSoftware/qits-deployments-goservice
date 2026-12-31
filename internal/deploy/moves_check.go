@@ -184,7 +184,7 @@ func (e *Engine) staysWhere(ctx context.Context, p movePlan, svc swarm.ServiceSp
 		return fmt.Sprintf("The settings of %s changed since its last deployment: redeploy it first.", p.app), nil
 	case e.Driver.OldFirst(svc):
 		return fmt.Sprintf("Only one copy of %s may run (update_order: stop-first), so it cannot move without a break.", p.app), nil
-	case len(svc.Publishes) > 0 || declared.PublicIngress:
+	case len(svc.Publishes) > 0:
 		return fmt.Sprintf("%s has ports of %s itself, which nobody would find on another node, so it stays there.", p.app, p.fromNode), nil
 	case svc.Exposure == spec.ExposureIsolated || !svc.Access.ServesTLS():
 		return fmt.Sprintf("%s serves no TLS by a name of its own, so nobody could reach it on another node.", p.app), nil

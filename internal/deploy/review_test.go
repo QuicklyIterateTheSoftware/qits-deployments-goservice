@@ -15,6 +15,7 @@ import (
 	"qits.wohlben.eu/qits-deployments-goservice/internal/apigen"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicedge"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 )
 
 // M1: a port that another service gets during the image pull. The second check, right before a service
@@ -117,8 +118,14 @@ func TestTheListSaysWhichPathsAreStillLive(t *testing.T) {
 		}
 	}
 	h.setCookieLimit(1)
+	if err := store.New(h.pool).SetPublicIngressNode(h.ctx, ""); err != nil {
+		t.Fatal(err)
+	}
 	h.ships("one", "1.0.0", "proj-1", "", joinPath+"  - https: /more\n"+closedPath)
 	wants("one /closed unknown, one /join unknown, one /more unknown") // no ingress
+	if err := store.New(h.pool).SetPublicIngressNode(h.ctx, "edge-eu"); err != nil {
+		t.Fatal(err)
+	}
 	h.runsIngress("1.0.1")
 	live = []string{"one /join", "one /more"}
 	wants("one /closed false, one /join false, one /more false")

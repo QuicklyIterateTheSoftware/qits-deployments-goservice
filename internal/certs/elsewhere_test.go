@@ -10,7 +10,6 @@ import (
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/homes"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm/swarmtest"
@@ -79,13 +78,6 @@ func TestWhatASilentSwarmMayHoldIsNotTakenForMissing(t *testing.T) {
 	}
 	if err := wildcard(); err == nil || !strings.Contains(err.Error(), "could not be listed") || !m.WillHold(ctx, spec.TLSWildcard) {
 		t.Errorf("a cold boot: %v", err)
-	}
-	temporary := certBinding(peers.PublicCert{Serial: "cc", Temporary: true})
-	if m.KeepTrusted(ctx, r.envID, "two", "dev-two", &temporary) == nil {
-		t.Error("the certificate of two would be replaced")
-	}
-	if err := m.KeepTrusted(ctx, r.envID, "one", "dev-one", &temporary); err != nil {
-		t.Error(err)
 	}
 	m.Release(ctx, "two", "stage-two")
 	m.Release(ctx, "one", "dev-one")

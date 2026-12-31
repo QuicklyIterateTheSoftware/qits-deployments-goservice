@@ -77,35 +77,6 @@ func TestAPortMovesToAnotherApplicationAndBackByTwoRollbacks(t *testing.T) {
 	}
 }
 
-// The same with the ingress itself, whose shape and certificate are checked too.
-func TestTheIngressTakesPort443AndGivesItBack(t *testing.T) {
-	both := strings.Replace(ingressFile, "8443:8443", "443:8444, 8443:8443", 1)
-	h := newIngressHarness(t)
-	ships := func(version, file string) {
-		h.spec(version, file)
-		h.announce(rel{app: ingressApp, version: version, project: "public", repoName: "public-ingress-goservice"})
-	}
-	h.ships("a", "0.0.1", "proj-1", aHas443, "")
-	h.runsIngress("1.0.0")
-	h.docker.ResetCalls()
-	ships("1.0.1", both)
-	h.blocked(ingressApp)
-	h.ships("a", "0.0.2", "proj-1", stopFirst, "")
-	ships("1.0.2", both)
-	h.ingressIsActive()
-	h.wantPorts(ingressService, port443B, port8443)
-	argv := strings.Join(h.applied(ingressService)[0], " ")
-	mustContain(t, argv, "--publish published=443,target=8444,protocol=tcp,mode=host")
-	mustContain(t, argv, "--health-cmd curl -fsS http://localhost:8080/q/health/ready || exit 1 ")
-	mustContain(t, argv, "--publish published=8443,target=8443,protocol=tcp,mode=host")
-	h.wantHas("public-ingress 443/tcp, public-ingress 8443/tcp")
-	h.rollsBack(ingressApp, "1.0.0")
-	h.ingressIsActive()
-	h.wantPorts(ingressService, port8443)
-	h.rollsBack("a", "0.0.1")
-	h.wantHas("a 443/tcp, public-ingress 8443/tcp")
-}
-
 func TestAStopFirstRollbackNeedsTheDowntimeAccepted(t *testing.T) {
 	h := newHarness(t)
 	h.ships("a", "1.0.0", "proj-1", aHas443, "")

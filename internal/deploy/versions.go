@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
 	"qits.wohlben.eu/qits-integrations-golib/db"
 )
@@ -25,7 +26,8 @@ func IsNewerVersion(candidate, floor string) bool {
 	return domain.IsNewerVersion(candidate, floor)
 }
 
-// PackageAppName extracts the application name from a Docker package name (e.g. "qits/qits-ci" -> "qits-ci").
+// PackageAppName extracts the application name from a Docker package name (e.g. "qits/qits-ci" -> "qits-ci")
+// or a standalone public-ingress daemon package name ("public-ingress-linux-amd64" -> "public-ingress").
 func PackageAppName(packageName string) string {
 	s := strings.TrimSpace(packageName)
 	if idx := strings.LastIndex(s, "/"); idx >= 0 {
@@ -33,6 +35,9 @@ func PackageAppName(packageName string) string {
 	}
 	if idx := strings.Index(s, ":"); idx >= 0 {
 		s = s[:idx]
+	}
+	if arch, ok := strings.CutPrefix(s, "public-ingress-linux-"); ok && arch != "" && !strings.HasSuffix(arch, ".sig") {
+		return spec.PublicIngressApplication
 	}
 	return s
 }

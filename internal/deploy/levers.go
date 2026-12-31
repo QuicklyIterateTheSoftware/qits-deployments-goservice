@@ -99,6 +99,9 @@ func (e *Engine) Scale(ctx context.Context, applicationID string, replicas *int,
 	if err != nil {
 		return OperationResponse{}, err
 	}
+	if appName == spec.PublicIngressApplication {
+		return OperationResponse{}, domain.Conflict(fmt.Sprintf("%s runs on a standalone public-endpoint, not as a Swarm service, so it cannot be scaled", appName))
+	}
 	if err := e.refuseWhileMoving(ctx, envID, appName); err != nil {
 		return OperationResponse{}, err
 	}
@@ -197,6 +200,9 @@ func (e *Engine) Restart(ctx context.Context, applicationID, actor string) (Oper
 	envID, appName, err := parseApplicationID(applicationID, false)
 	if err != nil {
 		return OperationResponse{}, err
+	}
+	if appName == spec.PublicIngressApplication {
+		return OperationResponse{}, domain.Conflict(fmt.Sprintf("%s runs on a standalone public-endpoint, not as a Swarm service, so it cannot be restarted here", appName))
 	}
 	if err := e.refuseWhileMoving(ctx, envID, appName); err != nil {
 		return OperationResponse{}, err
@@ -425,7 +431,7 @@ func (e *Engine) Rollback(ctx context.Context, applicationID string, req *Rollba
 			return RollbackResponse{}, domain.BadGateway(fmt.Sprintf("could not read %s of %s at %s to check its update order: %v", path, appName, targetVer, pErr))
 		}
 		service := cmp.Or(strings.TrimSpace(deref(active.ContainerName)), domain.WireAlias(tier.Name, appName))
-		if e.Driver != nil {
+		if e.Driver != nil && !parsed.PublicIngress {
 			var projectSlug, component string
 			if hasPrivateVolumes(parsed.Volumes) {
 				if p, pErr := e.projectOf(ctx, deref(reqRow.ProjectID), appName, tier.ID); pErr == nil {
