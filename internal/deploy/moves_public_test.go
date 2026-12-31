@@ -49,6 +49,7 @@ type fakeMgmtEndpoint struct {
 	status       publicmgmt.StatusResponse
 	certPushed   bool
 	anchorPushed bool
+	binaryPushed string
 	close        func()
 }
 
@@ -120,6 +121,15 @@ func startTestMgmtEndpoint(t *testing.T) (*fakeMgmtEndpoint, tls.Certificate) {
 		ep.status.TrustAnchors = publicmgmt.TrustAnchorsSummary{Present: true, SHA256: "abc"}
 		ep.mu.Unlock()
 		_ = json.NewEncoder(w).Encode(map[string]string{"sha256": "abc"})
+	})
+	mux.HandleFunc("PUT /mgmt/binary", func(w http.ResponseWriter, r *http.Request) {
+		ver := r.Header.Get("X-Qits-Version")
+		ep.mu.Lock()
+		ep.binaryPushed = ver
+		ep.status.Version = ver
+		ep.mu.Unlock()
+		w.WriteHeader(http.StatusAccepted)
+		_ = json.NewEncoder(w).Encode(publicmgmt.BinaryResponse{Version: ver, Arch: "amd64", SHA256: "deadbeef"})
 	})
 
 	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
@@ -374,5 +384,71 @@ func TestMovePublicIngressSwarmToPublicEndpointAndRollback(t *testing.T) {
 	}
 	if curNode, err := store.New(h.pool).GetPublicIngressNode(h.ctx); err != nil || curNode != "edge-eu" {
 		t.Fatalf("expected pd_public_ingress_node to remain edge-eu after rollback, got %q err=%v", curNode, err)
+	}
+}
+
+func TestDeployPublicIngressOnActivePublicEndpointPushesSignedBinary(t *testing.T) {
+	ep, cliCert := startTestMgmtEndpoint(t)
+	h := newIngressHarness(t)
+	h.atNodes("platform")
+	h.certificates()
+
+	// Seed active public-ingress on edge-eu (a standalone public-endpoint).
+	h.spec("1.0.0", ingressFile)
+	h.announce(rel{app: ingressApp, version: "1.0.0", project: "public", repoName: "public-ingress-goservice"})
+	h.isNow("public-ingress", "1.0.0 ACTIVE")
+	if err := store.New(h.pool).SetPublicIngressNode(h.ctx, "edge-eu"); err != nil {
+		t.Fatal(err)
+	}
+
+	fp := ep.fp
+	nodesSrv := newPeerServer(t)
+	swarmDeployCalled := false
+	nodesSrv.handle(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/nodes/api/nodes":
+			_ = json.NewEncoder(w).Encode([]nodescontrol.Node{
+				{
+					ID: "pe-edge", Kind: nodescontrol.NodeKindPublicEndpoint, Target: "edge-eu", Name: "edge-eu",
+					PublicAddresses: []nodescontrol.PublicAddress{{Address: "127.0.0.1"}},
+					PublicEndpoint:  &nodescontrol.PublicEndpointStatus{ManagementPort: ep.port, CertFingerprint: &fp},
+				},
+			})
+		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/nodes/api/services/"):
+			swarmDeployCalled = true
+			http.Error(w, "unexpected swarm service deploy for public-endpoint", http.StatusInternalServerError)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+
+	artifactsSrv := newPeerServer(t)
+	artifactsSrv.handle(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, ".sig"):
+			_, _ = w.Write([]byte("ZmFrZS1zaWc="))
+		default:
+			_, _ = w.Write([]byte("fake-public-ingress-binary"))
+		}
+	})
+
+	h.e.Driver.Nodes.Client = nodescontrol.New(nodesSrv.URL, "", staticTokens{})
+	h.e.PublicIngress.Certs = h.e.Certs
+	h.e.PublicIngress.Mgmt = &publicmgmt.Client{Certificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return &cliCert, nil }}
+	h.e.PublicIngress.TrustAnchors = func() string { return "TRUST-ANCHORS" }
+	h.e.PublicIngress.Artifacts = &peers.ArtifactsClient{BaseURL: artifactsSrv.URL + "/artifacts/api", Tokens: staticTokens{}}
+
+	h.spec("2.0.0", ingressFile)
+	h.announce(rel{app: ingressApp, version: "2.0.0", project: "public", repoName: "public-ingress-goservice"})
+	h.isNow("public-ingress", "2.0.0 ACTIVE")
+
+	if swarmDeployCalled {
+		t.Fatal("expected public-ingress deploy on active public-endpoint not to touch Swarm")
+	}
+	ep.mu.Lock()
+	pushed := ep.binaryPushed
+	ep.mu.Unlock()
+	if pushed != "2.0.0" {
+		t.Fatalf("expected PUT /mgmt/binary for 2.0.0 on public-endpoint, got %q", pushed)
 	}
 }
