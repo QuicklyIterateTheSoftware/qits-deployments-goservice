@@ -465,8 +465,8 @@ func TestAFailedResolverTakenUpAgainIsPutBackWithAWholeDefinitionOrStaysAsItIs(t
 			if req.Health == nil || req.Health.Command != tc.health {
 				t.Errorf("health %+v", req.Health)
 			}
-			if len(req.Networks) != 1 || len(req.Volumes) != 1 || req.Volumes[0].Path != "/data" || len(req.Ports) != 1 || req.Ports[0].Target != 53 {
-				t.Errorf("networks %+v, volumes %+v, ports %+v", req.Networks, req.Volumes, req.Ports)
+			if len(req.Networks) != 1 || len(req.Volumes) != 0 || len(req.Directories) != 1 || req.Directories[0].Path != "/data" || len(req.Ports) != 1 || req.Ports[0].Target != 53 {
+				t.Errorf("networks %+v, volumes %+v, directories %+v, ports %+v", req.Networks, req.Volumes, req.Directories, req.Ports)
 			}
 			mustContain(t, deref(got.Detail), "was recreated with the failed release's configuration")
 		})

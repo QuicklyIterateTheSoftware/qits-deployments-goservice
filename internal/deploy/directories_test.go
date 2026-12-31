@@ -155,3 +155,35 @@ func TestMoveRefusesServiceWithManagedSrvDirectory(t *testing.T) {
 		t.Fatalf("expected move guard refusal naming /srv/qits/dir-comp/data, got %v", err)
 	}
 }
+
+func TestNewSharedDockerVolumeRefusedInDeploy(t *testing.T) {
+	h := newHarness(t)
+	h.spec("1.0.0", "routes: /cache\nvolumes: shared:qits_shared_m2:/m2\n")
+	h.announce(rel{app: "cache-app", version: "1.0.0", repo: "repo-cache", repoName: "cache-app"})
+	h.isNow("cache-app", "1.0.0 FAILED")
+	mustContain(t, deref(h.deployments("cache-app")[0].Detail), "not allowed")
+}
+
+func TestFailedRenameOnManagedDirectoryRestoresPredecessorOnSameDirectory(t *testing.T) {
+	h := newRenameHarness(t)
+	h.git.setComponent("repo-"+oldApp, oldApp, "shared-comp")
+	h.git.setComponent("repo-"+newApp, newApp, "shared-comp")
+
+	pred := h.deployPredecessor(idpOnly + "volumes: private:data:/data\n")
+	if pred.Status != "ACTIVE" {
+		t.Fatalf("predecessor %+v", pred)
+	}
+	h.docker.ResetCalls()
+	h.failConvergence(newSvc, nil)
+
+	succ := h.deploySuccessor(newVer, idpOnly+"volumes: private:data:/data\n")
+	if succ.Status != "FAILED" {
+		t.Fatalf("successor %+v", succ)
+	}
+	if h.deployments(oldApp)[0].Status != "ACTIVE" {
+		t.Fatalf("predecessor should be restored ACTIVE, got %+v", h.deployments(oldApp)[0])
+	}
+	if !slices.Contains(h.docker.Service(oldSvc).Mounts, "/srv/qits/shared-comp/data|/data") {
+		t.Fatalf("restored predecessor should mount /srv/qits/shared-comp/data, got mounts=%v", h.docker.Service(oldSvc).Mounts)
+	}
+}

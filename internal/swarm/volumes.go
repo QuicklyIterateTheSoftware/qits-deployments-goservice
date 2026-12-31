@@ -178,3 +178,27 @@ func PredecessorVolumeSources(predecessor string, volumes []spec.VolumeSpec) map
 	}
 	return out
 }
+
+// ResolvePredecessorVolumeSources maps each private volume of a restored predecessor to its
+// existing legacy Docker volume if one is present on the swarm, otherwise to its managed
+// /srv/<project>/<component>/<name> directory when project and component are known.
+func (d *Driver) ResolvePredecessorVolumeSources(ctx context.Context, service, predecessor, project, component string, volumes []spec.VolumeSpec) map[string]string {
+	if project == "" || component == "" {
+		return PredecessorVolumeSources(predecessor, volumes)
+	}
+	out := map[string]string{}
+	for _, v := range volumes {
+		if v.Scope != spec.VolumePrivate {
+			continue
+		}
+		legacy := ownPrivateVolume(predecessor, v)
+		if d != nil {
+			if state, _ := d.volumeExistsFor(ctx, service, legacy); state == VolumePresent {
+				out[v.Target] = legacy
+				continue
+			}
+		}
+		out[v.Target] = directorySource(project, component, v.Name)
+	}
+	return out
+}

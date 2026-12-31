@@ -216,17 +216,27 @@ func (d *Driver) definitionIn(ctx context.Context, s ServiceSpec, live string, a
 				})
 				continue
 			}
-			// If a project is known, a new or cutover private volume requires a catalog component.
-			live := out.mounts[v.Target]
-			hasLegacyLive := live.source != "" && !strings.HasPrefix(live.source, "/") && !s.CutoverStorage
+			// Preserve an existing live legacy Docker volume (including from a hand-started copy)
+			// until explicit cutover, but never create a new Docker named volume (qits-5999 AC 3).
+			liveSrc := liveSources[v.Target]
+			hasLegacyLive := liveSrc != "" && !strings.HasPrefix(liveSrc, "/") && !s.CutoverStorage
 			hasPinnedLegacy := s.PrivateVolumeSources[v.Target] != "" && !strings.HasPrefix(s.PrivateVolumeSources[v.Target], "/")
-			if s.ProjectSlug != "" && s.Component == "" && !hasLegacyLive && !hasPinnedLegacy {
+			if !hasLegacyLive && !hasPinnedLegacy {
+				if s.ProjectSlug == "" {
+					return out, fmt.Errorf("%s declares private volume %s at %s, but its project is unknown (new Docker named volumes are not allowed)", s.ApplicationName, v.Name, v.Target)
+				}
 				return out, fmt.Errorf("%s declares private volume %s at %s, but its repository has no catalog component", s.ApplicationName, v.Name, v.Target)
 			}
 			req.Volumes = append(req.Volumes, nodescontrol.Volume{Name: src, Path: v.Target, ReadOnly: v.ReadOnly})
 			continue
 		}
-		req.Volumes = append(req.Volumes, nodescontrol.Volume{Name: v.Name, Path: v.Target, ReadOnly: v.ReadOnly})
+		// Shared volumes: preserve only if the live service already mounts that Docker volume;
+		// creating new shared Docker named volumes is refused (qits-5999 AC 3).
+		if liveSrc := liveSources[v.Target]; liveSrc != "" && !strings.HasPrefix(liveSrc, "/") {
+			req.Volumes = append(req.Volumes, nodescontrol.Volume{Name: v.Name, Path: v.Target, ReadOnly: v.ReadOnly})
+			continue
+		}
+		return out, fmt.Errorf("%s declares shared Docker volume %s at %s, which is not allowed: component data and caches must use /srv/<project>/<component>/<name> directories", s.ApplicationName, v.Name, v.Target)
 	}
 	for _, b := range s.Binds { // the agent adds the group of Docker's socket itself
 		if !mounted[b.Target] {

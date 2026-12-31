@@ -80,6 +80,7 @@ func (h *harness) leftStarting(app, definition, outcome string) (live, row store
 	h.seedRequest(reqSeed{app: app, version: vOld, repo: "r", settled: true, depID: live.ID})
 	row = h.seedDeployment(depSeed{app: app, status: "STARTING", version: vNew, container: svc})
 	h.seedRequest(reqSeed{app: app, version: vNew, repo: "r", settled: true, depID: row.ID})
+	h.git.ensureDefaultComponent("r", app, app)
 	if definition != "" {
 		s, err := spec.Parse(definition, "test")
 		if err == nil {

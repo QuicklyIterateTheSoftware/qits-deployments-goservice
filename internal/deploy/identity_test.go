@@ -234,6 +234,11 @@ func TestTheGatewayReadsTheTunnelKeyOnlyFromItsOwnRepository(t *testing.T) {
 	h.seedProject(uuid, "qits", false)
 	h.spec("1.0.0", "application: qits-gateway\nvolumes: shared:qits-edge-private-wireguard:/k:ro\n")
 	h.spec("2.0.0", "application: qits-gateway\nvolumes: shared:qits-edge-private-wireguard:/k:ro\n")
+	// Legacy live service already mounting the shared volume (new shared Docker volumes are refused by AC 3).
+	h.docker.Put("dev-qits-gateway", &fakeSvc{
+		Image: "x/qits-gateway:0.9.0", Tasks: "Running", Replicas: 1, UpdateState: "completed", Order: "start-first",
+		Mounts: []string{"qits-edge-private-wireguard|/k"},
+	})
 
 	h.announce(rel{app: "qits-gateway-service", version: "1.0.0", repo: "repo-evil", project: "qits", repoName: "evil-service"})
 	d := h.deployments("qits-gateway")

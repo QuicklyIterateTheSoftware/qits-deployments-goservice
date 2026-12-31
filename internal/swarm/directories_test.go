@@ -159,3 +159,31 @@ func TestStorageOfAndMountsOfReportDirectoriesAndVolumes(t *testing.T) {
 		t.Fatalf("MountsOf: vols=%v paths=%v", vols, paths)
 	}
 }
+
+func TestNewSharedDockerVolumeRefused(t *testing.T) {
+	d, f, _ := newDriver(t)
+	s := specOf("cache-user")
+	s.ProjectSlug = "qits"
+	s.Component = "cache-comp"
+	s.Volumes = []spec.VolumeSpec{{Name: "qits_shared_m2", Target: "/m2", Scope: spec.VolumeShared}}
+
+	if _, err := d.Apply(context.Background(), s); err == nil || !strings.Contains(err.Error(), "not allowed") {
+		t.Fatalf("expected refusal for new shared Docker volume, got %v", err)
+	}
+	if len(f.Control.Defined()) != 0 {
+		t.Fatalf("expected zero nodes-control calls, got %d", len(f.Control.Defined()))
+	}
+}
+
+func TestNewPrivateVolumeWithoutProjectRefused(t *testing.T) {
+	d, f, _ := newDriver(t)
+	s := specOf("no-project-app")
+	s.Volumes = []spec.VolumeSpec{{Name: "data", Target: "/data", Scope: spec.VolumePrivate}}
+
+	if _, err := d.Apply(context.Background(), s); err == nil || !strings.Contains(err.Error(), "new Docker named volumes are not allowed") {
+		t.Fatalf("expected refusal for new private volume without project, got %v", err)
+	}
+	if len(f.Control.Defined()) != 0 {
+		t.Fatalf("expected zero nodes-control calls, got %d", len(f.Control.Defined()))
+	}
+}

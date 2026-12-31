@@ -321,6 +321,8 @@ func (e *Engine) restoredSpec(ctx context.Context, tier store.PdEnvironment, fai
 	imageName := imageNameOf(failed.ImageRef)
 	if s := plan.declared; s != nil {
 		restored = declaredSpec(failed.ApplicationName, failed.ServiceName, tier, *s)
+		restored.ProjectSlug = cmp.Or(plan.project.Slug, failed.ProjectSlug)
+		restored.Component = failed.Component
 		if imageName = s.Image; imageName == "" {
 			imageName = failed.ApplicationName
 		}
@@ -341,6 +343,14 @@ func (e *Engine) restoredSpec(ctx context.Context, tier store.PdEnvironment, fai
 		restored.RepositoryID = repo
 	} else {
 		restored.RepositoryID = failed.RepositoryID
+	}
+	if hasPrivateVolumes(restored.Volumes) {
+		if restored.ProjectSlug == "" {
+			restored.ProjectSlug = plan.project.Slug
+		}
+		if restored.ProjectSlug != "" && restored.Component == "" {
+			restored.Component = e.resolveComponent(ctx, restored.ProjectSlug, restored.RepositoryID, e.repoNameOfDeployment(ctx, previous.ID))
+		}
 	}
 	restored.ImageRef = e.imageRef(imageName, tagOfRow(previous))
 	restored.Routing = routingOfRow(previous)

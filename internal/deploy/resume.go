@@ -752,6 +752,17 @@ func (e *Engine) restoreResolverOf(ctx context.Context, a adoptedRow) (sentence 
 		failed = declaredSpec(a.row.ApplicationName, a.spec.ServiceName, a.tier, declared)
 		failed.DeploymentID, failed.CommitSha, failed.ImageRef = a.spec.DeploymentID, a.spec.CommitSha, a.spec.ImageRef
 		failed.RepositoryID = a.spec.RepositoryID
+		failed.ProjectSlug, failed.Component = a.spec.ProjectSlug, a.spec.Component
+		if hasPrivateVolumes(declared.Volumes) {
+			if failed.ProjectSlug == "" {
+				if project, err := e.projectOfRow(ctx, a.row); err == nil {
+					failed.ProjectSlug = project.Slug
+				}
+			}
+			if failed.ProjectSlug != "" && failed.Component == "" {
+				failed.Component = e.resolveComponent(ctx, failed.ProjectSlug, failed.RepositoryID, e.repoNameOfDeployment(ctx, a.row.ID))
+			}
+		}
 		failed.ExtraEnv, failed.WithheldEnv = withholdRetired(a.spec.ExtraEnv, declared.RetiredSettings)
 		failed.SecretEnvKeys, failed.Resources = a.spec.SecretEnvKeys, a.spec.Resources
 		failed.TrustAnchorsPEM, failed.TrustAnchorsDigest = a.spec.TrustAnchorsPEM, a.spec.TrustAnchorsDigest
