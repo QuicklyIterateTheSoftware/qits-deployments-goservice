@@ -125,7 +125,7 @@ type statedHarness struct {
 }
 
 func newStatedHarness(t *testing.T) *statedHarness {
-	h := &statedHarness{harness: newIngressHarness(t), idp: &statedIdp{clients: map[string]publicgrant.Grant{}, projects: map[string]string{}}, logs: &syncBuffer{}}
+	h := &statedHarness{harness: newIngressHarness(t).harness, idp: &statedIdp{clients: map[string]publicgrant.Grant{}, projects: map[string]string{}}, logs: &syncBuffer{}}
 	srv := newPeerServer(t)
 	srv.handle(h.idp.ServeHTTP)
 	h.e.Resources.Idp = &peers.IdpServiceClient{BaseURL: srv.URL + "/idp/api/service-clients", ClientID: "qits-deployments", ClientSecret: "s",

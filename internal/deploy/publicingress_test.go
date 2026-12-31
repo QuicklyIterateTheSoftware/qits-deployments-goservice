@@ -1,63 +1,134 @@
 package deploy
 
-// qits-5006: the public ingress, its certificate, its names and when it is deployed.
+// qits-5006 / qits-6061: the public ingress on standalone public-endpoint hosts, its certificate,
+// its names, daemon-only SoftwareRelease intake, levers, and rollback.
 
 import (
 	"context"
+	"crypto/tls"
+	"encoding/json"
 	"errors"
-	"slices"
-	"strconv"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
 	"strings"
+	"sync"
 	"testing"
-	"time"
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/apigen"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/bus"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/endpoints"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/nodescontrol"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/peers"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/publicingress"
+	"qits.wohlben.eu/qits-deployments-goservice/internal/publicmgmt"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/store"
+	"qits.wohlben.eu/qits-deployments-goservice/migrations"
 )
 
-const ingressFile = "application: public-ingress\npublic_ingress: true\nexposure: isolated\ntls: own\ncertificate_reload: restart\n" +
-	"publishes: 8443:8443\npublish_mode: host\nhealth_path: /q/health/ready\nupdate_order: stop-first\ncap_add: NET_ADMIN\n"
+const ingressFile = "application: public-ingress\npublic_ingress: true\n"
+
+const legacyIngressFile = "application: public-ingress\npublic_ingress: true\nexposure: isolated\ntls: own\ncertificate_reload: restart\n" +
+	"publishes: 443:8444, 8443:8443\npublish_mode: host\nhealth_path: /q/health/ready\nupdate_order: stop-first\ncap_add: NET_ADMIN\n"
 
 const (
 	ingressApp     = "public-ingress"
 	ingressService = "dev-public-ingress"
 )
 
-func newIngressHarness(t *testing.T) *harness {
+type ingressTestEnv struct {
+	*harness
+	ep            *fakeMgmtEndpoint
+	cliCert       tls.Certificate
+	nodesSrv      *peerServer
+	artifactsSrv  *peerServer
+	nodesFailOnce bool
+	nodesMu       sync.Mutex
+	nodesFail     bool
+}
+
+func newIngressHarness(t *testing.T) *ingressTestEnv {
+	t.Helper()
+	ep, cliCert := startTestMgmtEndpoint(t)
 	h := newHarness(t)
 	h.certificates()
 	t.Setenv(domain.EnvTrustAnchors, "ANCHORS")
 	h.seedProject("public-id", "public", false)
+	if err := store.New(h.pool).SetPublicIngressNode(h.ctx, "edge-eu"); err != nil {
+		t.Fatal(err)
+	}
+
+	origURL, err := url.Parse(h.e.Driver.Nodes.Client.BaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(origURL)
+
+	env := &ingressTestEnv{harness: h, ep: ep, cliCert: cliCert}
+	fp := ep.fp
+	env.nodesSrv = newPeerServer(t)
+	env.nodesSrv.handle(func(w http.ResponseWriter, r *http.Request) {
+		env.nodesMu.Lock()
+		fail := env.nodesFail
+		env.nodesMu.Unlock()
+		if fail {
+			http.Error(w, "nodes-control unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/nodes/api/nodes" {
+			_ = json.NewEncoder(w).Encode([]nodescontrol.Node{
+				{
+					ID: "pe-edge", Kind: nodescontrol.NodeKindPublicEndpoint, Target: "edge-eu", Name: "edge-eu",
+					PublicAddresses: []nodescontrol.PublicAddress{{Address: "127.0.0.1"}},
+					PublicEndpoint:  &nodescontrol.PublicEndpointStatus{ManagementPort: ep.port, CertFingerprint: &fp},
+				},
+			})
+			return
+		}
+		proxy.ServeHTTP(w, r)
+	})
+
+	env.artifactsSrv = newPeerServer(t)
+	env.artifactsSrv.handle(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, ".sig"):
+			_, _ = w.Write([]byte("ZmFrZS1zaWc="))
+		default:
+			_, _ = w.Write([]byte("fake-public-ingress-binary"))
+		}
+	})
+
+	h.e.Driver.Nodes.Client = nodescontrol.New(env.nodesSrv.URL, "", staticTokens{})
 	h.e.PublicIngress = &publicingress.Service{
 		Pool: h.pool, Served: h.e.Endpoints.Served, Projects: h.e.ProjectDirectory, Domain: "wohlben.eu",
-		Driver: h.driver, TrustAnchors: func() string { return "ANCHORS" }, QueueRedeploy: h.e.QueueRedeployLive, Log: discardLog,
+		Driver: h.driver, Certs: h.e.Certs,
+		Artifacts:    &peers.ArtifactsClient{BaseURL: env.artifactsSrv.URL + "/artifacts/api", Tokens: staticTokens{}},
+		Mgmt:         &publicmgmt.Client{Certificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return &cliCert, nil }},
+		TrustAnchors: func() string { return "ANCHORS" },
+		Log:          discardLog,
 	}
 	h.e.Endpoints.Domain = "wohlben.eu"
-	return h
+	return env
 }
 
-func (h *harness) ingress(version string) {
+func (h *ingressTestEnv) ingress(version string) {
 	h.t.Helper()
 	h.spec(version, ingressFile)
 	h.announce(rel{app: ingressApp, version: version, project: "public", repoName: "public-ingress-goservice"})
 }
 
-// runsIngress deploys the ingress once.
-func (h *harness) runsIngress(version string) {
+func (h *ingressTestEnv) runsIngress(version string) {
 	h.t.Helper()
 	h.ingress(version)
 	h.ingressIsActive()
 }
 
-func (h *harness) ingressIsActive() {
+func (h *ingressTestEnv) ingressIsActive() {
 	h.t.Helper()
 	if d := h.deployments(ingressApp)[0]; d.Status != "ACTIVE" {
 		h.t.Fatalf("%s %s", d.Status, deref(d.Detail))
 	}
-	h.docker.Service(ingressService).Networks = nil
 }
 
 // env is a variable of the last command that created or updated svc, "" without it.
@@ -85,28 +156,107 @@ func (h *harness) setCookieLimit(n int) {
 // closedPath is refused where the cookie limit is 1: it would be the 2nd.
 const closedPath = "  - https: /closed\n    cookies: [c1, c2]\n"
 
-func TestTheIngressIsHandedItsCertificateAndTheAnchorsAndNoTable(t *testing.T) {
+func TestTheIngressPushesSignedBinaryCertAndAnchorsToPublicEndpoint(t *testing.T) {
 	h := newIngressHarness(t)
 	h.ships("one", "1.0.0", "proj-1", "", joinPath)
 	h.wantHas("one /join")
 	h.runsIngress("1.0.1")
-	if got := h.handed(ingressService, domain.EnvTrustAnchors); got != "ANCHORS" {
-		t.Fatalf("anchors %q", got)
+
+	h.ep.mu.Lock()
+	certPushed, anchorPushed, binaryPushed := h.ep.certPushed, h.ep.anchorPushed, h.ep.binaryPushed
+	h.ep.mu.Unlock()
+	if !certPushed || !anchorPushed || binaryPushed != "1.0.1" {
+		t.Fatalf("expected cert/anchors/binary pushed: cert=%v anchors=%v binary=%q", certPushed, anchorPushed, binaryPushed)
 	}
-	argv := strings.Join(h.applied(ingressService)[0], " ")
-	mustContain(t, argv, "QITS_TLS_CERT_FILE=/run/secrets/qits-tls.crt")
-	mustContain(t, argv, "published=8443,target=8443,protocol=tcp,mode=host")
-	mustContain(t, argv, "--health-cmd curl -fsS http://localhost:8080/q/health/ready || exit 1 ")
-	if strings.Contains(argv, "--network") ||
-		strings.Contains(argv, domain.EnvPublicEndpointTable) || strings.Contains(argv, domain.LabelPublicEndpoints) {
-		t.Fatalf("%s", argv)
+	if h.docker.Service(ingressService) != nil {
+		t.Fatal("public-ingress must never create a Swarm service")
 	}
 	calls := h.certSrv.recorded()
 	if len(calls) != 1 || calls[0].Method != "PUT" || !strings.HasSuffix(calls[0].Path, "/own-certificates/public-ingress") || calls[0].Body != `{"names":["*.public.wohlben.eu"]}` {
-		t.Fatalf("%+v", calls)
+		t.Fatalf("expected only PUT own-certificates/public-ingress (never DELETE on minimal daemon spec), got: %+v", calls)
 	}
-	if got := h.serves(ingressApp); got != "*.public.wohlben.eu" {
-		t.Fatalf("%s", got)
+}
+
+func TestDaemonSoftwareReleaseIntakeAndDeduplication(t *testing.T) {
+	h := newIngressHarness(t)
+	h.spec("2026.1231.120000", ingressFile)
+
+	proj, repo := "public-id", "public-ingress-goservice"
+	pAMD64 := bus.SoftwareReleasePayload{
+		RepoID: "repo-pi", ProjectID: &proj, RepoName: &repo,
+		Version: "2026.1231.120000", PackageType: "daemon", PackageName: "public-ingress-linux-amd64",
+	}
+	pARM64 := bus.SoftwareReleasePayload{
+		RepoID: "repo-pi", ProjectID: &proj, RepoName: &repo,
+		Version: "2026.1231.120000", PackageType: "daemon", PackageName: "public-ingress-linux-arm64",
+	}
+
+	if err := h.e.HandleSoftwareRelease(h.ctx, "01a295e7-0000-7000-8000-000000000011", pAMD64); err != nil {
+		t.Fatalf("amd64 HandleSoftwareRelease: %v", err)
+	}
+	if err := h.e.HandleSoftwareRelease(h.ctx, "01a295e7-0000-7000-8000-000000000012", pARM64); err != nil {
+		t.Fatalf("arm64 HandleSoftwareRelease: %v", err)
+	}
+	h.drain()
+
+	deps := h.deployments(ingressApp)
+	if len(deps) != 1 || deps[0].Status != "ACTIVE" || deref(deps[0].Version) != "2026.1231.120000" {
+		t.Fatalf("expected single deduplicated ACTIVE deployment, got %+v", deps)
+	}
+	h.ep.mu.Lock()
+	pushed := h.ep.binaryPushed
+	h.ep.mu.Unlock()
+	if pushed != "2026.1231.120000" {
+		t.Fatalf("expected binary 2026.1231.120000 pushed, got %q", pushed)
+	}
+}
+
+func TestPublicIngressFailsClearlyWithoutActivePublicEndpoint(t *testing.T) {
+	h := newIngressHarness(t)
+	if err := store.New(h.pool).SetPublicIngressNode(h.ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	h.ingress("1.0.0")
+	d := h.deployments(ingressApp)
+	if len(d) != 1 || d[0].Status != "FAILED" || !strings.Contains(deref(d[0].Detail), "requires an active public-endpoint") {
+		t.Fatalf("expected clear failure without active public-endpoint, got %+v", d)
+	}
+	if h.docker.Service(ingressService) != nil {
+		t.Fatal("Swarm fallback must not run for public-ingress")
+	}
+}
+
+func TestPublicIngressLeversScaleRestartRefusedAndRollbackWorks(t *testing.T) {
+	h := newIngressHarness(t)
+	// Deploy legacy Swarm-era spec first, then minimal daemon-only spec.
+	h.spec("1.0.0", legacyIngressFile)
+	h.announce(rel{app: ingressApp, version: "1.0.0", project: "public", repoName: "public-ingress-goservice"})
+	h.ingressIsActive()
+	h.runsIngress("2.0.0")
+
+	zero := 0
+	if _, err := h.e.Scale(h.ctx, h.appID(ingressApp), &zero, "admin"); statusOf(t, err) != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict for Scale on public-ingress, got %v", err)
+	}
+	if _, err := h.e.Restart(h.ctx, h.appID(ingressApp), "admin"); statusOf(t, err) != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict for Restart on public-ingress, got %v", err)
+	}
+
+	// Rollback from 2.0.0 back to 1.0.0 skips Swarm DroppedMounts and pushes 1.0.0 to public-endpoint.
+	accept := true
+	if _, err := h.e.Rollback(h.ctx, h.appID(ingressApp), &RollbackRequest{Version: "1.0.0", Reason: "regression", AcceptDowntime: &accept}, "admin"); err != nil {
+		t.Fatalf("Rollback on public-ingress: %v", err)
+	}
+	h.drain()
+	h.ingressIsActive()
+	if deref(h.deployments(ingressApp)[0].Version) != "1.0.0" {
+		t.Fatalf("expected active 1.0.0 after rollback, got %+v", h.deployments(ingressApp)[0])
+	}
+	h.ep.mu.Lock()
+	pushed := h.ep.binaryPushed
+	h.ep.mu.Unlock()
+	if pushed != "1.0.0" {
+		t.Fatalf("expected binary 1.0.0 pushed on rollback, got %q", pushed)
 	}
 }
 
@@ -120,8 +270,17 @@ func TestTheRunningIngressIsAskedAtADeclaredHost(t *testing.T) {
 		}
 	}
 	h.setCookieLimit(1)
+
+	// Without active public-endpoint node configured -> not deployed.
+	if err := store.New(h.pool).SetPublicIngressNode(h.ctx, ""); err != nil {
+		t.Fatal(err)
+	}
 	running("", false)
-	h.runsIngress("1.0.0")
+
+	// With active public-endpoint node configured -> deployed.
+	if err := store.New(h.pool).SetPublicIngressNode(h.ctx, "edge-eu"); err != nil {
+		t.Fatal(err)
+	}
 	running("", true)
 	h.ships("one", "1.0.1", "proj-1", "", closedPath)
 	running("", true)
@@ -139,7 +298,9 @@ func TestTheRunningIngressIsAskedAtADeclaredHost(t *testing.T) {
 		t.Fatalf("%v", served)
 	}
 
-	h.docker.SetScript(func(args []string) (swarmRes, bool) { return failRes("away"), true })
+	h.nodesMu.Lock()
+	h.nodesFail = true
+	h.nodesMu.Unlock()
 	if _, _, err := h.e.PublicIngress.Running(h.ctx); err == nil {
 		t.Fatal("it is known without nodes-control")
 	}
@@ -154,9 +315,9 @@ func TestAServiceIsToldWhereItRegisters(t *testing.T) {
 		}
 	}
 	h.ships("one", "1.0.0", "proj-1", "", joinPath)
-	where("one", "proj-1.public.wohlben.eu", "8443")
+	where("one", "proj-1.public.wohlben.eu", "443")
 	h.ships("one", "1.0.1", "proj-1", "", "  - nothing: 1\n") // unknown: it keeps what it has
-	where("one", "proj-1.public.wohlben.eu", "8443")
+	where("one", "proj-1.public.wohlben.eu", "443")
 	h.docker.Service("dev-one").Env = []string{domain.EnvPublicEndpointHost + "=proj-1.public.wohlben.eu"}
 	h.ships("one", "1.0.2", "proj-1", "", "")
 	where("one", "", "")
@@ -164,113 +325,7 @@ func TestAServiceIsToldWhereItRegisters(t *testing.T) {
 	where("two", "", "")
 }
 
-// qits-5347: 443 is handed out only while the deployed ingress publishes it.
-func TestAServiceIsHandedThePortThatTheIngressPublishes(t *testing.T) {
-	h := newIngressHarness(t)
-	both := strings.Replace(ingressFile, "8443:8443", "443:8444, 8443:8443", 1)
-	ingress := func(version, file, status string) {
-		t.Helper()
-		h.spec(version, file)
-		h.announce(rel{app: ingressApp, version: version, project: "public", repoName: "public-ingress-goservice"})
-		if d := h.deployments(ingressApp)[0]; d.Status != status {
-			t.Fatalf("%s %s", d.Status, deref(d.Detail))
-		}
-	}
-	running := func() string {
-		return h.docker.Service("dev-one").Labels[domain.LabelDeployment]
-	}
-	n := 0
-	// ships releases the same content again, and wants the port and whether the task was kept.
-	ships := func(port string, kept bool) {
-		t.Helper()
-		n++
-		version := "3.0." + strconv.Itoa(n)
-		h.docker.Digests["registry.qits.wohlben.eu/qits/one:"+version] = "registry.qits.wohlben.eu/qits/one@sha256:feed"
-		h.ships("one", version, "proj-1", "", joinPath)
-		d := h.deployments("one")[0]
-		if d.Status != "ACTIVE" || strings.Contains(deref(d.Detail), "task kept") != kept {
-			t.Fatalf("%s %q, want kept %v", d.Status, deref(d.Detail), kept)
-		}
-		env := h.docker.Service("dev-one").Env
-		if !slices.Contains(env, domain.EnvPublicEndpointPort+"="+port) || !slices.Contains(env, domain.EnvPublicEndpointHost+"=proj-1.public.wohlben.eu") {
-			t.Fatalf("it runs with %v, want %s", env, port)
-		}
-		staged, _, err := h.e.StagedEnvironment(h.ctx, "one", h.env, &d)
-		if err != nil || !strings.Contains(strings.Join(staged, "\n")+"\n", domain.EnvPublicEndpointPort+"="+port+"\n") {
-			t.Fatalf("the preview: %v %v", staged, err)
-		}
-	}
-	untouched := func(do func()) {
-		t.Helper()
-		was, applied := running(), len(h.applied("dev-one"))
-		do()
-		at := time.Now()
-		h.ticks(&at, 10*time.Minute)
-		if running() != was || len(h.applied("dev-one")) != applied {
-			t.Fatal("the other port deployed the service")
-		}
-	}
-
-	ships("8443", false) // no ingress yet
-	ingress("1.0.0", ingressFile, "ACTIVE")
-	ships("8443", true)
-
-	untouched(func() { ingress("1.0.1", both, "ACTIVE") })
-	ships("443", false)
-	ships("443", true)
-
-	untouched(func() { h.rollsBack(ingressApp, "1.0.0") })
-	h.ingressIsActive()
-	ships("8443", false)
-
-	// A release that did not come up is not what runs.
-	h.docker.Mu.Lock()
-	h.docker.Outcome = func(string) (string, string) { return "rollback_completed", "task failed" }
-	h.docker.Mu.Unlock()
-	h.spec("1.0.2", both)
-	h.announce(rel{app: ingressApp, version: "1.0.2", project: "public", repoName: "public-ingress-goservice"})
-	if d := h.deployments(ingressApp)[0]; d.Status == "ACTIVE" {
-		t.Fatal("it is active")
-	}
-	h.docker.Mu.Lock()
-	h.docker.Outcome = nil
-	h.docker.Mu.Unlock()
-	ships("8443", true)
-}
-
-func TestAnIngressThatCannotBeReadHandsOut8443(t *testing.T) {
-	h := newIngressHarness(t)
-	h.spec("1.0.0", strings.Replace(ingressFile, "8443:8443", "443:8444, 8443:8443", 1))
-	h.announce(rel{app: ingressApp, version: "1.0.0", project: "public", repoName: "public-ingress-goservice"})
-	h.ingressIsActive()
-	for i, breaks := range []string{
-		`UPDATE pd_endpoint_declaration SET endpoints = '{}' WHERE application_name = 'public-ingress'`,
-		`DELETE FROM pd_endpoint_declaration WHERE application_name = 'public-ingress'`,
-	} {
-		h.ships("one", "2."+strconv.Itoa(i)+".0", "proj-1", "", joinPath)
-		if got := h.handed("dev-one", domain.EnvPublicEndpointPort); i == 0 && got != "443" {
-			t.Fatalf("handed %q", got)
-		}
-		if _, err := h.pool.Exec(h.ctx, breaks); err != nil {
-			t.Fatal(err)
-		}
-		h.ships("one", "2."+strconv.Itoa(i)+".1", "proj-1", "", joinPath)
-		h.wantActive("one", "")
-		if got := h.handed("dev-one", domain.EnvPublicEndpointPort); got != "8443" {
-			t.Fatalf("%s: handed %q", breaks, got)
-		}
-	}
-}
-
 func TestASettingHandsTheIngressNoTable(t *testing.T) {
-	h := newIngressHarness(t)
-	if _, err := h.pool.Exec(h.ctx, `INSERT INTO pd_setting (id, application_name, environment_name, setting_key, value, secret, updated_at) VALUES ('s','public-ingress','dev',$1,'{}',false,now())`, domain.EnvPublicEndpointTable); err != nil {
-		t.Fatal(err)
-	}
-	h.runsIngress("1.0.0")
-	if got := h.handed(ingressService, domain.EnvPublicEndpointTable); got != "" {
-		t.Fatalf("%s", got)
-	}
 	if _, err := domain.RequireWritableSettingKey(domain.EnvPublicEndpointTable); err == nil {
 		t.Fatal("it can be a setting")
 	}
@@ -330,7 +385,7 @@ func TestTheIngressWaitsForACertificateThatMayComeLater(t *testing.T) {
 		waits := func() {
 			t.Helper()
 			d := h.deployments(ingressApp)
-			if len(d) != 1 || d[0].Status != "QUEUED" || !strings.Contains(deref(d[0].Detail), "waiting for the certificate") || h.docker.Service(ingressService) != nil {
+			if len(d) != 1 || d[0].Status != "QUEUED" || !strings.Contains(deref(d[0].Detail), "waiting for the certificate") {
 				t.Fatalf("%d: %+v", status, d)
 			}
 		}
@@ -359,9 +414,6 @@ func TestTheIngressDoesNotWaitForeverOrForARefusal(t *testing.T) {
 	if d := h.deployments(ingressApp)[0]; d.Status != "FAILED" || !strings.Contains(deref(d.Detail), "answered 503") {
 		t.Fatalf("%s %s", d.Status, deref(d.Detail))
 	}
-	if h.docker.Service(ingressService) != nil {
-		t.Fatal("it runs without its certificate")
-	}
 }
 
 // A newer release that got its certificate is not replaced by the older one that waited.
@@ -379,121 +431,6 @@ func TestAWaitingFirstDeploymentGivesWayToALaterOne(t *testing.T) {
 	}
 }
 
-// ticks runs the rollout check every 30 s for d and answers how often the ingress was deployed.
-func (h *harness) ticks(at *time.Time, d time.Duration) int {
-	h.t.Helper()
-	before := len(h.deployments(ingressApp))
-	for end := at.Add(d); at.Before(end); *at = at.Add(30 * time.Second) {
-		h.e.Endpoints.Reconcile(h.ctx)
-		h.e.PublicIngress.CheckRollout(h.ctx)
-		h.drain()
-	}
-	return len(h.deployments(ingressApp)) - before
-}
-
-// qits-5263: the ingress learns the paths from the certificates.
-func TestAPublicPathNeverDeploysTheIngress(t *testing.T) {
-	h := newIngressHarness(t)
-	at := time.Now()
-	h.e.PublicIngress.SetClock(func() time.Time { return at })
-	h.runsIngress("1.0.0")
-	before := len(h.deployments(ingressApp))
-	for i, c := range []struct{ what, entries, has string }{
-		{"a new path", joinPath, "one /join, "},
-		{"another one within it", joinPath + "  - https: /join/sh\n    access: key\n", "one /join, one /join/sh, "},
-		{"other cookies", joinPath + "    cookies: [state]\n", "one /join, "},
-		{"key", joinPath + "    cookies: [state]\n    access: key\n", "one /join, "},
-		{"none", "", ""},
-	} {
-		h.ships("one", "1.1."+string(rune('0'+i)), "proj-1", "", c.entries)
-		h.wantHas(c.has + "public-ingress 8443/tcp")
-		h.ticks(&at, 10*time.Minute)
-		if n := len(h.deployments(ingressApp)) - before; n != 0 {
-			t.Fatalf("%s: %d deployments", c.what, n)
-		}
-	}
-	h.ships("one", "1.2.0", "proj-1", "", joinPath)
-	h.decommissions("one")
-	h.ticks(&at, 10*time.Minute)
-	if n := len(h.deployments(ingressApp)) - before; n != 0 {
-		t.Fatalf("a retired service: %d deployments", n)
-	}
-}
-
-func (h *harness) hasAnchors(anchors string) {
-	h.t.Setenv(domain.EnvTrustAnchors, anchors)
-	h.e.PublicIngress.TrustAnchors = func() string { return anchors + "\n" }
-}
-
-func TestOtherTrustAnchorsDeployTheIngressAgain(t *testing.T) {
-	h := newIngressHarness(t)
-	at := time.Now()
-	h.e.PublicIngress.SetClock(func() time.Time { return at })
-	h.runsIngress("1.0.0")
-	h.hasAnchors("OTHER")
-	if n := h.ticks(&at, time.Minute); n != 0 {
-		t.Fatalf("%d deployments at once", n)
-	}
-	if n := h.ticks(&at, time.Hour); n != 1 || h.handed(ingressService, domain.EnvTrustAnchors) != "OTHER" {
-		t.Fatalf("%d deployments for other anchors", n)
-	}
-}
-
-func TestAnchorsThatNeverSettleDoNotHoldTheIngressBack(t *testing.T) {
-	h := newIngressHarness(t)
-	at := time.Now()
-	h.e.PublicIngress.SetClock(func() time.Time { return at })
-	h.runsIngress("1.0.0")
-	n := 0
-	for i := range 11 {
-		h.hasAnchors("ANCHORS-" + string(rune('a'+i)))
-		n += h.ticks(&at, 30*time.Second)
-	}
-	if n != 1 {
-		t.Fatalf("%d deployments in five minutes of changes", n)
-	}
-}
-
-// An ingress that a deployer from before qits-5263 deployed.
-func TestAnIngressThatStillHasItsTableIsDeployedAgainOnce(t *testing.T) {
-	h := newIngressHarness(t)
-	at := time.Now()
-	h.e.PublicIngress.SetClock(func() time.Time { return at })
-	h.runsIngress("1.0.0")
-	svc := h.docker.Service(ingressService)
-	svc.Labels[domain.LabelPublicEndpoints] = "digest"
-	svc.Env = append(svc.Env, domain.EnvPublicEndpointTable+`={"version":1,"hosts":[]}`)
-	h.docker.Put(ingressService, svc) // the definition had it
-	has := func() bool {
-		svc := h.docker.Service(ingressService)
-		label := svc.Labels[domain.LabelPublicEndpoints] != ""
-		if env := strings.Contains(strings.Join(svc.Env, " "), domain.EnvPublicEndpointTable); env != label {
-			t.Fatalf("the label %v, the table %v", label, env)
-		}
-		return label
-	}
-
-	h.docker.Mu.Lock()
-	h.docker.Outcome = func(string) (string, string) { return "rollback_completed", "task failed" }
-	h.docker.Mu.Unlock()
-	if n := h.ticks(&at, 30*time.Second); n != 1 || !has() {
-		t.Fatalf("%d deployments at once, the table is there: %v", n, has())
-	}
-	if n := h.ticks(&at, 4*time.Minute); n != 2 { // after one and three minutes
-		t.Fatalf("%d more deployments in 4 minutes", n)
-	}
-	if n := h.ticks(&at, 3*time.Hour); n < 5 || n > 10 {
-		t.Fatalf("%d more deployments in 3 hours", n)
-	}
-	h.docker.Mu.Lock()
-	h.docker.Outcome = nil
-	h.docker.Mu.Unlock()
-	if n := h.ticks(&at, 3*time.Hour); n != 1 || has() {
-		t.Fatalf("%d deployments, the table is there: %v", n, has())
-	}
-	h.ingressIsActive()
-}
-
 func TestHostsThatAreNotKnownAreNotNone(t *testing.T) {
 	h := newIngressHarness(t)
 	h.runsIngress("1.0.0")
@@ -503,9 +440,6 @@ func TestHostsThatAreNotKnownAreNotNone(t *testing.T) {
 	}
 	if _, deployed, err := h.e.PublicIngress.Running(h.ctx); err == nil || !deployed {
 		t.Fatalf("%v %v", deployed, err)
-	}
-	if err := h.e.PublicIngress.CheckTarget(h.ctx); err == nil {
-		t.Fatal("the target was checked without a host")
 	}
 	h.runsIngress("1.0.1") // which needs none
 }
@@ -518,7 +452,9 @@ func (h *harness) publicNames(project string) string {
 	}
 	var out []string
 	for _, n := range list.Names {
-		out = append(out, n.Name+" "+n.Exposure.String()+" "+n.Target.CNAME)
+		if n.Target.CNAME != "" {
+			out = append(out, n.Name+" "+n.Exposure.String()+" "+n.Target.CNAME)
+		}
 	}
 	return strings.Join(out, ", ")
 }
@@ -528,18 +464,18 @@ func TestAProjectHasAPublicNameWhileItHasAServedEndpoint(t *testing.T) {
 	h.seedProject("proj-2", "proj-2", false)
 	h.ships("one", "1.0.0", "proj-1", "", joinPath+"  - https: /more\n")
 	h.ships("three", "1.0.2", "qits", opens, portEntry)
-	if got := h.publicNames("public"); got != "proj-1 public node.wohlben.eu" {
+	if got := h.publicNames("public"); got != "proj-1 public public.edge-eu.nodes.wohlben.eu" {
 		t.Fatalf("%s", got)
 	}
 	h.ships("two", "1.0.1", "proj-2", "", joinPath)
-	if got := h.publicNames("public"); got != "proj-1 public node.wohlben.eu, proj-2 public node.wohlben.eu" {
+	if got := h.publicNames("public"); got != "proj-1 public public.edge-eu.nodes.wohlben.eu, proj-2 public public.edge-eu.nodes.wohlben.eu" {
 		t.Fatalf("%s", got)
 	}
 	if got := h.publicNames("proj-1"); got != "" { // its own domain has none of them
 		t.Fatalf("%s", got)
 	}
 	h.ships("one", "1.0.3", "proj-1", "", "")
-	if got := h.publicNames("public"); got != "proj-2 public node.wohlben.eu" {
+	if got := h.publicNames("public"); got != "proj-2 public public.edge-eu.nodes.wohlben.eu" {
 		t.Fatalf("%s", got)
 	}
 }
@@ -599,15 +535,14 @@ func TestThePreviewStatesThePublicEndpoints(t *testing.T) {
 	h := newIngressHarness(t)
 	h.ships("one", "1.0.0", "proj-1", "", joinPath)
 	h.runsIngress("1.0.1")
-	ingress := h.deployments(ingressApp)[0]
-	if staged, _, err := h.e.StagedEnvironment(h.ctx, ingressApp, h.env, &ingress); err != nil || !strings.Contains(strings.Join(staged, "\n"), domain.EnvServedHosts+"=*.public.wohlben.eu") {
-		t.Fatalf("%v %v", staged, err)
-	}
 	for app, want := range map[string]bool{"one": true, ingressApp: false} {
 		var row store.PdDeployment = h.deployments(app)[0]
 		staged, _, err := h.e.StagedEnvironment(h.ctx, app, h.env, &row)
 		if got := strings.Join(staged, "\n"); err != nil || strings.Contains(got, domain.EnvPublicEndpointHost+"=proj-1.public.wohlben.eu") != want || strings.Contains(got, domain.EnvPublicEndpointTable) {
 			t.Fatalf("%s: %v %v", app, staged, err)
+		}
+		if want && !strings.Contains(strings.Join(staged, "\n")+"\n", domain.EnvPublicEndpointPort+"=443\n") {
+			t.Fatalf("%s: expected port 443 in preview, got %v", app, staged)
 		}
 	}
 }
@@ -633,4 +568,39 @@ func TestAnEndpointWithAnotherAccessIsTheSameOne(t *testing.T) {
 		t.Fatal("a changed access made another endpoint")
 	}
 	mustContain(t, deref(h.endpoint("nodes-control", "/closed").Refused), "cookie names together, at most 1")
+}
+
+func TestMigrationV0034RemovesStalePublicIngressServiceHome(t *testing.T) {
+	h := newHarness(t)
+	if _, err := h.pool.Exec(h.ctx, `INSERT INTO pd_service_home (service, application, home, nodes_id, changed_at, changed_by) VALUES
+		('dev-public-ingress', $1, 'nodes', '01a2cb32-6b58-7248-af5a-7aabd7d4e8ab', now(), 'test'),
+		('dev-keep-me', $2, 'nodes', '01a2cb32-6b58-7248-af5a-7aabd7d4e8ac', now(), 'test')`,
+		h.env.ID+":public-ingress", h.env.ID+":keep-me"); err != nil {
+		t.Fatal(err)
+	}
+	sqlBytes, err := migrations.FS.ReadFile("V0034__retire_swarm_public_ingress_home.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.pool.Exec(h.ctx, string(sqlBytes)); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := store.New(h.pool).ListServiceHomes(h.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rows {
+		if r.Service == "dev-public-ingress" || strings.HasSuffix(r.Application, ":public-ingress") {
+			t.Fatalf("stale public-ingress home row survived V0034: %+v", r)
+		}
+	}
+	foundKeep := false
+	for _, r := range rows {
+		if r.Service == "dev-keep-me" {
+			foundKeep = true
+		}
+	}
+	if !foundKeep {
+		t.Fatal("V0034 deleted unrelated service home row")
+	}
 }

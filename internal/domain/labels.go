@@ -18,8 +18,6 @@ func TrustAnchorsDigest(pem string) string {
 // Swarm service and network labels matching qits-deployments-service's DeploymentDriver byte-for-byte.
 const (
 	LabelPrefix            = "qits.platform.deployments."
-	LabelPublicIngress     = LabelPrefix + "public-ingress"
-	LabelPublicEndpoints   = LabelPrefix + "public-endpoints" // no longer written, see publicingress.CheckRollout
 	LabelTrustAnchors      = LabelPrefix + "trust-anchors"
 	LabelEnvironment       = LabelPrefix + "environment"
 	LabelApplication       = LabelPrefix + "application"
@@ -46,10 +44,6 @@ const (
 // LabelNameWaits is "true" on the new copy of a service that moves to another node (qits-5939), until it was tested:
 // qits-dns answers with it only when no other copy has an address (qits-5938).
 const LabelNameWaits = LabelPrefix + "name-waits"
-
-// LabelCertificateTemporary is "true" on a public ingress that runs with a temporary certificate. An
-// ingress without it that has a serial counts as trusted, as does one from before this label.
-const LabelCertificateTemporary = LabelPrefix + "certificate-temporary"
 
 // Deployer-injected environment variable names matching DeploymentDriver.
 const (

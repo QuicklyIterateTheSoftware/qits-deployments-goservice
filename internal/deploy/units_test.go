@@ -49,11 +49,14 @@ func TestVersions(t *testing.T) {
 
 func TestPackageAppName(t *testing.T) {
 	cases := map[string]string{
-		"qits/qits-ci":          "qits-ci",
-		" qits-ci ":             "qits-ci",
-		"registry/qits/x:1.0.0": "x",
-		"x:latest":              "x",
-		"":                      "",
+		"qits/qits-ci":                   "qits-ci",
+		" qits-ci ":                      "qits-ci",
+		"registry/qits/x:1.0.0":          "x",
+		"x:latest":                       "x",
+		"public-ingress-linux-amd64":     "public-ingress",
+		"public-ingress-linux-arm64":     "public-ingress",
+		"public-ingress-linux-amd64.sig": "public-ingress-linux-amd64.sig",
+		"":                               "",
 	}
 	for in, want := range cases {
 		if got := PackageAppName(in); got != want {

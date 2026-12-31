@@ -82,8 +82,8 @@ func TestSubscribersAreTheFiveDurableConsumers(t *testing.T) {
 	}
 }
 
-// Ported from PdBusReleaseIntakeTest.onlyDockerArtifactsAreEvenLookedAt.
-func TestOnlyDockerReleasesAreSelected(t *testing.T) {
+// Ported from PdBusReleaseIntakeTest.onlyDockerArtifactsAreEvenLookedAt, extended for daemon public-ingress (qits-6061).
+func TestOnlyDockerAndPublicIngressDaemonReleasesAreSelected(t *testing.T) {
 	l := listener(t, Subscribers(nil, nil, nil, nil, nil, quiet), ConsumerSoftwareReleased)
 	frame := func(payload string) eventstream.Frame {
 		return eventstream.Frame{ID: "e-1", Name: "SoftwareRelease", Payload: payload}
@@ -93,9 +93,26 @@ func TestOnlyDockerReleasesAreSelected(t *testing.T) {
 			t.Fatalf("%q is selected", docker)
 		}
 	}
-	for _, other := range []string{"maven", "npm", "docs", ""} {
-		if l.Selects(frame(`{"repoId":"r","version":"1","packageType":"` + other + `","packageName":"qits/app"}`)) {
-			t.Fatalf("%q is not selected", other)
+	for _, daemon := range []string{"public-ingress-linux-amd64", "public-ingress-linux-arm64"} {
+		if !l.Selects(frame(`{"repoId":"r","version":"1","packageType":"daemon","packageName":"` + daemon + `"}`)) {
+			t.Fatalf("daemon %q must be selected", daemon)
+		}
+		if !l.Selects(frame(`{"repoId":"r","version":"1","packageType":" DAEMON ","packageName":" ` + daemon + ` "}`)) {
+			t.Fatalf("daemon %q (case/whitespace) must be selected", daemon)
+		}
+	}
+	for _, rejected := range []struct{ pkgType, pkgName string }{
+		{"maven", "qits/app"},
+		{"npm", "qits/app"},
+		{"docs", "qits/app"},
+		{"", "qits/app"},
+		{"daemon", "qits-ci-daemon"},
+		{"daemon", "public-ingress-linux-"},
+		{"daemon", "public-ingress-linux-amd64.sig"},
+		{"daemon", "public-ingress"},
+	} {
+		if l.Selects(frame(`{"repoId":"r","version":"1","packageType":"` + rejected.pkgType + `","packageName":"` + rejected.pkgName + `"}`)) {
+			t.Fatalf("%q/%q must not be selected", rejected.pkgType, rejected.pkgName)
 		}
 	}
 	if l.Selects(frame("not json")) {

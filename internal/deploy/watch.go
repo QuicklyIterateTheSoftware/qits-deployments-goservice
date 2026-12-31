@@ -180,8 +180,6 @@ func (e *Engine) neededFor(app string, tier store.PdEnvironment, project domain.
 	switch {
 	case e.isResolver(app, s):
 		return "names"
-	case s.PublicIngress:
-		return "the public hosts"
 	case len(s.Publishes) > 0:
 		return "the way in from outside the swarm" // qits-gateway
 	case app == resources.PrivatePostgresApp:

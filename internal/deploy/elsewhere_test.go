@@ -3,16 +3,13 @@ package deploy
 // Two swarms, one of them silent (qits-5935).
 
 import (
-	"context"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"qits.wohlben.eu/qits-deployments-goservice/internal/domain"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/endpoints"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/homes"
-	"qits.wohlben.eu/qits-deployments-goservice/internal/publicingress"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/swarm/swarmtest"
 	"qits.wohlben.eu/qits-integrations-golib/ids"
 )
@@ -78,28 +75,6 @@ func TestASilentSwarmHoldsUpNoDeploymentElsewhere(t *testing.T) {
 	if sent := h.nodes.Defined(); sent[len(sent)-1].Swarm != "swarm-2" {
 		t.Errorf("b was deployed to %s", sent[len(sent)-1].Swarm)
 	}
-}
-
-// Without an ingress among the known services, the one in the silent swarm may be it.
-func TestAnIngressThatMayBeInASilentSwarmIsNotMissing(t *testing.T) {
-	h := newHarness(t)
-	other := h.docker.Elsewhere("swarm-2", "workstation")
-	h.atNodes("a")
-	other.Put("dev-b", h.running100("b"))
-	s := &publicingress.Service{Pool: h.pool, Driver: h.driver, Served: func(context.Context) ([]endpoints.Shown, error) { return nil, nil }}
-	running := func(want, known bool) {
-		t.Helper()
-		if _, deployed, err := s.Running(h.ctx); deployed != want || (err == nil) != known {
-			t.Fatalf("deployed %v, %v", deployed, err)
-		}
-	}
-	running(false, true)
-	other.Silent(time.Now().Add(-10 * time.Minute))
-	running(false, false)
-	ingress := h.running100("ingress")
-	ingress.Labels[domain.LabelPublicIngress] = "true"
-	h.docker.Put("dev-ingress", ingress)
-	running(true, true)
 }
 
 // The other way round: the platform's own swarm is silent, and neither the volumes of b nor a hand-started copy are looked

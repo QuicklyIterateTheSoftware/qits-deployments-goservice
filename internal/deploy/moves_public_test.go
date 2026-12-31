@@ -14,6 +14,8 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/http/httputil"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -150,35 +152,33 @@ func startTestMgmtEndpoint(t *testing.T) (*fakeMgmtEndpoint, tls.Certificate) {
 	return ep, cliCert
 }
 
-func TestMovePublicIngressSwarmToPublicEndpointAndRollback(t *testing.T) {
-	ep, cliCert := startTestMgmtEndpoint(t)
+func TestMovePublicIngressBetweenPublicEndpointsAndRollback(t *testing.T) {
 	h := newIngressHarness(t)
-	h.atNodes("platform")
-	h.certificates()
+	epOld := h.ep
+	epOld.mu.Lock()
+	epOld.status.Status.Paths = []publicmgmt.PathStatus{
+		{Host: "qits.public.wohlben.eu", Path: "/idp", Principal: "application:qits-idp", Live: true},
+	}
+	epOld.mu.Unlock()
 
-	// Deploy public-ingress and an ordinary service b on the platform Swarm node.
-	h.spec("1.0.0", ingressFile)
-	h.announce(rel{app: ingressApp, version: "1.0.0", project: "public", repoName: "public-ingress-goservice"})
-	h.isNow("public-ingress", "1.0.0 ACTIVE")
+	epNew, _ := startTestMgmtEndpoint(t)
+	epFail, _ := startTestMgmtEndpoint(t)
+
+	// Deploy public-ingress on edge-eu (standalone public-endpoint) and an ordinary service b on platform Swarm.
+	h.runsIngress("1.0.0")
 	h.spec("1.0.0", movable)
 	h.announce(rel{app: "b", version: "1.0.0"})
 	h.isNow("b", "1.0.0 ACTIVE")
 
-	// Add a public-endpoint node and public IPv4 on the platform node in fake nodes-control.
-	nodesSrv := newPeerServer(t)
-	fp := ep.fp
-	now := time.Now().UTC()
-	var nodesMu sync.Mutex
-	ownSwarmID := h.homeOf("public-ingress").Swarm
-	if ownSwarmID == "" {
-		ownSwarmID = "swarm-1"
+	origURL, err := url.Parse(h.docker.Serve(t))
+	if err != nil {
+		t.Fatal(err)
 	}
-	ownSvcID := h.homeOf("public-ingress").ID
-	oldRemoved := false
+	proxy := httputil.NewSingleHostReverseProxy(origURL)
 
-	nodesSrv.handle(func(w http.ResponseWriter, r *http.Request) {
-		nodesMu.Lock()
-		defer nodesMu.Unlock()
+	now := time.Now().UTC()
+	fpOld, fpNew, fpFail := epOld.fp, epNew.fp, epFail.fp
+	h.nodesSrv.handle(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/nodes/api/nodes":
 			_ = json.NewEncoder(w).Encode([]nodescontrol.Node{
@@ -188,15 +188,25 @@ func TestMovePublicIngressSwarmToPublicEndpointAndRollback(t *testing.T) {
 					PublicAddresses: []nodescontrol.PublicAddress{{Address: "203.0.113.10"}},
 				},
 				{
-					ID: "pe-edge", Kind: nodescontrol.NodeKindPublicEndpoint, Target: "edge-eu", Name: "edge-eu",
+					ID: "pe-edge-eu", Kind: nodescontrol.NodeKindPublicEndpoint, Target: "edge-eu", Name: "edge-eu",
 					PublicAddresses: []nodescontrol.PublicAddress{{Address: "127.0.0.1"}},
-					PublicEndpoint:  &nodescontrol.PublicEndpointStatus{ManagementPort: ep.port, CertFingerprint: &fp},
+					PublicEndpoint:  &nodescontrol.PublicEndpointStatus{ManagementPort: epOld.port, CertFingerprint: &fpOld},
+				},
+				{
+					ID: "pe-edge-us", Kind: nodescontrol.NodeKindPublicEndpoint, Target: "edge-us", Name: "edge-us",
+					PublicAddresses: []nodescontrol.PublicAddress{{Address: "127.0.0.1"}},
+					PublicEndpoint:  &nodescontrol.PublicEndpointStatus{ManagementPort: epNew.port, CertFingerprint: &fpNew},
+				},
+				{
+					ID: "pe-edge-fail", Kind: nodescontrol.NodeKindPublicEndpoint, Target: "edge-fail", Name: "edge-fail",
+					PublicAddresses: []nodescontrol.PublicAddress{{Address: "127.0.0.1"}},
+					PublicEndpoint:  &nodescontrol.PublicEndpointStatus{ManagementPort: epFail.port, CertFingerprint: &fpFail},
 				},
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/nodes/api/swarms":
 			_ = json.NewEncoder(w).Encode([]nodescontrol.Swarm{
 				{
-					ID: ownSwarmID, LiveAt: &now, Abilities: []string{nodescontrol.AbilityLive},
+					ID: "swarm-1", LiveAt: &now, Abilities: []string{nodescontrol.AbilityLive},
 					Nodes: []nodescontrol.SwarmNode{{ID: "sn-platform", Hostname: "platform", State: "ready", Node: &struct {
 						ID string `json:"id"`
 					}{ID: "n-platform"}}},
@@ -204,28 +214,10 @@ func TestMovePublicIngressSwarmToPublicEndpointAndRollback(t *testing.T) {
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/nodes/api/shares":
 			_ = json.NewEncoder(w).Encode(map[string]any{"shares": []any{}})
-		case r.Method == http.MethodGet && r.URL.Path == "/nodes/api/services/"+ownSvcID:
-			if oldRemoved {
-				w.WriteHeader(http.StatusNotFound)
-				_ = json.NewEncoder(w).Encode(map[string]string{"code": nodescontrol.CodeUnknownService})
-				return
-			}
-			svcName, one := "dev-public-ingress", 1
-			_ = json.NewEncoder(w).Encode(nodescontrol.Service{
-				ID: ownSvcID, Swarm: ownSwarmID, Name: &svcName, State: "running", Running: &one, Live: &nodescontrol.Live{},
-			})
-		case r.Method == http.MethodDelete && r.URL.Path == "/nodes/api/services/"+ownSvcID:
-			oldRemoved = true
-			w.WriteHeader(http.StatusNoContent)
 		default:
-			http.NotFound(w, r)
+			proxy.ServeHTTP(w, r)
 		}
 	})
-
-	h.e.Driver.Nodes.Client = nodescontrol.New(nodesSrv.URL, "", staticTokens{})
-	h.e.PublicIngress.Certs = h.e.Certs
-	h.e.PublicIngress.Mgmt = &publicmgmt.Client{Certificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return &cliCert, nil }}
-	h.e.PublicIngress.TrustAnchors = func() string { return "TRUST-ANCHORS" }
 
 	// Fake qits-dns that follows pd_public_ingress_node.
 	dnsSrv := newPeerServer(t)
@@ -251,26 +243,23 @@ func TestMovePublicIngressSwarmToPublicEndpointAndRollback(t *testing.T) {
 		testedPorts = append(testedPorts, port)
 		return nil
 	}
-	h.e.AskPublicStatus = func(_ context.Context, address, serverName string) (publicmgmt.RegisterStatus, error) {
-		return publicmgmt.RegisterStatus{
-			Paths: []publicmgmt.PathStatus{
-				{Host: "qits.public.wohlben.eu", Path: "/idp", Principal: "application:qits-idp", Live: true},
-			},
-		}, nil
-	}
 
 	// Ordinary service cannot move to a public-endpoint node.
-	if _, _, err := h.e.Move(h.ctx, h.env.ID+":b", "edge-eu", false, "admin"); err == nil || !strings.Contains(err.Error(), "public-endpoint") {
-		t.Fatalf("expected refusal moving ordinary service to public-endpoint, got: %v", err)
+	if _, _, err := h.e.Move(h.ctx, h.env.ID+":b", "edge-eu", false, "admin"); statusOf(t, err) != http.StatusConflict {
+		t.Fatalf("expected 409 moving ordinary service to public-endpoint, got: %v", err)
 	}
 
-	// Start the public-ingress move to edge-eu.
-	dto, began, err := h.e.Move(h.ctx, h.env.ID+":public-ingress", "edge-eu", false, "admin")
+	// Moving public-ingress to a Swarm node is refused with 409 Conflict (qits-6061).
+	if _, _, err := h.e.Move(h.ctx, h.env.ID+":public-ingress", "platform", false, "admin"); statusOf(t, err) != http.StatusConflict || !strings.Contains(err.Error(), "not a public-endpoint") {
+		t.Fatalf("expected 409 moving public-ingress to Swarm node, got: %v", err)
+	}
+
+	// Start the public-ingress move from edge-eu to edge-us.
+	dto, began, err := h.e.Move(h.ctx, h.env.ID+":public-ingress", "edge-us", false, "admin")
 	if err != nil || !began || dto.Step != apigen.MoveStepChecking {
 		t.Fatalf("Move start: dto=%+v began=%v err=%v", dto, began, err)
 	}
 
-	// Step through checking -> starting -> testing -> registering.
 	waitStep := func(want string) {
 		t.Helper()
 		deadline := time.Now().Add(5 * time.Second)
@@ -287,29 +276,27 @@ func TestMovePublicIngressSwarmToPublicEndpointAndRollback(t *testing.T) {
 		t.Fatalf("did not reach step %s; current=%+v", want, m)
 	}
 
-	// checking -> starting (via worker) -> testing -> registering.
 	waitStep(stepRegistering)
 
-	// Verify 443 and 8443 were tested and cert+anchors were pushed.
 	if !slices.Contains(testedPorts, 443) || !slices.Contains(testedPorts, 8443) {
 		t.Fatalf("expected ports 443 and 8443 tested, got %v", testedPorts)
 	}
-	if !ep.certPushed || !ep.anchorPushed {
-		t.Fatalf("expected cert & trust anchors pushed: cert=%v anchors=%v", ep.certPushed, ep.anchorPushed)
+	if !epNew.certPushed || !epNew.anchorPushed {
+		t.Fatalf("expected cert & trust anchors pushed to edge-us: cert=%v anchors=%v", epNew.certPushed, epNew.anchorPushed)
 	}
 
-	// While in registering, new ingress doesn't have /idp yet -> move stays in registering.
+	// While in registering, edge-us doesn't have /idp yet -> move stays in registering.
 	h.e.StepMove(h.ctx)
 	if m, _ := h.e.openMove(h.ctx); m == nil || m.Step != stepRegistering {
 		t.Fatalf("expected to stay in registering before paths appear, got %+v", m)
 	}
 
-	// Now /idp registers at the new public-endpoint -> move advances through switching -> draining -> ending -> done!
-	ep.mu.Lock()
-	ep.status.Status.Paths = []publicmgmt.PathStatus{
+	// Now /idp registers at edge-us -> move advances through switching -> draining -> ending -> done!
+	epNew.mu.Lock()
+	epNew.status.Status.Paths = []publicmgmt.PathStatus{
 		{Host: "qits.public.wohlben.eu", Path: "/idp", Principal: "application:qits-idp", Live: true},
 	}
-	ep.mu.Unlock()
+	epNew.mu.Unlock()
 
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
@@ -324,50 +311,17 @@ func TestMovePublicIngressSwarmToPublicEndpointAndRollback(t *testing.T) {
 	if err != nil || len(moves) == 0 || moves[0].Step != apigen.MoveStepDone || moves[0].Result == nil || *moves[0].Result != apigen.MoveResultMoved {
 		t.Fatalf("expected move done/moved, got %+v err=%v", moves, err)
 	}
-	if !oldRemoved {
-		t.Fatal("expected old Swarm public-ingress copy to be removed in ending")
-	}
-	if curNode, err := store.New(h.pool).GetPublicIngressNode(h.ctx); err != nil || curNode != "edge-eu" {
-		t.Fatalf("expected pd_public_ingress_node=edge-eu, got %q err=%v", curNode, err)
+	if curNode, err := store.New(h.pool).GetPublicIngressNode(h.ctx); err != nil || curNode != "edge-us" {
+		t.Fatalf("expected pd_public_ingress_node=edge-us, got %q err=%v", curNode, err)
 	}
 
-	// Test rollback: move to another public-endpoint whose port 443 probe fails -> rolls back cleanly!
-	ep2, _ := startTestMgmtEndpoint(t)
-	fp2 := ep2.fp
-	nodesSrv.handle(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && r.URL.Path == "/nodes/api/nodes" {
-			_ = json.NewEncoder(w).Encode([]nodescontrol.Node{
-				{
-					ID: "pe-edge", Kind: nodescontrol.NodeKindPublicEndpoint, Target: "edge-eu", Name: "edge-eu",
-					PublicAddresses: []nodescontrol.PublicAddress{{Address: "127.0.0.1"}},
-					PublicEndpoint:  &nodescontrol.PublicEndpointStatus{ManagementPort: ep.port, CertFingerprint: &fp},
-				},
-				{
-					ID: "pe-edge2", Kind: nodescontrol.NodeKindPublicEndpoint, Target: "edge-us", Name: "edge-us",
-					PublicAddresses: []nodescontrol.PublicAddress{{Address: "127.0.0.1"}},
-					PublicEndpoint:  &nodescontrol.PublicEndpointStatus{ManagementPort: ep2.port, CertFingerprint: &fp2},
-				},
-			})
-			return
-		}
-		if r.Method == http.MethodGet && r.URL.Path == "/nodes/api/swarms" {
-			_ = json.NewEncoder(w).Encode([]nodescontrol.Swarm{
-				{ID: ownSwarmID, LiveAt: &now, Abilities: []string{nodescontrol.AbilityLive}},
-			})
-			return
-		}
-		if r.Method == http.MethodGet && r.URL.Path == "/nodes/api/shares" {
-			_ = json.NewEncoder(w).Encode(map[string]any{"shares": []any{}})
-			return
-		}
-		http.NotFound(w, r)
-	})
+	// Test rollback: move to edge-fail whose port 443 probe fails -> rolls back cleanly to edge-us!
 	h.e.MoveTimes.Testing = 20 * time.Millisecond
 	h.e.PublicReach = func(_ context.Context, host, address string, port int) error {
 		return errors.New("connection refused")
 	}
 
-	if _, began, err := h.e.Move(h.ctx, h.env.ID+":public-ingress", "edge-us", false, "admin"); err != nil || !began {
+	if _, began, err := h.e.Move(h.ctx, h.env.ID+":public-ingress", "edge-fail", false, "admin"); err != nil || !began {
 		t.Fatalf("second Move start: began=%v err=%v", began, err)
 	}
 	deadline = time.Now().Add(5 * time.Second)
@@ -382,85 +336,40 @@ func TestMovePublicIngressSwarmToPublicEndpointAndRollback(t *testing.T) {
 	if err != nil || len(moves) < 2 || moves[0].Step != apigen.MoveStepDone || moves[0].Result == nil || *moves[0].Result != apigen.MoveResultFailed {
 		t.Fatalf("expected rollback move done/failed, got %+v err=%v", moves[0], err)
 	}
-	if curNode, err := store.New(h.pool).GetPublicIngressNode(h.ctx); err != nil || curNode != "edge-eu" {
-		t.Fatalf("expected pd_public_ingress_node to remain edge-eu after rollback, got %q err=%v", curNode, err)
+	if curNode, err := store.New(h.pool).GetPublicIngressNode(h.ctx); err != nil || curNode != "edge-us" {
+		t.Fatalf("expected pd_public_ingress_node to remain edge-us after rollback, got %q err=%v", curNode, err)
+	}
+
+	// Refuses move if current pd_public_ingress_node does not point to an active public-endpoint.
+	if err := store.New(h.pool).SetPublicIngressNode(h.ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := h.e.Move(h.ctx, h.env.ID+":public-ingress", "edge-eu", false, "admin"); statusOf(t, err) != http.StatusConflict {
+		t.Fatalf("expected 409 when source is not a public-endpoint, got: %v", err)
 	}
 }
 
-func TestDeployPublicIngressOnActivePublicEndpointPushesSignedBinary(t *testing.T) {
-	ep, cliCert := startTestMgmtEndpoint(t)
+func TestDeployPublicIngressOnActivePublicEndpointAndObserverSkipsSwarm(t *testing.T) {
 	h := newIngressHarness(t)
-	h.atNodes("platform")
-	h.certificates()
+	h.runsIngress("1.0.0")
+	h.runsIngress("2.0.0")
 
-	// Seed active public-ingress on edge-eu (a standalone public-endpoint).
-	h.spec("1.0.0", ingressFile)
-	h.announce(rel{app: ingressApp, version: "1.0.0", project: "public", repoName: "public-ingress-goservice"})
-	h.isNow("public-ingress", "1.0.0 ACTIVE")
-	if err := store.New(h.pool).SetPublicIngressNode(h.ctx, "edge-eu"); err != nil {
-		t.Fatal(err)
-	}
-
-	fp := ep.fp
-	nodesSrv := newPeerServer(t)
-	swarmDeployCalled := false
-	nodesSrv.handle(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/nodes/api/nodes":
-			_ = json.NewEncoder(w).Encode([]nodescontrol.Node{
-				{
-					ID: "pe-edge", Kind: nodescontrol.NodeKindPublicEndpoint, Target: "edge-eu", Name: "edge-eu",
-					PublicAddresses: []nodescontrol.PublicAddress{{Address: "127.0.0.1"}},
-					PublicEndpoint:  &nodescontrol.PublicEndpointStatus{ManagementPort: ep.port, CertFingerprint: &fp},
-				},
-			})
-		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/nodes/api/services/"):
-			swarmDeployCalled = true
-			http.Error(w, "unexpected swarm service deploy for public-endpoint", http.StatusInternalServerError)
-		default:
-			http.NotFound(w, r)
-		}
-	})
-
-	artifactsSrv := newPeerServer(t)
-	artifactsSrv.handle(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case strings.HasSuffix(r.URL.Path, ".sig"):
-			_, _ = w.Write([]byte("ZmFrZS1zaWc="))
-		default:
-			_, _ = w.Write([]byte("fake-public-ingress-binary"))
-		}
-	})
-
-	h.e.Driver.Nodes.Client = nodescontrol.New(nodesSrv.URL, "", staticTokens{})
-	h.e.PublicIngress.Certs = h.e.Certs
-	h.e.PublicIngress.Mgmt = &publicmgmt.Client{Certificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return &cliCert, nil }}
-	h.e.PublicIngress.TrustAnchors = func() string { return "TRUST-ANCHORS" }
-	h.e.PublicIngress.Artifacts = &peers.ArtifactsClient{BaseURL: artifactsSrv.URL + "/artifacts/api", Tokens: staticTokens{}}
-
-	h.spec("2.0.0", ingressFile)
-	h.announce(rel{app: ingressApp, version: "2.0.0", project: "public", repoName: "public-ingress-goservice"})
-	h.isNow("public-ingress", "2.0.0 ACTIVE")
-
-	if swarmDeployCalled {
-		t.Fatal("expected public-ingress deploy on active public-endpoint not to touch Swarm")
-	}
-	ep.mu.Lock()
-	pushed := ep.binaryPushed
-	ep.mu.Unlock()
+	h.ep.mu.Lock()
+	pushed := h.ep.binaryPushed
+	h.ep.mu.Unlock()
 	if pushed != "2.0.0" {
 		t.Fatalf("expected PUT /mgmt/binary for 2.0.0 on public-endpoint, got %q", pushed)
 	}
 
-	// Observer must NOT demote public-ingress to GONE while it is hosted on a public-endpoint
-	// (no Swarm service exists), and must recover a GONE row back to ACTIVE.
+	// Observer unconditionally skips Swarm observation for public-ingress (even with PublicIngress == nil),
+	// never demoting it to GONE, and recovers a GONE row back to ACTIVE.
+	h.e.PublicIngress = nil
 	obs := &Observer{Engine: h.e}
 	for range strikesToDemote + 1 {
 		obs.ObserveOnce(h.ctx)
 	}
 	h.isNow("public-ingress", "2.0.0 ACTIVE")
 
-	// Simulate an earlier GONE demotion and confirm Observer recovers it to ACTIVE.
 	depRow, err := h.e.lastActive(h.ctx, ingressApp, h.env.ID, "")
 	if err != nil || depRow == nil {
 		t.Fatalf("lastActive: %v %v", depRow, err)

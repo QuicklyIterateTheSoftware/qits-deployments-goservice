@@ -16,7 +16,6 @@ import (
 
 	"github.com/hashicorp/yamux"
 
-	"qits.wohlben.eu/qits-deployments-goservice/internal/publicmgmt"
 	"qits.wohlben.eu/qits-deployments-goservice/internal/spec"
 	"qits.wohlben.eu/qits-integrations-golib/publicclaim"
 )
@@ -181,46 +180,4 @@ func (l *limited) because(err error) error {
 		return fmt.Errorf("the ingress ended the session: %w", l.err)
 	}
 	return err
-}
-
-// AskAtAddress queries a specific ingress address (ip:port) over ALPN public-ingress/1 using
-// serverName for TLS SNI, returning its routing status snapshot (used during public-ingress moves).
-func (s *Service) AskAtAddress(ctx context.Context, address, serverName string) (publicmgmt.RegisterStatus, error) {
-	if s == nil || s.Certificate == nil {
-		return publicmgmt.RegisterStatus{}, errors.New("workload certificate is not configured for public-ingress status query")
-	}
-	st, err := (asker{
-		certificate: s.Certificate.GetClientCertificate,
-		address:     address,
-	}).ask(ctx, serverName)
-	if err != nil {
-		return publicmgmt.RegisterStatus{}, err
-	}
-	out := publicmgmt.RegisterStatus{
-		StartedAt: st.StartedAt,
-		Paths:     make([]publicmgmt.PathStatus, 0, len(st.Paths)),
-		Conflicts: make([]publicmgmt.ConflictStatus, 0, len(st.Conflicts)),
-	}
-	for _, p := range st.Paths {
-		ps := publicmgmt.PathStatus{
-			Host:      p.Host,
-			Path:      p.Path,
-			Principal: p.Principal,
-			Live:      p.Live,
-			Requests:  p.Requests,
-		}
-		if p.LiveSince != nil {
-			ps.LiveSince = *p.LiveSince
-		}
-		if p.LastRequestAt != nil {
-			ps.LastRequestAt = *p.LastRequestAt
-		}
-		out.Paths = append(out.Paths, ps)
-	}
-	for _, c := range st.Conflicts {
-		out.Conflicts = append(out.Conflicts, publicmgmt.ConflictStatus{
-			Host: c.Host, Path: c.Path, Holder: c.Holder, Claimant: c.Claimant, Since: c.Since,
-		})
-	}
-	return out, nil
 }

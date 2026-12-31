@@ -273,7 +273,6 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 		Resources: resProv, DBDrops: dbDropsSvc, Egress: egressSvc, Endpoints: endpointsSvc, PublicIngress: publicIngress,
 		Certs: certMgr, Announcer: announcer, GitHost: githostClient, Artifacts: artifactsClient,
 		Projects: projectsClient, Release: releaseClient, Toggles: toggleValues, DNS: &peers.DNSClient{BaseURL: cfg.DNSURL, Tokens: tokens, HTTP: httpClient}, PlatformDomain: cfg.Domain, NodesControl: cfg.NodesControl(),
-		AskPublicStatus: publicEdge.AskAtAddress,
 		ImageRepository: cfg.ImageRepository, PullRetryDelays: cfg.PullRetryDelays, ObserveEvery: cfg.ObserveInterval,
 		OwedSweepEvery: cfg.OwedSweepInterval, HoldSweepEvery: cfg.HoldSweepInterval,
 		DropSweepEvery: cfg.DatabaseDropSweepInterval, CrashCheckEvery: 20 * time.Second, NodesCheckEvery: 10 * time.Second, Log: log,
@@ -298,7 +297,6 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 	settingsSvc.Driver = engine
 	settingsSvc.OnEgressSecret = egressSvc.NotifySettingChanged
 	egressSvc.QueueRedeploy = engine.QueueRedeployLive
-	publicIngress.QueueRedeploy = engine.QueueRedeployLive
 	certMgr.QueueRedeploy = engine.QueueRedeployLive
 
 	// Build eventstream bus with TLS cert listener + 5 durable listeners.
@@ -323,7 +321,6 @@ func run(ctx context.Context, listening func(plain, secure net.Addr)) error {
 	announcer.Bus = eventBus
 	go eventBus.Run(ctx)
 	engine.Run(ctx)
-	go publicIngress.KeepTarget(ctx, time.Minute)
 	go publicEdge.Run(ctx)
 	go repositoryNames.Run(ctx, repositorynames.CompareEvery)
 	go backupsSvc.RunSweep(ctx, 10*time.Minute)

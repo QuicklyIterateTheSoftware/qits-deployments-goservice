@@ -75,29 +75,23 @@ func (o *Observer) ObserveOnce(ctx context.Context) {
 		if o.Engine.watched(deref(r.EnvironmentID), r.ApplicationName) {
 			continue // Swarm decides whether this older version comes back
 		}
-		// When public-ingress is hosted on a standalone public-endpoint machine (qits-5995),
-		// there is intentionally no Swarm service for it: never demote its ACTIVE row to GONE,
-		// and recover a row previously marked GONE while hosted there.
-		if r.ApplicationName == spec.PublicIngressApplication && o.Engine.PublicIngress != nil {
-			_, onPublicEndpoint, err := o.Engine.PublicIngress.ActivePublicEndpoint(ctx)
-			if err != nil {
-				continue // cannot tell now: no strike, and none forgotten
-			}
-			if onPublicEndpoint {
-				o.clearStrike(r.ID)
-				if r.Status == "GONE" {
-					at := settlingTime()
-					stamp := fmt.Sprintf("[recovered by observation at %s: public-ingress is hosted on a standalone public-endpoint]", at.Format(time.RFC3339))
-					detail := stamp
-					if r.Detail != nil && *r.Detail != "" {
-						detail = stamp + "\n" + *r.Detail
-					}
-					_ = q.UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
-						ID: r.ID, Status: "ACTIVE", Detail: &detail, FinishedAt: &at,
-					})
+		// public-ingress runs solely on a standalone public-endpoint machine (qits-6061),
+		// never as a Swarm service: never demote its ACTIVE row to GONE, and recover a row
+		// previously marked GONE.
+		if r.ApplicationName == spec.PublicIngressApplication {
+			o.clearStrike(r.ID)
+			if r.Status == "GONE" {
+				at := settlingTime()
+				stamp := fmt.Sprintf("[recovered by observation at %s: public-ingress is hosted on a standalone public-endpoint]", at.Format(time.RFC3339))
+				detail := stamp
+				if r.Detail != nil && *r.Detail != "" {
+					detail = stamp + "\n" + *r.Detail
 				}
-				continue
+				_ = q.UpdateDeploymentStatus(ctx, store.UpdateDeploymentStatusParams{
+					ID: r.ID, Status: "ACTIVE", Detail: &detail, FinishedAt: &at,
+				})
 			}
+			continue
 		}
 		cname := *r.ContainerName
 		observed := o.Engine.Driver.Observe(ctx, cname)

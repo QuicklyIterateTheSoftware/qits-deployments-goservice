@@ -224,7 +224,6 @@ func TestWhatOthersNeedIsReadFromItsFileAndFromWhatThisDeployerCalls(t *testing.
 		{"x", platform, spec.Spec{Host: "certificates"}, true},
 		{"x", platform, spec.Spec{Host: "maintenance"}, false},
 		{"x", other, spec.Spec{Host: "idp"}, false},
-		{"x", platform, spec.Spec{PublicIngress: true}, true},
 		{"x", platform, spec.Spec{DNSResolver: true}, true},
 		{"qits-dns", platform, spec.Spec{}, true},
 		{"x", platform, spec.Spec{Publishes: []spec.PublishSpec{{Published: "1", Target: 1}}}, true},

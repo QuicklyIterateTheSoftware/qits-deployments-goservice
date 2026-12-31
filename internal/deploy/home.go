@@ -489,7 +489,6 @@ func (e *Engine) runningAs(ctx context.Context, applicationID string,
 	}
 	// ResourcesComplete stays false: a resource key that is live and not among these stays as it is, such as
 	// what the certificate's binding gave.
-	svc.CertificateTemporary = s.PublicIngress && live[i].Label(domain.LabelCertificateTemporary) == "true"
 	svc.DeploymentID, svc.ImageRef = row.ID, info.Image
 	svc.Routing = routingOf(app, s)
 	return svc, s, app, tier, nil

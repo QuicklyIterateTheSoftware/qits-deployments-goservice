@@ -100,7 +100,6 @@ type AccessShape struct {
 	Ingress           spec.Ingress
 	TLS               spec.TLSMode
 	PublicName        bool
-	PublicIngress     bool
 	DNSResolver       bool
 	CertificateReload spec.CertificateReload
 	TakesHostFrom     string
@@ -181,9 +180,6 @@ type ServiceSpec struct {
 	TrustAnchorsPEM    string
 	TrustAnchorsDigest string
 	CertificateSerial  string
-	// CertificateTemporary marks the public ingress as running with a temporary certificate, which a
-	// further temporary one may replace. No other service is marked.
-	CertificateTemporary bool
 }
 
 // RunningImageInfo is returned by Driver.RunningImage for startup self-deploy adoption.
