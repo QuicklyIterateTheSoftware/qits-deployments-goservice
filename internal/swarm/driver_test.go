@@ -421,10 +421,14 @@ func TestTheEvidenceIsBoundedHasNoSecretAndSaysWhereTheRestIs(t *testing.T) {
 	}
 }
 
-// The service has no access to Docker: no program is run, no socket is dialled, and the image has no Docker command.
+// The service has no access to Docker: no program is run, no socket is dialled, and the image uses
+// the shared go-service archetype (no local Dockerfile installing a Docker command).
 func TestNothingInTheServiceUsesDocker(t *testing.T) {
 	root := "../../"
-	paths := []string{root + "main.go", root + "docker/Dockerfile"}
+	if _, err := os.Stat(root + "docker/Dockerfile"); !os.IsNotExist(err) {
+		t.Errorf("docker/Dockerfile should not exist (uses shared go-service archetype): %v", err)
+	}
+	paths := []string{root + "main.go", root + ".config/qits/release.yml"}
 	err := filepath.WalkDir(root+"internal", func(path string, d fs.DirEntry, err error) error {
 		if err == nil && strings.HasSuffix(path, ".go") && !strings.HasSuffix(path, "_test.go") && !strings.Contains(path, "test/") {
 			paths = append(paths, path)
