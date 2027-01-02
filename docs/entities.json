@@ -1,0 +1,1020 @@
+{
+  "formatVersion": 3,
+  "application": "qits-deployments-goservice",
+  "entities": [
+    {
+      "entity": "qits.wohlben.eu/qits-deployments-goservice/internal/store.PdAutoResolve",
+      "table": "pd_auto_resolve",
+      "marking": "domain",
+      "reason": null,
+      "projectionOf": null,
+      "knownGap": null,
+      "backedUp": true,
+      "backupExcludedReason": null,
+      "dtos": [],
+      "operations": [
+        {
+          "operationId": "approveDeploymentRequest",
+          "method": "POST",
+          "path": "/deployments/api/deployment-requests/{id}/approve",
+          "dto": "DeploymentRequestResponse",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "declineDeploymentRequest",
+          "method": "POST",
+          "path": "/deployments/api/deployment-requests/{id}/decline",
+          "dto": "DeploymentRequestResponse",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "getDeploymentRequest",
+          "method": "GET",
+          "path": "/deployments/api/deployment-requests/{id}",
+          "dto": "DeploymentRequestResponse",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "listDeploymentRequests",
+          "method": "GET",
+          "path": "/deployments/api/deployment-requests",
+          "dto": "ListDeploymentRequestsResponse",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "listToggleClaims",
+          "method": "GET",
+          "path": "/deployments/api/claims/toggles",
+          "dto": "ListToggleClaimsResponse",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "removeAutoResolve",
+          "method": "DELETE",
+          "path": "/deployments/api/deployment-requests/{id}/auto-resolve",
+          "dto": "DeploymentRequestResponse",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "setAutoResolve",
+          "method": "PUT",
+          "path": "/deployments/api/deployment-requests/{id}/auto-resolve",
+          "dto": "DeploymentRequestResponse",
+          "kind": "schema",
+          "cardinality": "single"
+        }
+      ]
+    },
+    {
+      "entity": "qits.wohlben.eu/qits-deployments-goservice/internal/store.PdDecommission",
+      "table": "pd_decommission",
+      "marking": "domain",
+      "reason": null,
+      "projectionOf": null,
+      "knownGap": null,
+      "backedUp": true,
+      "backupExcludedReason": null,
+      "dtos": [],
+      "operations": [
+        {
+          "operationId": "decommissionApplication",
+          "method": "POST",
+          "path": "/deployments/api/applications/{applicationId}/decommission",
+          "dto": "RetirementResponse",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "listDecommissions",
+          "method": "GET",
+          "path": "/deployments/api/applications/{applicationId}/decommissions",
+          "dto": "ListDecommissionsResponse",
+          "kind": "schema",
+          "cardinality": "single"
+        }
+      ]
+    },
+    {
+      "entity": "qits.wohlben.eu/qits-deployments-goservice/internal/store.PdDeployment",
+      "table": "pd_deployment",
+      "marking": "domain",
+      "reason": null,
+      "projectionOf": null,
+      "knownGap": null,
+      "backedUp": true,
+      "backupExcludedReason": null,
+      "dtos": [],
+      "operations": [
+        {
+          "operationId": "approveDeploymentRequest",
+          "method": "POST",
+          "path": "/deployments/api/deployment-requests/{id}/approve",
+          "dto": "DeploymentRequestResponse",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "declineDeploymentRequest",
+          "method": "POST",
+          "path": "/deployments/api/deployment-requests/{id}/decline",
+          "dto": "DeploymentRequestResponse",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "decommissionApplication",
+          "method": "POST",
+          "path": "/deployments/api/applications/{applicationId}/decommission",
+          "dto": "RetirementResponse",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "getBackupPlan",
+          "method": "GET",
+          "path": "/deployments/api/backups/plan",
+          "dto": "BackupPlan",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "getDeploymentRequest",
+          "method": "GET",
+          "path": "/deployments/api/deployment-requests/{id}",
+          "dto": "DeploymentRequestResponse",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "getEnvironment",
+          "method": "GET",
+          "path": "/deployments/api/environments/{environmentId}",
+          "dto": "EnvironmentResponse",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "getRepositoryActiveDeployments",
+          "method": "GET",
+          "path": "/deployments/api/repositories/{repositoryName}/active",
+          "dto": "RepositoryActiveDeploymentsDto",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "listApplications",
+          "method": "GET",
+          "path": "/deployments/api/applications",
+          "dto": "ListApplicationsResponse",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "listDeployments",
+          "method": "GET",
+          "path": "/deployments/api/deployments",
+          "dto": "ListDeploymentsResponse",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "listNames",
+          "method": "GET",
+          "path": "/deployments/api/names",
+          "dto": "NameList",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "listPins",
+          "method": "GET",
+          "path": "/deployments/api/pins",
+          "dto": "ListPinsResponse",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "redeployApplication",
+          "method": "POST",
+          "path": "/deployments/api/applications/{applicationId}/redeploy",
+          "dto": "RedeployResponse",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "removeAutoResolve",
+          "method": "DELETE",
+          "path": "/deployments/api/deployment-requests/{id}/auto-resolve",
+          "dto": "DeploymentRequestResponse",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "restartApplication",
+          "method": "POST",
+          "path": "/deployments/api/applications/{applicationId}/restart",
+          "dto": "OperationResponse",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "retireApplication",
+          "method": "POST",
+          "path": "/deployments/api/applications/{applicationId}/retire",
+          "dto": "RetireResponse",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "rollbackApplication",
+          "method": "POST",
+          "path": "/deployments/api/applications/{applicationId}/rollback",
+          "dto": "RollbackResponse",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "scaleApplication",
+          "method": "POST",
+          "path": "/deployments/api/applications/{applicationId}/scale",
+          "dto": "OperationResponse",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "setAutoResolve",
+          "method": "PUT",
+          "path": "/deployments/api/deployment-requests/{id}/auto-resolve",
+          "dto": "DeploymentRequestResponse",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "startApplication",
+          "method": "POST",
+          "path": "/deployments/api/applications/{applicationId}/start",
+          "dto": "StartResponse",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "streamDeployments",
+          "method": "GET",
+          "path": "/deployments/api/live",
+          "dto": null,
+          "kind": null,
+          "cardinality": "single"
+        }
+      ]
+    },
+    {
+      "entity": "qits.wohlben.eu/qits-deployments-goservice/internal/store.PdDeploymentAccess",
+      "table": "pd_deployment_access",
+      "marking": "domain",
+      "reason": null,
+      "projectionOf": null,
+      "knownGap": null,
+      "backedUp": true,
+      "backupExcludedReason": null,
+      "dtos": [],
+      "operations": [
+        {
+          "operationId": "listEndpoints",
+          "method": "GET",
+          "path": "/deployments/api/endpoints",
+          "dto": "EndpointList",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "listNames",
+          "method": "GET",
+          "path": "/deployments/api/names",
+          "dto": "NameList",
+          "kind": "schema",
+          "cardinality": "single"
+        }
+      ]
+    },
+    {
+      "entity": "qits.wohlben.eu/qits-deployments-goservice/internal/store.PdDeploymentRequest",
+      "table": "pd_deployment_request",
+      "marking": "domain",
+      "reason": null,
+      "projectionOf": null,
+      "knownGap": null,
+      "backedUp": true,
+      "backupExcludedReason": null,
+      "dtos": [],
+      "operations": [
+        {
+          "operationId": "approveDeploymentRequest",
+          "method": "POST",
+          "path": "/deployments/api/deployment-requests/{id}/approve",
+          "dto": "DeploymentRequestResponse",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "declineDeploymentRequest",
+          "method": "POST",
+          "path": "/deployments/api/deployment-requests/{id}/decline",
+          "dto": "DeploymentRequestResponse",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "getDeploymentRequest",
+          "method": "GET",
+          "path": "/deployments/api/deployment-requests/{id}",
+          "dto": "DeploymentRequestResponse",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "getRepositoryActiveDeployments",
+          "method": "GET",
+          "path": "/deployments/api/repositories/{repositoryName}/active",
+          "dto": "RepositoryActiveDeploymentsDto",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "listDeploymentRequests",
+          "method": "GET",
+          "path": "/deployments/api/deployment-requests",
+          "dto": "ListDeploymentRequestsResponse",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "removeAutoResolve",
+          "method": "DELETE",
+          "path": "/deployments/api/deployment-requests/{id}/auto-resolve",
+          "dto": "DeploymentRequestResponse",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "setAutoResolve",
+          "method": "PUT",
+          "path": "/deployments/api/deployment-requests/{id}/auto-resolve",
+          "dto": "DeploymentRequestResponse",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "softwareReleased",
+          "method": "POST",
+          "path": "/deployments/api/events/software-released",
+          "dto": null,
+          "kind": null,
+          "cardinality": "single"
+        }
+      ]
+    },
+    {
+      "entity": "qits.wohlben.eu/qits-deployments-goservice/internal/store.PdEgressDeclaration",
+      "table": "pd_egress_declaration",
+      "marking": "domain",
+      "reason": null,
+      "projectionOf": null,
+      "knownGap": null,
+      "backedUp": true,
+      "backupExcludedReason": null,
+      "dtos": [],
+      "operations": [
+        {
+          "operationId": "getEgressGrants",
+          "method": "GET",
+          "path": "/deployments/api/egress-grants",
+          "dto": "EgressGrantTableDto",
+          "kind": "schema",
+          "cardinality": "single"
+        }
+      ]
+    },
+    {
+      "entity": "qits.wohlben.eu/qits-deployments-goservice/internal/store.PdEgressGrantTable",
+      "table": "pd_egress_grant_table",
+      "marking": "domain",
+      "reason": null,
+      "projectionOf": null,
+      "knownGap": null,
+      "backedUp": true,
+      "backupExcludedReason": null,
+      "dtos": [],
+      "operations": [
+        {
+          "operationId": "getEgressGrants",
+          "method": "GET",
+          "path": "/deployments/api/egress-grants",
+          "dto": "EgressGrantTableDto",
+          "kind": "schema",
+          "cardinality": "single"
+        }
+      ]
+    },
+    {
+      "entity": "qits.wohlben.eu/qits-deployments-goservice/internal/store.PdEndpoint",
+      "table": "pd_endpoint",
+      "marking": "domain",
+      "reason": null,
+      "projectionOf": null,
+      "knownGap": null,
+      "backedUp": true,
+      "backupExcludedReason": null,
+      "dtos": [],
+      "operations": [
+        {
+          "operationId": "getPublicEdge",
+          "method": "GET",
+          "path": "/deployments/api/public-edge",
+          "dto": "PublicEdge",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "listEndpoints",
+          "method": "GET",
+          "path": "/deployments/api/endpoints",
+          "dto": "EndpointList",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "listPublicNames",
+          "method": "GET",
+          "path": "/deployments/api/public-names",
+          "dto": "NameList",
+          "kind": "schema",
+          "cardinality": "single"
+        }
+      ]
+    },
+    {
+      "entity": "qits.wohlben.eu/qits-deployments-goservice/internal/store.PdEndpointDecision",
+      "table": "pd_endpoint_decision",
+      "marking": "technical",
+      "reason": "Retired endpoint approval/refusal decisions (qits-5278); nothing reads or writes it anymore, retained only for rollback safety",
+      "projectionOf": null,
+      "knownGap": null,
+      "backedUp": true,
+      "backupExcludedReason": null,
+      "dtos": [],
+      "operations": []
+    },
+    {
+      "entity": "qits.wohlben.eu/qits-deployments-goservice/internal/store.PdEndpointDeclaration",
+      "table": "pd_endpoint_declaration",
+      "marking": "domain",
+      "reason": null,
+      "projectionOf": null,
+      "knownGap": null,
+      "backedUp": true,
+      "backupExcludedReason": null,
+      "dtos": [],
+      "operations": [
+        {
+          "operationId": "listEndpoints",
+          "method": "GET",
+          "path": "/deployments/api/endpoints",
+          "dto": "EndpointList",
+          "kind": "schema",
+          "cardinality": "single"
+        }
+      ]
+    },
+    {
+      "entity": "qits.wohlben.eu/qits-deployments-goservice/internal/store.PdEnvironment",
+      "table": "pd_environment",
+      "marking": "domain",
+      "reason": null,
+      "projectionOf": null,
+      "knownGap": null,
+      "backedUp": true,
+      "backupExcludedReason": null,
+      "dtos": [],
+      "operations": [
+        {
+          "operationId": "createEnvironment",
+          "method": "POST",
+          "path": "/deployments/api/environments",
+          "dto": "EnvironmentResponse",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "deleteEnvironment",
+          "method": "DELETE",
+          "path": "/deployments/api/environments/{environmentId}",
+          "dto": null,
+          "kind": null,
+          "cardinality": "single"
+        },
+        {
+          "operationId": "getEnvironment",
+          "method": "GET",
+          "path": "/deployments/api/environments/{environmentId}",
+          "dto": "EnvironmentResponse",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "listEnvironmentLinks",
+          "method": "GET",
+          "path": "/deployments/api/environments/{environmentId}/links",
+          "dto": "ListLinksResponse",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "listEnvironments",
+          "method": "GET",
+          "path": "/deployments/api/environments",
+          "dto": "ListEnvironmentsResponse",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "updateEnvironment",
+          "method": "PATCH",
+          "path": "/deployments/api/environments/{environmentId}",
+          "dto": "EnvironmentResponse",
+          "kind": "schema",
+          "cardinality": "single"
+        }
+      ]
+    },
+    {
+      "entity": "qits.wohlben.eu/qits-deployments-goservice/internal/store.PdMove",
+      "table": "pd_move",
+      "marking": "domain",
+      "reason": null,
+      "projectionOf": null,
+      "knownGap": null,
+      "backedUp": true,
+      "backupExcludedReason": null,
+      "dtos": [],
+      "operations": [
+        {
+          "operationId": "listMoves",
+          "method": "GET",
+          "path": "/deployments/api/moves",
+          "dto": "ServiceMoveList",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "moveApplication",
+          "method": "POST",
+          "path": "/deployments/api/applications/{applicationId}/move",
+          "dto": "ServiceMove",
+          "kind": "schema",
+          "cardinality": "single"
+        }
+      ]
+    },
+    {
+      "entity": "qits.wohlben.eu/qits-deployments-goservice/internal/store.PdNodesWait",
+      "table": "pd_nodes_wait",
+      "marking": "technical",
+      "reason": "Bookkeeping of in-flight waits on nodes-control so restarts neither reset wait timers nor file duplicate alerts; no API hands it out",
+      "projectionOf": null,
+      "knownGap": null,
+      "backedUp": true,
+      "backupExcludedReason": null,
+      "dtos": [],
+      "operations": []
+    },
+    {
+      "entity": "qits.wohlben.eu/qits-deployments-goservice/internal/store.PdOwedRelease",
+      "table": "pd_owed_release",
+      "marking": "technical",
+      "reason": "Durable work-queue of incoming SoftwareRelease events and manual asks awaiting request creation and retry bookkeeping; no API hands it out",
+      "projectionOf": null,
+      "knownGap": null,
+      "backedUp": true,
+      "backupExcludedReason": null,
+      "dtos": [],
+      "operations": []
+    },
+    {
+      "entity": "qits.wohlben.eu/qits-deployments-goservice/internal/store.PdPendingVerdict",
+      "table": "pd_pending_verdict",
+      "marking": "technical",
+      "reason": "Transactional outbox of unsettled deployment verdict events and post-verdict cleanup actions for crash recovery; no API hands it out",
+      "projectionOf": null,
+      "knownGap": null,
+      "backedUp": true,
+      "backupExcludedReason": null,
+      "dtos": [],
+      "operations": []
+    },
+    {
+      "entity": "qits.wohlben.eu/qits-deployments-goservice/internal/store.PdPreparedSpec",
+      "table": "pd_prepared_spec",
+      "marking": "technical",
+      "reason": "Cached parsed deployments.yml spec snapshot stored during hand-started service takeovers and rename swaps for crash recovery; no API hands it out",
+      "projectionOf": null,
+      "knownGap": null,
+      "backedUp": true,
+      "backupExcludedReason": null,
+      "dtos": [],
+      "operations": []
+    },
+    {
+      "entity": "qits.wohlben.eu/qits-deployments-goservice/internal/store.PdProject",
+      "table": "pd_project",
+      "marking": "projection",
+      "reason": null,
+      "projectionOf": "qits-projects:Project",
+      "knownGap": null,
+      "backedUp": true,
+      "backupExcludedReason": null,
+      "dtos": [],
+      "operations": []
+    },
+    {
+      "entity": "qits.wohlben.eu/qits-deployments-goservice/internal/store.PdPublicClaimTable",
+      "table": "pd_public_claim_table",
+      "marking": "technical",
+      "reason": "Retired legacy public claim table from the pre-Go schema (replaced by certificate-based public ingress and pd_endpoint); no Go code or API reads or writes it",
+      "projectionOf": null,
+      "knownGap": null,
+      "backedUp": true,
+      "backupExcludedReason": null,
+      "dtos": [],
+      "operations": []
+    },
+    {
+      "entity": "qits.wohlben.eu/qits-deployments-goservice/internal/store.PdPublicDeclaration",
+      "table": "pd_public_declaration",
+      "marking": "technical",
+      "reason": "Retired legacy public claim declarations from the pre-Go schema (superseded by pd_endpoint_declaration); no Go code or API reads or writes it",
+      "projectionOf": null,
+      "knownGap": null,
+      "backedUp": true,
+      "backupExcludedReason": null,
+      "dtos": [],
+      "operations": []
+    },
+    {
+      "entity": "qits.wohlben.eu/qits-deployments-goservice/internal/store.PdPublicIngressNode",
+      "table": "pd_public_ingress_node",
+      "marking": "domain",
+      "reason": null,
+      "projectionOf": null,
+      "knownGap": null,
+      "backedUp": true,
+      "backupExcludedReason": null,
+      "dtos": [],
+      "operations": [
+        {
+          "operationId": "getPublicEdge",
+          "method": "GET",
+          "path": "/deployments/api/public-edge",
+          "dto": "PublicEdge",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "listPublicNames",
+          "method": "GET",
+          "path": "/deployments/api/public-names",
+          "dto": "NameList",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "moveApplication",
+          "method": "POST",
+          "path": "/deployments/api/applications/{applicationId}/move",
+          "dto": "ServiceMove",
+          "kind": "schema",
+          "cardinality": "single"
+        }
+      ]
+    },
+    {
+      "entity": "qits.wohlben.eu/qits-deployments-goservice/internal/store.PdPublishOwner",
+      "table": "pd_publish_owner",
+      "marking": "technical",
+      "reason": "Legacy published-port ownership records cleaned up on retire and decommission; superseded by pd_endpoint and no API hands it out",
+      "projectionOf": null,
+      "knownGap": null,
+      "backedUp": true,
+      "backupExcludedReason": null,
+      "dtos": [],
+      "operations": []
+    },
+    {
+      "entity": "qits.wohlben.eu/qits-deployments-goservice/internal/store.PdRenameSwap",
+      "table": "pd_rename_swap",
+      "marking": "technical",
+      "reason": "In-flight crash-recovery state for rename swaps stopping a predecessor before starting its successor (qits-5967); deleted on settlement and no API hands it out",
+      "projectionOf": null,
+      "knownGap": null,
+      "backedUp": true,
+      "backupExcludedReason": null,
+      "dtos": [],
+      "operations": []
+    },
+    {
+      "entity": "qits.wohlben.eu/qits-deployments-goservice/internal/store.PdRepositoryComponent",
+      "table": "pd_repository_component",
+      "marking": "projection",
+      "reason": null,
+      "projectionOf": "qits-githost:Repository",
+      "knownGap": null,
+      "backedUp": true,
+      "backupExcludedReason": null,
+      "dtos": [],
+      "operations": []
+    },
+    {
+      "entity": "qits.wohlben.eu/qits-deployments-goservice/internal/store.PdResource",
+      "table": "pd_resource",
+      "marking": "domain",
+      "reason": null,
+      "projectionOf": null,
+      "knownGap": null,
+      "backedUp": true,
+      "backupExcludedReason": null,
+      "dtos": [],
+      "operations": [
+        {
+          "operationId": "createBackupDatabaseAccess",
+          "method": "POST",
+          "path": "/deployments/api/backups/database-access",
+          "dto": "BackupDatabaseAccessGrant",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "deleteBackupDatabaseAccess",
+          "method": "DELETE",
+          "path": "/deployments/api/backups/database-access/{grantId}",
+          "dto": null,
+          "kind": null,
+          "cardinality": "single"
+        },
+        {
+          "operationId": "getBackupPlan",
+          "method": "GET",
+          "path": "/deployments/api/backups/plan",
+          "dto": "BackupPlan",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "listDatabaseClaims",
+          "method": "GET",
+          "path": "/deployments/api/claims/databases",
+          "dto": "ListDatabaseClaimsResponse",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "listIdpClientClaims",
+          "method": "GET",
+          "path": "/deployments/api/claims/idp-clients",
+          "dto": "ListIdpClientClaimsResponse",
+          "kind": "schema",
+          "cardinality": "single"
+        }
+      ]
+    },
+    {
+      "entity": "qits.wohlben.eu/qits-deployments-goservice/internal/store.PdResourceDrop",
+      "table": "pd_resource_drop",
+      "marking": "domain",
+      "reason": null,
+      "projectionOf": null,
+      "knownGap": null,
+      "backedUp": true,
+      "backupExcludedReason": null,
+      "dtos": [],
+      "operations": [
+        {
+          "operationId": "retireApplication",
+          "method": "POST",
+          "path": "/deployments/api/applications/{applicationId}/retire",
+          "dto": "RetireResponse",
+          "kind": "schema",
+          "cardinality": "single"
+        }
+      ]
+    },
+    {
+      "entity": "qits.wohlben.eu/qits-deployments-goservice/internal/store.PdService",
+      "table": "pd_service",
+      "marking": "domain",
+      "reason": null,
+      "projectionOf": null,
+      "knownGap": null,
+      "backedUp": true,
+      "backupExcludedReason": null,
+      "dtos": [],
+      "operations": [
+        {
+          "operationId": "deleteService",
+          "method": "DELETE",
+          "path": "/deployments/api/services/{name}",
+          "dto": null,
+          "kind": null,
+          "cardinality": "single"
+        },
+        {
+          "operationId": "getEnvironment",
+          "method": "GET",
+          "path": "/deployments/api/environments/{environmentId}",
+          "dto": "EnvironmentResponse",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "listApplications",
+          "method": "GET",
+          "path": "/deployments/api/applications",
+          "dto": "ListApplicationsResponse",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "listEnvironmentLinks",
+          "method": "GET",
+          "path": "/deployments/api/environments/{environmentId}/links",
+          "dto": "ListLinksResponse",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "listServices",
+          "method": "GET",
+          "path": "/deployments/api/services",
+          "dto": "ListServicesResponse",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "upsertService",
+          "method": "PUT",
+          "path": "/deployments/api/services/{name}",
+          "dto": "ServiceResponse",
+          "kind": "schema",
+          "cardinality": "single"
+        }
+      ]
+    },
+    {
+      "entity": "qits.wohlben.eu/qits-deployments-goservice/internal/store.PdServiceHome",
+      "table": "pd_service_home",
+      "marking": "domain",
+      "reason": null,
+      "projectionOf": null,
+      "knownGap": null,
+      "backedUp": true,
+      "backupExcludedReason": null,
+      "dtos": [],
+      "operations": [
+        {
+          "operationId": "compareServiceHome",
+          "method": "GET",
+          "path": "/deployments/api/applications/{applicationId}/home/comparison",
+          "dto": "HomeComparison",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "listServiceHomes",
+          "method": "GET",
+          "path": "/deployments/api/service-homes",
+          "dto": "ServiceHomeList",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "moveServiceHome",
+          "method": "PUT",
+          "path": "/deployments/api/applications/{applicationId}/home",
+          "dto": "ServiceHome",
+          "kind": "schema",
+          "cardinality": "single"
+        }
+      ]
+    },
+    {
+      "entity": "qits.wohlben.eu/qits-deployments-goservice/internal/store.PdServiceLink",
+      "table": "pd_service_link",
+      "marking": "domain",
+      "reason": null,
+      "projectionOf": null,
+      "knownGap": null,
+      "backedUp": true,
+      "backupExcludedReason": null,
+      "dtos": [],
+      "operations": [
+        {
+          "operationId": "deleteService",
+          "method": "DELETE",
+          "path": "/deployments/api/services/{name}",
+          "dto": null,
+          "kind": null,
+          "cardinality": "single"
+        },
+        {
+          "operationId": "getEnvironment",
+          "method": "GET",
+          "path": "/deployments/api/environments/{environmentId}",
+          "dto": "EnvironmentResponse",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "listApplications",
+          "method": "GET",
+          "path": "/deployments/api/applications",
+          "dto": "ListApplicationsResponse",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "listEnvironmentLinks",
+          "method": "GET",
+          "path": "/deployments/api/environments/{environmentId}/links",
+          "dto": "ListLinksResponse",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "listServices",
+          "method": "GET",
+          "path": "/deployments/api/services",
+          "dto": "ListServicesResponse",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "upsertService",
+          "method": "PUT",
+          "path": "/deployments/api/services/{name}",
+          "dto": "ServiceResponse",
+          "kind": "schema",
+          "cardinality": "single"
+        }
+      ]
+    },
+    {
+      "entity": "qits.wohlben.eu/qits-deployments-goservice/internal/store.PdSetting",
+      "table": "pd_setting",
+      "marking": "domain",
+      "reason": null,
+      "projectionOf": null,
+      "knownGap": null,
+      "backedUp": true,
+      "backupExcludedReason": null,
+      "dtos": [],
+      "operations": [
+        {
+          "operationId": "deleteSetting",
+          "method": "DELETE",
+          "path": "/deployments/api/settings/{application}/{environment}/{key}",
+          "dto": null,
+          "kind": null,
+          "cardinality": "single"
+        },
+        {
+          "operationId": "listSettings",
+          "method": "GET",
+          "path": "/deployments/api/settings",
+          "dto": "ListSettingsResponse",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "previewSettings",
+          "method": "GET",
+          "path": "/deployments/api/settings/preview/{application}/{environment}",
+          "dto": "PdSettingsPreviewDto",
+          "kind": "schema",
+          "cardinality": "single"
+        },
+        {
+          "operationId": "putSetting",
+          "method": "PUT",
+          "path": "/deployments/api/settings/{application}/{environment}/{key}",
+          "dto": "PdSettingDto",
+          "kind": "schema",
+          "cardinality": "single"
+        }
+      ]
+    }
+  ]
+}
